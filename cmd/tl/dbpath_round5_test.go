@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -121,6 +122,16 @@ func TestDiskOnlyChildKeepsRemovedStoredChildOut(t *testing.T) {
 	subdir := filepath.Join(filepath.Dir(parentPath), dbOtherSession, "subagents")
 	live := filepath.Join(subdir, "agent-deadbeef.jsonl")
 	removed := filepath.Join(subdir, "agent-feedface.jsonl")
+	// The corpus has its own child on disk; drop it so only the child written here can keep the fallback off.
+	others, err := filepath.Glob(filepath.Join(subdir, "agent-*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range others {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeWorkFile(t, live, []string{userRecord("2026-10-25T10:10:50.000Z", "disk-only")})
 	d := &dbPath{opts: options{args: []string{parentPath}, subagents: true}, e: e, files: map[string]*dbFile{
 		parentPath: {path: parentPath, session: parent.ID},
