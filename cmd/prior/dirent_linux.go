@@ -115,8 +115,9 @@ func readFileRaw(path string) ([]byte, error) {
 	if err != nil {
 		return nil, pathError("open", path, err)
 	}
-	defer syscall.Close(fd)
-	source := &runSource{fd: fd, path: path}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	source := &runSource{fd: fd, path: path, file: file}
 	if err := source.fstat(&source.stat); err != nil {
 		return nil, err
 	}

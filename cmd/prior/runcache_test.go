@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,6 +31,90 @@ func runReports(t *testing.T, dir string, words ...string) map[string]runFileRes
 		got[files[i]] = result
 	}
 	return got
+}
+
+func TestFIFOReportUsesSingleOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fifo.md")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q, err := newQuery([]string{"needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	writerErr := make(chan error, 1)
+	previous := openRunSource
+	openRunSource = func(p string) (int, error) {
+		fd, err := previous(p)
+		if err == nil {
+			<-sent
+		}
+		return fd, err
+	}
+	t.Cleanup(func() { openRunSource = previous })
+	done := make(chan runFileResult, 1)
+	go func() {
+		line, _, _, err := matchRunFileCached(q, path, runIndexManifest{}, &atomic.Bool{}, &runContentReads{entries: make(map[[16]byte]*runContentRead)})
+		done <- runFileResult{line: line, err: err}
+	}()
+	go func() {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err == nil {
+			_, err = f.WriteString("needle\n")
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		writerErr <- err
+		close(sent)
+	}()
+	<-sent
+	if err := <-writerErr; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || got.line != "needle" {
+			t.Fatalf("got %+v", got)
+		}
+	case <-time.After(time.Second):
+		go func() {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err == nil {
+				_ = f.Close()
+			}
+		}()
+		<-done
+		t.Fatal("blocked until a second writer opened the FIFO")
+	}
+}
+
+func TestOldLayoutCleanupRetriesAfterFailure(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", cache)
+	legacy := filepath.Join(cache, "runs-index-v13.bin")
+	write(t, legacy, "old")
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "d", "a.md"), "report\n")
+	previous := removeOldLayoutCacheFile
+	fail := true
+	removeOldLayoutCacheFile = func(path string) error {
+		if fail {
+			fail = false
+			return errors.New("temporary removal failure")
+		}
+		return previous(path)
+	}
+	t.Cleanup(func() { removeOldLayoutCacheFile = previous })
+	runReports(t, dir, "needle")
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("first cleanup should leave the legacy file: %v", err)
+	}
+	runReports(t, dir, "needle")
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("retry did not remove legacy file: %v", err)
+	}
 }
 
 // A report the index rules out is still reported when it can no longer be read, as an uncached read would.

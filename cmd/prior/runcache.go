@@ -30,7 +30,7 @@ const (
 	runCacheVersion        = 10
 	transcriptCacheVersion = 6
 	cacheDirMode           = 0700
-	// The index keeps the full per-report bloom, so a rejected report needs no file of its own in the cache.
+	// The index keeps the full per-report bloom, so rejected reports need no per-report cache files.
 	runBloomBytes      = 768
 	runIndexBloomBytes = runBloomBytes
 	// Two probes reduce false positives for long reports at the fixed index size.
@@ -79,7 +79,6 @@ type runIndexManifest struct {
 	Version int                      `json:"version"`
 	Files   map[string]runIndexEntry `json:"files"`
 	records []byte
-	missing bool // no index file existed
 }
 
 func (index runIndexManifest) count() int {
@@ -423,7 +422,6 @@ func loadRunIndex() (runIndexManifest, error) {
 	}
 	data, err := readFileRaw(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		index.missing = true
 		return index, nil
 	}
 	if err != nil {
@@ -510,8 +508,10 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 		}
 		saveErr := saveRunIndex(next)
 		logCacheError(saveErr)
-		if saveErr == nil && index.missing {
-			removeOldLayoutCacheFiles()
+	}
+	if indexErr == nil || indexChanged.Load() {
+		if err := ensureOldLayoutCacheCleanup(); err != nil {
+			logCacheError(err)
 		}
 	}
 	return results
@@ -521,23 +521,45 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 // journals and report indexes before runIndexName.
 var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-3])\.(?:bin|json)|runs-v1\.gob|runs-data-v1\.bin)$`)
 
-// removeOldLayoutCacheFiles deletes files of earlier layouts from the prior cache directory. It runs once, when the
-// current index is written for the first time, so an older build still in use next to this one rebuilds its
-// files at most once instead of on every call. A file that is gone already is not an error.
-func removeOldLayoutCacheFiles() {
+var removeOldLayoutCacheFile = os.Remove
+
+const oldLayoutCleanupMarker = "runs-index-v14-cleanup.done"
+
+// ensureOldLayoutCacheCleanup retries the idempotent removal until every old-layout file is gone.
+func ensureOldLayoutCacheCleanup() error {
+	marker := cachePath(oldLayoutCleanupMarker)
+	if marker == "" {
+		return nil
+	}
+	if _, err := os.Stat(marker); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("маркер очистки старого кэша не прочитался: %w", err)
+	}
+	if err := removeOldLayoutCacheFiles(); err != nil {
+		return err
+	}
+	if err := saveCacheBytes(marker, []byte("complete\n")); err != nil {
+		return fmt.Errorf("маркер очистки старого кэша не сохранился: %w", err)
+	}
+	return nil
+}
+
+// removeOldLayoutCacheFiles deletes files of earlier layouts from the prior cache directory. Missing files are
+// harmless; other errors leave the success marker absent so the next call can retry.
+func removeOldLayoutCacheFiles() error {
 	dir := filepath.Dir(cachePath(runIndexName))
 	entries, errs := readDirEntries(dir)
-	for _, err := range errs {
-		logCacheError(err)
-	}
+	allErrs := slices.Clone(errs)
 	for _, entry := range entries {
 		if entry.dir || !oldLayoutCacheFile.MatchString(entry.name) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, entry.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			logCacheError(err)
+		if err := removeOldLayoutCacheFile(filepath.Join(dir, entry.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			allErrs = append(allErrs, err)
 		}
 	}
+	return errors.Join(allErrs...)
 }
 
 type runContentRead struct {
@@ -583,9 +605,11 @@ func (reads *runContentReads) get(hash [16]byte, load func() (string, error)) (s
 // runSource is a report opened by a raw descriptor. Regular files gain nothing from the runtime poller, and
 // os.Open spends five more system calls per file on it; thousands of reports are opened per query.
 type runSource struct {
-	fd   int
-	path string
-	stat syscall.Stat_t
+	fd           int
+	path         string
+	file         *os.File
+	stat         syscall.Stat_t
+	modTimeNanos int64
 }
 
 var openRunSource = func(path string) (int, error) {
@@ -597,27 +621,30 @@ var openRunSource = func(path string) (int, error) {
 }
 
 func (s *runSource) fstat(stat *syscall.Stat_t) error {
-	for {
-		err := syscall.Fstat(s.fd, stat)
-		if err != syscall.EINTR {
-			if err != nil {
-				return pathError("stat", s.path, err)
-			}
-			return nil
-		}
+	info, err := s.file.Stat()
+	if err != nil {
+		return pathError("stat", s.path, err)
 	}
+	actual, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: stat result has no system identity", s.path)
+	}
+	*stat = *actual
+	s.modTimeNanos = info.ModTime().UnixNano()
+	return nil
 }
 
 // unchanged reports whether the open report still has the identity, size and mtime seen before reading it.
 func (s *runSource) unchanged() bool {
+	modTime := s.modTimeNanos
 	var current syscall.Stat_t
 	return s.fstat(&current) == nil && current.Dev == s.stat.Dev && current.Ino == s.stat.Ino &&
-		current.Size == s.stat.Size && current.Mtim == s.stat.Mtim
+		current.Size == s.stat.Size && s.modTimeNanos == modTime
 }
 
 func (s *runSource) size() int64 { return s.stat.Size }
 
-func (s *runSource) modTime() int64 { return s.stat.Mtim.Sec*1e9 + s.stat.Mtim.Nsec }
+func (s *runSource) modTime() int64 { return s.modTimeNanos }
 
 // readAll reads the report from its start into buf until end of file, or until stop bytes when stop is not
 // negative: callers that stop early check afterwards that the report has not changed.
@@ -664,24 +691,23 @@ func (p *runBufferPool) put(buf *[]byte) { p.pool.Put(buf) }
 var runBuffers runBufferPool
 
 func matchRunFileCached(q query, path string, index runIndexManifest, changed *atomic.Bool, contentReads *runContentReads) (string, runIndexEntry, bool, error) {
-	indexed, rejected, statErr := rejectedByIndex(q, path, index)
-	if rejected {
-		return "", indexed, true, nil
-	}
-	// A report the index could not settle is opened and read; when its stat failed, the open below meets the same
-	// failure and reports it in place of the report, as an uncached read does.
-	logCacheError(statErr)
 	fd, err := openRunSource(path)
 	if err != nil {
 		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", err)
 	}
-	defer syscall.Close(fd)
-	source := &runSource{fd: fd, path: path}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	source := &runSource{fd: fd, path: path, file: file}
 	if err := source.fstat(&source.stat); err != nil {
 		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", err)
 	}
 	if source.stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return matchIrregularRunFile(q, path)
+		return matchIrregularRunFile(q, file)
+	}
+	if entry, ok := index.lookup(path); ok && runIndexMetadataMatches(entry, source) &&
+		!runFilterMayMatchBloom(q.runs, entry.Bloom) {
+		// The opened descriptor and its stat validate the index; no second stat is needed to reject this report.
+		return "", entry, true, nil
 	}
 	if line, entry, hit := cachedRunFileHit(q, path, index, changed, source, contentReads); hit {
 		return line, entry, true, nil
@@ -689,45 +715,8 @@ func matchRunFileCached(q query, path string, index runIndexManifest, changed *a
 	return readRunSource(q, source, changed)
 }
 
-// rejectedByIndex settles a report without opening it: its index entry is current, its bloom rules the query out
-// and the report is still readable. Then it returns the entry and true. Otherwise the report is not rejected:
-// false, with the error of a stat or access check that failed, if one did.
-func rejectedByIndex(q query, path string, index runIndexManifest) (runIndexEntry, bool, error) {
-	entry, ok := index.lookup(path)
-	if !ok || runFilterMayMatchBloom(q.runs, entry.Bloom) {
-		return runIndexEntry{}, false, nil
-	}
-	source := &runSource{path: path}
-	if err := retryEINTR(func() error { return syscall.Stat(path, &source.stat) }); err != nil {
-		return runIndexEntry{}, false, pathError("stat", path, err)
-	}
-	if source.stat.Mode&syscall.S_IFMT != syscall.S_IFREG || !runIndexMetadataMatches(entry, source) {
-		return runIndexEntry{}, false, nil
-	}
-	if err := retryEINTR(func() error { return syscall.Access(path, unixReadOK) }); err != nil {
-		return runIndexEntry{}, false, pathError("access", path, err)
-	}
-	return entry, true, nil
-}
-
-// retryEINTR runs call until it is not interrupted by a signal.
-func retryEINTR(call func() error) error {
-	for {
-		if err := call(); err != syscall.EINTR {
-			return err
-		}
-	}
-}
-
-const unixReadOK = 0x4 // R_OK of access(2)
-
-// matchIrregularRunFile reads a report that is not a regular file through the ordinary file API, uncached.
-func matchIrregularRunFile(q query, path string) (string, runIndexEntry, bool, error) {
-	source, err := openPriorSource(path)
-	if err != nil {
-		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", err)
-	}
-	defer source.Close()
+// matchIrregularRunFile reads a report that is not a regular file through its already opened descriptor.
+func matchIrregularRunFile(q query, source io.Reader) (string, runIndexEntry, bool, error) {
 	data, readErr := io.ReadAll(source)
 	if readErr != nil {
 		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", readErr)

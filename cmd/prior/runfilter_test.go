@@ -581,12 +581,13 @@ func TestRunIndexBloomRejectsWithoutReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != runIndexName {
-		var names []string
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		t.Fatalf("cache holds %v; want only %s", names, runIndexName)
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	wantNames := []string{oldLayoutCleanupMarker, runIndexName}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Fatalf("cache holds %v; want %v", names, wantNames)
 	}
 }
 
