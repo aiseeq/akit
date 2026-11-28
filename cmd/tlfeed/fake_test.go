@@ -174,6 +174,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.kills++
 	case q == "SELECT serverUUID()":
 		fmt.Fprintln(w, "00000000-0000-4000-8000-0000000000fa")
+	case strings.Contains(q, ".wait_calls AS w INNER JOIN "):
+		fmt.Fprintln(w, "0")
 	case genSelRe.MatchString(q):
 		m := genSelRe.FindStringSubmatch(q)
 		n := 0
@@ -193,6 +195,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		idCol, lineCol := 0, 1        // raw
 		if m[1] == "events" {
 			idCol, lineCol = 1, 5
+		} else if m[1] == "wait_calls" {
+			idCol, lineCol = 2, 3
 		}
 		var kept [][]string
 		for _, row := range f.rows[m[1]] {
@@ -393,6 +397,8 @@ func (f *fakeCH) fenced(q, table string, rows [][]string) [][]string {
 	idCol := 0
 	if table == "events" {
 		idCol = 1
+	} else if table == "wait_calls" {
+		idCol = 2
 	}
 	var out [][]string
 	for _, r := range rows {

@@ -39,11 +39,14 @@ type file struct {
 	evLines     int   // lines whose events are in events (below lines only after a crash between the inserts)
 	tail        uint64
 	gen         uint64
+	waitVer     uint16
+	waitGen     uint64
 	name        string
 	bad         int
 	metadataErr error
 	first, last time.Time
 	follow      *transcript.Follow
+	done        []waitrec.Record
 	parsed      int64 // bytes the parser has read
 	badBase     int   // bad lines among those the parser skipped (transcript.Follow.SkipThrough)
 	grown       time.Time
@@ -62,17 +65,20 @@ type stored struct {
 	lines, evLines int
 	ingested       int64
 	tail           uint64
+	waitVer        uint16
+	waitGen        uint64
 }
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, ingested: f.ingested, tail: f.tail}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, ingested: f.ingested, tail: f.tail, waitVer: f.waitVer, waitGen: f.waitGen}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
 	c.lines, c.evLines, c.ingested, c.tail = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail
+	c.waitVer, c.waitGen = f.ack.waitVer, f.ack.waitGen
 	return &c
 }
 

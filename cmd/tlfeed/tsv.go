@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
@@ -112,7 +113,8 @@ const (
 	eventColumns = "ts, file_id, session, kind, project, line, seq, role, who, text, images, error, subtype, model, reply_id, " +
 		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
-		"first_ts, last_ts, bad, tail, gen, dirty, ver, cwd"
+		"first_ts, last_ts, bad, tail, gen, dirty, ver, cwd, wait_ver, wait_gen"
+	waitColumns = "ver, wgen, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo"
 )
@@ -213,7 +215,32 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.num(flag)
 	r.b.WriteString(strconv.FormatUint(ver, 10))
 	r.sep()
-	r.last(f.cwd)
+	r.str(f.cwd)
+	r.num(uint64(f.waitVer))
+	r.last(strconv.FormatUint(f.waitGen, 10))
+}
+
+// waitRow serializes one wait record. rec is cmd/out/done; done records use seq zero.
+func waitRow(b *bytes.Buffer, f *file, record waitrec.Record, seq uint16, wgen uint64, rec string) {
+	r := row{b}
+	r.num(uint64(waitVersion))
+	r.num(wgen)
+	r.num(f.id)
+	r.num(uint64(record.Line))
+	r.num(uint64(seq))
+	r.str(rec)
+	r.ms(record.Time)
+	r.ms(record.Started)
+	r.str(record.CallID)
+	r.str(record.MessageID)
+	r.str(record.Who)
+	r.flag(record.Sidechain)
+	r.flag(record.BG)
+	r.flag(record.Poll)
+	r.flag(record.Running)
+	r.str(record.Session)
+	r.str(record.Command)
+	r.last(record.ErrText)
 }
 
 // fields reads typed fields of one answer row; the first field that does not parse is kept in err, and the

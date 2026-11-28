@@ -50,6 +50,21 @@ func (c *checker) verify(n int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	duplicates, err := c.rows(fmt.Sprintf("SELECT count() FROM (SELECT w.file_id, w.line, w.seq, w.rec, w.wgen FROM %s.wait_calls AS w INNER JOIN (SELECT file_id, wait_gen, ev_lines FROM %s.files FINAL WHERE wait_ver = %d) AS f ON w.file_id = f.file_id AND w.wgen = f.wait_gen WHERE w.ver = %d AND w.line <= f.ev_lines GROUP BY w.file_id, w.line, w.seq, w.rec, w.wgen HAVING count() > 1) FORMAT TabSeparated", c.db, c.db, waitVersion, waitVersion))
+	if err != nil {
+		return false, err
+	}
+	duplicateCount := 0
+	if len(duplicates) != 1 || len(duplicates[0]) != 1 {
+		return false, fmt.Errorf("verify wait_calls: unexpected duplicate count response")
+	}
+	duplicateCount, err = strconv.Atoi(duplicates[0][0])
+	if err != nil {
+		return false, fmt.Errorf("verify wait_calls duplicate count: %w", err)
+	}
+	if duplicateCount != 0 {
+		c.problem("wait_calls\t%d duplicate visible keys", duplicateCount)
+	}
 	ok, gone := 0, 0
 	h, sum := sha256.New(), make([]byte, 0, sha256.Size)
 	for _, r := range rows {
@@ -78,7 +93,7 @@ func (c *checker) verify(n int) (bool, error) {
 		}
 		ok++
 	}
-	fmt.Fprintf(c.out, "verify: %d files rebuilt from raw: ok=%d diff=%d gone=%d\n", len(rows), ok, c.bad, gone)
+	fmt.Fprintf(c.out, "verify: %d files rebuilt from raw: ok=%d diff=%d gone=%d; wait_calls duplicate visible keys=%d\n", len(rows), ok, c.bad, gone, duplicateCount)
 	return c.bad == 0, nil
 }
 

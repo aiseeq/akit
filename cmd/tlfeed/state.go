@@ -19,6 +19,7 @@ type stateFile struct {
 	Files     int    `json:"files"`       // files followed
 	Error     string `json:"error"`       // the last error, empty when the last attempt succeeded
 	PID       int    `json:"pid"`
+	WaitVer   uint16 `json:"wait_ver"`
 }
 
 const stampFormat = "2006-01-02T15:04:05.000Z07:00"
@@ -34,11 +35,12 @@ type status struct {
 	err       string
 	dbThrough time.Time
 	home      string
+	waitVer   uint16
 }
 
 // newStatus keeps the last row time of a previous run: a restart is not a load.
 func newStatus(path string) *status {
-	s := &status{path: path, pid: os.Getpid()}
+	s := &status{path: path, pid: os.Getpid(), waitVer: waitVersion}
 	if path == "" {
 		return s
 	}
@@ -107,7 +109,7 @@ func (s *status) write(now time.Time) error {
 		return nil
 	}
 	s.mu.Lock()
-	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, PID: s.pid}
+	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, PID: s.pid, WaitVer: s.waitVer}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)
 	if err != nil {

@@ -39,7 +39,7 @@ func (p *lossy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // liveServer — a ClickHouse server for the integration tests (AKIT_CLICKHOUSE_TEST=1, AKIT_CLICKHOUSE_URL or
-// the default port) and a fresh database tlfeed_test_<random>, dropped after the test.
+// the default port) and a fresh database tlfeed_wait_test_<random>, dropped after the test.
 func liveServer(t *testing.T) (*server, string) {
 	t.Helper()
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
@@ -53,7 +53,7 @@ func liveServer(t *testing.T) (*server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := fmt.Sprintf("tlfeed_test_%08x", rand.Uint32())
+	db := fmt.Sprintf("tlfeed_wait_test_%08x", rand.Uint32())
 	t.Cleanup(func() {
 		if _, err := srv.query(context.Background(), "DROP DATABASE IF EXISTS "+db+" SYNC", time.Minute); err != nil {
 			t.Errorf("drop %s: %v", db, err)

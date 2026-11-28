@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 )
 
 // config — what the loader is told by its flags.
@@ -191,7 +192,12 @@ func (l *loader) loadKnown() error {
 		// the stored size can run past the loaded lines: a loader stopped after a files row took the new size
 		// and before the lines came; the first look reads the file past ingested
 		f.complete = f.size
-		if l.restoreMetadata(f, r) {
+		metadataChanged := l.restoreMetadata(f, r)
+		if !d && f.evLines == 0 && f.waitVer == 0 {
+			f.waitVer, f.waitGen = waitVersion, l.nextGen()
+			metadataChanged = true
+		}
+		if metadataChanged {
 			metadata = append(metadata, f)
 		}
 		l.add(f)
@@ -207,6 +213,9 @@ func (l *loader) loadKnown() error {
 		was := make([]uint64, len(dirty))
 		for i, f := range dirty {
 			was[i], f.gen = f.gen, l.nextGen()
+			if f.evLines == 0 && f.waitVer != waitVersion {
+				f.waitVer, f.waitGen = waitVersion, l.nextGen()
+			}
 		}
 		if err := l.storeFiles(dirty, true, was); err != nil {
 			return err
@@ -389,6 +398,7 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		}
 		if f = l.renamed(src, transcript.Inode(st), st.Size()); f == nil {
 			f = &file{}
+			f.waitVer, f.waitGen = waitVersion, l.nextGen()
 			if err := f.describe(l.cfg.home, src); err != nil {
 				l.logf("%v", err)
 			}
@@ -515,6 +525,8 @@ func (l *loader) rewind(f *file, why string) error {
 		return err
 	}
 	f.lines, f.evLines, f.ingested, f.complete, f.tail = 0, 0, 0, 0, 0
+	f.waitVer, f.waitGen = waitVersion, l.nextGen()
+	f.done = nil
 	f.first, f.last, f.bad, f.badBase, f.name, f.follow, f.parsed = time.Time{}, time.Time{}, 0, 0, "", nil, 0
 	return l.truncate(f, "rewind ("+why+")", true)
 }
@@ -526,6 +538,8 @@ func (l *loader) reloadEvents(f *file) error {
 		return err
 	}
 	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
+	f.waitVer, f.waitGen = waitVersion, l.nextGen()
+	f.done = nil
 	return l.truncate(f, "message events appeared", false)
 }
 
@@ -561,11 +575,16 @@ func (l *loader) purge(f *file, why string, clearUsage bool) error {
 	}
 	for _, q := range []string{
 		fmt.Sprintf("DELETE FROM %s.events WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
+		fmt.Sprintf("DELETE FROM %s.wait_calls WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		fmt.Sprintf("DELETE FROM %s.replies WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		usageDelete,
 		fmt.Sprintf("DELETE FROM %s.raw WHERE file_id = %d AND line > %d AND %s", db, f.id, f.lines, gen),
 	} {
-		if err := l.write("delete rows past the stored lines", q, nil); err != nil {
+		settings := url.Values(nil)
+		if strings.Contains(q, ".wait_calls ") {
+			settings = url.Values{"lightweight_delete_mode": {"alter_update"}}
+		}
+		if err := l.write("delete rows past the stored lines", q, settings); err != nil {
 			return err
 		}
 	}
@@ -690,6 +709,15 @@ func (l *loader) load(f *file) error {
 func (l *loader) newParser(f *file) error {
 	path := f.src.Path
 	fl := transcript.NewFollow()
+	if waitrec.IsRollout(path) {
+		if err := fl.OnCodexCommands(func(result transcript.CodexCommandResult) {
+			if rec, ok := waitrec.Done(result); ok {
+				f.done = append(f.done, rec)
+			}
+		}); err != nil {
+			return err
+		}
+	}
 	// the flags as of the end of line evLines, the last whose events are stored
 	var before [2]bool
 	lines := 0
@@ -760,7 +788,7 @@ func (l *loader) loadOnce(f *file) error {
 			return err
 		}
 		l.logf("%s: %v", path, err)
-		f.follow, f.parsed, f.stale = nil, 0, true
+		f.follow, f.parsed, f.stale, f.done = nil, 0, true, nil
 		return nil
 	}
 	f.complete = max(end, f.ingested)
@@ -817,12 +845,23 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		if e.Line != eventLine {
 			eventLine, eventSeq = e.Line, 0
 		}
+		seq := uint16(min(eventSeq, 65535))
 		b.evPart(f, e.Line)
-		eventRow(&b.events, f, e, uint16(min(eventSeq, 65535)))
+		eventRow(&b.events, f, e, seq)
 		if eventSeq < 65535 {
 			eventSeq++
 		}
 		b.evRows++
+		if f.waitVer == waitVersion && (e.Role == transcript.Cmd || e.Role == transcript.Out) {
+			rec := waitrec.FromEvent(*e)
+			kind := "cmd"
+			if e.Role == transcript.Out {
+				kind = "out"
+			}
+			b.waitPart(f, e.Line, f.waitGen)
+			waitRow(&b.waits, f, rec, seq, f.waitGen, kind)
+			b.waitRows++
+		}
 		if !e.Time.IsZero() && (f.first.IsZero() || e.Time.Before(f.first)) {
 			f.first = e.Time
 		}
@@ -830,6 +869,14 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 			f.last = e.Time
 		}
 	}
+	for _, rec := range f.done {
+		if f.waitVer == waitVersion {
+			b.waitPart(f, rec.Line, f.waitGen)
+			waitRow(&b.waits, f, rec, 0, f.waitGen, "done")
+			b.waitRows++
+		}
+	}
+	f.done = nil
 	if end := at + int64(len(data)); end > f.ingested {
 		f.lines, f.ingested = line-1, end
 		if len(data) >= tailBytes {
@@ -844,8 +891,12 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 			f.tail = sum
 		}
 	}
+	oldEvLines := f.evLines
 	f.evLines = max(f.evLines, line-1)
-	if b.raw.Len()+b.events.Len() >= l.cfg.batch || len(b.touched) >= maxTouched {
+	if f.evLines > oldEvLines && f.waitVer != waitVersion {
+		f.waitVer = 0
+	}
+	if b.raw.Len()+b.events.Len()+b.waits.Len() >= l.cfg.batch || len(b.touched) >= maxTouched {
 		return l.flush()
 	}
 	return nil
@@ -857,18 +908,19 @@ const maxTouched = 2000
 
 // batch — the rows of one insert per table, with the files they came from.
 type batch struct {
-	raw, events     bytes.Buffer
-	rawRows, evRows int
-	rawBytes        int64
-	touched         []*file
-	seen            map[*file]bool
-	rawTok, evTok   []string
-	rawSeen, evSeen map[*file]bool
+	raw, events, waits        bytes.Buffer
+	rawRows, evRows, waitRows int
+	rawBytes                  int64
+	touched                   []*file
+	seen                      map[*file]bool
+	rawTok, evTok, waitTok    []string
+	rawSeen, evSeen           map[*file]bool
+	waitSeen                  map[string]bool
 }
 
 func (b *batch) touch(f *file) {
 	if b.seen == nil {
-		b.seen, b.rawSeen, b.evSeen = map[*file]bool{}, map[*file]bool{}, map[*file]bool{}
+		b.seen, b.rawSeen, b.evSeen, b.waitSeen = map[*file]bool{}, map[*file]bool{}, map[*file]bool{}, map[string]bool{}
 	}
 	if !b.seen[f] {
 		b.seen[f] = true
@@ -899,6 +951,14 @@ func (b *batch) evPart(f *file, line int) {
 	}
 }
 
+func (b *batch) waitPart(f *file, line int, wgen uint64) {
+	part := fmt.Sprintf("w:%d:%d:g%d:r%d", f.id, line, f.gen, wgen)
+	if !b.waitSeen[part] {
+		b.waitSeen[part] = true
+		b.waitTok = append(b.waitTok, part)
+	}
+}
+
 func (b *batch) reset() {
 	*b = batch{}
 }
@@ -920,7 +980,7 @@ func (l *loader) flush() error {
 	if len(b.touched) == 0 {
 		return nil
 	}
-	if b.rawRows > 0 || b.evRows > 0 {
+	if b.rawRows > 0 || b.evRows > 0 || b.waitRows > 0 {
 		// the stored state of the files, marked dirty: a loader stopped before the clean rows below deletes
 		// what went past it at its next start
 		var dirty bytes.Buffer
@@ -939,6 +999,11 @@ func (l *loader) flush() error {
 	}
 	if b.evRows > 0 {
 		if err := l.insert("events", eventColumns, &b.events, b.evRows, token(b.evTok), l.genIs(b.touched...)); err != nil {
+			return err
+		}
+	}
+	if b.waitRows > 0 {
+		if err := l.insert("wait_calls", waitColumns, &b.waits, b.waitRows, token(b.waitTok), l.genIs(b.touched...)); err != nil {
 			return err
 		}
 	}

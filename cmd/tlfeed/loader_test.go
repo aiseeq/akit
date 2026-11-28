@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -148,6 +149,148 @@ func readEvents(t *testing.T, path string, lines int) []string {
 	return out
 }
 
+func visibleWaitRows(fake *fakeCH, f *file) [][]string {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	var rows [][]string
+	for _, row := range fake.rows["wait_calls"] {
+		line, _ := strconv.Atoi(row[3])
+		if row[0] == strconv.Itoa(int(waitVersion)) && row[1] == strconv.FormatUint(f.waitGen, 10) &&
+			row[2] == strconv.FormatUint(f.id, 10) && line <= f.evLines {
+			rows = append(rows, append([]string(nil), row[3:]...))
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return strings.Join(rows[i][:3], "\x00") < strings.Join(rows[j][:3], "\x00")
+	})
+	return rows
+}
+
+func waitRollout() []byte {
+	return []byte(strings.Join([]string{
+		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic","cwd":"/work/repo"}}`,
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"await exec_command({cmd: 'echo step3a'})"}}`,
+		`{"timestamp":"2026-10-25T10:00:02Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Script completed\\nWall time: 0.1s\\nOutput:\\nok"}}`,
+		`{"timestamp":"2026-10-25T10:00:03Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1000,"completed_at_ms":2000,"item":{"type":"CommandExecution","command":["sh","-lc","echo done"],"exit_code":0}}}`,
+	}, "\n") + "\n")
+}
+
+func assertWaitRowsMatchTranscript(t *testing.T, fake *fakeCH, f *file, path string) {
+	t.Helper()
+	want := map[string]bool{}
+	counts := map[string]int{"cmd": 0, "out": 0, "done": 0}
+	var line, seq int
+	_, err := transcript.ReadWithCodexCommandsDiscardOutput(path, func(e transcript.Event) {
+		if e.Line != line {
+			line, seq = e.Line, 0
+		}
+		kind := ""
+		if e.Role == transcript.Cmd {
+			kind = "cmd"
+		} else if e.Role == transcript.Out {
+			kind = "out"
+		}
+		if kind != "" {
+			want[fmt.Sprintf("%d/%d/%s", e.Line, seq, kind)] = true
+			counts[kind]++
+		}
+		seq++
+	}, func(r transcript.CodexCommandResult) {
+		if !r.Completed.IsZero() && r.Completed.UnixMilli() != 0 {
+			want[fmt.Sprintf("%d/0/done", r.Line)] = true
+			counts["done"]++
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, row := range visibleWaitRows(fake, f) {
+		got[strings.Join(row[:3], "/")] = true
+	}
+	for kind, n := range counts {
+		if n == 0 {
+			t.Errorf("independent transcript has no %s records", kind)
+		}
+	}
+	gotKeys, wantKeys := make([]string, 0, len(got)), make([]string, 0, len(want))
+	for key := range got {
+		gotKeys = append(gotKeys, key)
+	}
+	for key := range want {
+		wantKeys = append(wantKeys, key)
+	}
+	sort.Strings(gotKeys)
+	sort.Strings(wantKeys)
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("visible wait keys differ from independent transcript keys:\ngot=%v\nwant=%v", gotKeys, wantKeys)
+	}
+}
+
+func TestWaitRowsChunkedAndNewFileState(t *testing.T) {
+	data := waitRollout()
+	whole := newHarness(t)
+	wholePath := filepath.Join(whole.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	write(t, wholePath, data)
+	wholeLoader := whole.loader(nil)
+	wholeFile := whole.same(wholeLoader, wholePath)
+	if wholeFile.waitVer != waitVersion || wholeFile.waitGen == 0 {
+		t.Fatalf("new file wait state = (%d,%d), want (%d,nonzero)", wholeFile.waitVer, wholeFile.waitGen, waitVersion)
+	}
+	assertWaitRowsMatchTranscript(t, whole.fake, wholeFile, wholePath)
+
+	chunked := newHarness(t)
+	chunkedPath := filepath.Join(chunked.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	ends := bytes.SplitAfter(data, []byte{'\n'})
+	cut := len(ends[0]) + len(ends[1])
+	write(t, chunkedPath, data[:cut])
+	l := chunked.loader(nil)
+	appendTo(t, chunkedPath, data[cut:])
+	chunked.pass(l)
+	f := chunked.same(l, chunkedPath)
+	assertWaitRowsMatchTranscript(t, chunked.fake, f, chunkedPath)
+}
+
+func TestWaitVerSurvivesChunkWithoutCalls(t *testing.T) {
+	h := newHarness(t)
+	path := claudePath(h.home)
+	first := []byte(`{"type":"user","message":{"id":"m1","content":[{"type":"text","text":"hello"}]}}` + "\n")
+	write(t, path, first)
+	l := h.loader(nil)
+	appendTo(t, path, []byte(`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"still no tools"}]}}`+"\n"))
+	h.pass(l)
+	if f := l.files[path]; f.waitVer != waitVersion {
+		t.Fatalf("wait_ver after chunk without cmd/out = %d, want %d", f.waitVer, waitVersion)
+	}
+}
+
+func TestWaitDoneSkipsZeroCompletion(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	data := []byte(`{"timestamp":"2026-10-25T10:00:00.000Z","type":"session_meta","payload":{"id":"s1","cwd":"/w"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":1000,"completed_at_ms":2000,"item":{"type":"CommandExecution","command":["sh","-lc","echo ok"],"exit_code":0}}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":3000,"completed_at_ms":0,"item":{"type":"CommandExecution","command":["sh","-lc","false"],"exit_code":1}}}` + "\n")
+	write(t, path, data)
+	l := h.loader(nil)
+	f := l.files[path]
+	if f == nil || f.waitVer != waitVersion || f.waitGen == 0 {
+		t.Fatalf("rollout wait state = %+v", f)
+	}
+	rows := visibleWaitRows(h.fake, f)
+	var done int
+	for _, row := range rows {
+		if row[2] == "done" {
+			done++
+			if row[3] != "1970-01-01 00:00:02.000" {
+				t.Fatalf("done timestamp %q", row[3])
+			}
+		}
+	}
+	if done != 1 {
+		t.Fatalf("done rows = %d, want one (zero completion omitted); all rows: %v", done, rows)
+	}
+}
+
 // same: raw rebuilds the complete lines of the file, no line twice, events equal transcript.Read.
 func (h *harness) same(l *loader, path string) *file {
 	h.t.Helper()
@@ -239,13 +382,14 @@ func TestEventSequenceResetsForEachLine(t *testing.T) {
 // loaded again under the same id, with tokens of the new generation; the new files row comes before the delete.
 func TestRewind(t *testing.T) {
 	h := newHarness(t)
-	data := sample(t, "claude.jsonl")
-	path := claudePath(h.home)
+	data := waitRollout()
+	path := filepath.Join(h.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
 	write(t, path, data)
 	l := h.loader(nil)
 	id := h.same(l, path).id
 	lines := bytes.SplitAfter(data, []byte{'\n'})
 	other := bytes.Join(lines[:4], nil)
+	other = bytes.Replace(other, []byte("0.1s"), []byte("0.2s"), 1)
 	for len(other) <= len(data) {
 		other = append(other, lines[3]...)
 	}
@@ -256,7 +400,7 @@ func TestRewind(t *testing.T) {
 	if f.id != id || gen1 == 0 {
 		t.Fatalf("id %d gen %d after rewind, want id %d and a new gen", f.id, f.gen, id)
 	}
-	if len(h.fake.deletes) != 4 { // events, replies, usage, raw
+	if len(h.fake.deletes) != 5 { // events, wait_calls, replies, usage, raw
 		t.Fatalf("deletes %v", h.fake.deletes)
 	}
 	raws := h.fake.sentTo("raw")
@@ -266,11 +410,98 @@ func TestRewind(t *testing.T) {
 	if !strings.Contains(h.log.String(), "rewind") {
 		t.Fatalf("log %q", h.log.String())
 	}
+	assertWaitRowsMatchTranscript(t, h.fake, f, path)
 	// shorter than loaded: the same
-	write(t, path, bytes.Join(lines[:3], nil))
+	write(t, path, bytes.Join(lines[:4], nil))
 	h.pass(l)
-	if f := h.same(l, path); f.gen <= gen1 {
+	if f = h.same(l, path); f.gen <= gen1 {
 		t.Fatalf("gen %d after the second rewind, was %d", f.gen, gen1)
+	}
+	assertWaitRowsMatchTranscript(t, h.fake, f, path)
+}
+
+func TestReloadEventsWaitRowsMatchCleanLoad(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.home, ".codex", "sessions", "2026", "11", "20", "rollout-synthetic.jsonl")
+	data := waitRollout()
+	write(t, path, data)
+	l := h.loader(nil)
+	f := l.files[path]
+	if f == nil {
+		t.Fatal("rollout was not loaded")
+	}
+	if err := l.reloadEvents(f); err != nil {
+		t.Fatal(err)
+	}
+	h.pass(l)
+	assertWaitRowsMatchTranscript(t, h.fake, l.files[path], path)
+}
+
+func TestPurgeWaitCallsAcrossGenerations(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	write(t, path, waitRollout())
+	l := h.loader(nil)
+	f := l.files[path]
+	f.evLines = 3
+	if err := l.storeFiles([]*file{f}, false, []uint64{f.gen}); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.mu.Lock()
+	h.fake.rows["wait_calls"] = nil
+	h.fake.mu.Unlock()
+	for _, row := range [][]string{
+		{"1", "10", strconv.FormatUint(f.id, 10), "2"},
+		{"1", "20", strconv.FormatUint(f.id, 10), "3"},
+		{"1", "10", strconv.FormatUint(f.id, 10), "4"},
+		{"1", "30", strconv.FormatUint(f.id, 10), "9"},
+	} {
+		h.fake.rows["wait_calls"] = append(h.fake.rows["wait_calls"], row)
+	}
+	if err := l.purge(f, "synthetic purge boundary", false); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.mu.Lock()
+	defer h.fake.mu.Unlock()
+	var kept []string
+	for _, row := range h.fake.rows["wait_calls"] {
+		if row[2] == strconv.FormatUint(f.id, 10) {
+			kept = append(kept, row[1]+":"+row[3])
+			if n, _ := strconv.Atoi(row[3]); n > f.evLines {
+				t.Errorf("purge kept row from generation %s at line %s", row[1], row[3])
+			}
+		}
+	}
+	slices.Sort(kept)
+	if want := []string{"10:2", "20:3"}; !slices.Equal(kept, want) {
+		t.Fatalf("wait_calls kept rows %v, want %v", kept, want)
+	}
+}
+
+func TestKnownEmptyCoverageGetsWaitGeneration(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	write(t, path, waitRollout())
+	l := h.loader(nil)
+	f := l.files[path]
+	row := h.fake.latestFiles()[0]
+	row[fileCol["lines"]], row[fileCol["ev_lines"]], row[fileCol["ingested"]] = "0", "0", "0"
+	row[fileCol["wait_ver"]], row[fileCol["wait_gen"]] = "0", "0"
+	h.fake.mu.Lock()
+	for i := range h.fake.rows["files"] {
+		if h.fake.rows["files"][i][fileCol["file_id"]] == strconv.FormatUint(f.id, 10) {
+			h.fake.rows["files"][i] = append([]string(nil), row...)
+		}
+	}
+	h.fake.mu.Unlock()
+	l2, _ := h.started(nil)
+	got := l2.files[path]
+	if got == nil || got.waitVer != waitVersion || got.waitGen == 0 {
+		t.Fatalf("known empty coverage wait state = %+v, want version %d and nonzero generation before load", got, waitVersion)
+	}
+	latest := h.fake.latestFiles()[0]
+	if latest[fileCol["wait_ver"]] != strconv.Itoa(int(waitVersion)) || latest[fileCol["wait_gen"]] == "0" {
+		t.Fatalf("persisted known empty coverage = wait_ver %s wait_gen %s", latest[fileCol["wait_ver"]], latest[fileCol["wait_gen"]])
 	}
 }
 
@@ -355,7 +586,7 @@ func TestRestart(t *testing.T) {
 // started again: what went past the stored lines is deleted and loaded again, nothing is lost or twice, for a file
 // seen before and for a new one, alone in its pass or with another new file.
 func TestRestartAfterStopInBatch(t *testing.T) {
-	for _, failing := range []string{"raw", "events", "files"} {
+	for _, failing := range []string{"raw", "events", "wait_calls", "files"} {
 		for _, fresh := range []bool{false, true} {
 			for _, other := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/new-%t/other-%t", failing, fresh, other), func(t *testing.T) {
@@ -368,9 +599,10 @@ func TestRestartAfterStopInBatch(t *testing.T) {
 
 func restartAfterStop(t *testing.T, failing string, fresh, other bool) {
 	h := newHarness(t)
-	data := sample(t, "claude.jsonl")
-	path := claudePath(h.home)
-	half := bytes.Index(data, []byte(`"parentUuid":"d"`)) - 1
+	data := waitRollout()
+	path := filepath.Join(h.home, ".codex", "sessions", "2026", "10", "25", "rollout-synthetic.jsonl")
+	parts := bytes.SplitAfter(data, []byte{'\n'})
+	half := len(parts[0]) + len(parts[1])
 	stop := make(chan struct{})
 	var l *loader
 	var paths []string
@@ -418,6 +650,7 @@ func restartAfterStop(t *testing.T, failing string, fresh, other bool) {
 	}
 	l2 := h.loader(nil)
 	h.same(l2, path)
+	assertWaitRowsMatchTranscript(t, h.fake, l2.files[path], path)
 	if other {
 		h.same(l2, second)
 	}
@@ -547,7 +780,7 @@ func TestStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"heartbeat": "2026-11-22T12:00:01.000Z", "db_through": "", "home": "", "last_row_at": "2026-11-22T12:00:00.000Z", "lag_bytes": 123.0,
-		"files": 4.0, "error": "insert raw: down", "pid": float64(os.Getpid())}
+		"files": 4.0, "error": "insert raw: down", "pid": float64(os.Getpid()), "wait_ver": float64(waitVersion)}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("state %v, want %v", got, want)
 	}

@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 )
 
 const (
+	waitVersion           = waitrec.Version
 	eventRetentionDays    = int(transcript.EventRetention / (24 * time.Hour))
 	eventUsageRebuildDays = eventRetentionDays - 1
 )
@@ -94,6 +96,8 @@ ALTER TABLE {db}.files MODIFY COLUMN gen UInt64;
 ALTER TABLE {db}.files MODIFY COLUMN mtime DateTime64(3, 'UTC');
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS description String AFTER name;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS cwd String AFTER description;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS wait_ver UInt16 DEFAULT 0 AFTER cwd;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS wait_gen UInt64 DEFAULT 0 AFTER wait_ver;
 ALTER TABLE {db}.files MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288;
 
 CREATE TABLE IF NOT EXISTS {db}.raw
@@ -172,6 +176,34 @@ CREATE TABLE IF NOT EXISTS {db}.replies
 ENGINE = MergeTree
 ORDER BY ts
 SETTINGS non_replicated_deduplication_window = 10000;
+
+CREATE TABLE IF NOT EXISTS {db}.wait_calls
+(
+    ver UInt16,
+    wgen UInt64 CODEC(ZSTD(1)),
+    file_id UInt64,
+    line UInt32 CODEC(Delta, ZSTD(1)),
+    seq UInt16,
+    rec Enum8('cmd' = 1, 'out' = 2, 'done' = 3),
+    ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
+    started DateTime64(3, 'UTC') DEFAULT 0,
+    call_id String CODEC(ZSTD(1)),
+    message_id String CODEC(ZSTD(1)),
+    who LowCardinality(String),
+    sidechain Bool,
+    bg Bool,
+    poll Bool,
+    running Bool,
+    session String CODEC(ZSTD(1)),
+    command String CODEC(ZSTD(3)),
+    err_text String CODEC(ZSTD(3)),
+    INDEX ts_mm ts TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY (ver, toYYYYMM(ts))
+ORDER BY (file_id, line, seq, rec)
+TTL toDateTime(ts) + INTERVAL 90 DAY DELETE
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000, merge_with_ttl_timeout = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.replies_mv TO {db}.replies AS
 SELECT ts, file_id, session, project, line, role, text, lowerUTF8(text) AS hay
