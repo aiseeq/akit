@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime/pprof"
 	"slices"
 	"sort"
@@ -391,7 +392,14 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 				return nil, err
 			}
 			if len(subs) == 0 {
-				subs = d.dbSubSources(path)
+				// A child on disk that is not loaded yet keeps stored children out, as transcript.SubSources would list it.
+				onDisk, err := filepath.Glob(strings.TrimSuffix(path, ".jsonl") + "/subagents/agent-*.jsonl")
+				if err != nil {
+					return nil, fmt.Errorf("list subagents for %s: %w", path, err)
+				}
+				if len(onDisk) == 0 {
+					subs = d.dbSubSources(path)
+				}
 			}
 			out = append(out, subs...)
 		}

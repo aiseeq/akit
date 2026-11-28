@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/transcript"
 )
 
 func TestAllAndSessionRejectedBeforeDatabase(t *testing.T) {
@@ -97,4 +99,40 @@ func TestReviewHugeContext(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	probeCompare(t, e, "huge context", dbOtherSession[:8], "--grep", "needle alpha", "-C", "9223372036854775807", "--max", "0")
+}
+
+// A child that is on disk but not loaded yet must not let stored, already removed children back into the list.
+func TestDiskOnlyChildKeepsRemovedStoredChildOut(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	var parentPath string
+	for _, p := range paths {
+		if filepath.Base(p) == dbOtherSession+".jsonl" {
+			parentPath = p
+			break
+		}
+	}
+	if parentPath == "" {
+		t.Fatal("no parent transcript in the corpus")
+	}
+	parent, err := transcript.SourceAt(parentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(filepath.Dir(parentPath), dbOtherSession, "subagents")
+	live := filepath.Join(subdir, "agent-deadbeef.jsonl")
+	removed := filepath.Join(subdir, "agent-feedface.jsonl")
+	writeWorkFile(t, live, []string{userRecord("2026-10-25T10:10:50.000Z", "disk-only")})
+	d := &dbPath{opts: options{args: []string{parentPath}, subagents: true}, e: e, files: map[string]*dbFile{
+		parentPath: {path: parentPath, session: parent.ID},
+		removed:    {path: removed, kind: "sub", parent: parent.ID, session: "feedface"},
+	}}
+	got, err := d.resolveSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got {
+		if s.Path == removed {
+			t.Fatalf("removed child %s listed although %s is on disk", removed, live)
+		}
+	}
 }
