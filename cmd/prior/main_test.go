@@ -65,9 +65,82 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
+func TestRunSectionsKeepsReportOrder(t *testing.T) {
+	var r report
+	first := r.section("first")
+	second := r.section("second")
+	firstStarted := make(chan struct{})
+	secondFinished := make(chan struct{})
+	runSections(
+		func() {
+			close(firstStarted)
+			select {
+			case <-secondFinished:
+			case <-time.After(time.Second):
+				t.Error("second section did not run concurrently")
+			}
+			fmt.Fprintln(first, "first hit")
+		},
+		func() {
+			<-firstStarted
+			fmt.Fprintln(second, "second hit")
+			close(secondFinished)
+		},
+	)
+	var out bytes.Buffer
+	r.print(&out)
+	want := "\n== first\nfirst hit\n\n== second\nsecond hit\n"
+	if out.String() != want {
+		t.Fatalf("parallel section output order/text changed:\n%s", out.String())
+	}
+}
+
+func TestRunStartsSectionsConcurrently(t *testing.T) {
+	home := t.TempDir()
+	started := make(chan struct{}, 2)
+	ready := make(chan struct{})
+	var calls atomic.Int32
+	var timedOut atomic.Bool
+	runSectionAttemptHook = func(name string) {
+		if name != "decisions" && name != "said" {
+			return
+		}
+		started <- struct{}{}
+		if calls.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			timedOut.Store(true)
+		}
+	}
+	t.Cleanup(func() { runSectionAttemptHook = nil })
+	q, err := newQuery([]string{"needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	run(q, home, &out)
+	if got := len(started); got != 2 {
+		t.Fatalf("only %d sections reached the hook", got)
+	}
+	if timedOut.Load() {
+		t.Fatal("run did not start both sections concurrently")
+	}
+}
+
 func TestSources(t *testing.T) {
 	home := t.TempDir()
 	c := filepath.Join(home, ".claude")
+	bin := filepath.Join(c, "improve/bin")
+	write(t, filepath.Join(bin, "daydigest"), "#!/bin/sh\nexit 8\n")
+	write(t, filepath.Join(bin, "inventory"), "#!/bin/sh\nexit 7\n")
+	for _, name := range []string{"daydigest", "inventory"} {
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write(t, filepath.Join(c, "decisions.md"), "# Решения\n- 01.02 akit — набор утилит\n- другое\n")
 	write(t, filepath.Join(c, "improve/state/backlog.md"), "- ждёт: замер akit\n")
 	write(t, filepath.Join(c, "improve/state/declined.md"), "- нет\n")
@@ -91,10 +164,10 @@ func TestSources(t *testing.T) {
 		"### 2026-10-25T10:00 · ~/git/akit", "  в ответ на: Собрать?", "  собрать в akit",
 		"### 2026-10-25T11:00 · ~/git/akit", "  в ответ на: про akit?", "  да",
 	}
-	if got := sectionOf(out, "реплики"); !strings.HasPrefix(got[0], "(daydigest не дописал журнал") || strings.Join(got[1:], "\n") != strings.Join(want, "\n") {
+	if got := sectionOf(out, "реплики"); got[0] != "(daydigest не дописал журнал - он может отставать: exit status 8)" || strings.Join(got[1:], "\n") != strings.Join(want, "\n") {
 		t.Errorf("реплики:\n%s", strings.Join(got, "\n"))
 	}
-	if got := sectionOf(out, "механизмы"); len(got) != 2 || !strings.HasPrefix(got[0], "(карточки не сверены") || got[1] != "(нет карточек)" {
+	if got := sectionOf(out, "механизмы"); len(got) != 2 || got[0] != "(сверка карточек упала или не уложилась в 5s - статусы ниже могут отставать: exit status 7)" || got[1] != "(нет карточек)" {
 		t.Errorf("механизмы без inventory и карточек: %q", got)
 	}
 	nothing := runPrior(t, home, "нигде")

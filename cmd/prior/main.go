@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime/pprof"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/akit/clihelp"
 )
@@ -244,6 +245,16 @@ func (r *report) section(title string) *bytes.Buffer {
 	return b
 }
 
+func runSections(tasks ...func()) {
+	var workers sync.WaitGroup
+	for _, task := range tasks {
+		workers.Go(task)
+	}
+	workers.Wait()
+}
+
+var runSectionAttemptHook func(string)
+
 // Вид раздела по его строкам: пометки prior — строки в скобках, «(нет)» — ничего не нашлось.
 const (
 	sectionHits  = iota // есть находка
@@ -294,27 +305,50 @@ func run(q query, home string, w io.Writer) {
 	s := sources(home)
 	var r report
 	b := r.section("журнал решений (~/.claude/decisions.md)")
-	if !grepReport(b, q, s.decisions, "") {
-		fmt.Fprintln(b, "(нет)")
-	}
-	said(r.section("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до 10"), q, s.said)
-	instructions(r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", maxInstructionLines)), q, s.instructionRoots, home, s.instructionNotes)
-	removed(r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", maxRemoved)), q, s.removed)
-	mechanisms(r.section("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до 40 строк"), q, s)
-	artifacts(r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", maxArtifacts)), q, s.artifacts)
-	memories(r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", maxMemories)), q, s.projects)
-	b = r.section("пробы и очереди ночного разбора (~/.claude/improve/state)")
-	found := false
-	for _, f := range stateFiles {
-		if grepReport(b, q, s.state+"/"+f, f+":") {
-			found = true
-		}
-	}
-	if !found {
-		fmt.Fprintln(b, "(нет)")
-	}
-	runs(r.section("отчёты ночного разбора (~/.claude/improve/runs), свежие сверху, до 3 за день, затем заполнение до 10 файлов"), q, s.runs)
-	replies(r.section("реплики пользователя (~/.claude/user-replies.md), до 8"), q, s)
+	decisions := b
+	saidBody := r.section("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до 10")
+	instructionsBody := r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", maxInstructionLines))
+	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", maxRemoved))
+	mechanismsBody := r.section("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до 40 строк")
+	artifactsBody := r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", maxArtifacts))
+	memoriesBody := r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", maxMemories))
+	stateBody := r.section("пробы и очереди ночного разбора (~/.claude/improve/state)")
+	runsBody := r.section("отчёты ночного разбора (~/.claude/improve/runs), свежие сверху, до 3 за день, затем заполнение до 10 файлов")
+	repliesBody := r.section("реплики пользователя (~/.claude/user-replies.md), до 8")
+	runSections(
+		func() {
+			if runSectionAttemptHook != nil {
+				runSectionAttemptHook("decisions")
+			}
+			if !grepReport(decisions, q, s.decisions, "") {
+				fmt.Fprintln(decisions, "(нет)")
+			}
+		},
+		func() {
+			if runSectionAttemptHook != nil {
+				runSectionAttemptHook("said")
+			}
+			said(saidBody, q, s.said)
+		},
+		func() { instructions(instructionsBody, q, s.instructionRoots, home, s.instructionNotes) },
+		func() { removed(removedBody, q, s.removed) },
+		func() { mechanisms(mechanismsBody, q, s) },
+		func() { artifacts(artifactsBody, q, s.artifacts) },
+		func() { memories(memoriesBody, q, s.projects) },
+		func() {
+			found := false
+			for _, f := range stateFiles {
+				if grepReport(stateBody, q, s.state+"/"+f, f+":") {
+					found = true
+				}
+			}
+			if !found {
+				fmt.Fprintln(stateBody, "(нет)")
+			}
+		},
+		func() { runs(runsBody, q, s.runs) },
+		func() { replies(repliesBody, q, s) },
+	)
 	r.print(w)
 }
 
