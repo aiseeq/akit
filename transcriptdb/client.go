@@ -9,6 +9,7 @@ package transcriptdb
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -127,6 +128,7 @@ type Query struct {
 	SQL      string
 	Params   map[string]string
 	Settings url.Values
+	Compress bool
 }
 
 // Select is SelectTSV of a query without its own settings: the name for log_comment, the statement and parameters.
@@ -156,7 +158,16 @@ func (c *Client) EachTSV(ctx context.Context, q Query, fn func(fields []string) 
 		return err
 	}
 	defer resp.Body.Close()
-	br := bufio.NewReaderSize(resp.Body, 1<<20)
+	var answer io.Reader = resp.Body
+	if q.Compress {
+		compressed, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return fmt.Errorf("clickhouse answer gzip: %w", err)
+		}
+		defer compressed.Close()
+		answer = compressed
+	}
+	br := bufio.NewReaderSize(answer, 1<<20)
 	// An error after the first rows comes inside the answer, the status 200 already sent: a block between lines
 	// "__exception__\r" with the tag of the header. A row cannot hold a bare \r: TabSeparated escapes it.
 	tag := resp.Header.Get("X-ClickHouse-Exception-Tag")
@@ -194,6 +205,9 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	params.Set("readonly", "1")
 	params.Set("database", c.db)
 	params.Set("log_comment", c.tool+":"+q.Name)
+	if q.Compress {
+		params.Set("enable_http_compression", "1")
+	}
 	for name, value := range q.Params {
 		params.Set("param_"+name, value)
 	}
@@ -202,7 +216,11 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 		return nil, fmt.Errorf("clickhouse request: %w", err)
 	}
 	// The server is local; a compressed answer would only spend CPU on both ends.
-	req.Header.Set("Accept-Encoding", "identity")
+	if q.Compress {
+		req.Header.Set("Accept-Encoding", "gzip")
+	} else {
+		req.Header.Set("Accept-Encoding", "identity")
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)

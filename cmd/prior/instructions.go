@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -41,6 +46,24 @@ type instructionHit struct {
 	words     int
 	rows      []instructionLine
 }
+
+const instructionCacheVersion = 2
+
+type instructionCache struct {
+	Version int                          `json:"version"`
+	Files   map[string]instructionCached `json:"files"`
+}
+
+type instructionCached struct {
+	Size       int64  `json:"size"`
+	ModTime    int64  `json:"mtime"`
+	ChangeTime int64  `json:"ctime"`
+	Device     uint64 `json:"device"`
+	Inode      uint64 `json:"inode"`
+	Data       []byte `json:"data"`
+}
+
+const instructionCacheName = "instructions-v1.json"
 
 func addInstructionFileRoots(roots *[]instructionRoot, dir string) {
 	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
@@ -229,30 +252,165 @@ func readInstructionDocs(files []instructionFile, home string, notes *[]string) 
 		return nil
 	}
 	var docs []instructionDoc
+	loaded := loadInstructionCache()
+	cache := loaded
+	changed := pruneDeletedInstructionSources(&cache)
 	for _, file := range files {
-		data, err := readFileRaw(file.path)
+		info, err := os.Stat(file.path)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				*notes = append(*notes, fmt.Sprintf("(инструкция не прочиталась: %s: %v)", file.path, err))
+			}
+			if _, ok := cache.Files[file.path]; ok {
+				delete(cache.Files, file.path)
+				changed = true
+			}
+			continue
+		}
+		data, cached, cacheable, updated, err := instructionData(file.path, info, loaded.Files[file.path])
+		if updated {
+			changed = true
+		}
+		if cacheable {
+			cache.Files[file.path] = cached
+		} else {
+			delete(cache.Files, file.path)
+		}
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				*notes = append(*notes, fmt.Sprintf("(инструкция не прочиталась: %s: %v)", file.path, err))
 			}
 			continue
 		}
-		rel, err := filepath.Rel(canonicalHome, file.path)
+		doc, include, err := instructionDocument(file, canonicalHome, data)
 		if err != nil {
 			*notes = append(*notes, fmt.Sprintf("(путь инструкции не вычислился: %s: %v)", file.path, err))
-			continue
+		} else if include {
+			docs = append(docs, doc)
 		}
-		lines := splitInstructionLines(data)
-		if file.fragment {
-			var skip bool
-			lines, skip = fragmentBody(lines, rel)
-			if skip {
-				continue
-			}
+	}
+	if changed {
+		if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
+			logCacheError(err)
 		}
-		docs = append(docs, instructionDoc{path: filepath.ToSlash(rel), fragment: file.fragment, lines: lines})
 	}
 	return docs
+}
+
+// Instruction, fragment, and mechanism sources share one cache. Prune vanished paths
+// without assuming that the caller enumerated the other source classes.
+func pruneDeletedInstructionSources(cache *instructionCache) bool {
+	changed := false
+	for path := range cache.Files {
+		_, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			delete(cache.Files, path)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func instructionDocument(file instructionFile, home string, data []byte) (instructionDoc, bool, error) {
+	rel, err := filepath.Rel(home, file.path)
+	if err != nil {
+		return instructionDoc{}, false, fmt.Errorf("путь инструкции не вычислился относительно корня: %w", err)
+	}
+	lines := splitInstructionLines(data)
+	if file.fragment {
+		var skip bool
+		lines, skip = fragmentBody(lines, rel)
+		if skip {
+			return instructionDoc{}, false, nil
+		}
+	}
+	return instructionDoc{path: filepath.ToSlash(rel), fragment: file.fragment, lines: lines}, true, nil
+}
+
+func instructionData(path string, info os.FileInfo, cached instructionCached) ([]byte, instructionCached, bool, bool, error) {
+	device, inode, identityOK := fileIdentity(info)
+	stat, statOK := info.Sys().(*syscall.Stat_t)
+	changeTime := int64(0)
+	if statOK {
+		changeTime = stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
+	}
+	valid := identityOK && info.Mode().IsRegular() && cached.Size == info.Size() &&
+		statOK && cached.ModTime == info.ModTime().UnixNano() && cached.ChangeTime == changeTime && cached.Device == device && cached.Inode == inode
+	if valid && syscall.Access(path, accessRead) == nil {
+		data, err := decompressInstructionData(cached.Data, info.Size())
+		if err == nil {
+			return data, cached, true, false, nil
+		}
+		slog.Debug("prior instruction cache entry invalid", "path", path, "error", err)
+	}
+	data, err := readFileRaw(path)
+	if err != nil {
+		return nil, instructionCached{}, false, true, err
+	}
+	if !identityOK || !info.Mode().IsRegular() {
+		return data, instructionCached{}, false, true, nil
+	}
+	compressed, err := compressInstructionData(data)
+	if err != nil {
+		return nil, instructionCached{}, false, true, err
+	}
+	return data, instructionCached{Size: info.Size(), ModTime: info.ModTime().UnixNano(), ChangeTime: changeTime, Device: device, Inode: inode, Data: compressed}, true, true, nil
+}
+
+func compressInstructionData(data []byte) ([]byte, error) {
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(data); err != nil {
+		return nil, fmt.Errorf("инструкция не сжалась: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("сжатие инструкции не завершилось: %w", err)
+	}
+	if compressed.Len() >= len(data)+1 {
+		return append([]byte{0}, data...), nil
+	}
+	return append([]byte{1}, compressed.Bytes()...), nil
+}
+
+func decompressInstructionData(data []byte, expectedSize int64) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if data[0] == 0 {
+		return data[1:], nil
+	}
+	if data[0] != 1 {
+		return nil, fmt.Errorf("неподдерживаемое сжатие кэша инструкций")
+	}
+	r, err := gzip.NewReader(bytes.NewReader(data[1:]))
+	if err != nil {
+		return nil, fmt.Errorf("кэш инструкций не распаковался: %w", err)
+	}
+	decoded, readErr := io.ReadAll(io.LimitReader(r, expectedSize+1))
+	closeErr := r.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return nil, fmt.Errorf("кэш инструкций не распаковался: %w", err)
+	}
+	if int64(len(decoded)) != expectedSize {
+		return nil, fmt.Errorf("размер кэша инструкций не совпадает с источником")
+	}
+	return decoded, nil
+}
+
+func loadInstructionCache() instructionCache {
+	cache := instructionCache{Version: instructionCacheVersion, Files: make(map[string]instructionCached)}
+	data, err := os.ReadFile(cachePath(instructionCacheName))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logCacheError(fmt.Errorf("кэш инструкций не прочитался: %w", err))
+		}
+		return cache
+	}
+	var loaded instructionCache
+	if json.Unmarshal(data, &loaded) == nil && loaded.Version == instructionCacheVersion && loaded.Files != nil {
+		return loaded
+	}
+	return cache
 }
 
 func splitInstructionLines(data []byte) []instructionLine {

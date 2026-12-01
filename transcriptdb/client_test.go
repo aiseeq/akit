@@ -1,6 +1,7 @@
 package transcriptdb
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,30 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSelectTSVCompressedAnswer(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Encoding") != "gzip" {
+			t.Errorf("Accept-Encoding = %q", r.Header.Get("Accept-Encoding"))
+		}
+		if r.URL.Query().Get("enable_http_compression") != "1" {
+			t.Errorf("enable_http_compression = %q", r.URL.Query().Get("enable_http_compression"))
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		compressed := gzip.NewWriter(w)
+		_, _ = io.WriteString(compressed, "one\ttwo\n")
+		_ = compressed.Close()
+	}))
+	defer s.Close()
+	c, err := New(s.URL, "tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.SelectTSV(context.Background(), Query{Name: "compressed", SQL: "SELECT 1", Compress: true})
+	if err != nil || len(rows) != 1 || len(rows[0]) != 2 || rows[0][0] != "one" || rows[0][1] != "two" {
+		t.Fatalf("rows %q, %v", rows, err)
+	}
+}
 
 func TestSelectSendsSettingsParamsAndToolName(t *testing.T) {
 	var comments []string

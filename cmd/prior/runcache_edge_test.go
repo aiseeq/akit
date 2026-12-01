@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -59,7 +60,7 @@ func TestOldLayoutCleanupMarkerOnlyAfterSuccess(t *testing.T) {
 	}
 }
 
-func TestBloomRejectedReportKeepsOpenError(t *testing.T) {
+func TestBloomRejectedReportDoesNotOpenSource(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	dir := t.TempDir()
 	path := filepath.Join(dir, "report.md")
@@ -71,15 +72,16 @@ func TestBloomRejectedReportKeepsOpenError(t *testing.T) {
 		t.Fatalf("access should succeed: %v", err)
 	}
 	original := openRunSource
+	var opens atomic.Int32
 	t.Cleanup(func() { openRunSource = original })
 	openRunSource = func(p string) (int, error) {
 		if p == path {
-			return -1, &os.PathError{Op: "open", Path: p, Err: syscall.EACCES}
+			opens.Add(1)
 		}
 		return original(p)
 	}
 	got := runReports(t, dir, "needle")[path]
-	if !errors.Is(got.err, syscall.EACCES) {
-		t.Fatalf("open failure lost: %+v", got)
+	if got.err != nil || opens.Load() != 0 {
+		t.Fatalf("Bloom rejection opened source: result=%+v opens=%d", got, opens.Load())
 	}
 }

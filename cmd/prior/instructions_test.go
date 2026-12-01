@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func searchInstructions(t *testing.T, home string, words ...string) string {
@@ -65,6 +66,30 @@ func TestInstructionFileKindsAndPaths(t *testing.T) {
 		return file.path == filepath.Join(home, "work", ".claude", "rules", "work.txt")
 	}) {
 		t.Fatal("non-Markdown rule file was not enumerated")
+	}
+}
+
+func TestInstructionCacheSeesSourceEditOnNextCall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
+	path := filepath.Join(home, ".claude", "codex", "frag", "skill", "cache.md")
+	write(t, path, "---\nid: cacheone\n---\n- rule cacheone\n")
+	first := searchInstructions(t, home, "cacheone")
+	if !strings.Contains(first, "cacheone") {
+		t.Fatalf("initial instruction missing: %s", first)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "---\nid: cachetwo\n---\n- rule cachetwo\n")
+	changedTime := info.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(path, changedTime, changedTime); err != nil {
+		t.Fatal(err)
+	}
+	second := searchInstructions(t, home, "cachetwo")
+	if !strings.Contains(second, "cachetwo") || strings.Contains(second, "cacheone") {
+		t.Fatalf("next call did not observe source edit: %s", second)
 	}
 }
 

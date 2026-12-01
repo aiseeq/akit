@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -27,7 +28,7 @@ import (
 )
 
 const (
-	runCacheVersion        = 10
+	runCacheVersion        = 12
 	transcriptCacheVersion = 6
 	cacheDirMode           = 0700
 	// The index keeps the full per-report bloom, so rejected reports need no per-report cache files.
@@ -36,16 +37,19 @@ const (
 	// Two probes reduce false positives for long reports at the fixed index size.
 	runBloomHashes        = 2
 	runIndexKeyBytes      = 32
-	runIndexMetadataBytes = 52
+	runIndexMetadataBytes = 76
 	runIndexRecordBytes   = runIndexKeyBytes + runIndexMetadataBytes + runIndexBloomBytes
 	bloomFnvPrime         = uint64(1099511628211)
+	accessRead            = 4
+	accessWrite           = 2
 )
 
-var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '6'}
+var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '7'}
 
 // runIndexName is the report index file. Its absence marks a cache that may still hold files of earlier layouts:
 // the call that writes the index first removes them (removeOldLayoutCacheFiles).
-const runIndexName = "runs-index-v14.bin"
+const runIndexName = "runs-index-v16.bin"
+const runContentName = "runs-content-v16.bin"
 
 var openPriorSource = os.Open
 
@@ -79,6 +83,7 @@ type runIndexManifest struct {
 	Version int                      `json:"version"`
 	Files   map[string]runIndexEntry `json:"files"`
 	records []byte
+	content []byte
 }
 
 func (index runIndexManifest) count() int {
@@ -107,10 +112,13 @@ func (index runIndexManifest) lookup(path string) (runIndexEntry, bool) {
 	bloom := record[runIndexKeyBytes+runIndexMetadataBytes:]
 	entry := runIndexEntry{
 		Size: int64(binary.LittleEndian.Uint64(metadata[:8])), ModTime: int64(binary.LittleEndian.Uint64(metadata[8:16])),
-		Device: binary.LittleEndian.Uint64(metadata[16:24]), Inode: binary.LittleEndian.Uint64(metadata[24:32]),
+		ChangeTime: int64(binary.LittleEndian.Uint64(metadata[68:76])),
+		Device:     binary.LittleEndian.Uint64(metadata[16:24]), Inode: binary.LittleEndian.Uint64(metadata[24:32]),
 		CRC: binary.LittleEndian.Uint32(metadata[32:36]), Bloom: bloom[:len(bloom):len(bloom)],
 	}
 	copy(entry.ContentHash[:], metadata[36:52])
+	entry.ContentAt = int64(binary.LittleEndian.Uint64(metadata[52:60]))
+	entry.ContentSize = binary.LittleEndian.Uint64(metadata[60:68])
 	if entry.Size < 0 || crc32.ChecksumIEEE(bloom) != entry.CRC {
 		return runIndexEntry{}, false
 	}
@@ -120,11 +128,15 @@ func (index runIndexManifest) lookup(path string) (runIndexEntry, bool) {
 type runIndexEntry struct {
 	Size        int64    `json:"size"`
 	ModTime     int64    `json:"mtime"`
+	ChangeTime  int64    `json:"ctime"`
 	Device      uint64   `json:"device"`
 	Inode       uint64   `json:"inode"`
 	ContentHash [16]byte `json:"content_hash"`
 	Bloom       []byte   `json:"bloom"`
 	CRC         uint32   `json:"crc"`
+	ContentAt   int64    `json:"content_at"`
+	ContentSize uint64   `json:"content_size"`
+	Compressed  []byte   `json:"-"`
 }
 
 func fileIdentity(info os.FileInfo) (device, inode uint64, ok bool) {
@@ -135,7 +147,8 @@ func fileIdentity(info os.FileInfo) (device, inode uint64, ok bool) {
 	return uint64(stat.Dev), stat.Ino, true
 }
 
-// filePrefixHash fingerprints the cache prefix using five 4 KiB windows at the start, quarter points, and end.
+// filePrefixHash fingerprints the cache prefix using five 4 KiB windows at the start, quarter points, and end;
+// an in-place edit outside those windows can evade freshness checks, including before a later append.
 func filePrefixHash(source io.ReaderAt, size int64) ([]byte, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("размер префикса файла отрицательный")
@@ -286,17 +299,11 @@ func canWritePriorCache() bool {
 		logCacheError(err)
 		return false
 	}
-	f, err := os.CreateTemp(root, ".prior-probe-*.tmp")
-	if err != nil {
-		logCacheError(err)
-		return false
-	}
-	name := f.Name()
-	_, writeErr := f.Write(make([]byte, 64<<10))
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	removeErr := os.Remove(name)
-	if err := errors.Join(writeErr, syncErr, closeErr, removeErr); err != nil {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() || syscall.Access(root, accessWrite) != nil {
+		if err == nil {
+			err = fmt.Errorf("каталог кэша недоступен для записи")
+		}
 		logCacheError(err)
 		return false
 	}
@@ -465,14 +472,152 @@ func saveRunIndex(index runIndexManifest) error {
 		binary.LittleEndian.PutUint64(metadata[24:32], entry.Inode)
 		binary.LittleEndian.PutUint32(metadata[32:36], entry.CRC)
 		copy(metadata[36:52], entry.ContentHash[:])
+		binary.LittleEndian.PutUint64(metadata[52:60], uint64(entry.ContentAt))
+		binary.LittleEndian.PutUint64(metadata[60:68], entry.ContentSize)
+		binary.LittleEndian.PutUint64(metadata[68:76], uint64(entry.ChangeTime))
 		data = append(data, metadata...)
 		data = append(data, entry.Bloom...)
 	}
 	return saveCacheBytes(path, data)
 }
 
+func compactRunContents(entries []runIndexEntry, old runIndexManifest) error {
+	var content bytes.Buffer
+	for i := range entries {
+		entry := &entries[i]
+		var compressed []byte
+		if len(entry.Compressed) != 0 {
+			compressed = entry.Compressed
+		} else if old.content != nil && entry.ContentAt >= 0 && entry.ContentSize > 0 &&
+			entry.ContentSize <= uint64(len(old.content)) && uint64(entry.ContentAt)+entry.ContentSize <= uint64(len(old.content)) {
+			compressed = old.content[int(entry.ContentAt):int(uint64(entry.ContentAt)+entry.ContentSize)]
+		}
+		if len(compressed) == 0 || !validRunContent(entry, compressed) {
+			entry.Bloom = nil
+			continue
+		}
+		entry.ContentAt = int64(content.Len())
+		entry.ContentSize = uint64(len(compressed))
+		_, _ = content.Write(compressed)
+		entry.Compressed = nil
+	}
+	if err := saveCacheBytes(cachePath(runContentName), content.Bytes()); err != nil {
+		return fmt.Errorf("уплотнённый кэш содержимого отчётов не сохранился: %w", err)
+	}
+	return nil
+}
+
+func appendRunContents(entries []runIndexEntry) (resultErr error) {
+	path := cachePath(runContentName)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("кэш содержимого отчётов не открылся для добавления: %w", err)
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("кэш содержимого отчётов не закрылся: %w", err))
+		}
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("размер кэша содержимого отчётов не прочитался: %w", err)
+	}
+	offset := info.Size()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return fmt.Errorf("позиция кэша содержимого отчётов не установилась: %w", err)
+	}
+	for i := range entries {
+		entry := &entries[i]
+		if len(entry.Compressed) == 0 {
+			continue
+		}
+		written, err := file.Write(entry.Compressed)
+		if err != nil {
+			return fmt.Errorf("новое содержимое отчёта не добавилось: %w", err)
+		}
+		if written != len(entry.Compressed) {
+			return fmt.Errorf("новое содержимое отчёта записалось не полностью: %w", io.ErrShortWrite)
+		}
+		entry.ContentAt = offset
+		entry.ContentSize = uint64(written)
+		offset += int64(written)
+		entry.Compressed = nil
+	}
+	return nil
+}
+
+func shouldCompactRunContents(entries []runIndexEntry, old runIndexManifest) bool {
+	if len(old.content) == 0 {
+		return false
+	}
+	var retained, appended uint64
+	for _, entry := range entries {
+		if len(entry.Compressed) != 0 {
+			appended += uint64(len(entry.Compressed))
+		} else {
+			retained += entry.ContentSize
+		}
+	}
+	dead := uint64(len(old.content)) - min(uint64(len(old.content)), retained)
+	live := retained + appended
+	return dead > live
+}
+
+func lockRunContentCache() (*os.File, error) {
+	path := cachePath("runs-content.lock")
+	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
+		return nil, fmt.Errorf("каталог блокировки кэша отчётов не создался: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("файл блокировки кэша отчётов не открылся: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		closeErr := file.Close()
+		return nil, errors.Join(fmt.Errorf("блокировка кэша отчётов не установилась: %w", err), closeErr)
+	}
+	return file, nil
+}
+
+func validRunContent(entry *runIndexEntry, compressed []byte) bool {
+	r, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return false
+	}
+	data, readErr := io.ReadAll(io.LimitReader(r, entry.Size+1))
+	closeErr := r.Close()
+	if errors.Join(readErr, closeErr) != nil || int64(len(data)) != entry.Size {
+		return false
+	}
+	hash := sha256.Sum256(data)
+	return bytes.Equal(hash[:16], entry.ContentHash[:])
+}
+
 func matchRunFilesCached(q query, files []string) []runFileResult {
+	lock, err := lockRunContentCache()
+	if err != nil {
+		logCacheError(err)
+		return matchRunFiles(q, files, q.runs)
+	}
+	defer func() {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			logCacheError(fmt.Errorf("блокировка кэша отчётов не снялась: %w", err))
+		}
+		if err := lock.Close(); err != nil {
+			logCacheError(fmt.Errorf("файл блокировки кэша отчётов не закрылся: %w", err))
+		}
+	}()
+	return matchRunFilesCachedLocked(q, files)
+}
+
+func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
 	index, indexErr := loadRunIndex()
+	if indexErr == nil {
+		index, indexErr = mapRunIndexContents(index)
+	}
+	if len(index.content) > 0 {
+		defer syscall.Munmap(index.content)
+	}
 	logCacheError(indexErr)
 	indexChanged := atomic.Bool{}
 	if indexErr != nil || index.count() != len(files) {
@@ -501,13 +646,23 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 	workers.Wait()
 	if indexChanged.Load() {
 		next := runIndexManifest{Version: runCacheVersion, Files: make(map[string]runIndexEntry, len(files))}
-		for i, entry := range nextEntries {
-			if len(entry.Bloom) == runIndexBloomBytes {
-				next.Files[runIndexKey(files[i])] = entry
-			}
+		var appendErr error
+		if shouldCompactRunContents(nextEntries, index) {
+			appendErr = compactRunContents(nextEntries, index)
+		} else {
+			appendErr = appendRunContents(nextEntries)
 		}
-		saveErr := saveRunIndex(next)
-		logCacheError(saveErr)
+		if appendErr != nil {
+			logCacheError(appendErr)
+		} else {
+			for i, entry := range nextEntries {
+				if len(entry.Bloom) == runIndexBloomBytes {
+					next.Files[runIndexKey(files[i])] = entry
+				}
+			}
+			saveErr := saveRunIndex(next)
+			logCacheError(saveErr)
+		}
 	}
 	if indexErr == nil || indexChanged.Load() {
 		if err := ensureOldLayoutCacheCleanup(); err != nil {
@@ -517,13 +672,35 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 	return results
 }
 
+func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
+	if index.count() == 0 {
+		return index, nil
+	}
+	contentFile, err := os.Open(cachePath(runContentName))
+	if err != nil {
+		return runIndexManifest{Version: runCacheVersion}, fmt.Errorf("кэш содержимого отчётов не открылся: %w", err)
+	}
+	info, statErr := contentFile.Stat()
+	if statErr == nil && info.Size() > 0 {
+		index.content, statErr = syscall.Mmap(int(contentFile.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
+	}
+	closeErr := contentFile.Close()
+	if err := errors.Join(statErr, closeErr); err != nil {
+		if len(index.content) > 0 {
+			err = errors.Join(err, syscall.Munmap(index.content))
+		}
+		return runIndexManifest{Version: runCacheVersion}, fmt.Errorf("кэш содержимого отчётов не открылся: %w", err)
+	}
+	return index, nil
+}
+
 // oldLayoutCacheFile matches the cache files of earlier prior layouts: per-report entries, compressed reply
 // journals and report indexes before runIndexName.
-var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-3])\.(?:bin|json)|runs-v1\.gob|runs-data-v1\.bin)$`)
+var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-5])\.(?:bin|json)|runs-content-v15\.bin|runs-v1\.gob|runs-data-v1\.bin)$`)
 
 var removeOldLayoutCacheFile = os.Remove
 
-const oldLayoutCleanupMarker = "runs-index-v14-cleanup.done"
+const oldLayoutCleanupMarker = "runs-index-v16-cleanup.done"
 
 // ensureOldLayoutCacheCleanup retries the idempotent removal until every old-layout file is gone.
 func ensureOldLayoutCacheCleanup() error {
@@ -610,6 +787,7 @@ type runSource struct {
 	file         *os.File
 	stat         syscall.Stat_t
 	modTimeNanos int64
+	changeNanos  int64
 }
 
 var openRunSource = func(path string) (int, error) {
@@ -631,15 +809,16 @@ func (s *runSource) fstat(stat *syscall.Stat_t) error {
 	}
 	*stat = *actual
 	s.modTimeNanos = info.ModTime().UnixNano()
+	s.changeNanos = actual.Ctim.Sec*1e9 + actual.Ctim.Nsec
 	return nil
 }
 
 // unchanged reports whether the open report still has the identity, size and mtime seen before reading it.
 func (s *runSource) unchanged() bool {
-	modTime := s.modTimeNanos
+	modTime, changeTime := s.modTimeNanos, s.changeNanos
 	var current syscall.Stat_t
 	return s.fstat(&current) == nil && current.Dev == s.stat.Dev && current.Ino == s.stat.Ino &&
-		current.Size == s.stat.Size && s.modTimeNanos == modTime
+		current.Size == s.stat.Size && s.modTimeNanos == modTime && s.changeNanos == changeTime
 }
 
 func (s *runSource) size() int64 { return s.stat.Size }
@@ -691,6 +870,21 @@ func (p *runBufferPool) put(buf *[]byte) { p.pool.Put(buf) }
 var runBuffers runBufferPool
 
 func matchRunFileCached(q query, path string, index runIndexManifest, changed *atomic.Bool, contentReads *runContentReads) (string, runIndexEntry, bool, error) {
+	// A warm index is validated with stat metadata before opening the report. This lets a Bloom rejection
+	// avoid both open and content reads while still noticing ordinary edits, replacements, and removals.
+	var pathStat syscall.Stat_t
+	if err := syscall.Stat(path, &pathStat); err != nil {
+		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", pathError("stat", path, err))
+	}
+	if pathStat.Mode&syscall.S_IFMT == syscall.S_IFREG {
+		if entry, ok := index.lookup(path); ok && runIndexMetadataMatchesStat(entry, &pathStat) && syscall.Access(path, accessRead) == nil {
+			line, valid := matchWarmRunIndex(q, path, entry, index, contentReads)
+			if valid {
+				return line, entry, true, nil
+			}
+			changed.Store(true)
+		}
+	}
 	fd, err := openRunSource(path)
 	if err != nil {
 		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", err)
@@ -713,6 +907,54 @@ func matchRunFileCached(q query, path string, index runIndexManifest, changed *a
 		return line, entry, true, nil
 	}
 	return readRunSource(q, source, changed)
+}
+
+func matchWarmRunIndex(q query, path string, entry runIndexEntry, index runIndexManifest, contentReads *runContentReads) (string, bool) {
+	if !runFilterMayMatchBloom(q.runs, entry.Bloom) {
+		return "", true
+	}
+	if index.content == nil || entry.ContentAt < 0 || entry.ContentSize == 0 || entry.ContentSize > 1<<30 {
+		return "", false
+	}
+	line, err := contentReads.get(entry.ContentHash, func() (string, error) {
+		if runEntryReadHook != nil {
+			runEntryReadHook(path)
+		}
+		if entry.ContentAt < 0 || entry.ContentAt > int64(len(index.content)) || uint64(entry.ContentAt)+entry.ContentSize > uint64(len(index.content)) {
+			return "", fmt.Errorf("содержимое отчёта из кэша выходит за границы")
+		}
+		compressed := index.content[int(entry.ContentAt):int(uint64(entry.ContentAt)+entry.ContentSize)]
+		return matchCompressedRunData(q, compressed, entry.Size, entry.ContentHash)
+	})
+	if err != nil {
+		logCacheError(err)
+		return "", false
+	}
+	var after syscall.Stat_t
+	if syscall.Stat(path, &after) != nil || !runIndexMetadataMatchesStat(entry, &after) {
+		return "", false
+	}
+	return line, true
+}
+
+func matchCompressedRunData(q query, compressed []byte, expectedSize int64, expectedHash [16]byte) (string, error) {
+	r, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return "", fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(r, expectedSize+1))
+	closeErr := r.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return "", fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
+	}
+	if int64(len(data)) != expectedSize {
+		return "", fmt.Errorf("размер содержимого отчёта не совпадает с источником")
+	}
+	hash := sha256.Sum256(data)
+	if !bytes.Equal(hash[:16], expectedHash[:]) {
+		return "", fmt.Errorf("хэш содержимого отчёта не совпадает с индексом")
+	}
+	return firstMatchDataFiltered(q, data, q.runs), nil
 }
 
 // matchIrregularRunFile reads a report that is not a regular file through its already opened descriptor.
@@ -786,16 +1028,35 @@ func readRunSource(q query, source *runSource, changed *atomic.Bool) (string, ru
 		return "", runIndexEntry{}, false, fmt.Errorf("отчёт после чтения не stat-нулся: %w", err)
 	}
 	line := firstMatchDataFiltered(q, data, q.runs)
-	if int64(len(data)) != after.Size {
+	if int64(len(data)) != after.Size || !sameRunStat(&source.stat, &after) {
 		return line, runIndexEntry{}, false, nil
 	}
 	source.stat = after
-	return line, newRunIndexEntry(source, data), true, nil
+	entry := newRunIndexEntry(source, data)
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(data); err != nil {
+		return line, runIndexEntry{}, false, fmt.Errorf("отчёт не сжался для кэша: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return line, runIndexEntry{}, false, fmt.Errorf("сжатие отчёта не завершилось: %w", err)
+	}
+	entry.Compressed = compressed.Bytes()
+	return line, entry, true, nil
 }
 
 func runIndexMetadataMatches(entry runIndexEntry, source *runSource) bool {
-	return entry.Size == source.size() && entry.ModTime == source.modTime() &&
-		entry.Device == uint64(source.stat.Dev) && entry.Inode == source.stat.Ino && len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+	return runIndexMetadataMatchesStat(entry, &source.stat)
+}
+
+func runIndexMetadataMatchesStat(entry runIndexEntry, stat *syscall.Stat_t) bool {
+	return entry.Size == stat.Size && entry.ModTime == stat.Mtim.Sec*1e9+stat.Mtim.Nsec &&
+		entry.ChangeTime == stat.Ctim.Sec*1e9+stat.Ctim.Nsec && entry.Device == uint64(stat.Dev) && entry.Inode == stat.Ino && len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+}
+
+func sameRunStat(a, b *syscall.Stat_t) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Mode == b.Mode &&
+		a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
 
 var runEntryReadHook func(string)
@@ -808,7 +1069,7 @@ func newRunIndexEntry(source *runSource, data []byte) runIndexEntry {
 	var contentHash [16]byte
 	copy(contentHash[:], contentHashFull[:len(contentHash)])
 	bloom := runTextBloom(data)
-	return runIndexEntry{Size: source.size(), ModTime: source.modTime(), Device: uint64(source.stat.Dev), Inode: source.stat.Ino, ContentHash: contentHash, Bloom: bloom, CRC: crc32.ChecksumIEEE(bloom)}
+	return runIndexEntry{Size: source.size(), ModTime: source.modTime(), ChangeTime: source.changeNanos, Device: uint64(source.stat.Dev), Inode: source.stat.Ino, ContentHash: contentHash, Bloom: bloom, CRC: crc32.ChecksumIEEE(bloom)}
 }
 
 func runTextBloom(data []byte) []byte {

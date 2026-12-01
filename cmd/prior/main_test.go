@@ -963,6 +963,34 @@ func TestReadCachedRepliesReturnsSnapshotAfterRepeatedAppends(t *testing.T) {
 	}
 }
 
+func TestReadRepliesReturnsPathStatError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "user-replies.md")
+	write(t, path, "entry\n")
+	attempts := 0
+	replyReadAttemptHook = func(got string, attempt int) {
+		if got == path {
+			attempts++
+			if err := os.Remove(path); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { replyReadAttemptHook = nil })
+	if _, err := readReplies(path); err == nil {
+		t.Fatal("readReplies succeeded after the journal path disappeared")
+	}
+	if attempts != 1 {
+		t.Fatalf("read attempts = %d, want 1 after path stat failure", attempts)
+	}
+}
+
+func TestTranscriptTimestampLinesReturnsOpenError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.jsonl")
+	if _, err := transcriptTimestampLines(path, nil); err == nil {
+		t.Fatal("transcriptTimestampLines succeeded for a missing file")
+	}
+}
+
 func TestCachedRepliesRejectsReplacedInodeOutsideFingerprintWindows(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	path := filepath.Join(t.TempDir(), "user-replies.md")

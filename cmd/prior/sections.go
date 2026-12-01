@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,19 +62,26 @@ func (c card) fresh() bool { return strings.Contains(c.status, "актуальн
 func mechanisms(w io.Writer, q query, s paths) {
 	syncCards(w, s.inventory)
 	files, err := filepath.Glob(filepath.Join(s.mechanisms, "*.md"))
-	if err != nil || len(files) == 0 {
+	if err != nil {
+		slog.Debug("карточки механизмов не перечислились", "path", s.mechanisms, "error", err)
 		fmt.Fprintln(w, "(нет карточек)")
 		return
 	}
-	var cards []card
-	for _, f := range files {
-		c, err := readCard(f, q)
-		if err != nil {
-			fmt.Fprintf(w, "(%v)\n", err)
-			continue
+	cache := loadInstructionCache()
+	cacheChanged := pruneDeletedInstructionSources(&cache)
+	if len(files) == 0 {
+		if cacheChanged {
+			if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
+				logCacheError(err)
+			}
 		}
-		if c.words > 0 {
-			cards = append(cards, c)
+		fmt.Fprintln(w, "(нет карточек)")
+		return
+	}
+	cards, cacheChanged := readMechanismCards(w, files, q, &cache, cacheChanged)
+	if cacheChanged {
+		if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
+			logCacheError(err)
 		}
 	}
 	if len(cards) == 0 {
@@ -110,6 +118,39 @@ func mechanisms(w io.Writer, q query, s paths) {
 	}
 }
 
+func readMechanismCards(w io.Writer, files []string, q query, cache *instructionCache, cacheChanged bool) ([]card, bool) {
+	var cards []card
+	for _, f := range files {
+		info, err := os.Stat(f)
+		var data []byte
+		if err == nil {
+			var cached instructionCached
+			var cacheable, updated bool
+			data, cached, cacheable, updated, err = instructionData(f, info, cache.Files[f])
+			if updated {
+				cacheChanged = true
+			}
+			if cacheable {
+				cache.Files[f] = cached
+			} else {
+				delete(cache.Files, f)
+			}
+		}
+		var c card
+		if err == nil {
+			c, err = readCardData(f, q, data)
+		}
+		if err != nil {
+			fmt.Fprintf(w, "(%v)\n", err)
+			continue
+		}
+		if c.words > 0 {
+			cards = append(cards, c)
+		}
+	}
+	return cards, cacheChanged
+}
+
 // syncCards — сверка карточек программой разбора inventory; молчит, если всё свежо.
 func syncCards(w io.Writer, inventory string) {
 	if _, err := os.Stat(inventory); err != nil {
@@ -132,12 +173,8 @@ func syncCards(w io.Writer, inventory string) {
 	}
 }
 
-// readCard разбирает карточку: первая строка — заголовок, «Статус:», «Что:», ручная часть после «## Важно знать».
-func readCard(path string, q query) (card, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return card{}, fmt.Errorf("карточка не прочиталась: %w", err)
-	}
+// readCardData разбирает карточку: первая строка — заголовок, «Статус:», «Что:», ручная часть после «## Важно знать».
+func readCardData(path string, q query, data []byte) (card, error) {
 	c := card{file: filepath.Base(path)}
 	seen := make([]bool, len(q.words))
 	for i := range q.words {
@@ -249,44 +286,21 @@ func runs(w io.Writer, q query, dir string) {
 // runMarkdownFiles lists reports without sorting every directory. The result is sorted once by runs;
 // non-Markdown entries are inspected only as directory entries, never statted or opened as files.
 func runMarkdownFiles(root string) ([]string, []error) {
-	var files []string
-	var walkErrors []runWalkError
-	info, err := os.Lstat(root)
-	if err != nil {
+	if files, ok, err := loadRunTree(root); err != nil {
 		return nil, []error{err}
-	}
-	if !info.IsDir() {
-		if strings.HasSuffix(root, ".md") {
-			files = append(files, root)
-		}
+	} else if ok {
 		return files, nil
 	}
-	var walk func(string)
-	walk = func(dir string) {
-		entries, err := readDirEntries(dir)
-		for _, err := range err {
-			walkErrors = append(walkErrors, runWalkError{err: err})
-		}
-		slices.SortFunc(entries, func(a, b dirEntry) int { return strings.Compare(a.name, b.name) })
-		for _, entry := range entries {
-			path := filepath.Join(dir, entry.name)
-			if entry.dir {
-				walk(path)
-			} else if strings.HasSuffix(entry.name, ".md") {
-				files = append(files, path)
-			}
-		}
+	files, dirs, walkErrors := scanRunTreeSnapshot(root)
+	if len(walkErrors) == 0 {
+		saveRunTreeSnapshot(root, files, dirs)
 	}
-	walk(root)
-	errors := make([]error, len(walkErrors))
-	for i, walkErr := range walkErrors {
-		errors[i] = walkErr.err
-	}
-	return files, errors
+	return files, walkErrors
 }
 
-type runWalkError struct {
-	err error
+func scanRunMarkdownFiles(root string) ([]string, []error) {
+	files, _, errs := scanRunTreeSnapshot(root)
+	return files, errs
 }
 
 // matchRunFiles читает отчёты параллельно, сохраняя результаты в порядке входного списка.
@@ -798,7 +812,6 @@ func replyRefFromLines(head string, transcripts transcriptIndex, needles map[str
 		return "", fmt.Errorf("время %s не разобралось: %w", m[1], err)
 	}
 	stamp := at.UTC().Format("2006-01-02T15:04:05.000Z")
-	needle := `"timestamp":"` + stamp + `"`
 	needle, ok := needles[head]
 	if !ok {
 		return "", fmt.Errorf("строки с %s в транскрипте нет", stamp)

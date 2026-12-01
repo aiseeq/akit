@@ -100,12 +100,12 @@ func (d *priorDB) replyWindows(needlesByPath map[string]map[string]struct{}) ([]
 			stampNeedle[key] = needle
 		}
 	}
-	rows, err := d.client.Select(context.Background(), "reply_events",
-		"SELECT toString(f.file_id), f.path, toString(toUnixTimestamp64Milli(e.ts)), toString(min(e.line)) "+
-			"FROM events AS e INNER JOIN (SELECT file_id, path, ev_lines FROM files FINAL WHERE path IN {paths:Array(String)}) AS f USING (file_id) "+
-			"WHERE e.file_id IN (SELECT file_id FROM files FINAL WHERE path IN {paths:Array(String)}) "+
+	rows, err := d.client.SelectTSV(context.Background(), transcriptdb.Query{Name: "reply_events", Compress: true,
+		SQL: "SELECT toString(f.file_id), f.path, toString(toUnixTimestamp64Milli(e.ts)), toString(min(e.line)) " +
+			"FROM events AS e INNER JOIN (SELECT file_id, path, ev_lines FROM files FINAL WHERE path IN {paths:Array(String)}) AS f USING (file_id) " +
+			"WHERE e.file_id IN (SELECT file_id FROM files FINAL WHERE path IN {paths:Array(String)}) " +
 			"AND e.ts IN {stamps:Array(DateTime64(3, 'UTC'))} AND e.line <= f.ev_lines GROUP BY f.file_id, f.path, e.ts",
-		map[string]string{"paths": transcriptdb.Strings(paths), "stamps": transcriptdb.ArrayParam(stamps, transcriptdb.Quote)})
+		Params: map[string]string{"paths": transcriptdb.Strings(paths), "stamps": transcriptdb.ArrayParam(stamps, transcriptdb.Quote)}})
 	if err != nil {
 		return nil, err
 	}
@@ -146,31 +146,36 @@ func (d *priorDB) firstNeedleLines(windows []replyWindow) (map[string]map[string
 			needles = append(needles, w.needle)
 		}
 	}
-	params["needles"] = transcriptdb.Strings(needles)
-	rows, err := d.client.Select(context.Background(), "reply_lines",
-		"SELECT toString(file_id), toString(line), arrayStringConcat(arrayMap(p -> toString(p), multiSearchAllPositions(raw, {needles:Array(String)})), ',') "+
-			"FROM raw WHERE ("+strings.Join(conds, " OR ")+") AND multiSearchAny(raw, {needles:Array(String)})", params)
+	selects := make([]string, 0, len(needles))
+	for i, needle := range needles {
+		name := fmt.Sprintf("n%d", i)
+		params[name] = transcriptdb.String(needle)
+		selects = append(selects, fmt.Sprintf("toString(minIf(line, position(raw, {%s:String}) > 0))", name))
+	}
+	rows, err := d.client.SelectTSV(context.Background(), transcriptdb.Query{Name: "reply_lines", Compress: true,
+		SQL: "SELECT toString(file_id), " + strings.Join(selects, ", ") + " " +
+			"FROM raw WHERE (" + strings.Join(conds, " OR ") + ") AND multiSearchAny(raw, " + transcriptdb.Strings(needles) + ") GROUP BY file_id", Params: params})
 	if err != nil {
 		return nil, err
 	}
 	first := make(map[string]map[string]int)
 	for _, r := range rows {
-		if len(r) != 3 {
-			return nil, fmt.Errorf("reply lines: %d fields in row, want 3", len(r))
+		if len(r) != len(needles)+1 {
+			return nil, fmt.Errorf("reply lines: %d fields in row, want %d", len(r), len(needles)+1)
 		}
 		path, ok := fileOf[r[0]]
 		if !ok {
 			continue
 		}
-		line, err := strconv.Atoi(r[1])
-		if err != nil {
-			return nil, fmt.Errorf("reply lines line: %w", err)
-		}
 		if first[path] == nil {
 			first[path] = make(map[string]int)
 		}
-		for i, pos := range strings.Split(r[2], ",") {
-			if pos == "0" || i >= len(needles) {
+		for i, rawLine := range r[1:] {
+			line, err := strconv.Atoi(rawLine)
+			if err != nil {
+				return nil, fmt.Errorf("reply lines line: %w", err)
+			}
+			if line == 0 {
 				continue
 			}
 			if n := first[path][needles[i]]; n == 0 || line < n {

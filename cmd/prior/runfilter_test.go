@@ -563,7 +563,16 @@ func TestRunIndexBloomRejectsWithoutReading(t *testing.T) {
 	}
 	cold := matchRunFilesCached(q, files)
 	var reads []string
+	var opened []string
 	var mu sync.Mutex
+	previousOpen := openRunSource
+	openRunSource = func(path string) (int, error) {
+		mu.Lock()
+		opened = append(opened, filepath.Base(path))
+		mu.Unlock()
+		return previousOpen(path)
+	}
+	t.Cleanup(func() { openRunSource = previousOpen })
 	runEntryReadHook = func(path string) {
 		mu.Lock()
 		reads = append(reads, filepath.Base(path))
@@ -577,6 +586,9 @@ func TestRunIndexBloomRejectsWithoutReading(t *testing.T) {
 	if !reflect.DeepEqual(reads, []string{"match.md"}) {
 		t.Fatalf("warm index read reports %v; want only match.md", reads)
 	}
+	if len(opened) != 0 {
+		t.Fatalf("warm index opened reports %v; want no report opens", opened)
+	}
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		t.Fatal(err)
@@ -585,9 +597,41 @@ func TestRunIndexBloomRejectsWithoutReading(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	wantNames := []string{oldLayoutCleanupMarker, runIndexName}
-	if !reflect.DeepEqual(names, wantNames) {
-		t.Fatalf("cache holds %v; want %v", names, wantNames)
+	want := map[string]bool{oldLayoutCleanupMarker: false, runContentName: false, runIndexName: false}
+	treeCache := false
+	for _, name := range names {
+		if _, ok := want[name]; ok {
+			want[name] = true
+		}
+		treeCache = treeCache || strings.HasPrefix(name, "runs-tree-")
+	}
+	if !treeCache || !want[oldLayoutCleanupMarker] || !want[runContentName] || !want[runIndexName] {
+		t.Fatalf("cache holds %v; want run index, content and tree caches", names)
+	}
+}
+
+func TestRunTreeCacheInvalidatesWhenDirectoryChanges(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	day := filepath.Join(root, "2026-01-01")
+	if err := os.Mkdir(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	one := filepath.Join(day, "one.md")
+	if err := os.WriteFile(one, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, errs := runMarkdownFiles(root)
+	if len(errs) != 0 || !reflect.DeepEqual(files, []string{one}) {
+		t.Fatalf("initial files = %v, errors = %v", files, errs)
+	}
+	two := filepath.Join(day, "two.md")
+	if err := os.WriteFile(two, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, errs = runMarkdownFiles(root)
+	if len(errs) != 0 || !reflect.DeepEqual(files, []string{one, two}) {
+		t.Fatalf("files after directory change = %v, errors = %v", files, errs)
 	}
 }
 

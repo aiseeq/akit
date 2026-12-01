@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,16 +74,26 @@ func TestPriorReplyLinesFromDatabase(t *testing.T) {
 		queries = append(queries, name)
 		switch name {
 		case "prior:reply_events":
+			if r.Header.Get("Accept-Encoding") != "gzip" {
+				t.Errorf("Accept-Encoding = %q", r.Header.Get("Accept-Encoding"))
+			}
+			w.Header().Set("Content-Encoding", "gzip")
 			if got := r.URL.Query().Get("param_paths"); got != transcriptdb.Strings([]string{transcript}) {
 				t.Errorf("paths %s", got)
 			}
-			_, _ = fmt.Fprintf(w, "88\t/elsewhere/%s.jsonl\t%d\t3\n77\t%s\t%d\t9\n77\t%s\t%d\t300\n", dbSession, first, transcript, first, transcript, second)
+			compressed := gzip.NewWriter(w)
+			_, _ = fmt.Fprintf(compressed, "88\t/elsewhere/%s.jsonl\t%d\t3\n77\t%s\t%d\t9\n77\t%s\t%d\t300\n", dbSession, first, transcript, first, transcript, second)
+			_ = compressed.Close()
 		case "prior:reply_lines":
+			w.Header().Set("Content-Encoding", "gzip")
 			if !strings.Contains(string(body), "file_id = {f0:UInt64}") || r.URL.Query().Get("param_f0") != "77" || r.URL.Query().Get("param_b1") != "300" ||
-				r.URL.Query().Get("param_a1") != "44" || r.URL.Query().Has("param_f2") {
+				r.URL.Query().Get("param_a1") != "44" || r.URL.Query().Has("param_f2") ||
+				!strings.Contains(string(body), "GROUP BY file_id") || !strings.Contains(string(body), "minIf(line, position(raw, {n0:String}) > 0)") {
 				t.Errorf("windows: %s %v", body, r.URL.Query())
 			}
-			_, _ = fmt.Fprint(w, "77\t5\t1,0\n77\t9\t1,0\n77\t44\t0,1\n")
+			compressed := gzip.NewWriter(w)
+			_, _ = fmt.Fprint(compressed, "77\t5\t44\n")
+			_ = compressed.Close()
 		default:
 			t.Errorf("unexpected query %s", name)
 		}
