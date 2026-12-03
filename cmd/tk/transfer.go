@@ -27,8 +27,9 @@ type transferRecord struct {
 }
 
 type transferResult struct {
-	Key string `json:"key"`
-	URL string `json:"url"`
+	Key  string `json:"key"`
+	URL  string `json:"url"`
+	Hint string `json:"-"`
 }
 
 func transferTask(root, dir string, o options, out, errout io.Writer) int {
@@ -94,6 +95,9 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 		return transferError(errout, t.path, err.Error())
 	}
 	fmt.Fprintf(out, "%s перенесён: %s %s\n", t.slug, result.Key, result.URL)
+	if result.Hint != "" {
+		fmt.Fprintln(out, result.Hint)
+	}
 	return 0
 }
 
@@ -140,9 +144,15 @@ func finishTransferRelations(dir, id string, source task, o options, errout io.W
 func parseTransferResult(data []byte) (transferResult, error) {
 	var result transferResult
 	d := json.NewDecoder(bytes.NewReader(data))
-	if err := d.Decode(&result); err != nil {
+	var raw struct {
+		Key  string          `json:"key"`
+		URL  string          `json:"url"`
+		Hint json.RawMessage `json:"hint"`
+	}
+	if err := d.Decode(&raw); err != nil {
 		return result, fmt.Errorf("invalid transfer JSON: %w", err)
 	}
+	result.Key, result.URL = raw.Key, raw.URL
 	var extra any
 	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
 		return result, errors.New("transfer output has trailing data")
@@ -153,7 +163,19 @@ func parseTransferResult(data []byte) (transferResult, error) {
 	if hasControl(result.Key) || hasControl(result.URL) {
 		return result, errors.New("transfer output contains control characters")
 	}
+	var hint string
+	if len(raw.Hint) > 0 && json.Unmarshal(raw.Hint, &hint) == nil && strings.TrimSpace(hint) != "" && !hasControl(hint) {
+		result.Hint = truncateTransferHint(hint)
+	}
 	return result, nil
+}
+
+func truncateTransferHint(hint string) string {
+	runes := []rune(hint)
+	if len(runes) > 300 {
+		return string(runes[:300]) + "…"
+	}
+	return hint
 }
 
 func hasControl(s string) bool {
