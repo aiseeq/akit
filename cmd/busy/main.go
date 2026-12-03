@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/aiseeq/akit/clihelp"
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/akit/session"
+	"github.com/aiseeq/akit/taskstate"
 	"github.com/aiseeq/akit/timearg"
 )
 
@@ -27,6 +29,7 @@ Usage:
   busy [--runnable N] [--mem-some P] [--io-full P] [--dirty-mb M] [--window D] [--proc DIR] [--ignore-quiet]
   busy (--half-until TIME | --half D) [--why TEXT] | --half-off
   busy (--quiet-until TIME | --quiet D) [--why TEXT] | --quiet-off
+  busy --rush PROJECT --ticket ID [--why TEXT] | --rush-off
 
 Busy when quiet mode is on, the tasks ready to run now (procs_running, one reading, without busy
 itself) or the 1-minute load average are at or above the machine's threads, disk IO pressure is at or above 9.6%
@@ -58,6 +61,10 @@ Claude Code session, from its registry entry) and --why go to quiet-until.note n
 the busy line and in graft's wait: "quiet mode until 14:45 (planner: call)".
 Quiet mode does not silence the watchdog's messages to sessions: that is "aguard quiet on".
 
+Rush mode gives one git project priority until its ticket closes. It is stored as JSON in
+$XDG_STATE_HOME/akit/rush (~/.local/state/akit/rush). Quiet mode overrides rush; half mode does not
+change admission for the rush project. Disk IO, memory and disk freeze checks still apply to all work.
+
 Flags:
   --runnable N    busy at N runnable tasks or 1-minute load (default: the machine's threads)
   --mem-some P    memory pressure limit, % (default 10)
@@ -73,11 +80,15 @@ Flags:
   --why TEXT      why the selected mode is set, shown to everyone it holds back; over ssh the
                   remote shell splits it again: ssh HOST "busy --quiet 2h --why 'a long reason'"
   --quiet-off     end quiet mode
+  --rush PROJECT  select a git project by name in ~/work or ~/git, or by path inside its repository
+  --ticket ID    keep rush active until this open ticket closes
+  --rush-off     end rush mode
   --ignore-quiet  judge by the measurements alone, as if quiet mode were off (for a measurement
                   that runs inside quiet mode); the line still names the quiet mode
 
-The three CPU policies are ordinary (the machine's thread count), half, and quiet. Half changes the CPU
-threshold only; quiet makes the machine busy regardless of its measurements.
+Mode order: quiet overrides rush; half has no effect on the project in rush; IO, memory and disk freeze
+checks apply to all projects. Half changes the CPU threshold only; quiet makes the machine busy regardless
+of its measurements.
 
 Exit: 0 free, 1 busy, 2 usage error or a failed reading. Setting either mode exits 0.
 `
@@ -96,13 +107,20 @@ type options struct {
 	why         string    // зачем активный режим
 	quietOff    bool      // снять тихий режим
 	halfOff     bool      // снять режим половины машины
-	ignoreQuiet bool      // судить по замерам без тихого режима
+	rushProject string
+	rushTicket  string
+	rushStamp   string
+	rushOn      bool
+	rushOff     bool
+	rushStatus  bool
+	ignoreQuiet bool // судить по замерам без тихого режима
+	now         time.Time
 }
 
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
 var machineHelp = func() clihelp.Help {
-	help := clihelp.NewRoot("busy", []string{"-h", "--help", "--help-json", "--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--half-off", "--quiet-until", "--quiet", "--why", "--quiet-off", "--ignore-quiet"}, []string{"--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--quiet-until", "--quiet", "--why"}, "none", "is the machine busy by the shared rule (akit/pressure), in one line")
+	help := clihelp.NewRoot("busy", []string{"-h", "--help", "--help-json", "--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--half-off", "--quiet-until", "--quiet", "--why", "--quiet-off", "--rush", "--ticket", "--rush-off", "--ignore-quiet"}, []string{"--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--quiet-until", "--quiet", "--why", "--rush", "--ticket"}, "none", "is the machine busy by the shared rule (akit/pressure), in one line")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
@@ -111,7 +129,7 @@ var machineHelp = func() clihelp.Help {
 var errUnknownFlag = errors.New("unknown flag")
 
 func main() {
-	opts, err := parseArgs(os.Args[1:], time.Now())
+	opts, err := parseArgsWithCleanup(os.Args[1:], time.Now(), os.Stderr)
 	if errors.Is(err, errHelp) {
 		fmt.Print(usage)
 		return
@@ -130,8 +148,18 @@ func main() {
 	os.Exit(run(context.Background(), opts, os.Stdout, os.Stderr))
 }
 
+func parseArgsWithCleanup(args []string, now time.Time, stderr io.Writer) (options, error) {
+	opts, err := parseArgs(args, now)
+	if err != nil {
+		clearClosedRush(now, stderr)
+		return options{}, err
+	}
+	return opts, nil
+}
+
 func parseArgs(args []string, now time.Time) (options, error) {
-	opts := options{procRoot: "/proc"}
+	opts := options{procRoot: "/proc", now: now}
+	opts.rushStatus = len(args) == 0
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--help-json" {
@@ -169,7 +197,7 @@ func parseArgs(args []string, now time.Time) (options, error) {
 	if err := opts.checkModes(); err != nil {
 		return opts, err
 	}
-	if opts.quietOff || !opts.quiet.IsZero() || opts.halfOff || !opts.half.IsZero() {
+	if opts.quietOff || !opts.quiet.IsZero() || opts.halfOff || !opts.half.IsZero() || opts.rushOff || opts.rushOn {
 		return opts, nil
 	}
 	err := opts.loadLimits()
@@ -185,6 +213,8 @@ func (o *options) setSwitch(a string) bool {
 		o.halfOff = true
 	case "--ignore-quiet":
 		o.ignoreQuiet = true
+	case "--rush-off":
+		o.rushOff = true
 	default:
 		return false
 	}
@@ -193,25 +223,60 @@ func (o *options) setSwitch(a string) bool {
 
 // checkModes отклоняет несовместимые ключи режимов: за вызов — один режим и одно действие с ним.
 func (o *options) checkModes() error {
-	opts := *o
-	if opts.quietOff && !opts.quiet.IsZero() {
-		return errors.New("--quiet-off together with a quiet time")
+	if err := o.checkQuietHalfModes(); err != nil {
+		return err
 	}
-	if opts.halfOff && !opts.half.IsZero() {
-		return errors.New("--half-off together with a half time")
+	if err := o.checkRushMode(); err != nil {
+		return err
 	}
-	if opts.quietOff && (opts.halfOff || !opts.half.IsZero()) ||
-		opts.halfOff && !opts.quiet.IsZero() ||
-		!opts.quiet.IsZero() && !opts.half.IsZero() {
+	if o.hasConflictingModes() {
 		return errors.New("choose one mode per invocation")
 	}
-	if opts.why != "" && opts.quiet.IsZero() && opts.half.IsZero() {
-		return errors.New("--why needs --quiet, --quiet-until, --half, or --half-until")
+	if o.why != "" && o.quiet.IsZero() && o.half.IsZero() && !o.rushOn {
+		return errors.New("--why needs a mode setting")
 	}
-	if opts.ignoreQuiet && (opts.quietOff || !opts.quiet.IsZero() || opts.halfOff || !opts.half.IsZero()) {
+	if o.ignoreQuiet && (o.quietOff || !o.quiet.IsZero() || o.halfOff || !o.half.IsZero()) {
 		return errors.New("--ignore-quiet is for a check, not for setting quiet mode")
 	}
 	return nil
+}
+
+func (o *options) checkQuietHalfModes() error {
+	if o.quietOff && !o.quiet.IsZero() {
+		return errors.New("--quiet-off together with a quiet time")
+	}
+	if o.halfOff && !o.half.IsZero() {
+		return errors.New("--half-off together with a half time")
+	}
+	return nil
+}
+
+func (o *options) checkRushMode() error {
+	if o.rushOff && (o.rushOn || o.rushProject != "") {
+		return errors.New("--rush-off together with rush settings")
+	}
+	if o.rushOn && (o.rushProject == "" || o.rushTicket == "") {
+		return errors.New("--rush needs a project and --ticket ID")
+	}
+	if o.rushProject != "" && !o.rushOn {
+		return errors.New("--rush project needs --ticket ID")
+	}
+	if o.rushTicket != "" && !o.rushOn {
+		return errors.New("--ticket needs --rush PROJECT")
+	}
+	if o.ignoreQuiet && (o.rushOn || o.rushOff) {
+		return errors.New("--ignore-quiet cannot be combined with rush mode changes")
+	}
+	return nil
+}
+
+func (o *options) hasConflictingModes() bool {
+	quietSet := o.quietOff || !o.quiet.IsZero()
+	halfSet := o.halfOff || !o.half.IsZero()
+	if quietSet && halfSet {
+		return true
+	}
+	return (o.rushOn || o.rushOff) && (quietSet || halfSet)
 }
 
 // loadLimits — пороги файла пользователя и поверх них флаги. Файл нужен только замеру: справку и тихий режим
@@ -247,6 +312,21 @@ func (opts *options) set(name, value string, now time.Time) error {
 		opts.procRoot = value
 	case "--quiet-until", "--quiet", "--why":
 		err = opts.setQuiet(name, value, now)
+	case "--rush":
+		if opts.rushProject != "" {
+			err = errors.New("may be specified only once")
+		} else {
+			opts.rushProject, err = resolveRushProject(value)
+			opts.rushOn = err == nil
+		}
+	case "--ticket":
+		if opts.rushTicket != "" {
+			err = errors.New("may be specified only once")
+		} else if strings.TrimSpace(value) == "" {
+			err = errors.New("must not be empty")
+		} else {
+			opts.rushTicket = value
+		}
 	case "--half-until", "--half":
 		opts.half, err = parseModeUntil(name, value, now)
 	default:
@@ -302,12 +382,138 @@ func (opts *options) setQuiet(name, value string, now time.Time) error {
 }
 
 func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
+	if !opts.rushStatus {
+		clearClosedRush(opts.now, stderr)
+	}
 	if opts.quietOff || !opts.quiet.IsZero() {
 		return setMode(opts.quiet, opts.why, opts.quietOff, "quiet", pressure.QuietPath, stdout, stderr)
 	}
 	if opts.halfOff || !opts.half.IsZero() {
 		return setMode(opts.half, opts.why, opts.halfOff, "half", pressure.HalfPath, stdout, stderr)
 	}
+	if opts.rushOff || opts.rushOn {
+		return runRushMode(opts, stdout, stderr)
+	}
+	if opts.rushStatus {
+		printRushStatus(opts.now, stdout, stderr)
+	}
+	return runMeasurement(ctx, opts, stdout, stderr)
+}
+
+func runRushMode(opts options, stdout, stderr io.Writer) int {
+	path, err := pressure.RushPath()
+	if err == nil && opts.rushOff {
+		err = pressure.ClearRush(path)
+	}
+	if err == nil && opts.rushOn {
+		ticket, ticketErr := taskstate.FindWithArchive(opts.rushProject, opts.rushTicket)
+		if ticketErr != nil {
+			err = fmt.Errorf("ticket %q: %w", opts.rushTicket, ticketErr)
+		} else if taskstate.ClosedStatus(ticket.Status) {
+			err = fmt.Errorf("ticket %q is already closed", opts.rushTicket)
+		}
+		if ticketErr == nil && err == nil {
+			opts.rushStamp = ticket.Stamp
+			opts.rushTicket = ticket.Slug
+		}
+	}
+	if err == nil && opts.rushOn {
+		err = warnRushReplacement(path, opts, stderr)
+	}
+	if err == nil && opts.rushOn {
+		by, sessionErr := sessionName()
+		if sessionErr != nil {
+			err = sessionErr
+		} else {
+			err = pressure.SetRush(path, pressure.Rush{Project: opts.rushProject, Ticket: opts.rushTicket, TicketStamp: opts.rushStamp, Since: opts.now, By: by, Why: opts.why})
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "busy: %v\n", err)
+		return exitUsage
+	}
+	if opts.rushOff {
+		fmt.Fprintln(stdout, "rush mode off")
+	} else {
+		printRush(opts.rushProject, opts.rushTicket, opts.why, stdout)
+	}
+	return 0
+}
+
+func warnRushReplacement(path string, opts options, stderr io.Writer) error {
+	old, err := pressure.ReadRush(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read existing rush mode: %w", err)
+	}
+	common, commonErr := pressure.RushCommonDir(opts.rushProject)
+	if commonErr != nil {
+		return fmt.Errorf("resolve rush project: %w", commonErr)
+	}
+	if old.Project != "" && old.Project != common {
+		oldRoot := old.Root
+		fmt.Fprintf(stderr, "busy: warning: replacing rush for %s (%s) with %s (%s)\n", filepath.Base(oldRoot), oldRoot, filepath.Base(opts.rushProject), opts.rushProject)
+	}
+	return nil
+}
+
+func printRushStatus(now time.Time, stdout, stderr io.Writer) {
+	rush, active, err := currentRush(now)
+	if err != nil {
+		fmt.Fprintf(stderr, "busy: warning: cannot read rush mode: %v\n", err)
+		return
+	}
+	if active {
+		printRush(rush.Root, rush.Ticket, rush.Why, stdout)
+	} else if rush.Project != "" {
+		clearClosedRushWith(rush, stderr)
+	}
+}
+
+func clearClosedRush(now time.Time, stderr io.Writer) {
+	rush, active, err := currentRush(now)
+	if err != nil {
+		fmt.Fprintf(stderr, "busy: warning: cannot read rush mode: %v\n", err)
+		return
+	}
+	if active || rush.Project == "" {
+		return
+	}
+	clearClosedRushWith(rush, stderr)
+}
+
+func clearClosedRushWith(rush pressure.Rush, stderr io.Writer) {
+	if beforeClearClosedRush != nil {
+		beforeClearClosedRush()
+	}
+	path, err := pressure.RushPath()
+	cleared := false
+	if err == nil {
+		cleared, err = pressure.ClearRushIfSame(path, rush)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "busy: warning: cannot clear closed rush mode: %v\n", err)
+		return
+	}
+	if cleared {
+		fmt.Fprintf(stderr, "rush: снят — тикет %s закрыт\n", rush.Ticket)
+	}
+}
+
+var beforeClearClosedRush func()
+var currentRush = pressure.CurrentRush
+
+func printRush(project, ticket, why string, stdout io.Writer) {
+	fmt.Fprintf(stdout, "rush: %s до закрытия %s", filepath.Base(project), ticket)
+	if why != "" {
+		fmt.Fprintf(stdout, " (%s)", why)
+	}
+	fmt.Fprintln(stdout)
+}
+
+func runMeasurement(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 	v, err := pressure.Check(ctx, opts.procRoot, opts.limits, "")
 	if err != nil {
 		fmt.Fprintf(stderr, "busy: %v\n", err)
@@ -324,6 +530,53 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 		return exitBusy
 	}
 	return 0
+}
+
+func resolveRushProject(target string) (string, error) {
+	if filepath.IsAbs(target) || strings.ContainsRune(target, filepath.Separator) || target == "." || target == ".." {
+		root, err := pressure.RushProject(target)
+		if err != nil {
+			return "", fmt.Errorf("%q is not inside a valid git repository: %w", target, err)
+		}
+		return root, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve rush project: %w", err)
+	}
+	var matches []string
+	for _, base := range []string{filepath.Join(home, "work"), filepath.Join(home, "git")} {
+		candidate := filepath.Join(base, target)
+		info, statErr := os.Stat(candidate)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("inspect project %s: %w", candidate, statErr)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		root, projectErr := pressure.RushProject(candidate)
+		if projectErr != nil {
+			return "", fmt.Errorf("project %s is not a valid repository; pass a path inside the intended repository: %w", candidate, projectErr)
+		}
+		canonicalCandidate, resolveErr := filepath.EvalSymlinks(candidate)
+		if resolveErr != nil {
+			return "", fmt.Errorf("resolve project %s: %w", candidate, resolveErr)
+		}
+		if root != canonicalCandidate {
+			return "", fmt.Errorf("project %s is not a repository root; pass a path inside the intended repository", candidate)
+		}
+		matches = append(matches, root)
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("project %q not found in %s/work or %s/git as a git repository; pass a path inside a repository", target, home, home)
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("project %q matches both %s/work and %s/git; pass a path inside the intended repository", target, home, home)
+	}
+	return matches[0], nil
 }
 
 // setMode ставит или снимает режим с общей записью срока и пометки.

@@ -1221,3 +1221,15 @@ func TestParseCacheDeletedEntriesPrunedAndNestedDirectoriesSkipped(t *testing.T)
 		t.Fatalf("cache directory permissions: %v %v", info, err)
 	}
 }
+
+func TestMatchesIDUsesCachedFormerNames(t *testing.T) {
+	cached := task{path: "/x/docs/tasks/20200101-0900-HIGH-blk.md", slug: "blk", facts: &taskFacts{RenamedFrom: []string{"20200101-0900-MED-blk.md"}}}
+	for _, id := range []string{"blk", "20200101-0900-HIGH-blk", "20200101-0900-MED-blk", "20200101-0900-MED-blk.md"} {
+		if !matchesID(cached, id) {
+			t.Errorf("cached task without a body does not match %q", id)
+		}
+	}
+	if matchesID(cached, "20200101-0900-LOW-blk") {
+		t.Error("cached task matches a name it never had")
+	}
+}

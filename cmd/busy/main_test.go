@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/clihelp"
 	"github.com/aiseeq/akit/pressure"
 )
 
@@ -314,6 +317,381 @@ func TestParseArgsUnknownLastFlag(t *testing.T) {
 	for args, want := range map[string]string{"--version": "unknown flag --version", "--runnable": "--runnable needs a value", "--why": "--why needs a value"} {
 		if _, err := parseArgs(strings.Fields(args), time.Now()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("parseArgs(%q) = %v; ждали %q", args, err, want)
+		}
+	}
+}
+
+func TestRushSetReplaceOffAndClosedStatus(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repoA, repoB := filepath.Join(home, "git", "demo"), filepath.Join(home, "work", "akit")
+	for _, repo := range []string{repoA, repoB} {
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "init", "-q", repo)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+		tasks := filepath.Join(repo, "docs", "tasks")
+		if err := os.MkdirAll(tasks, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tasks, "20261201-1000-HIGH-ARCH-rush-ticket.md"), []byte("# rollout\n\nСтатус: в работе\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	set := func(args ...string) (int, string, string) {
+		t.Helper()
+		opts, err := parseArgs(args, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := run(context.Background(), opts, &out, &stderr)
+		return code, out.String(), stderr.String()
+	}
+	if code, out, errOut := set("--rush", "demo", "--ticket", "rush-ticket", "--why", "TEST rollout"); code != 0 || !strings.Contains(out, "rush: demo до закрытия rush-ticket (TEST rollout)") || errOut != "" {
+		t.Fatalf("set rush: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := set("--rush", "akit", "--ticket", "rush-ticket"); code != 0 || !strings.Contains(errOut, "replacing rush for demo ("+repoA+")") || !strings.Contains(out, "rush: akit до закрытия rush-ticket") {
+		t.Fatalf("replace rush: code=%d out=%q err=%q", code, out, errOut)
+	}
+	path, _ := pressure.RushPath()
+	got, err := pressure.ReadRush(path)
+	wantCommon, _ := pressure.RushCommonDir(repoB)
+	if err != nil || got.Project != wantCommon {
+		t.Fatalf("stored project = %+v, %v; want common dir %s", got, err, wantCommon)
+	}
+	if code, out, errOut := set("--rush-off"); code != 0 || !strings.Contains(out, "rush mode off") || errOut != "" {
+		t.Fatalf("rush off: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if err := pressure.ClearRush(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, errOut := set(); strings.Contains(out, "rush:") || errOut != "" {
+		t.Fatalf("off status: out=%q err=%q", out, errOut)
+	}
+	if err := pressure.SetRush(path, pressure.Rush{Project: repoA, Ticket: "rush-ticket", TicketStamp: "20261201-1000", Since: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoA, "docs", "tasks", "20261201-1000-HIGH-ARCH-rush-ticket.md"), []byte("# rollout\n\nСтатус: готово\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, errOut := set(); strings.Contains(out, "rush: снят") || !strings.Contains(errOut, "rush: снят — тикет rush-ticket закрыт") {
+		t.Fatalf("closed ticket removal: out=%q err=%q", out, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(repoA, "docs", "tasks", "20261201-1000-HIGH-ARCH-rush-ticket.md"), []byte("# rollout\n\nСтатус: в работе\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, errOut := set(); strings.Contains(out, "rush:") || errOut != "" {
+		t.Fatalf("reopened ticket revived removed rush: out=%q err=%q", out, errOut)
+	}
+	if err := pressure.SetRush(path, pressure.Rush{Project: repoA, Ticket: "rush-ticket", TicketStamp: "20261201-1000", Since: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, errOut := set(); strings.Contains(out, "rush:") || !strings.Contains(errOut, "warning: cannot read rush mode") {
+		t.Fatalf("corrupt status: out=%q err=%q", out, errOut)
+	}
+}
+
+func TestHelpAndParseErrorRemoveClosedRush(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	project := filepath.Join(t.TempDir(), "repo")
+	cmd := exec.Command("git", "init", "-q", project)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	ticketPath := filepath.Join(project, "docs", "tasks", "20261201-1000-HIGH-closed.md")
+	if err := os.MkdirAll(filepath.Dir(ticketPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ticketPath, []byte("# closed\n\nСтатус: готово\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statePath, _ := pressure.RushPath()
+	if err := pressure.SetRush(statePath, pressure.Rush{Project: project, Ticket: "closed", TicketStamp: "20261201-1000", Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-h"}, {"--help-json"}, {"--nonsense"}} {
+		if err := os.WriteFile(ticketPath, []byte("# closed\n\nСтатус: готово\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		_, parseErr := parseArgsWithCleanup(args, time.Now(), &stderr)
+		if parseErr == nil {
+			t.Fatalf("parseArgsWithCleanup(%v) succeeded", args)
+		}
+		if !strings.Contains(stderr.String(), "rush: снят") {
+			t.Errorf("args %v did not report closed rush removal: stderr=%q", args, stderr.String())
+		}
+		if strings.Contains(args[0], "help-json") {
+			if err := clihelp.Print(&out, machineHelp); err != nil {
+				t.Fatal(err)
+			}
+			var payload any
+			if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+				t.Errorf("--help-json stdout is not JSON: %q: %v", out.String(), err)
+			}
+			if !strings.Contains(stderr.String(), "rush: снят") {
+				t.Errorf("--help-json removal notice missing from stderr: %q", stderr.String())
+			}
+		}
+		state, err := pressure.ReadRush(statePath)
+		if err != nil || state.Project != "" {
+			t.Fatalf("args %v left closed rush state: %+v, %v", args, state, err)
+		}
+		if len(args) > 0 && args[0] != "--nonsense" && parseErr == nil {
+			t.Fatalf("expected help result for %v", args)
+		}
+		if err := pressure.SetRush(statePath, pressure.Rush{Project: project, Ticket: "closed", TicketStamp: "20261201-1000", Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRushActivationRejectsMissingAndClosedTicketsAndBadNeighbors(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	project := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", project)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	tasks := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(tasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"20261201-1000-HIGH-ARCH-closed.md": "# closed\n\nСтатус: готово\n",
+		"20261201-1100-HIGH-ARCH-open.md":   "# open\n\nСтатус: открыт\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tasks, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runRush := func(ticket string) (int, string) {
+		opts, err := parseArgs([]string{"--rush", project, "--ticket", ticket}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := run(context.Background(), opts, &out, &stderr)
+		return code, stderr.String()
+	}
+	if code, stderr := runRush("missing"); code == 0 || !strings.Contains(stderr, "does not exist") {
+		t.Fatalf("missing ticket: %d %q", code, stderr)
+	}
+	if code, stderr := runRush("closed"); code == 0 || !strings.Contains(stderr, "already closed") {
+		t.Fatalf("closed ticket: %d %q", code, stderr)
+	}
+	if err := os.WriteFile(filepath.Join(tasks, "20260230-1200-MED-neighbor.md"), []byte("Статус: открыт"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr := runRush("open"); code == 0 || !strings.Contains(stderr, "invalid task filename") {
+		t.Fatalf("bad neighbor filename: %d %q", code, stderr)
+	}
+	if err := os.Remove(filepath.Join(tasks, "20260230-1200-MED-neighbor.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasks, "20261201-1200-MED-neighbor.md"), []byte("Статус: nonsense"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr := runRush("open"); code == 0 || !strings.Contains(stderr, "unknown status") {
+		t.Fatalf("bad neighbor status: %d %q", code, stderr)
+	}
+}
+
+func TestRushActivationFromSubdirectoryAndSeparateGitLinkedWorktree(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	base := t.TempDir()
+	project := filepath.Join(base, "main-tree")
+	gitDir := filepath.Join(base, "git-data", "main.git")
+	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit(project, "init", "-q", "--separate-git-dir", gitDir)
+	runGit(project, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "init")
+	mainTasks := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(mainTasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filename := "20261201-1000-HIGH-current.md"
+	body := "# current\n\nСтатус: в работе\n"
+	if err := os.WriteFile(filepath.Join(mainTasks, filename), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(project, "add", filepath.Join("docs", "tasks", filename))
+	runGit(project, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "add rush ticket")
+	subdir := filepath.Join(project, "nested", "deep")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "linked-tree")
+	runGit(project, "worktree", "add", "-q", "-b", "linked", linked)
+
+	activate := func(from, ticketID string) {
+		t.Helper()
+		opts, err := parseArgs([]string{"--rush", from, "--ticket", ticketID}, time.Now())
+		if err != nil {
+			t.Fatalf("parse activation from %s: %v", from, err)
+		}
+		var out, stderr bytes.Buffer
+		if code := run(context.Background(), opts, &out, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("activate from %s: code=%d out=%q stderr=%q", from, code, out.String(), stderr.String())
+		}
+		state, active, err := pressure.CurrentRush(time.Now())
+		if err != nil || !active || state.Root != project {
+			t.Fatalf("CurrentRush after activation from %s = %+v active=%v err=%v; want root %s", from, state, active, err, project)
+		}
+		for _, dir := range []string{project, subdir, linked} {
+			decision, _, err := pressure.InRush(dir, time.Now())
+			if err != nil || decision != pressure.RushEligible {
+				t.Fatalf("InRush(%s) after activation from %s = %v, %v", dir, from, decision, err)
+			}
+		}
+	}
+	activate(subdir, filename)
+	activate(linked, "current")
+}
+
+func TestRushActivationRejectsSeparateGitLinkedTreeWhenPrimaryIsNotAdjacent(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	mainRoot := filepath.Join(t.TempDir(), "primary-area", "main")
+	linkedRoot := filepath.Join(t.TempDir(), "other-area", "linked")
+	gitDir := filepath.Join(t.TempDir(), "metadata", "main.git")
+	if err := os.MkdirAll(filepath.Dir(mainRoot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(linkedRoot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(mainRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit(mainRoot, "init", "-q", "--separate-git-dir", gitDir)
+	runGit(mainRoot, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "init")
+	runGit(mainRoot, "worktree", "add", "-q", "-b", "linked", linkedRoot)
+	if _, err := parseArgs([]string{"--rush", linkedRoot, "--ticket", "missing"}, time.Now()); err == nil || !strings.Contains(err.Error(), "primary checkout") {
+		t.Fatalf("activation from unresolvable linked tree error = %v", err)
+	}
+}
+
+func TestClosedRushCleanupDoesNotRemoveConcurrentReplacement(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	project := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", project)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	tasks := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(tasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, status string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(tasks, name), []byte("Статус: "+status+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("20261201-1000-HIGH-ARCH-closed.md", "готово")
+	write("20261201-1100-HIGH-ARCH-new.md", "в работе")
+	path, _ := pressure.RushPath()
+	old := pressure.Rush{Project: project, Ticket: "closed", TicketStamp: "20261201-1000", Since: time.Now()}
+	if err := pressure.SetRush(path, old); err != nil {
+		t.Fatal(err)
+	}
+	beforeClearClosedRush = func() {
+		beforeClearClosedRush = nil
+		if err := pressure.SetRush(path, pressure.Rush{Project: project, Ticket: "new", TicketStamp: "20261201-1100", Since: old.Since.Add(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { beforeClearClosedRush = nil }()
+	var out, stderr bytes.Buffer
+	clearClosedRush(time.Now(), &stderr)
+	got, err := pressure.ReadRush(path)
+	if err != nil || got.Ticket != "new" || strings.Contains(out.String(), "снят") {
+		t.Fatalf("replacement cleanup: %+v err=%v out=%q stderr=%q", got, err, out.String(), stderr.String())
+	}
+}
+
+func TestRushStatusDoesNotSkipBusyMeasurement(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	procRoot := proc(t, "0")
+	project := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", project)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	tasks := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(tasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasks, "20261201-1000-HIGH-ARCH-rush-ticket.md"), []byte("# rollout\n\nСтатус: в работе\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rushPath, _ := pressure.RushPath()
+	if err := pressure.SetRush(rushPath, pressure.Rush{Project: project, Ticket: "rush-ticket", TicketStamp: "20261201-1000", Since: now, Why: "pilot"}); err != nil {
+		t.Fatal(err)
+	}
+	quietPath, _ := pressure.QuietPath()
+	if err := pressure.SetQuiet(quietPath, pressure.QuietNote{Until: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := parseArgs(nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.procRoot = procRoot
+	var out, stderr bytes.Buffer
+	currentRushCalls := 0
+	currentRush = func(now time.Time) (pressure.Rush, bool, error) {
+		currentRushCalls++
+		return pressure.CurrentRush(now)
+	}
+	defer func() { currentRush = pressure.CurrentRush }()
+	code := run(context.Background(), opts, &out, &stderr)
+	if code != exitBusy || currentRushCalls != 1 || !strings.Contains(out.String(), "rush: "+filepath.Base(project)+" до закрытия rush-ticket (pilot)") || !strings.Contains(out.String(), "quiet mode") {
+		t.Fatalf("busy with rush+quiet: code=%d CurrentRush calls=%d out=%q stderr=%q", code, currentRushCalls, out.String(), stderr.String())
+	}
+}
+
+func TestIgnoreQuietCannotSetOrClearRush(t *testing.T) {
+	for _, args := range [][]string{{"--ignore-quiet", "--rush", ".", "--ticket", "test-ticket"}, {"--ignore-quiet", "--rush-off"}} {
+		if _, err := parseArgs(args, time.Now()); err == nil {
+			t.Errorf("parseArgs(%q) accepted --ignore-quiet with a rush change", args)
 		}
 	}
 }

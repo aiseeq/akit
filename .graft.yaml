@@ -5,6 +5,11 @@ graft: '>=2.37.0'
 go_fix:
   enabled: true
 
+# Temporary: shellcmd is not ready for mvdan.cc/sh v3.15.0; these branches keep the module versions of main.
+# Remove together with the upgrade.
+modules:
+  hold_branches: [wait-fails-sweep, rush-mode, tk-transfer-hint, wait-feed, tl-db-wt, uw-db-files]
+
 tasks:
   test:
     desc: все тесты

@@ -27,6 +27,7 @@ import (
 	"github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/akit/queuegate"
 	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/taskstate"
 	"github.com/aiseeq/akit/timearg"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -821,7 +822,7 @@ func validateList(o *options, pos []string) error {
 	if len(pos) > 0 {
 		return errors.New("ls takes no id")
 	}
-	if o.status != "" && !validStatus(o.status) {
+	if o.status != "" && !taskstate.ValidStatus(o.status) {
 		return fmt.Errorf("unknown status %q", o.status)
 	}
 	if o.by != "" && !nameRE.MatchString(o.by) {
@@ -954,13 +955,6 @@ func duration(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid duration %q", s)
 	}
 	return d, nil
-}
-func validStatus(s string) bool {
-	switch s {
-	case "открыт", "в работе", "ждёт", "на проверке", "готово", "отклонён":
-		return true
-	}
-	return false
 }
 func run(o options, out, errout io.Writer) int {
 	if o.cmd == "guide" {
@@ -1166,7 +1160,7 @@ func validateNewBlockTargets(root, main string, o options, errout io.Writer) int
 		if err != nil {
 			return fail(errout, err)
 		}
-		if closedStatus(target.status) {
+		if taskstate.ClosedStatus(target.status) {
 			return fail(errout, fmt.Errorf("target %s is closed", ref))
 		}
 		target.ref, err = ticketRef(root, target.root, target.id)
@@ -2262,7 +2256,7 @@ func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
 			return nil, fmt.Errorf("invalid task filename %s: %w", en.Name(), err)
 		}
 		s := string(b)
-		st, err := status(s)
+		st, err := taskstate.Status(s)
 		if err != nil {
 			if !tolerateUnknownStatus {
 				return nil, fmt.Errorf("%s: %w", p, err)
@@ -2274,19 +2268,6 @@ func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
 	return ts, nil
 }
 
-// status — статус из строки «Статус: …»; строки нет (тикет старше tk) — открыт: признака закрытия у таких тикетов
-// нет, а спрятать незакрытую работу хуже длинного списка. Строка с неизвестным статусом — ошибка.
-func status(s string) (string, error) {
-	for l := range strings.SplitSeq(s, "\n") {
-		if v, ok := strings.CutPrefix(l, "Статус: "); ok {
-			if !validStatus(v) {
-				return "", fmt.Errorf("unknown status %q", v)
-			}
-			return v, nil
-		}
-	}
-	return "открыт", nil
-}
 func title(s string) string {
 	return cmp.Or(lineValue(s, "# "), "(no title)")
 }
@@ -2351,16 +2332,7 @@ func find(dir, id string) (task, error) {
 	return got[0], nil
 }
 func matchesID(t task, id string) bool {
-	base := filepath.Base(t.path)
-	if t.slug == id || base == id || strings.TrimSuffix(base, ".md") == id {
-		return true
-	}
-	for _, old := range taskRenamedFrom(t) {
-		if old == id || strings.TrimSuffix(old, ".md") == id {
-			return true
-		}
-	}
-	return false
+	return taskstate.MatchesID(filepath.Base(t.path), t.slug, id, taskRenamedFrom(t))
 }
 
 type taskName struct{ date, clock, prio, diff, slug string }
@@ -3986,7 +3958,7 @@ func incompleteDatedMinute(value string) bool {
 }
 
 func guardClosedTransition(t task, o options, errout io.Writer) (int, bool) {
-	if !closedStatus(t.status) {
+	if !taskstate.ClosedStatus(t.status) {
 		return 0, false
 	}
 	if o.cmd == "start" && o.reopen {
@@ -4020,7 +3992,7 @@ func lastClosingJournalLine(body string) string {
 }
 
 func commitTransition(t task, o options, next, body string, glintFindings int, out, errout io.Writer) int {
-	o.reopen = o.reopen && closedStatus(t.status)
+	o.reopen = o.reopen && taskstate.ClosedStatus(t.status)
 	entry := transitionJournal(o, next, glintFindings)
 	_, acceptanceFilled := checkSections(t.body)
 	missingAcceptance := o.cmd == "start" && !isJournal(t) && !acceptanceFilled
@@ -5080,7 +5052,7 @@ func waitConditionReachedErr(t task) (bool, error) {
 			return false, fmt.Errorf("%q: %w", ref, err)
 		}
 		if ok {
-			if !closedStatus(linked.status) {
+			if !taskstate.ClosedStatus(linked.status) {
 				return false, nil
 			}
 			if closedAfterWait(linked, t.body) {
@@ -5100,7 +5072,7 @@ func waitConditionReachedErr(t task) (bool, error) {
 		if !exists {
 			continue
 		}
-		if !closedStatus(linked.status) {
+		if !taskstate.ClosedStatus(linked.status) {
 			return false, nil
 		}
 		if closedAfterWait(linked, t.body) {
@@ -5179,7 +5151,7 @@ func journalSection(body string) string {
 }
 
 func closedAfterWait(linked *task, waitingBody string) bool {
-	if linked == nil || !closedStatus(linked.status) {
+	if linked == nil || !taskstate.ClosedStatus(linked.status) {
 		return false
 	}
 	waited := journalStatusTime(waitingBody, "ждёт")
@@ -5560,7 +5532,7 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 		if err != nil {
 			return nil, false, false, fmt.Errorf("invalid task filename %s: %w", name, err)
 		}
-		st, statusErr := status(string(data))
+		st, statusErr := taskstate.Status(string(data))
 		if statusErr != nil {
 			return nil, false, false, fmt.Errorf("read status in wait reference %s: %w", path, statusErr)
 		}
@@ -5756,7 +5728,7 @@ func orderedNextCandidatesUsing(tasks []task, actor string, gate queuegate.Scope
 				}
 				continue
 			}
-			if closedStatus(target.status) || isArchivedTask(target.path) {
+			if taskstate.ClosedStatus(target.status) || isArchivedTask(target.path) {
 				continue
 			}
 			if targetDepth := 1 + depth(target); targetDepth > maxDepth {
@@ -5813,7 +5785,7 @@ func cachedListBlockMark(project, ref string, allProjects map[string][]task, err
 	if matches != 1 || isArchivedTask(match.path) {
 		return refBlockMark(project, ref, errout)
 	}
-	if !closedStatus(match.status) {
+	if !taskstate.ClosedStatus(match.status) {
 		return " заблокирован: " + ref
 	}
 	return ""
@@ -6074,7 +6046,7 @@ func lintTicket(path, shown string) ([]string, error) {
 func lintTicketBody(body, shown string) []string {
 	var issues []string
 	statusValue, hasStatus := explicitStatus(body)
-	if hasStatus && !validStatus(statusValue) {
+	if hasStatus && !taskstate.ValidStatus(statusValue) {
 		issues = append(issues, shown+": unknown status "+statusValue)
 	}
 	if !hasStatus {

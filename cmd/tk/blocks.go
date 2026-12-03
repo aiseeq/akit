@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/taskstate"
 )
 
 const blockedPrefix = "Заблокирован: "
@@ -246,7 +248,7 @@ func parseTask(path, body string) (task, error) {
 	if !ok {
 		return task{}, fmt.Errorf("invalid task name %s", path)
 	}
-	st, err := status(body)
+	st, err := taskstate.Status(body)
 	if err != nil {
 		return task{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -265,7 +267,7 @@ func attachBlocks(t task, o options, out, errout io.Writer, targets []string) in
 			return fail(errout, err)
 		}
 		targetTask, err := mutateTask(target.dir, target.id, func(current task) (string, error) {
-			if closedStatus(current.status) {
+			if taskstate.ClosedStatus(current.status) {
 				return "", fmt.Errorf("target %s is closed", target.id)
 			}
 			body := current.body
@@ -315,7 +317,7 @@ func validateBlockAttachments(t task, o options, targets []string, errout io.Wri
 		if err != nil {
 			return nil, fail(errout, err)
 		}
-		if closedStatus(target.status) {
+		if taskstate.ClosedStatus(target.status) {
 			return nil, fail(errout, fmt.Errorf("target %s is closed", raw))
 		}
 		if sameTicket(taskProject(t.path), t.slug, target.root, target.id) {
@@ -531,7 +533,7 @@ func propagateLink(sourcePath string, source task, ref string, o options, out, e
 		fmt.Fprintf(errout, "tk: warning: missing blocking link %s from %s\n", ref, source.slug)
 		return "", os.ErrNotExist
 	}
-	if isArchivedTask(neighbor.path) || closedStatus(neighbor.status) {
+	if isArchivedTask(neighbor.path) || taskstate.ClosedStatus(neighbor.status) {
 		release()
 		return "", nil
 	}
@@ -762,9 +764,7 @@ func unblockTransferredKey(o options, key string, out, errout io.Writer) int {
 	return 0
 }
 
-// closedStatus: a ticket in this status blocks nothing and takes no new links.
-func closedStatus(s string) bool { return s == "готово" || s == "отклонён" }
-
+// blockMark returns a display mark for the first active blocker, if any.
 func blockMark(t task, errout io.Writer) string {
 	project := taskProject(t.path)
 	for _, ref := range headerLinks(t.body, blockedPrefix) {
@@ -788,12 +788,12 @@ func refBlockMarkForTask(project, ref, blockedSlug string, errout io.Writer) str
 			return ""
 		}
 		if b, e := os.ReadFile(path); e == nil {
-			st, statusErr := status(string(b))
+			st, statusErr := taskstate.Status(string(b))
 			if statusErr != nil {
 				fmt.Fprintf(errout, "tk: warning: cannot read blocking ticket %s: %v\n", ref, statusErr)
 				return ""
 			}
-			if !closedStatus(st) {
+			if !taskstate.ClosedStatus(st) {
 				return " заблокирован: " + ref
 			}
 		} else if !errors.Is(e, os.ErrNotExist) {
@@ -936,7 +936,7 @@ func validatePriorityFloor(t task, o options, errout io.Writer) int {
 			fmt.Fprintf(errout, "tk: cannot read blocking ticket %s: %v\n", ref, err)
 			return exitUsage
 		}
-		if isArchivedTask(target.path) || closedStatus(target.status) {
+		if isArchivedTask(target.path) || taskstate.ClosedStatus(target.status) {
 			continue
 		}
 		if blockPrioRank(o.prio) > blockPrioRank(target.prio) {

@@ -1,0 +1,95 @@
+package taskstate
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseFilenameAndStatus(t *testing.T) {
+	stamp, slug, err := ParseFilename("20261201-1842-HIGH-ARCH-rush-mode.md")
+	if err != nil || stamp != "20261201-1842" || slug != "rush-mode" {
+		t.Fatalf("ParseFilename = %q %q %v", stamp, slug, err)
+	}
+	if _, _, err := ParseFilename("20260230-1842-HIGH-ARCH-rush-mode.md"); !errors.Is(err, ErrInvalidFilename) {
+		t.Fatal("invalid date accepted")
+	}
+	status, err := Status("# task\n\nСтатус: отклонён\n")
+	if err != nil || status != "отклонён" || !ClosedStatus(status) {
+		t.Fatalf("Status = %q, %v", status, err)
+	}
+	if _, err := Status("Статус: unknown"); err == nil {
+		t.Fatal("unknown status accepted")
+	}
+}
+
+func TestFindByCreationStampUsesStampAndSavedSlug(t *testing.T) {
+	project := t.TempDir()
+	dir := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	current := "20261201-1842-MED-current.md"
+	body := "# renamed\n\nСтатус: в работе\n\n## Журнал\n- 2026-12-01 18:45 переименован — test: 20261201-1842-HIGH-old-slug.md → " + current + "\n"
+	if err := os.WriteFile(filepath.Join(dir, current), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The same slug on a different creation stamp must never be selected.
+	if err := os.WriteFile(filepath.Join(dir, "20261202-0900-HIGH-old-slug.md"), []byte("Статус: открыт\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := FindByCreationStamp(project, "20261201-1842", "old-slug")
+	if err != nil || filepath.Base(got.Path) != current || got.Slug != "current" {
+		t.Fatalf("FindByCreationStamp = %+v, %v", got, err)
+	}
+	if _, err := FindByCreationStamp(project, "20261203-0900", "old-slug"); err == nil {
+		t.Fatal("missing creation stamp resolved by matching slug")
+	}
+}
+
+func TestFindWithArchiveUsesTkShowIDForms(t *testing.T) {
+	project := t.TempDir()
+	dir := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filename := "20261201-1100-HIGH-current.md"
+	body := "# current\n\nСтатус: в работе\n\n## Журнал\n- 2026-12-01 11:00 переименован — test: 20261201-1000-MED-old-name.md → " + filename + "\n"
+	if err := os.WriteFile(filepath.Join(dir, filename), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{
+		"current", filename, "20261201-1100-HIGH-current", "20261201-1000-MED-old-name.md", "20261201-1000-MED-old-name",
+	} {
+		ticket, err := FindWithArchive(project, id)
+		if err != nil || ticket.Slug != "current" {
+			t.Errorf("FindWithArchive(%q) = %+v, %v", id, ticket, err)
+		}
+	}
+}
+
+func TestRenameJournalMatchesOnlySourceFilename(t *testing.T) {
+	body := "## Журнал\n- 2026-12-01 11:00 переименован — test: 20261201-1000-HIGH-old.md → 20261201-1100-MED-intermediate.md\n"
+	if !MatchesID("20261201-1200-MED-current.md", "current", "20261201-1000-HIGH-old.md", historyFilenames(body)) {
+		t.Fatal("source rename filename did not match")
+	}
+	if MatchesID("20261201-1200-MED-current.md", "current", "20261201-1100-MED-intermediate.md", historyFilenames(body)) {
+		t.Fatal("rename destination filename matched, want tk main behavior")
+	}
+}
+
+func TestFindByCreationStampRejectsUnrelatedSingleCandidate(t *testing.T) {
+	project := t.TempDir()
+	dir := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20261201-1842-MED-other.md"), []byte("Статус: открыт\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindByCreationStamp(project, "20261201-1842", "saved-slug"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("FindByCreationStamp error = %v, want ticket not found", err)
+	}
+}
