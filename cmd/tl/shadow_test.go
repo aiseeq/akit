@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/internal/buildcode"
 	"github.com/aiseeq/akit/internal/dbtest"
 	"github.com/aiseeq/akit/transcript"
 )
@@ -27,6 +28,9 @@ const shadowPidsEnv = "TL_TEST_SHADOW_PIDS"
 
 // TestMain dispatches detached shadow repeats and helper children before running tests.
 func TestMain(m *testing.M) {
+	// Сборка go test кода кэшей не несёт; свой на каждый запуск — запись прежнего запуска не читается.
+	code := "test-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	buildcode.Wait, buildcode.Reply = code, code
 	if spec := os.Getenv("TL_SHADOW_LAUNCH"); spec != "" {
 		data, err := os.ReadFile(spec)
 		if err != nil {

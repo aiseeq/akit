@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/internal/buildcode"
 	"github.com/aiseeq/akit/transcript"
 )
 
@@ -204,7 +205,7 @@ func TestCachePrivacyAndAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := New()
-	wantDir := cacheCode + "-" + runtime.Version() + "-" + runtime.GOOS + "-" + runtime.GOARCH
+	wantDir := buildcode.Reply + "-" + runtime.Version() + "-" + runtime.GOOS + "-" + runtime.GOARCH
 	if filepath.Base(c.dir) != wantDir {
 		t.Fatal("code fingerprint missing from directory")
 	}

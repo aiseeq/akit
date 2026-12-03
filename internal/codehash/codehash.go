@@ -14,11 +14,27 @@ import (
 	"strings"
 )
 
-// IgnoredGoFiles and EmbedFiles are included because build-tagged source and embedded data can affect builds.
-const listFormat = `{{if .Module}}{{.Module.Path}}\t{{.Module.Version}}\t{{.Module.Dir}}\t` +
-	`{{with .Module.Replace}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{else}}\t\t{{end}}\t{{.Dir}}\t` +
-	`{{join .GoFiles ","}},{{join .CgoFiles ","}},{{join .IgnoredGoFiles ","}},{{join .EmbedFiles ","}},` +
-	`{{join .CFiles ","}},{{join .HFiles ","}},{{join .SFiles ","}},{{join .SysoFiles ","}}{{end}}`
+// fileKinds are the go list fields with the files of a package. IgnoredGoFiles and EmbedFiles are included because
+// build-tagged source and embedded data can affect builds.
+var fileKinds = []string{"GoFiles", "CgoFiles", "IgnoredGoFiles", "EmbedFiles", "CFiles", "HFiles", "SFiles", "SysoFiles"}
+
+const moduleFields = `{{.ImportPath}}\t{{.Module.Path}}\t{{.Module.Version}}\t{{.Module.Dir}}\t` +
+	`{{with .Module.Replace}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{else}}\t\t{{end}}\t{{.Dir}}`
+
+const moduleFieldCount = 8
+
+func listFormat() string {
+	var b strings.Builder
+	b.WriteString("{{if .Module}}" + strings.ReplaceAll(moduleFields, `\t`, "\t"))
+	for _, kind := range fileKinds {
+		b.WriteString("\t{{join ." + kind + " \",\"}}")
+	}
+	b.WriteString("{{end}}")
+	return b.String()
+}
+
+// unhashedFlags replace files the hash reads: with one of them in GOFLAGS the build uses others.
+var unhashedFlags = []string{"-overlay", "-modfile", "-toolexec"}
 
 type moduleFile struct {
 	Go        string
@@ -41,27 +57,30 @@ type moduleFile struct {
 
 // Hash returns a hash of the package's non-test source dependencies, dependency
 // module versions, local replacement files, and build-affecting go.mod directives.
-// excludedFile is omitted by basename from the package at packageDir.
-func Hash(packageDir, excludedFile string) (string, error) {
-	var err error
-	packageDir, err = filepath.Abs(packageDir)
+func Hash(packageDir string) (string, error) {
+	packageDir, err := filepath.Abs(packageDir)
 	if err != nil {
 		return "", fmt.Errorf("absolute package path: %w", err)
 	}
-	formatString := strings.ReplaceAll(listFormat, `\t`, "\t")
-	cmd := exec.Command("go", "list", "-deps", "-f", formatString, ".")
+	goEnv := exec.Command("go", "env", "GOMOD", "GOFLAGS")
+	goEnv.Dir = packageDir
+	env, err := goEnv.Output()
+	if err != nil {
+		return "", commandError("go env GOMOD GOFLAGS", err)
+	}
+	gomod, goflags, _ := strings.Cut(string(env), "\n")
+	for _, flag := range unhashedFlags {
+		if strings.Contains(goflags, flag) {
+			return "", fmt.Errorf("GOFLAGS has %s: the build would use files the hash does not cover", flag)
+		}
+	}
+	cmd := exec.Command("go", "list", "-deps", "-f", listFormat(), ".")
 	cmd.Dir = packageDir
 	out, err := cmd.Output()
 	if err != nil {
 		return "", commandError("go list -deps", err)
 	}
-	goEnv := exec.Command("go", "env", "GOMOD")
-	goEnv.Dir = packageDir
-	gomod, err := goEnv.Output()
-	if err != nil {
-		return "", commandError("go env GOMOD", err)
-	}
-	modEdit := exec.Command("go", "mod", "edit", "-json", strings.TrimSpace(string(gomod)))
+	modEdit := exec.Command("go", "mod", "edit", "-json", gomod)
 	modEdit.Dir = packageDir
 	modJSON, err := modEdit.Output()
 	if err != nil {
@@ -85,7 +104,7 @@ func Hash(packageDir, excludedFile string) (string, error) {
 			return "", err
 		}
 	}
-	if err := hashPackages(hash, out, packageDir, excludedFile); err != nil {
+	if err := hashPackages(hash, out); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
@@ -106,15 +125,18 @@ func writeHash(w io.Writer, format string, args ...any) error {
 	return nil
 }
 
-func hashPackages(hash io.Writer, out []byte, packageDir, excludedFile string) error {
+func hashPackages(hash io.Writer, out []byte) error {
 	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 8 {
+		if len(fields) != moduleFieldCount+len(fileKinds) {
 			return fmt.Errorf("unexpected go list line %q", line)
 		}
-		modPath, version, root, replacement, replacementVersion, replacementDir, dir, files := fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7]
+		importPath, modPath, version, root := fields[0], fields[1], fields[2], fields[3]
+		replacement, replacementVersion, replacementDir, dir := fields[4], fields[5], fields[6], fields[7]
+		files := fields[moduleFieldCount:]
 		if replacement != "" && replacementVersion != "" || replacement == "" && version != "" {
-			if err := writeHash(hash, "module %s@%s => %s@%s\n", modPath, version, replacement, replacementVersion); err != nil {
+			// The version fixes the contents; build tags still choose the files.
+			if err := writeHash(hash, "module %s@%s => %s@%s %s %q\n", modPath, version, replacement, replacementVersion, importPath, files); err != nil {
 				return err
 			}
 			continue
@@ -126,23 +148,26 @@ func hashPackages(hash io.Writer, out []byte, packageDir, excludedFile string) e
 		if err != nil {
 			return fmt.Errorf("relative package path: %w", err)
 		}
-		if err := hashPackageFiles(hash, files, modPath, rel, dir, packageDir, excludedFile); err != nil {
-			return err
+		for i, names := range files {
+			if err := hashPackageFiles(hash, fileKinds[i], names, modPath, rel, dir); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func hashPackageFiles(hash io.Writer, files, modPath, rel, dir, packageDir, excludedFile string) error {
+// hashPackageFiles hashes the files with their kind: a build tag moves a file between kinds without changing it.
+func hashPackageFiles(hash io.Writer, kind, files, modPath, rel, dir string) error {
 	for name := range strings.SplitSeq(files, ",") {
-		if name == "" || strings.HasSuffix(name, "_test.go") || dir == packageDir && name == excludedFile {
+		if name == "" || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return fmt.Errorf("read %s: %w", filepath.Join(dir, name), err)
 		}
-		if err := writeHash(hash, "file %s/%s %d\n", modPath, filepath.ToSlash(filepath.Join(rel, name)), len(data)); err != nil {
+		if err := writeHash(hash, "%s %s/%s %d\n", kind, modPath, filepath.ToSlash(filepath.Join(rel, name)), len(data)); err != nil {
 			return err
 		}
 		if _, err := hash.Write(data); err != nil {

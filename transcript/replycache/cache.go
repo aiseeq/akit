@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/internal/buildcode"
 	"github.com/aiseeq/akit/transcript"
 )
 
@@ -66,13 +67,17 @@ type Cache struct {
 }
 
 // New uses the standard user cache directory. An unavailable cache is harmless.
+// A binary built without a linked code gets no cache.
 func New() *Cache {
+	if buildcode.Reply == "" {
+		return &Cache{}
+	}
 	root, err := os.UserCacheDir()
 	if err != nil { //nolint:silent-error-handling // Без каталога кэша потребитель читает оригинал.
 		return &Cache{}
 	}
 	root = filepath.Join(root, "akit", "transcript-replies")
-	code := cacheCode + "-" + runtime.Version() + "-" + runtime.GOOS + "-" + runtime.GOARCH
+	code := buildcode.Reply + "-" + runtime.Version() + "-" + runtime.GOOS + "-" + runtime.GOARCH
 	return &Cache{root: root, dir: filepath.Join(root, code)}
 }
 

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiseeq/akit/internal/buildcode"
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
 )
@@ -26,6 +27,8 @@ var afterWaitRead = func(string) {}
 
 // waitCacheVersion — формат записи кэша ожиданий.
 const waitCacheVersion = 10
+
+var errNoBuildCode = errors.New("this tl was built without a cache code (graft build sets it)")
 
 var errWaitCacheDecode = errors.New("invalid wait cache entry")
 
@@ -65,16 +68,22 @@ type waitCache struct {
 	misses   atomic.Int64 // транскрипты, прочитанные мимо кэша
 }
 
-// newWaitCache — кэш под код этой сборки: исходники, от которых зависит запись (waitCacheCode), версия Go и платформа.
-// Отпечаток всего бинаря менялся бы с каждой установкой: в бинарь вшиты ревизия и пути сборки.
+// newWaitCache — кэш под код этой сборки: исходники, от которых зависит запись (buildcode), версия Go и платформа.
+// Отпечаток всего бинаря менялся бы с каждой установкой: в бинарь вшита ревизия. Сборка без кода кэш не читает и не
+// пишет: чью запись она прочла бы, неизвестно.
 func newWaitCache(stderr io.Writer) *waitCache {
+	if buildcode.Wait == "" {
+		cache := &waitCache{stderr: stderr}
+		cache.warn(errNoBuildCode)
+		return cache
+	}
 	dir, err := waitCacheDir()
 	if err != nil {
 		cache := &waitCache{stderr: stderr}
 		cache.warn(err)
 		return cache
 	}
-	return &waitCache{dir: dir, code: waitCacheCode + " " + runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH, stderr: stderr}
+	return &waitCache{dir: dir, code: buildcode.Wait + " " + runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH, stderr: stderr}
 }
 
 func waitCacheDir() (string, error) {
@@ -187,6 +196,9 @@ func (c *waitCache) cleanup(now time.Time) {
 }
 
 func (c *waitCache) events(path string) ([]cachedWaitEvent, error) {
+	if c.dir == "" {
+		return readWaitEvents(path)
+	}
 	if events, state, err := c.load(path, true); err == nil && state == waitCacheHit {
 		return events, nil
 	} else if err != nil && !errors.Is(err, errWaitCacheDecode) {

@@ -80,7 +80,7 @@ func previousGoVersion(t *testing.T, version string) string {
 
 func (f fixture) hash(t *testing.T) string {
 	t.Helper()
-	h, err := Hash(f.pkg, "const.go")
+	h, err := Hash(f.pkg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,13 +223,50 @@ func TestHashIncludesIgnoredGoAndEmbedFiles(t *testing.T) {
 	}
 }
 
-func TestHashIgnoresTaggedTestAndExcludedFile(t *testing.T) {
+func TestHashIncludesBuildTags(t *testing.T) {
+	f := newFixture(t)
+	before := f.hash(t)
+	t.Setenv("GOFLAGS", "-modcacherw -tags=codehash_review")
+	if after := f.hash(t); after == before {
+		t.Fatalf("a build tag that adds a file did not change hash %s", after)
+	}
+}
+
+func TestHashIncludesWorkspaceModules(t *testing.T) {
+	f := newFixture(t)
+	before := f.hash(t)
+	work := filepath.Join(f.root, "go.work")
+	writeFile(t, work, fmt.Sprintf("go %s\n\nuse (\n\t.\n\t./dep-b\n)\n", previousGoVersion(t, f.toolchain)))
+	t.Setenv("GOWORK", work)
+	// dep-b has the sources of dep-a: only its own edit tells that the workspace module is hashed.
+	writeFile(t, filepath.Join(f.depB, "dep.go"), "package dep\n\nconst Value = 2\n")
+	after := f.hash(t)
+	if after == before {
+		t.Fatalf("a workspace module did not change hash %s", after)
+	}
+	writeFile(t, filepath.Join(f.depB, "dep.go"), "package dep\n\nconst Value = 3\n")
+	if got := f.hash(t); got == after {
+		t.Fatalf("editing a workspace module did not change hash %s", got)
+	}
+}
+
+func TestHashRejectsFlagsThatReplaceFiles(t *testing.T) {
+	f := newFixture(t)
+	for _, flag := range []string{"-overlay=overlay.json", "-modfile=other.mod", "-toolexec=tool"} {
+		t.Setenv("GOFLAGS", "-modcacherw "+flag)
+		if h, err := Hash(f.pkg); err == nil || !strings.Contains(err.Error(), "GOFLAGS has") {
+			t.Fatalf("GOFLAGS %s: hash %q, err %v", flag, h, err)
+		}
+	}
+}
+
+func TestHashIgnoresTaggedTest(t *testing.T) {
 	f := newFixture(t)
 	want := f.hash(t)
+	writeFile(t, filepath.Join(f.pkg, "pkg_test.go"), "package pkg\n")
 	writeFile(t, filepath.Join(f.pkg, "tagged_test.go"), "//go:build codehash_review_test\n\npackage pkg\n\nvar _ = 2\n")
-	writeFile(t, filepath.Join(f.pkg, "const.go"), "package pkg\n\nconst code = \"two\"\n")
 	if got := f.hash(t); got != want {
-		t.Fatalf("tagged test or excluded file changed hash: got %s, want %s", got, want)
+		t.Fatalf("a test or a tagged test changed hash: got %s, want %s", got, want)
 	}
 }
 
@@ -240,6 +277,11 @@ func TestHashIncludesDependencyModuleVersion(t *testing.T) {
 	runModEdit(t, f.root, "-dropreplace=example.com/dep", "-require=example.com/dep@v1.0.0")
 	runGo(t, f.root, "mod", "download", "example.com/dep@v1.0.0")
 	before := f.hash(t)
+	t.Setenv("GOFLAGS", "-modcacherw -tags=codehash_module")
+	if tagged := f.hash(t); tagged == before {
+		t.Fatalf("a build tag that adds a file of a dependency module did not change hash %s", tagged)
+	}
+	t.Setenv("GOFLAGS", "-modcacherw")
 	runModEdit(t, f.root, "-require=example.com/dep@v1.1.0")
 	runGo(t, f.root, "mod", "download", "example.com/dep@v1.1.0")
 	if after := f.hash(t); after == before {
@@ -302,6 +344,7 @@ func newModuleProxy(t *testing.T, root string, modules ...string) string {
 			for name, contents := range map[string]string{
 				module + "@" + version + "/go.mod": moduleFile,
 				module + "@" + version + "/dep.go": "package dep\n\nconst Value = 1\n",
+				module + "@" + version + "/tag.go": "//go:build codehash_module\n\npackage dep\n\nconst Tagged = 1\n",
 			} {
 				file, err := zw.Create(name)
 				if err != nil {
