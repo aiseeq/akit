@@ -14,6 +14,33 @@ import (
 	"github.com/aiseeq/akit/transcript/waits"
 )
 
+func TestUptakeDailyServiceDoesNotExpireWhileQueued(t *testing.T) {
+	data, err := os.ReadFile("../../contrib/systemd/uptake-daily.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := ""
+	lastTimeout := ""
+	for raw := range strings.SplitSeq(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = line
+			continue
+		}
+		if section == "[Service]" {
+			if key, value, ok := strings.Cut(line, "="); ok && key == "TimeoutStartSec" {
+				lastTimeout = value
+			}
+		}
+	}
+	if lastTimeout != "infinity" {
+		t.Fatalf("effective TimeoutStartSec in [Service] = %q, want infinity", lastTimeout)
+	}
+}
+
 func TestParseUptakeArgs(t *testing.T) {
 	now := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
 	a, err := parseUptakeArgs([]string{"--since", "2026-10-25T11:00:00Z", "--out=/tmp/out", "--releases", "rel.tsv"}, now)

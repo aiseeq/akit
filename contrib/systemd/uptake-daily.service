@@ -15,8 +15,8 @@ Nice=10
 # graft does not move a command out of a service, so its IO weight and default ceiling are set here.
 IOWeight=10
 MemoryMax=34%
-# Covers the wait in the heavy queue too.
-TimeoutStartSec=4h
+# The heavy queue may wait arbitrarily long; preserve the previous report until the next report is complete.
+TimeoutStartSec=infinity
 ExecStartPre=/usr/bin/rm -rf %S/akit/uptake/next
 ExecStartPre=/usr/bin/mkdir -p %S/akit/uptake/current
 # --local: the transcripts are on this machine, a busy queue must not send the run elsewhere.

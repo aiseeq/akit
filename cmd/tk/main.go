@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -96,7 +97,8 @@ Flags:
   --repin TEXT   plan: replace a required command from another session; current and previous executors and pin authors are refused; the session and old/new commands are journaled
   --until TEXT   wait: time or condition to wait for (required)
   --older D      archive: closed tickets older than D (default 14d; supports Go durations and d)
-  --timeout D    check, done: limit for each plan command (default 8m)
+  --timeout D    check, done: warn when each plan command has run this long (default 8m); keep waiting
+                 Ctrl+C stops the current command and tk check/done.
 
 show wraps lines longer than 150 characters at spaces (continuation indented
 by two more spaces, ` + "```" + ` blocks as is); the ticket file keeps them whole.
@@ -142,10 +144,10 @@ var executorHistoryRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (?:
 var requiredMentionRE = regexp.MustCompile(`план — \S+: (?:добавлен|перезакреплён) обязательный пункт ([a-z0-9-]+)`)
 
 var errHelp = errors.New("help")
+var errHelpJSON = errors.New("help-json")
 var session = currentSession
 
-// planTimeout — предел одного пункта плана по умолчанию: проверка вроде гейта проекта ждёт очереди тяжёлых задач
-// и идёт минуты, а вызов агента на переднем плане длится не дольше 10 минут. Свой предел — check/done --timeout.
+// planTimeout — срок, после которого tk сообщает, что пункт плана идёт долго; ожидание продолжается.
 var planTimeout = 8 * time.Minute
 
 type options struct {
@@ -235,6 +237,16 @@ func runMain(args []string, now time.Time, out, errout io.Writer) int {
 		fmt.Fprint(out, usage)
 		return 0
 	}
+	if errors.Is(e, errHelpJSON) {
+		if err := json.NewEncoder(out).Encode(struct {
+			Tool string `json:"tool"`
+			Help string `json:"help"`
+		}{Tool: "tk", Help: usage}); err != nil {
+			fmt.Fprintf(errout, "tk: print machine help: %v\n", err)
+			return exitUsage
+		}
+		return 0
+	}
 	if e != nil {
 		fmt.Fprintf(errout, "tk: %v\n(tk -h for usage)\n", e)
 		return exitUsage
@@ -263,6 +275,9 @@ func parseArgs(a []string) (options, error) {
 		return options{}, errors.New("need a command")
 	}
 	for _, v := range a {
+		if v == "--help-json" {
+			return options{}, errHelpJSON
+		}
 		if v == "-h" || v == "--help" {
 			return options{}, errHelp
 		}
@@ -1021,6 +1036,9 @@ const guideText = `Зависимости
   в выдаче, и задача с более высоким приоритетом может идти первой.
 
 Ожидание
+  tk check и tk done ждут выполнения пунктов плана без верхнего предела.
+  --timeout задаёт срок предупреждения в stderr; команда продолжает работу. Если команда зависла,
+  нажмите Ctrl+C: tk остановит её группу процессов и завершит текущий check/done.
   tk wait ID --until "ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём" переводит задачу в «ждёт».
   Другие формы даты: ДД.ММ[ ЧЧ:ММ[:СС]] и ГГГГ-ММ-ДД[ ЧЧ:ММ[:СС]];
   прошедший день в ДД.ММ переносится на следующий год. ISO с T принимается
@@ -1471,7 +1489,7 @@ func runFoundTask(root string, t task, o options, out, errout io.Writer) int {
 	case "show":
 		return showTask(root, t, o, out, errout)
 	case "check":
-		return checkPlan(o.baseRoot, t, o.planLimit(), out)
+		return checkPlanWithWriters(o.baseRoot, t, o.planLimit(), out, errout)
 	case "plan":
 		if o.repin != "" {
 			return repinPlanItem(t, o, out, errout)
@@ -3549,12 +3567,12 @@ func unskipPlanItem(t task, o options, out, errout io.Writer) int {
 }
 
 type planResult struct {
-	item     planJSON
-	exit     int
-	stderr   string
-	timedOut bool
-	skipped  bool
-	limit    time.Duration
+	item    planJSON
+	exit    int
+	stderr  string
+	warned  bool
+	skipped bool
+	stopped bool
 }
 
 // shellEnvDropped — переменные, которые убираются из окружения пункта плана вместе с LD_*, MALLOC_* и
@@ -3569,14 +3587,14 @@ var cancelByStopWithObserver = proc.CancelByStopWithObserver
 // degradedStopWarning — предупреждение, когда отмена остановила только прямого потомка.
 const degradedStopWarning = "остановлен только прямой потомок: pidfd недоступен"
 
-func runPlanItem(root string, item planJSON, timeout time.Duration) planResult {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
+func runPlanItem(root string, item planJSON, timeout time.Duration, warning io.Writer) planResult {
 	// bash — по абсолютному пути, без файлов старта и без того в окружении, что меняет сам bash, а не команду:
 	// BASH_ENV, ENV, функция BASH_FUNC_* или ~/.bashrc (bash читает его и в -c при SSH_CLIENT без SHLVL)
 	// исполнились бы раньше команды и подменили бы её итог, SHELLOPTS=noexec не дал бы ей исполниться (выход 0),
 	// BASHOPTS меняет опции; LD_* и прочие переменные, которые glibc сама убирает у setuid-программ (GCONV_PATH,
 	// LOCPATH, …), подкладывают bash свой код
+	ctx, stopOnSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopOnSignal()
 	cmd := exec.CommandContext(ctx, "/bin/bash", "--norc", "--noprofile", "-c", item.Cmd)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -3590,7 +3608,7 @@ func runPlanItem(root string, item planJSON, timeout time.Duration) planResult {
 		return planResult{item: item, exit: 1, stderr: err.Error()}
 	}
 	// stderr — в файл, не в трубу: оставленный пунктом фоновый процесс держал бы трубу открытой, и Wait
-	// ждал бы его мимо таймаута. Остаток группы после выхода bash убивается: проверка не оставляет процессов.
+	// ждал бы его после выхода bash. Остаток группы после выхода bash убивается: проверка не оставляет процессов.
 	stderr, err := os.CreateTemp("", "tk-plan-*")
 	if err != nil {
 		return planResult{item: item, exit: 1, stderr: firstLine(err.Error())}
@@ -3598,7 +3616,18 @@ func runPlanItem(root string, item planJSON, timeout time.Duration) planResult {
 	defer os.Remove(stderr.Name())
 	defer stderr.Close()
 	cmd.Stderr = stderr
-	err = cmd.Run()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	timer := time.NewTimer(timeout)
+	warned := false
+	select {
+	case err = <-done:
+		timer.Stop()
+	case <-timer.C:
+		fmt.Fprintf(warning, "tk: plan item %q is still running after %s; waiting. If it is stuck, press Ctrl+C to stop this command and tk check/done.\n", item.Name, timeout)
+		warned = true
+		err = <-done
+	}
 	if cancelDegraded {
 		fmt.Fprintln(os.Stderr, degradedStopWarning)
 	}
@@ -3608,14 +3637,8 @@ func runPlanItem(root string, item planJSON, timeout time.Duration) planResult {
 			return planResult{item: item, exit: 1, stderr: "stop leftover processes: " + stopErr.Error()}
 		}
 	}
-	result := planResult{item: item, stderr: firstLine(readHead(stderr.Name()))}
+	result := planResult{item: item, stderr: firstLine(readHead(stderr.Name())), warned: warned, stopped: ctx.Err() != nil}
 	if err == nil {
-		return result
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		result.timedOut = true
-		result.limit = timeout
-		result.exit = -1
 		return result
 	}
 	var exitErr *exec.ExitError
@@ -3648,7 +3671,7 @@ func firstLine(value string) string {
 	return strings.TrimSpace(line)
 }
 
-func runPlan(root string, t task, timeout time.Duration) []planResult {
+func runPlan(root string, t task, timeout time.Duration, warning io.Writer) []planResult {
 	items := planItems(t.body)
 	results := make([]planResult, 0, len(items))
 	for _, item := range items {
@@ -3657,14 +3680,22 @@ func runPlan(root string, t task, timeout time.Duration) []planResult {
 		} else if item.Skipped {
 			results = append(results, planResult{item: item, skipped: true})
 		} else {
-			results = append(results, runPlanItem(root, item, timeout))
+			result := runPlanItem(root, item, timeout, warning)
+			results = append(results, result)
+			if result.stopped {
+				break
+			}
 		}
 	}
 	return results
 }
 
 func checkPlan(root string, t task, timeout time.Duration, out io.Writer) int {
-	results := runPlan(root, t, timeout)
+	return checkPlanWithWriters(root, t, timeout, out, io.Discard)
+}
+
+func checkPlanWithWriters(root string, t task, timeout time.Duration, out, warning io.Writer) int {
+	results := runPlan(root, t, timeout, warning)
 	if len(results) == 0 {
 		fmt.Fprintln(out, "no plan")
 		return 0
@@ -3697,9 +3728,6 @@ func planFailure(result planResult) string {
 	if result.item.Invalid != "" {
 		return fmt.Sprintf("%s: invalid, %s\n", result.item.label(), result.stderr)
 	}
-	if result.timedOut {
-		return fmt.Sprintf("%s: timeout after %s (raise with --timeout)\n", result.item.Name, result.limit)
-	}
 	if result.stderr != "" {
 		return fmt.Sprintf("%s: exit %d, %s\n", result.item.Name, result.exit, result.stderr)
 	}
@@ -3708,11 +3736,11 @@ func planFailure(result planResult) string {
 
 func executePlan(root string, t *task, timeout time.Duration, errout io.Writer) int {
 	var failed []planResult
-	for _, result := range runPlan(root, *t, timeout) {
+	for _, result := range runPlan(root, *t, timeout, errout) {
 		if result.skipped {
 			continue
 		}
-		if result.item.Invalid != "" || result.exit != 0 || result.timedOut {
+		if result.item.Invalid != "" || result.exit != 0 {
 			failed = append(failed, result)
 		}
 	}

@@ -38,7 +38,7 @@ const (
 	shadowLogName      = "errors.log"
 )
 
-var shadowRepeatTimeout = 30 * time.Minute
+var shadowRepeatWarnAfter = 30 * time.Minute
 var shadowRandomFloat = rand.Float64
 var shadowCommand = exec.CommandContext
 var shadowRunFiles = runOutput
@@ -406,7 +406,9 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 			args = []string{"exec", "--heavy", "--local", "--", exe}
 		}
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), spec.Started.Add(shadowRepeatTimeout))
+	// Started is the primary read's start and may predate a long graft queue wait. This process begins after graft
+	// admits the shadow, so the diagnostic work window starts only once graft reports admission.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := shadowCommand(ctx, program, args...)
 	values := map[string]string{shadowChildEnv: specPath, "TL_SHADOW_SLOTS_HELD": "1", "TL_SHADOW_LAUNCH": "", "TL_SHADOW_LOG": "", "TL_SHADOW_PRIMARY": ""}
@@ -419,20 +421,49 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 	if err != nil {
 		return fmt.Errorf("shadow log: %w", err)
 	}
-	filteredLog := &graftLogWriter{w: logFile}
+	admitted := make(chan struct{})
+	var admitOnce sync.Once
+	markAdmitted := func() { admitOnce.Do(func() { close(admitted) }) }
+	filteredLog := &graftLogWriter{w: logFile, onAdmitted: markAdmitted}
 	cmd.Stderr = filteredLog
-	err = cmd.Run()
+	if program == exe {
+		markAdmitted()
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	startTimer := func() {
+		if timer == nil {
+			timer = time.NewTimer(shadowRepeatWarnAfter)
+			timerC = timer.C
+		}
+	}
+	for {
+		select {
+		case <-admitted:
+			startTimer()
+			admitted = nil
+		case <-timerC:
+			fmt.Fprintf(logFile, "tl: shadow repeat is still running after %s; waiting\n", shadowRepeatWarnAfter)
+			timerC = nil
+		case err = <-done:
+			goto repeatFinished
+		}
+	}
+repeatFinished:
+	if timer != nil {
+		timer.Stop()
+	}
 	flushErr := filteredLog.Flush()
 	closeErr := logFile.Close()
-	if ctx.Err() != nil {
-		return errors.Join(appendShadowRecord(spec, timeoutRecord(spec)), removeSpec(specPath), flushErr, closeErr)
-	}
 	return errors.Join(err, flushErr, closeErr)
 }
 
 type graftLogWriter struct {
-	w   io.Writer
-	buf []byte
+	w          io.Writer
+	buf        []byte
+	onAdmitted func()
 }
 
 func (w *graftLogWriter) Write(p []byte) (int, error) {
@@ -444,6 +475,9 @@ func (w *graftLogWriter) Write(p []byte) (int, error) {
 		}
 		line := string(w.buf[:i+1])
 		w.buf = w.buf[i+1:]
+		if (graftAdmittedLine(line) || !strings.HasPrefix(line, "graft:")) && w.onAdmitted != nil {
+			w.onAdmitted()
+		}
 		if !graftServiceLine(line) {
 			if _, err := io.WriteString(w.w, line); err != nil {
 				return len(p), err
@@ -458,6 +492,9 @@ func (w *graftLogWriter) Flush() error {
 		w.buf = nil
 		return nil
 	}
+	if w.onAdmitted != nil && !strings.HasPrefix(string(w.buf), "graft:") {
+		w.onAdmitted()
+	}
 	_, err := w.w.Write(w.buf)
 	w.buf = nil
 	return err
@@ -469,6 +506,10 @@ func graftServiceLine(line string) bool {
 		strings.HasPrefix(line, "graft: exec: heavy, admitted after ") ||
 		strings.Contains(line, "moved from ") && strings.HasPrefix(line, "graft: exec: ") ||
 		strings.HasPrefix(line, "graft: exec: runnable ")
+}
+
+func graftAdmittedLine(line string) bool {
+	return strings.HasPrefix(line, "graft: exec: heavy, admitted after ")
 }
 
 func holdShadowSlots(spec shadowSpec) bool {
@@ -653,21 +694,6 @@ func runShadowChild(specPath string) error {
 	return appendShadowRecord(spec, shadowRepeat(spec, home))
 }
 
-func timeoutRecord(spec shadowSpec) shadowRecord {
-	primary := spec.Primary
-	if primary == "" {
-		primary = backendFiles
-	}
-	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Args: hideArgs(spec.Args), Primary: primary, Fallback: spec.Fallback,
-		Diff: -1, Error: "files repeat timed out after 30m"}
-	if primary == backendDB {
-		rec.DBKeys, rec.DBS, rec.DBCode = len(spec.Keys), round3(spec.PrimaryS), spec.PrimaryCode
-	} else {
-		rec.FilesKeys, rec.FilesS, rec.FilesCode = len(spec.Keys), round3(spec.PrimaryS), spec.PrimaryCode
-	}
-	return rec
-}
-
 func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 	args := make([]string, len(spec.Args))
 	for i, a := range spec.Args {
@@ -686,10 +712,6 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 	if !spec.Cutoff.IsZero() {
 		rec.Until = spec.Cutoff.Format(time.RFC3339Nano)
 	}
-	if !spec.Started.IsZero() && time.Since(spec.Started) >= shadowRepeatTimeout {
-		rec = timeoutRecord(spec)
-		return rec
-	}
 	opts, err := parseArgs(spec.Args, spec.Now)
 	if err != nil {
 		rec.Error = err.Error()
@@ -703,11 +725,7 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 	}
 	a := &answer{}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: spec.Now, collect: a}
-	remaining := shadowRepeatTimeout
-	if !spec.Started.IsZero() {
-		remaining -= time.Since(spec.Started)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), max(remaining, time.Millisecond))
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start := time.Now()
 	var code int
@@ -742,15 +760,7 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		return rec
 	}
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			if primary == backendFiles {
-				rec.Error = "database repeat timed out after 30m"
-			} else {
-				rec.Error = "files repeat timed out after 30m"
-			}
-		} else {
-			rec.Error = hideSafe(err.Error())
-		}
+		rec.Error = hideSafe(err.Error())
 		fmt.Fprintf(os.Stderr, "tl: shadow repeat: %s\n", rec.Error)
 		return rec
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -1353,13 +1354,63 @@ func TestPlanFailureBlocksDoneAndReportsFirstStderrLine(t *testing.T) {
 	}
 }
 
-func TestPlanTimeoutKillsProcessGroup(t *testing.T) {
-	result := runPlanItem(t.TempDir(), planJSON{Name: "slow", Cmd: "sleep 5 & wait"}, 30*time.Millisecond)
-	if !result.timedOut {
-		t.Fatalf("expected timeout, got %#v", result)
+func TestPlanTimeoutWarnsAndWaitsForCompletion(t *testing.T) {
+	old := planTimeout
+	planTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { planTimeout = old })
+	var out bytes.Buffer
+	warningReader, warningWriter := io.Pipe()
+	t.Cleanup(func() { _ = warningWriter.Close() })
+	warningLine := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(warningReader).ReadString('\n')
+		warningLine <- line
+		_, _ = io.Copy(io.Discard, warningReader)
+	}()
+	root := t.TempDir()
+	body := "# x\n\n## План\n- slow: sleep 0.20; echo completed >done\n"
+	done := make(chan int, 1)
+	go func() { done <- checkPlanWithWriters(root, task{body: body}, planTimeout, &out, warningWriter) }()
+	select {
+	case line := <-warningLine:
+		t.Fatalf("warning arrived before its threshold: %q", line)
+	case <-time.After(30 * time.Millisecond):
 	}
-	if msg := planFailure(result); !strings.Contains(msg, "timeout after 30ms") || !strings.Contains(msg, "--timeout") {
-		t.Fatalf("timeout message %q does not name the limit and the flag", msg)
+	var warning string
+	select {
+	case warning = <-warningLine:
+	case <-time.After(time.Second):
+		t.Fatal("long-running warning did not arrive")
+	}
+	if err := warningWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code := <-done
+	if code != 0 || !strings.Contains(out.String(), "slow: ok") {
+		t.Fatalf("check did not finish successfully: code=%d out=%q", code, out.String())
+	}
+	if !strings.Contains(warning, "slow") || !strings.Contains(warning, "still running") || !strings.Contains(warning, "waiting") || !strings.Contains(warning, "Ctrl+C") {
+		t.Fatalf("long-running warning = %q", warning)
+	}
+	if _, err := os.Stat(filepath.Join(root, "done")); err != nil {
+		t.Fatalf("plan command did not reach its final step: %v", err)
+	}
+}
+
+func TestHelpJSONIncludesTimeoutGuidance(t *testing.T) {
+	var out, errout bytes.Buffer
+	if code := runMain([]string{"--help-json"}, time.Now(), &out, &errout); code != 0 {
+		t.Fatalf("help-json code=%d stderr=%q", code, errout.String())
+	}
+	var got struct {
+		Tool string `json:"tool"`
+		Help string `json:"help"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Tool != "tk" || !strings.Contains(got.Help, "warn when each plan command has run this long") || !strings.Contains(got.Help, "Ctrl+C stops the current command") {
+		t.Fatalf("help-json timeout guidance = %#v", got)
 	}
 }
 
@@ -1381,21 +1432,25 @@ func TestPlanTimeoutFlag(t *testing.T) {
 	}
 	root := t.TempDir()
 	path := filepath.Join(root, "20260101-0000-LOW-x.md")
-	body := "# x\n\n## План\n- slow: sleep 2\n"
+	body := "# x\n\n## План\n- slow: sleep 0.12; echo completed >done\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if code := checkPlan(root, task{path: path, body: body}, 50*time.Millisecond, &out); code == 0 || !strings.Contains(out.String(), "slow: timeout after 50ms") {
-		t.Fatalf("check with short limit: code %d, %q", code, out.String())
+	var warning bytes.Buffer
+	if code := checkPlanWithWriters(root, task{path: path, body: body}, 50*time.Millisecond, &out, &warning); code != 0 || !strings.Contains(out.String(), "slow: ok") || !strings.Contains(warning.String(), "still running") {
+		t.Fatalf("check with warning threshold: code %d, out %q, warning %q", code, out.String(), warning.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "done")); err != nil {
+		t.Fatalf("plan command did not reach its final step: %v", err)
 	}
 }
 
 func TestPlanItemStopsLeftoverChild(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 3 & echo $! >pid; echo first >&2"}, 5*time.Second)
-	if elapsed := time.Since(start); elapsed > 2*time.Second || result.exit != 0 || result.timedOut || result.stderr != "first" {
+	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 3 & echo $! >pid; echo first >&2"}, 5*time.Second, io.Discard)
+	if elapsed := time.Since(start); elapsed > 2*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
 		t.Fatalf("leftover child: %v %#v", elapsed, result)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "pid"))
@@ -1424,7 +1479,7 @@ func TestCancelStopDegradedWarnsOnStderr(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"plan item", func(t *testing.T) {
-			if result := runPlanItem(t.TempDir(), planJSON{Name: "degraded", Cmd: "exit 0"}, time.Second); result.exit != 0 {
+			if result := runPlanItem(t.TempDir(), planJSON{Name: "degraded", Cmd: "exit 0"}, time.Second, io.Discard); result.exit != 0 {
 				t.Fatalf("result=%+v", result)
 			}
 		}},
@@ -2354,7 +2409,7 @@ func TestPlanItemIgnoresShellStartupEnv(t *testing.T) {
 	write("bin/bash", "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd := `shopt -q nullglob && exit 5; [ -n "${ENV-}" ] && exit 6; [ -n "${LD_PRELOAD-}${LD_AUDIT-}${LD_LIBRARY_PATH-}${LD_BIND_NOW-}${GCONV_PATH-}${LOCPATH-}${MALLOC_PERTURB_-}${TZDIR-}" ] && exit 4; exit 3`
-	if result := runPlanItem(dir, planJSON{Name: "accept", Cmd: cmd}, planTimeout); result.exit != 3 {
+	if result := runPlanItem(dir, planJSON{Name: "accept", Cmd: cmd}, planTimeout, io.Discard); result.exit != 3 {
 		t.Errorf("exit %d, want 3: %+v", result.exit, result)
 	}
 }

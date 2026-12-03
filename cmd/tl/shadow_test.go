@@ -366,12 +366,19 @@ func TestGraftServiceLinesAreFiltered(t *testing.T) {
 	}
 }
 
-func TestShadowLauncherAndSurvivingRepeatJournalTimeoutOnce(t *testing.T) {
-	oldTimeout, oldCommand := shadowRepeatTimeout, shadowCommand
-	shadowRepeatTimeout = 40 * time.Millisecond
-	t.Cleanup(func() { shadowRepeatTimeout, shadowCommand = oldTimeout, oldCommand })
+func TestShadowLauncherWarnsAfterGraftAdmissionAndWaits(t *testing.T) {
+	oldWarnAfter, oldCommand := shadowRepeatWarnAfter, shadowCommand
+	shadowRepeatWarnAfter = 50 * time.Millisecond
 	dir := t.TempDir()
-	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now(), Journal: filepath.Join(dir, "journal.jsonl"), Slots: filepath.Join(dir, "slots")}
+	routingMarker := filepath.Join(dir, "routing")
+	queueMarker := filepath.Join(dir, "queue")
+	admittedMarker := filepath.Join(dir, "admitted")
+	marker := filepath.Join(dir, "finished")
+	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", "echo 'graft: exec: heavy, on this machine: GRAFT_HEAVY=local (--local)' >&2; : >\"$1\"; sleep .10s; echo 'graft: exec: waiting for the heavy queue' >&2; : >\"$2\"; sleep .10s; echo 'graft: exec: heavy, admitted after 200ms' >&2; : >\"$3\"; sleep .10s; echo done >\"$4\"", "sh", routingMarker, queueMarker, admittedMarker, marker)
+	}
+	t.Cleanup(func() { shadowRepeatWarnAfter, shadowCommand = oldWarnAfter, oldCommand })
+	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now().Add(-time.Hour), Journal: filepath.Join(dir, "journal.jsonl"), Slots: filepath.Join(dir, "slots")}
 	if err := os.MkdirAll(spec.Slots, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -379,46 +386,82 @@ func TestShadowLauncherAndSurvivingRepeatJournalTimeoutOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(specPath)
-	if err != nil {
-		t.Fatal(err)
+	logPath := filepath.Join(dir, "errors.log")
+	done := make(chan error, 1)
+	go func() { done <- runShadowLauncher(specPath, logPath, backendDB) }()
+	readLog := func() string {
+		got, _ := os.ReadFile(logPath)
+		return string(got)
 	}
-	if err := json.Unmarshal(data, &spec); err != nil {
-		t.Fatal(err)
+	waitForFile := func(path string) {
+		t.Helper()
+		deadline := time.After(time.Second)
+		for {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("command did not reach stage %s", path)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
 	}
-	childDone := make(chan error, 1)
-	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		go func() {
-			<-ctx.Done()
-			childDone <- appendShadowRecord(spec, timeoutRecord(spec))
-		}()
-		return exec.CommandContext(ctx, "/bin/sleep", "2")
+	waitForLog := func(contains string) {
+		t.Helper()
+		deadline := time.After(time.Second)
+		for !strings.Contains(readLog(), contains) {
+			select {
+			case <-deadline:
+				t.Fatalf("log did not contain %q: %q", contains, readLog())
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
 	}
-	if err := runShadowLauncher(specPath, filepath.Join(dir, "errors.log"), backendDB); err != nil {
-		t.Fatal(err)
+	waitForLog("on this machine")
+	waitForFile(queueMarker)
+	if got := readLog(); strings.Contains(got, "still running") {
+		t.Fatalf("routing notice or queue wait started warning timer: %q", got)
 	}
-	if err := <-childDone; err != nil {
-		t.Fatal(err)
+	waitForFile(admittedMarker)
+	if got := readLog(); strings.Contains(got, "still running") {
+		t.Fatalf("queue wait started warning timer: %q", got)
 	}
-	if got := countLines(t, spec.Journal); got != 1 {
-		t.Fatalf("timeout was journaled %d times, want 1", got)
+	waitForLog("still running")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("long queue or warning stopped the repeat: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shadow launcher did not finish")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("repeat did not reach its final step: %v", err)
+	}
+	if got, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(got), "still running") || !strings.Contains(string(got), "waiting") {
+		t.Fatalf("long-repeat warning = %q, err=%v", got, err)
+	}
+	if got := countLines(t, spec.Journal); got != 0 {
+		t.Fatalf("warning produced a timeout record: %d", got)
 	}
 }
 
-func TestShadowRepeatTimeoutRecord(t *testing.T) {
-	old := shadowRepeatTimeout
-	shadowRepeatTimeout = time.Millisecond
-	t.Cleanup(func() { shadowRepeatTimeout = old })
-	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now().Add(-time.Second)}
+func TestShadowRepeatIgnoresPrimaryStartAge(t *testing.T) {
+	oldWarnAfter, oldRun := shadowRepeatWarnAfter, shadowRunFiles
+	shadowRepeatWarnAfter = time.Second
+	shadowRunFiles = func(_ options, _ env, _ io.Writer, _ io.Writer) int { return 0 }
+	t.Cleanup(func() { shadowRepeatWarnAfter, shadowRunFiles = oldWarnAfter, oldRun })
+	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now().Add(-time.Hour)}
 	rec := shadowRepeat(spec, t.TempDir())
-	if rec.Diff != -1 || rec.Error != "files repeat timed out after 30m" {
-		t.Fatalf("timeout record: %+v", rec)
+	if rec.Error != "" || rec.Diff != 0 {
+		t.Fatalf("old primary start incorrectly consumed repeat window: %+v", rec)
 	}
 }
 
-func TestShadowFilesRepeatTimesOutDuringRun(t *testing.T) {
-	oldTimeout, oldRun := shadowRepeatTimeout, shadowRunFiles
-	shadowRepeatTimeout = 20 * time.Millisecond
+func TestShadowFilesRepeatRunsPastOldTimeout(t *testing.T) {
+	oldWarnAfter, oldRun := shadowRepeatWarnAfter, shadowRunFiles
+	shadowRepeatWarnAfter = 20 * time.Millisecond
 	blocked := make(chan struct{})
 	shadowRunFiles = func(opts options, e env, stdout, stderr io.Writer) int {
 		<-blocked
@@ -427,43 +470,40 @@ func TestShadowFilesRepeatTimesOutDuringRun(t *testing.T) {
 	unlock := time.AfterFunc(250*time.Millisecond, func() { close(blocked) })
 	t.Cleanup(func() {
 		unlock.Stop()
-		shadowRepeatTimeout, shadowRunFiles = oldTimeout, oldRun
+		shadowRepeatWarnAfter, shadowRunFiles = oldWarnAfter, oldRun
 	})
 	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now()}
 	rec := shadowRepeat(spec, t.TempDir())
-	if rec.Diff != -1 || rec.Error != "files repeat timed out after 30m" {
-		t.Fatalf("mid-run timeout record: %+v", rec)
+	if rec.Diff != 0 || rec.Error != "" {
+		t.Fatalf("repeat stopped after old timeout: %+v", rec)
 	}
 }
 
-func TestDatabaseRepeatTimeoutHasCorrectError(t *testing.T) {
-	oldTimeout := shadowRepeatTimeout
-	shadowRepeatTimeout = 20 * time.Millisecond
-	t.Cleanup(func() { shadowRepeatTimeout = oldTimeout })
+func TestDatabaseRepeatRunsPastOldTimeout(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	gate := make(chan struct{})
 	ch.gate, ch.gateName = gate, "events"
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
-	defer close(gate)
+	time.AfterFunc(250*time.Millisecond, func() { close(gate) })
 	t.Setenv("HOME", e.home)
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	spec := shadowSpec{Args: []string{"--all", "--max", "0"}, Now: time.Now(), Primary: backendFiles, Started: time.Now()}
 	rec := shadowRepeat(spec, e.home)
-	if rec.Diff != -1 || rec.Error != "database repeat timed out after 30m" {
-		t.Fatalf("database repeat timeout record: %+v", rec)
+	if rec.Error != "" {
+		t.Fatalf("database repeat stopped after old timeout: %+v", rec)
 	}
 }
 
-func TestShadowLauncherHoldsSlotsThroughRepeatAndTimesOut(t *testing.T) {
-	oldTimeout, oldCommand := shadowRepeatTimeout, shadowCommand
-	shadowRepeatTimeout = time.Second
+func TestShadowLauncherHoldsSlotsThroughWarningAndCompletion(t *testing.T) {
+	oldWarnAfter, oldCommand := shadowRepeatWarnAfter, shadowCommand
+	shadowRepeatWarnAfter = 20 * time.Millisecond
 	marker := filepath.Join(t.TempDir(), "backend")
 	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s' "$TL_BACKEND" > "$1"; exec sleep 2`, "sh", marker)
+		return exec.CommandContext(ctx, "/bin/sh", "-c", `echo 'graft: exec: heavy, admitted after 0s' >&2; printf '%s' "$TL_BACKEND" > "$1"; exec sleep 0.12`, "sh", marker)
 	}
-	t.Cleanup(func() { shadowRepeatTimeout, shadowCommand = oldTimeout, oldCommand })
+	t.Cleanup(func() { shadowRepeatWarnAfter, shadowCommand = oldWarnAfter, oldCommand })
 	dir := t.TempDir()
 	spec := shadowSpec{Args: []string{"--all"}, Primary: backendDB, Started: time.Now(), Journal: filepath.Join(dir, "journal.jsonl"),
 		Slots: filepath.Join(dir, "slots")}
@@ -493,18 +533,11 @@ func TestShadowLauncherHoldsSlotsThroughRepeatAndTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	if free, err := slotFree(spec.Slots, "all", shadowAll); err != nil || !free {
-		t.Fatalf("slot after timed out repeat: free=%v err=%v", free, err)
+		t.Fatalf("slot after completed repeat: free=%v err=%v", free, err)
 	}
-	data, err := os.ReadFile(spec.Journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec shadowRecord
-	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Diff != -1 || rec.Error != "files repeat timed out after 30m" {
-		t.Fatalf("launcher timeout record: %+v", rec)
+	data, err := os.ReadFile(filepath.Join(dir, "errors.log"))
+	if err != nil || !strings.Contains(string(data), "still running") {
+		t.Fatalf("long-repeat warning = %q, err=%v", data, err)
 	}
 }
 
