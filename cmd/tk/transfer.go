@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/aiseeq/akit/taskstate"
 )
 
 type transferRecord struct {
@@ -49,7 +51,7 @@ func transferTask(root, dir string, o options, out, errout io.Writer) int {
 
 func transferFoundTask(root string, t task, o options, out, errout io.Writer) int {
 	dir := filepath.Dir(t.path)
-	if closedStatus(t.status) || isJournal(t) {
+	if taskstate.ClosedStatus(t.status) || isJournal(t) {
 		return transferError(errout, t.path, "ticket status or kind does not allow transfer")
 	}
 	project := o.mainRoot

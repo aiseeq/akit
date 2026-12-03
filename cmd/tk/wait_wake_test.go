@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/taskstate"
 )
 
 func mustWaitReferences(t *testing.T, value string) []string {
@@ -443,7 +445,7 @@ func TestNextWakesOnClosedCrossProjectWaitReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked, ok, lookupErr := lookupWaitReferenceErr(project, "work/third/workclosed", idx)
-	if lookupErr != nil || !ok || !closedStatus(linked.status) {
+	if lookupErr != nil || !ok || !taskstate.ClosedStatus(linked.status) {
 		t.Fatal("closed work/project/slug reference was not resolved")
 	}
 	if _, ok, err := resolveWaitProject("other"); err != nil || !ok {
@@ -606,7 +608,7 @@ func TestWaitReferenceLookupErrorsAreReturned(t *testing.T) {
 	}
 	index := newWaitReferenceIndex()
 	for _, ref := range []string{"foreign/missing", "foreign/invalid-date"} {
-		if linked, ok, err := lookupWaitReferenceErr(project, ref, index); err == nil && ok && closedStatus(linked.status) {
+		if linked, ok, err := lookupWaitReferenceErr(project, ref, index); err == nil && ok && taskstate.ClosedStatus(linked.status) {
 			t.Errorf("unreadable or malformed reference %q was treated as closed", ref)
 		} else if err == nil {
 			t.Errorf("unreadable or malformed reference %q did not return an error", ref)

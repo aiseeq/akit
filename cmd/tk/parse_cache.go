@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/aiseeq/akit/taskstate"
 )
 
 const parseCacheVersion = 4
@@ -133,7 +135,7 @@ func parseCachedBody(path, body string, info os.FileInfo, tolerateUnknownStatus 
 	if err != nil {
 		return task{}, fmt.Errorf("invalid task filename %s: %w", filepath.Base(path), err)
 	}
-	st, err := status(body)
+	st, err := taskstate.Status(body)
 	if err != nil {
 		if !tolerateUnknownStatus {
 			return task{}, fmt.Errorf("%s: %w", path, err)

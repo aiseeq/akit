@@ -3173,6 +3173,42 @@ func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
 	})
 }
 
+func TestFindDoesNotTreatRenamedSlugAsAliasOfCurrentTask(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"20261201-1000-MED-new-name.md":  "# renamed\n\nСтатус: открыт\n\n## Журнал\n- 2026-12-01 10:00 переименован — tester: old-name → 20261201-1000-MED-new-name.md\n",
+		"20261202-1000-HIGH-old-name.md": "# current\n\nСтатус: открыт\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := find(dir, "old-name")
+	if err == nil || !strings.Contains(err.Error(), "is not unique") {
+		t.Fatalf("find old-name error = %v, want the pre-existing ambiguity", err)
+	}
+}
+
+func TestFindOldSlugWithFullRenameFilenameSelectsCurrentTask(t *testing.T) {
+	dir := t.TempDir()
+	former := "20261201-1000-HIGH-old.md"
+	current := "20261201-1000-MED-renamed.md"
+	files := map[string]string{
+		current:                     "# renamed\n\nСтатус: открыт\n\n## Журнал\n- 2026-12-01 10:00 переименован — tester: " + former + " → " + current + "\n",
+		"20261202-1000-HIGH-old.md": "# current\n\nСтатус: открыт\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := find(dir, "old")
+	if err != nil || filepath.Base(got.path) != "20261202-1000-HIGH-old.md" {
+		t.Fatalf("find old = %q, %v", got.path, err)
+	}
+}
+
 func TestJournalJSONUsesListFlagAndShowKind(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
