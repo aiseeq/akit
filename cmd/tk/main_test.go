@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1471,6 +1472,36 @@ func TestPlanItemStopsLeftoverChild(t *testing.T) {
 		}
 	}
 	t.Fatalf("leftover child %d still alive immediately after runPlanItem", pid)
+}
+
+func TestPlanItemInterruptedOnSuccessFails(t *testing.T) {
+	oldCancel := cancelByStopWithObserver
+	t.Cleanup(func() { cancelByStopWithObserver = oldCancel })
+	cancelByStopWithObserver = func(cmd *exec.Cmd, _ time.Duration, _ syscall.Signal, _ func(bool, error)) error {
+		// The command outruns the interruption and leaves with 0.
+		cmd.Cancel = func() error {
+			return errors.Join(os.ErrProcessDone, os.WriteFile(filepath.Join(cmd.Dir, "go"), nil, 0o644))
+		}
+		return nil
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer cancel()
+		for range 500 {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	result := runPlanItemContext(ctx, dir, planJSON{Name: "raced", Cmd: "touch started; until [ -e go ]; do sleep 0.01; done; touch finished"}, 30*time.Second, io.Discard)
+	if _, err := os.Stat(filepath.Join(dir, "finished")); err != nil {
+		t.Fatalf("the command did not finish by itself: %v", err)
+	}
+	if !result.stopped || result.exit != 1 || result.stderr != "interrupted" {
+		t.Fatalf("interrupted success: %+v", result)
+	}
 }
 
 func TestCancelStopDegradedWarnsOnStderr(t *testing.T) {

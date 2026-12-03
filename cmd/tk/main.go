@@ -3560,13 +3560,17 @@ var cancelByStopWithObserver = proc.CancelByStopWithObserver
 const degradedStopWarning = "остановлен только прямой потомок: pidfd недоступен"
 
 func runPlanItem(root string, item planJSON, timeout time.Duration, warning io.Writer) planResult {
+	ctx, stopOnSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopOnSignal()
+	return runPlanItemContext(ctx, root, item, timeout, warning)
+}
+
+func runPlanItemContext(ctx context.Context, root string, item planJSON, timeout time.Duration, warning io.Writer) planResult {
 	// bash — по абсолютному пути, без файлов старта и без того в окружении, что меняет сам bash, а не команду:
 	// BASH_ENV, ENV, функция BASH_FUNC_* или ~/.bashrc (bash читает его и в -c при SSH_CLIENT без SHLVL)
 	// исполнились бы раньше команды и подменили бы её итог, SHELLOPTS=noexec не дал бы ей исполниться (выход 0),
 	// BASHOPTS меняет опции; LD_* и прочие переменные, которые glibc сама убирает у setuid-программ (GCONV_PATH,
 	// LOCPATH, …), подкладывают bash свой код
-	ctx, stopOnSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopOnSignal()
 	cmd := exec.CommandContext(ctx, "/bin/bash", "--norc", "--noprofile", "-c", item.Cmd)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -3611,6 +3615,11 @@ func runPlanItem(root string, item planJSON, timeout time.Duration, warning io.W
 	}
 	result := planResult{item: item, stderr: firstLine(readHead(stderr.Name())), warned: warned, stopped: ctx.Err() != nil}
 	if err == nil {
+		if result.stopped {
+			// Прерванный план не пройден, даже если пункт успел выйти с 0: следующие пункты не запускались.
+			result.exit = 1
+			result.stderr = "interrupted"
+		}
 		return result
 	}
 	var exitErr *exec.ExitError
