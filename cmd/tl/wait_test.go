@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -875,46 +876,57 @@ func TestWaitCodexUsesItemCompletionTime(t *testing.T) {
 	}
 }
 
+// noEnds — ends of a command no clock gives: none, microseconds, seconds.
+var noEnds = []int64{0, 1792922405000000, 1792922405}
+
 func TestWaitCodexZeroCompletionUsesOutputTime(t *testing.T) {
-	e := fakeHome(t)
-	base := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
-	rows := []string{
-		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,
-	}
-	for i := 1; i <= 3; i++ {
-		call := base.Add(time.Duration(i) * time.Second)
-		started := call.Add(time.Second).UnixMilli()
-		rows = append(rows,
-			fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c%d","name":"exec","input":%q}}`, call.Format(time.RFC3339), i, `exec_command({cmd:"tk done zero"})`),
-			fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":0,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done zero"],"exit_code":0,"aggregated_output":"ok"}}}`, started),
-			fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c%d","output":"ok"}}`, call.Add(5*time.Second).Format(time.RFC3339), i),
-		)
-	}
-	path := writeWaitTranscript(t, e, "rollout-zero-completion.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
-	if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
-		t.Fatalf("zero completion wait = (%d, %q, %q), want output-time 5000ms", code, out, stderr)
+	for _, end := range noEnds {
+		t.Run(strconv.FormatInt(end, 10), func(t *testing.T) {
+			e := fakeHome(t)
+			base := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
+			rows := []string{
+				`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,
+			}
+			for i := 1; i <= 3; i++ {
+				call := base.Add(time.Duration(i) * time.Second)
+				started := call.Add(time.Second).UnixMilli()
+				rows = append(rows,
+					fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c%d","name":"exec","input":%q}}`, call.Format(time.RFC3339), i, `exec_command({cmd:"tk done zero"})`),
+					fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done zero"],"exit_code":0,"aggregated_output":"ok"}}}`, started, end),
+					fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c%d","output":"ok"}}`, call.Add(5*time.Second).Format(time.RFC3339), i),
+				)
+			}
+			path := writeWaitTranscript(t, e, "rollout-zero-completion.jsonl", strings.Join(rows, "\n")+"\n")
+			code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+			if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
+				t.Fatalf("zero completion wait = (%d, %q, %q), want output-time 5000ms", code, out, stderr)
+			}
+		})
 	}
 }
 
 func TestWaitCodexZeroCompletionDoesNotStealNextSameCommand(t *testing.T) {
-	e := fakeHome(t)
-	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
-	for i := range 3 {
-		a := time.Date(2026, 10, 25, 10, i, 1, 0, time.UTC)
-		b := a.Add(5500 * time.Millisecond)
-		rows = append(rows,
-			fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call","call_id":"a%d","name":"exec_command","arguments":"{\"cmd\":\"tk done x\"}"}}`, a.Format(time.RFC3339Nano), i),
-			fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":0,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done x"],"exit_code":0}}}`, a.UnixMilli()),
-			fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call_output","call_id":"a%d","output":"ok"}}`, a.Add(5*time.Second).Format(time.RFC3339Nano), i),
-			fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call","call_id":"b%d","name":"exec_command","arguments":"{\"cmd\":\"tk done x\"}"}}`, b.Format(time.RFC3339Nano), i),
-			fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done x"],"exit_code":0}}}`, b.UnixMilli(), b.Add(20*time.Second).UnixMilli()),
-		)
-	}
-	path := writeWaitTranscript(t, e, "rollout-zero-steal.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
-	if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
-		t.Fatalf("zero completion matching = (%d, %q, %q), want 5000ms from each output", code, out, stderr)
+	for _, end := range noEnds {
+		t.Run(strconv.FormatInt(end, 10), func(t *testing.T) {
+			e := fakeHome(t)
+			rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
+			for i := range 3 {
+				a := time.Date(2026, 10, 25, 10, i, 1, 0, time.UTC)
+				b := a.Add(5500 * time.Millisecond)
+				rows = append(rows,
+					fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call","call_id":"a%d","name":"exec_command","arguments":"{\"cmd\":\"tk done x\"}"}}`, a.Format(time.RFC3339Nano), i),
+					fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done x"],"exit_code":0}}}`, a.UnixMilli(), end),
+					fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call_output","call_id":"a%d","output":"ok"}}`, a.Add(5*time.Second).Format(time.RFC3339Nano), i),
+					fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call","call_id":"b%d","name":"exec_command","arguments":"{\"cmd\":\"tk done x\"}"}}`, b.Format(time.RFC3339Nano), i),
+					fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","tk done x"],"exit_code":0}}}`, b.UnixMilli(), b.Add(20*time.Second).UnixMilli()),
+				)
+			}
+			path := writeWaitTranscript(t, e, "rollout-zero-steal.jsonl", strings.Join(rows, "\n")+"\n")
+			code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+			if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
+				t.Fatalf("zero completion matching = (%d, %q, %q), want 5000ms from each output", code, out, stderr)
+			}
+		})
 	}
 }
 

@@ -49,13 +49,32 @@ func FromEvent(ev transcript.Event) Record {
 	return r
 }
 
-// Done converts a Codex command completion. A zero timestamp keeps its identity but has no usable end time.
+// Times of a completion are numbers of the transcript: outside these years they are no time a command ran at, and a
+// store may be unable to hold them.
+const minYear, maxYear = 2000, 2099
+
+func usable(t time.Time) bool { return t.UTC().Year() >= minYear && t.UTC().Year() <= maxYear }
+
+// Done converts a Codex command completion. A zero or impossible timestamp keeps its identity but has no usable end time.
 func Done(result transcript.CodexCommandResult) (Record, bool) {
 	record := Record{Started: result.Started, Line: result.Line, Command: result.Command}
-	if result.Completed.IsZero() || result.Completed.UnixMilli() == 0 {
+	if !usable(result.Completed) {
 		return record, false
 	}
 	return Record{Time: result.Completed, Started: result.Started, Line: result.Line, Command: result.Command}, true
+}
+
+// Stored converts a completion for a store that has no empty times. One without a usable end still takes the call it
+// matches, so it is kept: Running set, Time when the command started. One that started at no possible time matches no
+// call and is not kept.
+func Stored(result transcript.CodexCommandResult) (Record, bool) {
+	if !usable(result.Started) {
+		return Record{}, false
+	}
+	if !usable(result.Completed) {
+		return Record{Time: result.Started, Started: result.Started, Line: result.Line, Command: result.Command, Running: true}, true
+	}
+	return Done(result)
 }
 
 // Keep reports whether a record participates in wait tracking.

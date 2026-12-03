@@ -256,7 +256,7 @@ func TestRewind(t *testing.T) {
 	if f.id != id || gen1 == 0 {
 		t.Fatalf("id %d gen %d after rewind, want id %d and a new gen", f.id, f.gen, id)
 	}
-	if len(h.fake.deletes) != 4 { // events, replies, usage, raw
+	if len(h.fake.deletes) != 5 { // events, wait_calls, replies, usage, raw
 		t.Fatalf("deletes %v", h.fake.deletes)
 	}
 	raws := h.fake.sentTo("raw")
@@ -351,11 +351,11 @@ func TestRestart(t *testing.T) {
 	}
 }
 
-// A loader stopped at any point of sending a batch — after the dirty files row, after raw, after events — and
+// A loader stopped at any point of sending a batch — after the dirty files row, after raw, after events, after wait_calls — and
 // started again: what went past the stored lines is deleted and loaded again, nothing is lost or twice, for a file
 // seen before and for a new one, alone in its pass or with another new file.
 func TestRestartAfterStopInBatch(t *testing.T) {
-	for _, failing := range []string{"raw", "events", "files"} {
+	for _, failing := range []string{"raw", "events", "wait_calls", "files"} {
 		for _, fresh := range []bool{false, true} {
 			for _, other := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/new-%t/other-%t", failing, fresh, other), func(t *testing.T) {
@@ -368,9 +368,9 @@ func TestRestartAfterStopInBatch(t *testing.T) {
 
 func restartAfterStop(t *testing.T, failing string, fresh, other bool) {
 	h := newHarness(t)
-	data := sample(t, "claude.jsonl")
-	path := claudePath(h.home)
-	half := bytes.Index(data, []byte(`"parentUuid":"d"`)) - 1
+	data := waitRollout(waitBase)
+	path := rolloutPath(h.home)
+	half := bytes.Index(data, []byte(`"call_id":"c2"`)) - 1 // both parts have commands, outputs and results
 	stop := make(chan struct{})
 	var l *loader
 	var paths []string
@@ -413,18 +413,21 @@ func restartAfterStop(t *testing.T, failing string, fresh, other bool) {
 	}
 	var second string
 	if other {
-		second = filepath.Join(h.home, ".claude", "projects", testProject, "22222222-2222-4333-8444-555555555555.jsonl")
+		second = filepath.Join(filepath.Dir(path), "rollout-second.jsonl")
 		write(t, second, data)
 	}
 	l2 := h.loader(nil)
 	h.same(l2, path)
+	h.sameWaits(l2, path)
 	if other {
 		h.same(l2, second)
+		h.sameWaits(l2, second)
 	}
 	if again := h.loader(nil); len(again.files) == 0 {
 		t.Fatal("no files after a third start")
 	}
 	h.same(l2, path)
+	h.sameWaits(l2, path)
 }
 
 // Many files in one pass go in one insert per table; the token lists every file, and a long list is hashed.

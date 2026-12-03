@@ -111,10 +111,39 @@ func TestDoneRejectsZeroCompletionTime(t *testing.T) {
 }
 
 func TestDoneAcceptsValidCompletionIncludingEmptyCommand(t *testing.T) {
-	result := transcript.CodexCommandResult{Line: 7, Started: time.UnixMilli(1), Completed: time.UnixMilli(2)}
+	at := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	result := transcript.CodexCommandResult{Line: 7, Started: at, Completed: at.Add(time.Millisecond)}
 	record, ok := Done(result)
 	if !ok || record.Time != result.Completed || record.Started != result.Started || record.Line != result.Line || record.Command != "" {
 		t.Fatalf("Done = (%+v, %v), want valid result with empty command", record, ok)
+	}
+	if stored, ok := Stored(result); !ok || stored != record {
+		t.Fatalf("Stored = (%+v, %v), want (%+v, true)", stored, ok, record)
+	}
+}
+
+func TestImpossibleTimes(t *testing.T) {
+	at := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	first, end := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, good := range []time.Time{first, end.Add(-time.Millisecond)} {
+		if r, ok := Done(transcript.CodexCommandResult{Started: at, Completed: good}); !ok || !r.Time.Equal(good) {
+			t.Errorf("end %v: (%+v, %v)", good, r, ok)
+		}
+		if _, ok := Stored(transcript.CodexCommandResult{Started: good, Completed: at}); !ok {
+			t.Errorf("start %v not stored", good)
+		}
+	}
+	for _, bad := range []time.Time{{}, time.UnixMilli(0), first.Add(-time.Millisecond), end, time.UnixMilli(1<<63 - 1), time.UnixMilli(-1 << 63)} {
+		result := transcript.CodexCommandResult{Line: 7, Started: at, Completed: bad, Command: "run"}
+		if r, ok := Done(result); ok || !r.Time.IsZero() || r.Started != at || r.Line != 7 || r.Command != "run" {
+			t.Errorf("end %v: Done = (%+v, %v)", bad, r, ok)
+		}
+		if r, ok := Stored(result); !ok || r != (Record{Time: at, Started: at, Line: 7, Command: "run", Running: true}) {
+			t.Errorf("end %v: Stored = (%+v, %v)", bad, r, ok)
+		}
+		if r, ok := Stored(transcript.CodexCommandResult{Started: bad, Completed: at}); ok {
+			t.Errorf("start %v: Stored = %+v", bad, r)
+		}
 	}
 }
 

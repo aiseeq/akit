@@ -29,8 +29,9 @@ type fakeCH struct {
 	// pass: inserts into these tables let through before fail applies; tried: inserts refused by fail
 	pass, tried map[string]int
 	down        bool
-	kills       int // KILL QUERY statements
-	maxURI      int // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	refuseRaw   bool // selects of raw lines fail
+	kills       int  // KILL QUERY statements
+	maxURI      int  // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
 	// hold: inserts into these tables are kept unapplied and refused, to be sent again later (late)
 	hold map[string]int
 	late []*http.Request
@@ -174,6 +175,39 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.kills++
 	case q == "SELECT serverUUID()":
 		fmt.Fprintln(w, "00000000-0000-4000-8000-0000000000fa")
+	case waitSelRe.MatchString(q):
+		rows, err := f.selectWaits(q)
+		if err != nil {
+			http.Error(w, "fake: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, row := range rows {
+			fmt.Fprintln(w, escapeRow(row))
+		}
+	case rawSelRe.MatchString(q):
+		if f.refuseRaw {
+			http.Error(w, "Code: 999. refused", http.StatusInternalServerError)
+			return
+		}
+		m := rawSelRe.FindStringSubmatch(q)
+		last, _ := strconv.Atoi(m[2])
+		for _, row := range f.fileRaw(m[1]) {
+			if n, _ := strconv.Atoi(row[1]); n <= last {
+				fmt.Fprintln(w, row[3])
+			}
+		}
+	case strings.HasPrefix(q, "SELECT file_id, path, ingested, kind, ev_lines, gen FROM "):
+		for _, row := range f.latestFiles() {
+			var got []string
+			for _, name := range []string{"file_id", "path", "ingested", "kind", "ev_lines", "gen"} {
+				got = append(got, row[fileCol[name]])
+			}
+			fmt.Fprintln(w, escapeRow(got))
+		}
+	case rawAllRe.MatchString(q):
+		for _, row := range f.fileRaw(rawAllRe.FindStringSubmatch(q)[1]) {
+			fmt.Fprintln(w, row[3])
+		}
 	case genSelRe.MatchString(q):
 		m := genSelRe.FindStringSubmatch(q)
 		n := 0
@@ -193,6 +227,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		idCol, lineCol := 0, 1        // raw
 		if m[1] == "events" {
 			idCol, lineCol = 1, 5
+		} else if m[1] == "wait_calls" {
+			idCol, lineCol = 1, 2
 		}
 		var kept [][]string
 		for _, row := range f.rows[m[1]] {
@@ -263,6 +299,46 @@ func escapeRow(row []string) string {
 		escapeString(&b, s)
 	}
 	return b.String()
+}
+
+var (
+	waitSelRe = regexp.MustCompile(`^SELECT ver, line, seq, rec, .* FROM \w+\.wait_calls WHERE file_id = (\d+) AND line <= (\d+) AND `)
+	rawAllRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) ORDER BY line `)
+	rawSelRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) AND line <= (\d+) ORDER BY line `)
+)
+
+// selectWaits — the wait_calls rows a select of verifyWaits asks for, the times in milliseconds.
+func (f *fakeCH) selectWaits(q string) ([][]string, error) {
+	m := waitSelRe.FindStringSubmatch(q)
+	last, _ := strconv.Atoi(m[2])
+	var out [][]string
+	for _, row := range f.rows["wait_calls"] {
+		if n, _ := strconv.Atoi(row[2]); row[1] != m[1] || n > last {
+			continue
+		}
+		got := append([]string{row[0]}, row[2:]...)
+		for _, i := range []int{4, 5} {
+			at, err := time.Parse("2006-01-02 15:04:05.000", got[i])
+			if err != nil {
+				return nil, fmt.Errorf("wait_calls time: %w", err)
+			}
+			if i == 4 {
+				within, err := retainedByRetentionSQL(q, at, "", "")
+				if err != nil {
+					return nil, err
+				}
+				if !within {
+					got = nil
+					break
+				}
+			}
+			got[i] = strconv.FormatInt(at.UnixMilli(), 10)
+		}
+		if got != nil {
+			out = append(out, got)
+		}
+	}
+	return out, nil
 }
 
 // latestFiles — the files rows FINAL would give: the largest ver per file.
@@ -340,7 +416,7 @@ func (f *fakeCH) sentTo(table string) []sent {
 	defer f.mu.Unlock()
 	var out []sent
 	for _, s := range f.inserts {
-		if s.table == table {
+		if table == "" || s.table == table {
 			out = append(out, s)
 		}
 	}
@@ -391,7 +467,7 @@ func (f *fakeCH) fenced(q, table string, rows [][]string) [][]string {
 		return rows
 	}
 	idCol := 0
-	if table == "events" {
+	if table == "events" || table == "wait_calls" {
 		idCol = 1
 	}
 	var out [][]string

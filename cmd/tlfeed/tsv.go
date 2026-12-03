@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
@@ -100,7 +101,15 @@ func secTime(t time.Time) string {
 	return t.UTC().Format(time.DateTime)
 }
 
+// lastYear — the last one DateTime64 holds; a year of five digits would make the server refuse the whole insert.
+const lastYear = 2299
+
+var maxMS = time.Date(lastYear, 12, 31, 23, 59, 59, 999e6, time.UTC)
+
 func msTime(t time.Time) string {
+	if t.After(maxMS) {
+		t = maxMS
+	}
 	if t.IsZero() || t.Before(time.Unix(0, 0)) {
 		return "1970-01-01 00:00:00.000"
 	}
@@ -113,6 +122,7 @@ const (
 		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
 		"first_ts, last_ts, bad, tail, gen, dirty, ver, cwd"
+	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo"
 )
@@ -180,6 +190,28 @@ func eventRow(b *bytes.Buffer, f *file, e *transcript.Event, seq uint16) {
 		r.str(f.src.ID)
 	}
 	r.last(strconv.FormatUint(min(uint64(utf8.RuneCountInString(transcript.Short(shown, 0))), math.MaxUint32), 10))
+}
+
+// waitRow — one wait record of the file; rec is cmd, out or done.
+func waitRow(b *bytes.Buffer, f *file, w *waitrec.Record, seq uint16, rec string) {
+	r := row{b}
+	r.num(waitrec.Version)
+	r.num(f.id)
+	r.num(uint64(w.Line))
+	r.num(uint64(seq))
+	r.str(rec)
+	r.ms(w.Time)
+	r.ms(w.Started)
+	r.str(w.CallID)
+	r.str(w.MessageID)
+	r.str(w.Who)
+	r.flag(w.Sidechain)
+	r.flag(w.BG)
+	r.flag(w.Poll)
+	r.flag(w.Running)
+	r.str(w.Session)
+	r.str(w.Command)
+	r.last(w.ErrText)
 }
 
 // fileRow — the state of a file after this pass. A dirty row is written before rows past its lines and ev_lines

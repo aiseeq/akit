@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 )
 
 // config — what the loader is told by its flags.
@@ -160,7 +161,7 @@ func (l *loader) ensureSchema() error {
 }
 
 // loadKnown reads the state of every file from the files table. A file whose latest row is dirty was being sent
-// when the loader stopped: rows past its stored lines may be in raw and events, in part; they are deleted and
+// when the loader stopped: rows past its stored lines may be in raw, events and wait_calls, in part; they are deleted and
 // loaded again.
 func (l *loader) loadKnown() error {
 	var rows [][]string
@@ -545,7 +546,8 @@ func (l *loader) truncate(f *file, why string, clearUsage bool) error {
 	return l.purge(f, why, clearUsage)
 }
 
-// purge deletes the rows of a file of the new generation past its lines and evLines, then stores it clean. usage
+// purge deletes the rows of a file of the new generation past its lines and evLines (wait_calls: of every version, with
+// the lines of events), then stores it clean. usage
 // has rows merged over the parts of a reply, so rows inside 89 days are made again from events; older rows stay when
 // the transcript is unchanged because their events may have been removed by TTL. A raw-file rewind clears all usage
 // because replies removed from the transcript can no longer be matched after TTL removes their events. Every statement
@@ -561,6 +563,7 @@ func (l *loader) purge(f *file, why string, clearUsage bool) error {
 	}
 	for _, q := range []string{
 		fmt.Sprintf("DELETE FROM %s.events WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
+		fmt.Sprintf("DELETE FROM %s.wait_calls WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		fmt.Sprintf("DELETE FROM %s.replies WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		usageDelete,
 		fmt.Sprintf("DELETE FROM %s.raw WHERE file_id = %d AND line > %d AND %s", db, f.id, f.lines, gen),
@@ -690,6 +693,15 @@ func (l *loader) load(f *file) error {
 func (l *loader) newParser(f *file) error {
 	path := f.src.Path
 	fl := transcript.NewFollow()
+	if waitrec.IsRollout(path) {
+		if err := fl.OnCodexCommands(func(r transcript.CodexCommandResult) {
+			if w, ok := waitrec.Stored(r); ok {
+				f.done = append(f.done, w)
+			}
+		}); err != nil {
+			return err
+		}
+	}
 	// the flags as of the end of line evLines, the last whose events are stored
 	var before [2]bool
 	lines := 0
@@ -817,12 +829,10 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		if e.Line != eventLine {
 			eventLine, eventSeq = e.Line, 0
 		}
-		b.evPart(f, e.Line)
-		eventRow(&b.events, f, e, uint16(min(eventSeq, 65535)))
+		b.event(f, e, uint16(min(eventSeq, 65535)))
 		if eventSeq < 65535 {
 			eventSeq++
 		}
-		b.evRows++
 		if !e.Time.IsZero() && (f.first.IsZero() || e.Time.Before(f.first)) {
 			f.first = e.Time
 		}
@@ -830,6 +840,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 			f.last = e.Time
 		}
 	}
+	b.results(f)
 	if end := at + int64(len(data)); end > f.ingested {
 		f.lines, f.ingested = line-1, end
 		if len(data) >= tailBytes {
@@ -845,7 +856,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		}
 	}
 	f.evLines = max(f.evLines, line-1)
-	if b.raw.Len()+b.events.Len() >= l.cfg.batch || len(b.touched) >= maxTouched {
+	if b.raw.Len()+b.events.Len()+b.waits.Len() >= l.cfg.batch || len(b.touched) >= maxTouched {
 		return l.flush()
 	}
 	return nil
@@ -857,18 +868,18 @@ const maxTouched = 2000
 
 // batch — the rows of one insert per table, with the files they came from.
 type batch struct {
-	raw, events     bytes.Buffer
-	rawRows, evRows int
-	rawBytes        int64
-	touched         []*file
-	seen            map[*file]bool
-	rawTok, evTok   []string
-	rawSeen, evSeen map[*file]bool
+	raw, events, waits        bytes.Buffer
+	rawRows, evRows, waitRows int
+	rawBytes                  int64
+	touched                   []*file
+	seen                      map[*file]bool
+	rawTok, evTok, waitTok    []string
+	rawSeen, evSeen, waitSeen map[*file]bool
 }
 
 func (b *batch) touch(f *file) {
 	if b.seen == nil {
-		b.seen, b.rawSeen, b.evSeen = map[*file]bool{}, map[*file]bool{}, map[*file]bool{}
+		b.seen, b.rawSeen, b.evSeen, b.waitSeen = map[*file]bool{}, map[*file]bool{}, map[*file]bool{}, map[*file]bool{}
 	}
 	if !b.seen[f] {
 		b.seen[f] = true
@@ -899,6 +910,34 @@ func (b *batch) evPart(f *file, line int) {
 	}
 }
 
+// event adds the row of an event and, for a command or its output, its wait_calls row.
+func (b *batch) event(f *file, e *transcript.Event, seq uint16) {
+	b.evPart(f, e.Line)
+	eventRow(&b.events, f, e, seq)
+	b.evRows++
+	if e.Role == transcript.Cmd || e.Role == transcript.Out {
+		w := waitrec.FromEvent(*e)
+		b.wait(f, &w, seq, string(e.Role))
+	}
+}
+
+// results adds the rows of the command results of the piece just parsed.
+func (b *batch) results(f *file) {
+	for i := range f.done {
+		b.wait(f, &f.done[i], 0, "done")
+	}
+	f.done = nil
+}
+
+func (b *batch) wait(f *file, w *waitrec.Record, seq uint16, rec string) {
+	if !b.waitSeen[f] {
+		b.waitSeen[f] = true
+		b.waitTok = append(b.waitTok, part(f, w.Line))
+	}
+	waitRow(&b.waits, f, w, seq, rec)
+	b.waitRows++
+}
+
 func (b *batch) reset() {
 	*b = batch{}
 }
@@ -913,14 +952,18 @@ func token(parts []string) string {
 	return "sha256:" + hex.EncodeToString(s[:])
 }
 
-// flush sends the batch: raw, then events, then the files rows, each retried with the same token until the
-// server takes it. A repeat of an insert the server has already applied is dropped by the token.
+// flush sends the batch: raw, then events, then wait_calls, then the files rows, each retried with the same token until
+// the server takes it. A repeat of an insert the server has already applied is dropped by the token. ev_lines moves only
+// in the clean files rows, after the wait_calls of those lines. A loader stopped in between leaves dirty rows, and the
+// next start deletes all that went past ev_lines, wait_calls too. A loader that does not know wait_calls leaves them: it
+// loads the lines again without them, so part of their wait_calls rows may be missing, or be there twice once a loader
+// with the table sends lines they were left for. Whoever reads wait_calls finds that out by comparing them with events.
 func (l *loader) flush() error {
 	b := &l.batch
 	if len(b.touched) == 0 {
 		return nil
 	}
-	if b.rawRows > 0 || b.evRows > 0 {
+	if b.rawRows > 0 || b.evRows > 0 || b.waitRows > 0 {
 		// the stored state of the files, marked dirty: a loader stopped before the clean rows below deletes
 		// what went past it at its next start
 		var dirty bytes.Buffer
@@ -939,6 +982,11 @@ func (l *loader) flush() error {
 	}
 	if b.evRows > 0 {
 		if err := l.insert("events", eventColumns, &b.events, b.evRows, token(b.evTok), l.genIs(b.touched...)); err != nil {
+			return err
+		}
+	}
+	if b.waitRows > 0 {
+		if err := l.insert("wait_calls", waitColumns, &b.waits, b.waitRows, token(b.waitTok), l.genIs(b.touched...)); err != nil {
 			return err
 		}
 	}
@@ -987,7 +1035,7 @@ func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok
 	}); err != nil {
 		return err
 	}
-	// written_rows counts the rows the materialized views write too: only raw and files have none
+	// written_rows counts the rows the materialized views write too: only events has them
 	if table != "events" && written != int64(rows) {
 		// rows the generation filter turned away: another loader has taken the files on; nothing more is
 		// written, so no clean files row claims them

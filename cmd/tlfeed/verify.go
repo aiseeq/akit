@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
 )
 
 // shownProblems — how many problem lines a check prints before it only counts them.
@@ -42,22 +43,27 @@ func (c *checker) rows(q string) ([][]string, error) {
 }
 
 // verify rebuilds n random files from raw and compares sha256 with the same bytes of the file on disk: the first
-// ingested bytes, as a live file may have grown since.
+// ingested bytes, as a live file may have grown since. Their wait_calls rows are compared with what the same lines of
+// raw give (verifyWaits), also when the file is gone from disk.
 func (c *checker) verify(n int) (bool, error) {
-	q := fmt.Sprintf("SELECT file_id, path, ingested, kind FROM %s.files FINAL WHERE ingested > 0 ORDER BY cityHash64(file_id, %d) LIMIT %d FORMAT TabSeparated",
+	q := fmt.Sprintf("SELECT file_id, path, ingested, kind, ev_lines, gen FROM %s.files FINAL WHERE ingested > 0 ORDER BY cityHash64(file_id, %d) LIMIT %d FORMAT TabSeparated",
 		c.db, rand.Uint32(), n)
 	rows, err := c.rows(q)
 	if err != nil {
 		return false, err
 	}
 	ok, gone := 0, 0
+	var waits waitCounts
 	h, sum := sha256.New(), make([]byte, 0, sha256.Size)
 	for _, r := range rows {
 		id, path := r[0], r[1]
 		p := &fields{row: r}
-		ingested := int64(p.uint(2))
+		ingested, evLines := int64(p.uint(2)), p.int(4)
 		if p.err != nil {
 			return false, fmt.Errorf("files: %w", p.err)
+		}
+		if err := c.verifyWaits(&waits, id, path, evLines, r[5]); err != nil {
+			return false, err
 		}
 		disk, err := fileSum(path, ingested)
 		if errors.Is(err, os.ErrNotExist) {
@@ -78,7 +84,9 @@ func (c *checker) verify(n int) (bool, error) {
 		}
 		ok++
 	}
-	fmt.Fprintf(c.out, "verify: %d files rebuilt from raw: ok=%d diff=%d gone=%d\n", len(rows), ok, c.bad, gone)
+	fmt.Fprintf(c.out, "verify: %d files rebuilt from raw: ok=%d diff=%d gone=%d\n", len(rows), ok, c.bad-waits.bad, gone)
+	fmt.Fprintf(c.out, "verify: wait_calls of version %d: %d rows of %d files compared with raw: problems=%d, %d files without rows, %d changed meanwhile\n",
+		waitrec.Version, waits.rows, waits.files, waits.bad, waits.none, waits.changed)
 	return c.bad == 0, nil
 }
 

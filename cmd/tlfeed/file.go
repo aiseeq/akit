@@ -44,8 +44,9 @@ type file struct {
 	metadataErr error
 	first, last time.Time
 	follow      *transcript.Follow
-	parsed      int64 // bytes the parser has read
-	badBase     int   // bad lines among those the parser skipped (transcript.Follow.SkipThrough)
+	done        []waitrec.Record // command results of the piece being parsed
+	parsed      int64            // bytes the parser has read
+	badBase     int              // bad lines among those the parser skipped (transcript.Follow.SkipThrough)
 	grown       time.Time
 	gone        bool
 	stale       bool   // the last look could not read the file: the next pass looks again

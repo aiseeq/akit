@@ -26,7 +26,12 @@ func sqlList[T ~string](values []T) string {
 }
 
 func eventTTL() string {
-	return "toDateTime(ts) + INTERVAL " + strconv.Itoa(eventRetentionDays) + " DAY DELETE WHERE NOT (" + retainedEventKinds + ")"
+	return waitTTL() + " WHERE NOT (" + retainedEventKinds + ")"
+}
+
+// waitTTL — wait_calls rows go when the cmd and out rows of events do: none of these is kept forever.
+func waitTTL() string {
+	return "toDateTime(ts) + INTERVAL " + strconv.Itoa(eventRetentionDays) + " DAY DELETE"
 }
 
 func eventRetained(at time.Time, kind, role string, now time.Time) bool {
@@ -83,7 +88,7 @@ CREATE TABLE IF NOT EXISTS {db}.files
     bad UInt32,                           -- lines the parser could not read
     tail UInt64,                          -- first 8 bytes of sha256 of the last 256 ingested bytes
     gen UInt64,                           -- generation: new at every delete of rows to load them again, never the same for two loaders
-    dirty UInt8,                          -- 1: rows past lines and ev_lines may be in raw and events; size is 0 then
+    dirty UInt8,                          -- 1: rows past lines and ev_lines may be in raw, events and wait_calls; size is 0 then
     ver UInt64                            -- write order: the latest row of a file wins
 )
 ENGINE = ReplacingMergeTree(ver)
@@ -173,6 +178,37 @@ ENGINE = MergeTree
 ORDER BY ts
 SETTINGS non_replicated_deduplication_window = 10000;
 
+-- The commands, their outputs and the Codex command results (done) of the lines loaded since the table is there: one row
+-- for each cmd and out row of events, with the same file_id, line, seq and ts. Earlier lines get none, and neither do
+-- lines a loader without the table sent: a reader compares the rows with events before it counts on them. So nothing
+-- merges rows of one key: a row stored twice, or left by a loader that did not know the table, shows in that comparison.
+CREATE TABLE IF NOT EXISTS {db}.wait_calls
+(
+    ver UInt16,                           -- waitrec.Version of the code that wrote the row
+    file_id UInt64,
+    line UInt32 CODEC(Delta, ZSTD(1)),
+    seq UInt16,                           -- as in events; 0 for done
+    rec Enum8('cmd' = 1, 'out' = 2, 'done' = 3),
+    ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)), -- as in events; for done, when the command ended, its start if running
+    started DateTime64(3, 'UTC') DEFAULT 0, -- done only
+    call_id String CODEC(ZSTD(1)),
+    message_id String CODEC(ZSTD(1)),
+    who LowCardinality(String),
+    sidechain Bool,
+    bg Bool,                              -- cmd: run in background
+    poll Bool,                            -- cmd: a poll of a running session
+    running Bool,                         -- out: the command still runs; done: it has no end time (waitrec.Stored)
+    session String CODEC(ZSTD(1)),        -- of a poll or of an output that still runs
+    command String CODEC(ZSTD(3)),        -- cmd, done
+    err_text String CODEC(ZSTD(3)),       -- out: the raw record of an error
+    INDEX ts_mm ts TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY (ver, toYYYYMM(ts))
+ORDER BY (file_id, line, seq, rec)
+TTL {wait_ttl}
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000, merge_with_ttl_timeout = 604800;
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.replies_mv TO {db}.replies AS
 SELECT ts, file_id, session, project, line, role, text, lowerUTF8(text) AS hay
 FROM {db}.events
@@ -221,7 +257,7 @@ WHERE reply_id != '' OR request_id != '';
 // statements splits the schema of database db into single statements: the HTTP interface takes one per query.
 func statements(db string) []string {
 	var out []string
-	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL()).Replace(schema)
+	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL()).Replace(schema)
 	for s := range strings.SplitSeq(ddl, ";\n") {
 		var kept []string
 		for l := range strings.SplitSeq(s, "\n") {

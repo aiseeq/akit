@@ -28,7 +28,10 @@ Usage:
   tlfeed [flags]                 follow: every --tick load the new complete lines (until SIGTERM)
   tlfeed --once [flags]          load everything there is, then exit
   tlfeed --materialize [flags]   build the text index of the events after a first load (--once)
-  tlfeed --verify N [flags]      rebuild N random files from raw, compare sha256 with the files
+  tlfeed --verify N [flags]      rebuild N random files from raw, compare sha256 with the files, and their
+                                 wait_calls rows with what the raw lines give; not seen: rows missing
+                                 before the first one of a file, all of them too. Lines loaded meanwhile
+                                 by a loader without the table count as problems until they expire
   tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete
 
 Sources are the files tl --all --codex --codex-ext reads: Claude Code transcripts with subagents and
@@ -51,8 +54,8 @@ Flags:
   --state FILE     state file for a supervisor, rewritten every --beat; '' — none
                    (default $XDG_STATE_HOME/akit/tlfeed/state.json, ~/.local/state when unset)
   --tick D         pass period (default 1s): a line is in the base within about a second; a pass with new
-                   lines is a few inserts (files twice, raw, events, and the views fill replies and usage)
-                   whatever the number of lines
+                   lines is a few inserts (files twice, raw, events, wait_calls, and the views fill replies and
+                   usage) whatever the number of lines
   --idle D         a file that has not grown this long releases its parser (default 1h)
   --sweep D        every known file and every folder inotify does not watch is looked at once per D,
                    changed or not (default 5m); inotify watches the Claude projects and the codex
