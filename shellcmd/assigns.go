@@ -1236,7 +1236,7 @@ func redirectDefinitelySucceeds(redir *syntax.Redirect) bool {
 // shell modes at the assignment; a declaration command also brace-expands it.
 func assignmentValueTilde(a *syntax.Assign, full string, mode shellModes, declaration bool) Tilde {
 	tilde := wordTildeWithMode(a.Value, full, true, false, mode.posix, mode.brace, mode.posixUnknown, mode.braceUnknown)
-	if declaration && assignmentTildeInsideBrace(a.Value, full) {
+	if declaration && assignmentTildeWithBraces(a.Value, full) {
 		if mode.brace && !mode.braceUnknown {
 			tilde = 0
 		} else if mode.braceUnknown {
@@ -1764,7 +1764,7 @@ func scopeWithEnd(node syntax.Node, kind ScopeKind, end int) Scope {
 // Stmt.End when the statement has no trailing control operator.
 func statementEnd(stmt *syntax.Stmt) int {
 	if stmt.Semicolon.IsValid() {
-		return int(stmt.End().Offset())
+		return int(stmt.Semicolon.Offset()) + 1
 	}
 	end := int(stmt.Position.Offset())
 	if stmt.Negated {

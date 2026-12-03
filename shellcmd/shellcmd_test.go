@@ -68,29 +68,29 @@ func TestHeredocPartlyQuoted(t *testing.T) {
 }
 
 func TestHeredocPartlyQuotedBoundaries(t *testing.T) {
+	const swallowed = "heredoc delimiter occurs inside parsed body"
 	for _, tc := range []struct {
-		name, src string
-		wantErr   bool
+		name, src, wantErr string
 	}{
-		{"quoted continuation", "zr <<\"E\"x\nb \\\nEx\nzk 6", true},
-		{"quoted expansion", "zr <<\"E\"x\n$(\nEx\nzk 6\n)", true},
-		{"quoted dash expansion", "zr <<-\"E\"x\n$(\n\tEx\nzk 6\n)", true},
-		{"unquoted continuation", "zr <<E\n\\\nE\nzk 6", true},
-		{"unquoted dash continuation", "zr <<-E\n\t\\\n\tE\nzk 6", false},
-		{"unquoted dash joined body", "zr <<-E\n\tb \\\n\tE\nzk 6", true},
-		{"unquoted text continuation", "zr <<E\nb \\\nE\nzk 6\nE\nzk 7", false},
-		{"quoted complete", "zr <<\"E\"x\nbody\nEx\nzk 6", false},
-		{"unquoted complete", "zr <<E\nbody\nE\nzk 6", false},
-		{"empty complete", "zr <<\"\"\nbody\n\nzk 6", false},
-		{"tabs are significant", "zr <<\"E\"x\nb \\\n\tEx\nEx\nzk 6", false},
+		{"quoted continuation", "zr <<\"E\"x\nb \\\nEx\nzk 6", ""},
+		{"quoted expansion", "zr <<\"E\"x\n$(\nEx\nzk 6\n)", "`)` can only be used to close a subshell"},
+		{"quoted dash expansion", "zr <<-\"E\"x\n$(\n\tEx\nzk 6\n)", "`)` can only be used to close a subshell"},
+		{"unquoted continuation", "zr <<E\n\\\nE\nzk 6", swallowed},
+		{"unquoted dash continuation", "zr <<-E\n\t\\\n\tE\nzk 6", ""},
+		{"unquoted dash joined body", "zr <<-E\n\tb \\\n\tE\nzk 6", swallowed},
+		{"unquoted text continuation", "zr <<E\nb \\\nE\nzk 6\nE\nzk 7", ""},
+		{"quoted complete", "zr <<\"E\"x\nbody\nEx\nzk 6", ""},
+		{"unquoted complete", "zr <<E\nbody\nE\nzk 6", ""},
+		{"empty complete", "zr <<\"\"\nbody\n\nzk 6", ""},
+		{"tabs are significant", "zr <<\"E\"x\nb \\\n\tEx\nEx\nzk 6", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Calls(tc.src)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Calls error = %v, want error %t", err, tc.wantErr)
+			calls, err := Calls(tc.src)
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Calls error = %v, want %q", err, tc.wantErr)
 			}
-			if tc.wantErr && !strings.Contains(err.Error(), "heredoc delimiter occurs inside parsed body") {
-				t.Fatalf("unexpected error: %v", err)
+			if err == nil && !slices.ContainsFunc(calls, func(call Call) bool { return call.Name == "zk" }) {
+				t.Fatalf("the command after the document is lost: %+v", calls)
 			}
 		})
 	}
@@ -102,7 +102,7 @@ func TestHeredocPartlyQuotedReview(t *testing.T) {
 		want               []string
 	}{
 		{"ansi escape swallowed", "zr <<$'\\x45'x\nb \\\nEx\nzk 6\nzk 99", "3:1:", nil},
-		{"ansi raw line", "zr <<$'\\x45'x\nb \\\n\\x45x\nzk 6\nzk 99", "", []string{"zr"}},
+		{"ansi raw line", "zr <<$'\\x45'x\nb \\\n\\x45x\nzk 6\nzk 99", "3:1: heredoc delimiter: the parser does not decode", nil},
 		{"joined continuation", "zr <<E\na\\\n\\\nE\nzk 6\nE\nzk 7", "", []string{"zr", "zk 7"}},
 		{"split delimiter", "zr <<Ex\nE\\\nx\nzk 6\nzk 99", "", []string{"zr", "zk 6", "zk 99"}},
 		{"split empty", "zr <<E\nE\\\n\nzk 6\nzk 99", "", []string{"zr", "zk 6", "zk 99"}},
@@ -111,7 +111,7 @@ func TestHeredocPartlyQuotedReview(t *testing.T) {
 		{"previous dash", "zr <<A <<-E\nA\n\t\\\nE\nzk 6", "4:1:", nil},
 		{"even slashes dash", "zr <<-E\n\tb \\\\\n\tE\nzk 6", "", []string{"zr", "zk 6"}},
 		{"quoted eof", "zr <<\"E\"x\nb \\\nEx", "", []string{"zr"}},
-		{"offset column", "zr <<-\"E\"x\n$(\n\tEx\nzk 6\n)", "3:2:", nil},
+		{"offset column", "zr <<-$'\\x45'x\nb\n\tEx\nzk 6", "3:2:", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, err := Calls(tc.src)
@@ -221,7 +221,7 @@ func TestHeredocPartlyQuotedPositionsAndContinuation(t *testing.T) {
 	})
 	t.Run("line base", func(t *testing.T) {
 		var calls []Call
-		err := parse("zr <<\"E\"x\nb \\\nEx\nzk 6", 10, nil, nil, &calls)
+		err := parse("zr <<$'\\x45'x\nb \\\nEx\nzk 6", 10, nil, nil, &calls)
 		if err == nil || !strings.Contains(err.Error(), "13:1:") {
 			t.Fatalf("error = %v, want 13:1", err)
 		}
@@ -4729,7 +4729,7 @@ func TestUncertainTimeRetainsCallsOnNestedError(t *testing.T) {
 }
 
 func TestUncertainTimeRejectsPartialCallsOnWalkError(t *testing.T) {
-	src := "time --zzz kill 9; zr <<\"E\"x\nb \\\nEx\nzk 6"
+	src := "time --zzz kill 9; zr <<$'\\x45'x\nb \\\nEx\nzk 6"
 	file, _, err := parseShell(src)
 	if err != nil {
 		t.Fatal(err)

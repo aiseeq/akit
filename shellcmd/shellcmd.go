@@ -1358,11 +1358,7 @@ func insideComment(file *syntax.File, offset int) bool {
 }
 
 func parseShellVariant(src string, keepComments bool) (file *syntax.File, full string, err error) {
-	options := []syntax.ParserOption{syntax.Variant(syntax.LangBash)}
-	if keepComments {
-		options = append(options, syntax.KeepComments(true))
-	}
-	file, err = syntax.NewParser(options...).Parse(strings.NewReader(src), "")
+	file, err = parseBash(src, keepComments)
 	if err == nil {
 		return file, src, nil
 	}
@@ -1379,11 +1375,7 @@ func parseShellVariant(src string, keepComments bool) (file *syntax.File, full s
 func recoverUnclosedHeredocs(src string, keepComments bool) (file *syntax.File, full string, err error) {
 	full = src
 	for range 8 {
-		options := []syntax.ParserOption{syntax.Variant(syntax.LangBash)}
-		if keepComments {
-			options = append(options, syntax.KeepComments(true))
-		}
-		file, err = syntax.NewParser(options...).Parse(strings.NewReader(full), "")
+		file, err = parseBash(full, keepComments)
 		var pe syntax.ParseError
 		if !errors.As(err, &pe) {
 			return file, full, err
@@ -4236,7 +4228,8 @@ func (w *callWalker) visit(node syntax.Node) bool {
 		start := int(call.Pos().Offset())
 		for _, span := range w.ignoredCalls {
 			if start >= span[0] && start < span[1] {
-				return false
+				// Bash joins only these lines to a comment: a substitution opened on them may go on below.
+				return true
 			}
 		}
 		w.visitCall(call)
@@ -4272,6 +4265,16 @@ func (w *callWalker) visitRedirect(redirect *syntax.Redirect) {
 		}
 		if line > 0 {
 			w.parseErr = fmt.Errorf("%d:%d: heredoc delimiter occurs inside parsed body", line+w.lineBase, column)
+			return
+		}
+	}
+	if closed := redirect.ClosePos; closed.IsValid() && int(closed.Offset()) < w.sourceLen {
+		delim, err := heredocDelimiter(redirect.Word)
+		if err == nil && delim != heredocStop(redirect.Word) {
+			err = errors.New("the parser does not decode its ANSI-C escapes")
+		}
+		if err != nil {
+			w.parseErr = fmt.Errorf("%d:%d: heredoc delimiter: %w", int(closed.Line())+w.lineBase, closed.Col(), err)
 			return
 		}
 	}
@@ -4986,37 +4989,16 @@ func assignmentTildeBeforeBrace(word *syntax.Word, src string, chars []tildeChar
 	return false
 }
 
-func assignmentTildeInsideBrace(word *syntax.Word, src string) bool {
-	copyWord, split := splitBraces(word)
-	if !split {
+// assignmentTildeWithBraces reports whether the value has both a tilde and a brace expansion: in a declaration the
+// braces make several words, and Bash does not expand a tilde in them.
+func assignmentTildeWithBraces(word *syntax.Word, src string) bool {
+	if _, split := splitBraces(word); !split {
 		return false
 	}
-	var tildeOffsets []int
 	for _, part := range word.Parts {
 		chars, _ := tildePartCharsMode(part, src, true, false)
 		for _, ch := range chars {
 			if ch.b == '~' && ch.eligible {
-				tildeOffsets = append(tildeOffsets, ch.offset)
-			}
-		}
-	}
-	return braceContainsAnyOffset(copyWord.Parts, tildeOffsets)
-}
-
-func braceContainsAnyOffset(parts []syntax.WordPart, offsets []int) bool {
-	for _, part := range parts {
-		brace, ok := part.(*syntax.BraceExp)
-		if !ok {
-			continue
-		}
-		lo, hi := int(brace.Pos().Offset()), int(brace.End().Offset())
-		for _, offset := range offsets {
-			if offset >= lo && offset < hi {
-				return true
-			}
-		}
-		for _, elem := range brace.Elems {
-			if braceContainsAnyOffset(elem.Parts, offsets) {
 				return true
 			}
 		}
@@ -7680,7 +7662,7 @@ func processSubstitutionSignal(c cmd, lineBase int, vars map[string]string) (boo
 			continue
 		}
 		src := redir.Target[2 : len(redir.Target)-1]
-		file, err := syntax.NewParser().Parse(strings.NewReader(src), "")
+		file, err := parseBash(src, false)
 		if err != nil {
 			return false, fmt.Errorf("shellcmd: parse process substitution: %w", err)
 		}
@@ -7737,7 +7719,7 @@ func uncertainCallsSignal(c cmd, calls []Call, vars map[string]string) (bool, er
 // A literal pipe into xargs supplies arguments to an otherwise bare kill.
 // Unknown input must remain conservative; known non-target data cannot signal.
 func xargsMayReceiveSignalTarget(c cmd, vars map[string]string) (bool, error) {
-	file, err := syntax.NewParser().Parse(strings.NewReader(c.source), "")
+	file, err := parseBash(c.source, false)
 	if err != nil {
 		return false, fmt.Errorf("shellcmd: parse xargs pipe: %w", err)
 	}
