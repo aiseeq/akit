@@ -1231,6 +1231,26 @@ func TestPickShadowForBothBackends(t *testing.T) {
 	}
 }
 
+func TestPickShadowSkipsAggregateForms(t *testing.T) {
+	t.Setenv("TL_SHADOW_RATE", "1")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"--all", "--grep", "KEY", "--worktime"},
+		{"abcd1234", "--open-questions"},
+	} {
+		opts, err := parseArgs(args, time.Now())
+		if err != nil {
+			t.Fatalf("parse %q: %v", args, err)
+		}
+		if picked, err := pickShadow(opts, backendFiles); err != nil || picked {
+			t.Errorf("aggregate form must be excluded from files shadow for %q = %t, %v", args, picked, err)
+		}
+		if picked, err := pickShadow(opts, backendDB); err != nil || picked {
+			t.Errorf("aggregate form must be excluded from database shadow for %q = %t, %v", args, picked, err)
+		}
+	}
+}
+
 func TestFailedFilesAnswerDoesNotStartShadow(t *testing.T) {
 	t.Setenv("TL_SHADOW_RATE", "1")
 	stateHome := t.TempDir()

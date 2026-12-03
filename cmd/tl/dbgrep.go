@@ -19,9 +19,15 @@ func grepCondition(pattern string) (string, map[string]string, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("--grep: %w", err)
 	}
+	cond, params := hayCondition(pattern, requiredLiterals(parsed))
+	return cond, params, nil
+}
+
+// hayCondition is match of pattern after the prefilter over hay of the literals every match has.
+func hayCondition(pattern string, literals [][]string) (string, map[string]string) {
 	params := map[string]string{"grep": chString("(?-s)(?i)" + pattern)}
 	var conds []string
-	for i, group := range hayPrefilter(parsed) {
+	for i, group := range hayPrefilter(literals) {
 		var choices []string
 		indexed := !slices.ContainsFunc(group, func(c hayChoice) bool { return len(c.trigrams) == 0 })
 		for j, choice := range group {
@@ -37,7 +43,7 @@ func grepCondition(pattern string) (string, map[string]string, error) {
 		conds = append(conds, "("+strings.Join(choices, " OR ")+")")
 	}
 	conds = append(conds, "match(concat(who, ' ', text), {grep:String})")
-	return strings.Join(conds, " AND "), params, nil
+	return strings.Join(conds, " AND "), params
 }
 
 // hayChoice is one literal over hay: its LIKE pattern and the trigrams of its pieces of three or more characters.
@@ -50,9 +56,9 @@ type hayChoice struct {
 // which holds. A literal goes in lowered rune by rune; a rune whose case folding lowerUTF8 may not bring to one
 // rune — ſ and s, the Kelvin sign and k, σ and ς, İ — splits it, so a match with any of its forms passes. A group
 // with a choice of no kept rune is left out.
-func hayPrefilter(re *syntax.Regexp) [][]hayChoice {
+func hayPrefilter(literals [][]string) [][]hayChoice {
 	var out [][]hayChoice
-	for _, group := range requiredLiterals(re) {
+	for _, group := range literals {
 		var choices []hayChoice
 		for _, choice := range group {
 			pieces := hayPieces(choice)

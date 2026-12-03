@@ -86,14 +86,16 @@ func newFilter(opts options) (*filter, error) {
 
 // Такие слова могут появиться в событии без соответствующего фрагмента исходной строки.
 func syntheticCondition(group []string) bool {
-	synthetic := transcript.SyntheticText()
-	for _, needle := range group {
-		if hasFolded([]byte(synthetic), needle) || strings.IndexFunc(needle, unicode.IsNumber) >= 0 {
-			return true
-		}
-	}
-	return false
+	return syntheticWords(group) || slices.ContainsFunc(group, hasNumber)
 }
+
+// syntheticWords — вариант условия входит в текст, который составляет разбор.
+func syntheticWords(group []string) bool {
+	synthetic := []byte(transcript.SyntheticText())
+	return slices.ContainsFunc(group, func(needle string) bool { return hasFolded(synthetic, needle) })
+}
+
+func hasNumber(needle string) bool { return strings.IndexFunc(needle, unicode.IsNumber) >= 0 }
 
 // Пропущенный вызов мог дать Who результата: сохраняем как возможные все условия, не опровергнутые строкой.
 // keepsBad tells whether a read with this filter parses a line that is not JSON: the prefilter of --grep and

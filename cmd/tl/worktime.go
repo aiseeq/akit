@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"maps"
@@ -33,22 +34,16 @@ type sourceActivity struct {
 	loaded     bool
 }
 
+var worktimeActivityRoleList = []transcript.Role{transcript.User, transcript.Ask, transcript.Peer, transcript.Agent, transcript.Cmd, transcript.Out, transcript.Note}
+var worktimeKeyRoleList = []transcript.Role{transcript.User, transcript.Agent, transcript.Cmd, transcript.Note, transcript.Peer}
+var worktimeActivityRoles = roleSet(worktimeActivityRoleList...)
+
 func isActivityEvent(role transcript.Role) bool {
-	switch role {
-	case transcript.User, transcript.Ask, transcript.Peer, transcript.Agent, transcript.Cmd, transcript.Out, transcript.Note:
-		return true
-	default:
-		return false
-	}
+	return worktimeActivityRoles[role]
 }
 
 func isKeyEvent(role transcript.Role) bool {
-	switch role {
-	case transcript.User, transcript.Agent, transcript.Cmd, transcript.Note, transcript.Peer:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(worktimeKeyRoleList, role)
 }
 
 // activitySegments bounds each burst by its event times and gives every burst at least one minute.
@@ -132,23 +127,23 @@ func jiraDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh %dm", hours, mins)
 }
 
-func rawLineMatches(raw []byte, literals []string) bool {
-	if len(literals) == 0 || strings.Contains(strings.Join(literals, ""), "\n") {
-		return true
+// worktimeKeep is the raw prefilter of the key search: the one of --grep over the literals of the key. A nil one
+// keeps every line.
+func worktimeKeep(literals []string) func([]byte, transcript.ToolNames) bool {
+	if len(literals) == 0 {
+		return nil
 	}
-	for _, literal := range literals {
-		if hasFolded(raw, literal) {
-			return true
-		}
+	f := &filter{needles: [][]string{literals}}
+	numeric := slices.ContainsFunc(literals, hasNumber)
+	return func(raw []byte, tools transcript.ToolNames) bool {
+		// the numbers in the text of a token_count are formatted by the parser: 50.4 is written as 50
+		return numeric && bytes.Contains(raw, []byte("token_count")) || f.keepWithState(raw, tools)
 	}
-	return false
 }
 
 func readKeyTimes(src source, re *regexp.Regexp, literals []string) ([]time.Time, error) {
 	var times []time.Time
-	_, err := transcript.ReadWithTools(src.Path, func(raw []byte, _ transcript.ToolNames) bool {
-		return rawLineMatches(raw, literals)
-	}, func(ev transcript.Event) {
+	_, err := transcript.ReadWithTools(src.Path, worktimeKeep(literals), func(ev transcript.Event) {
 		if !ev.Time.IsZero() && isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
 			times = append(times, ev.Time)
 		}
@@ -166,6 +161,8 @@ func readActivityTimes(src source) ([]time.Time, transcript.Meta, error) {
 	return times, meta, err
 }
 
+// worktimePrefilter is the most selective group of literals every match of pattern has, one of which its raw line
+// has too; none when every group may come from a text the parser composes.
 func worktimePrefilter(pattern string) ([]string, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -174,7 +171,7 @@ func worktimePrefilter(pattern string) ([]string, error) {
 	var best []string
 	bestMin := 0
 	for _, group := range requiredLiterals(parsed) {
-		if len(group) == 0 {
+		if len(group) == 0 || syntheticWords(group) {
 			continue
 		}
 		shortest := len(group[0])
@@ -190,8 +187,11 @@ func worktimePrefilter(pattern string) ([]string, error) {
 	return best, nil
 }
 
+// plainWorktimeKey tells a key without regexp operators.
+func plainWorktimeKey(key string) bool { return !strings.ContainsAny(key, `.+*?()|[]{}^$\\`) }
+
 func worktimePattern(pattern string) string {
-	if strings.ContainsAny(pattern, `.+*?()|[]{}^$\\`) {
+	if !plainWorktimeKey(pattern) {
 		return pattern
 	}
 	// \b in RE2 knows only ASCII word characters; a key in another script needs Unicode letter and digit classes.
@@ -447,6 +447,10 @@ func reportWorktime(sources []source, opts options, e env, w, stderr io.Writer) 
 		until = time.Date(maxWorktimeYear, time.December, 31, 23, 59, 59, 999999999, time.Local)
 	}
 	intervals, matched := worktimeIntervals(activities, parentWindows, opts.gap, opts.keyGap, interval{since, until})
+	return writeWorktimeOutput(intervals, matched, w)
+}
+
+func writeWorktimeOutput(intervals []interval, matched bool, w io.Writer) int {
 	if !matched {
 		fmt.Fprintln(w, "tl: no sessions with matching key")
 		return exitNone

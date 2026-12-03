@@ -1,3 +1,3 @@
 package replycache
 
-const cacheCode = "5a6a72870ed0bff0d3d8508405f041e8d5622b0c5a700e8d655b7ee5f4bd3eab"
+const cacheCode = "6aed85437a1afc76e9d3ab46478c0af0b7600649b904ee5dee148373399e14d4"

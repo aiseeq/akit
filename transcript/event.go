@@ -906,6 +906,12 @@ type Parser struct {
 // NewParser — разбор одного файла с начала или с любой записи.
 func NewParser() *Parser { return &Parser{claude: newClaudeParser(), codex: newCodexParser()} }
 
+// SetCodexEventMessages selects rollout files where event_msg is authoritative
+// for user and agent messages, matching the mode chosen by Read's file prepass.
+func (p *Parser) SetCodexEventMessages(user, agent bool) {
+	p.codex.eventUser, p.codex.eventAgent = user, agent
+}
+
 // Parse — события одной строки (без перевода строки). Служебная запись без событий — (nil, nil); ошибка —
 // строка не JSON (запись дописывается прямо сейчас) или кривая метка времени.
 func (p *Parser) Parse(raw []byte) ([]Event, error) {

@@ -860,6 +860,11 @@ func appendShadowRecord(spec shadowSpec, rec shadowRecord) error {
 
 // pickShadow decides whether this call is repeated through the other backend.
 func pickShadow(opts options, backend string) (bool, error) {
+	// These forms aggregate multiple events before producing stdout. A line
+	// cutoff cannot undo a later answer or activity already folded into a row.
+	if opts.worktime || opts.openQuestions {
+		return false, nil
+	}
 	// --usage aggregates events into session rows, so its keys have no event line to cap.
 	// Context output is derived from neighbouring events; shadow's per-row line/time cap can drop the
 	// matching event while retaining its neighbour and report a false backend difference.

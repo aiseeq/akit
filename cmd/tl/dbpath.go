@@ -36,6 +36,7 @@ const (
 
 // dbQueryTimeout bounds one call through the database; past it the call reads the files.
 const dbQueryTimeout = 60 * time.Second
+const dbFileStartBatchSize = 3000
 
 var errLiveSessionNotLoaded = errors.New("live session is not loaded in the database")
 var errNonRegularTranscript = errors.New("transcript is not a regular file")
@@ -51,7 +52,7 @@ var rawSettings = url.Values{"max_threads": {"8"}, "max_block_size": {"1024"}, "
 
 // dbForm tells whether the database path answers this call; the other forms read files.
 func dbForm(opts options) bool {
-	return !opts.version && !opts.worktime && !opts.openQuestions && !(opts.usage && opts.context > 0) && opts.waitProg == "" && !opts.waitAll
+	return !opts.version && !(opts.usage && opts.context > 0) && opts.waitProg == "" && !opts.waitAll
 }
 
 // dbFile is one transcript's metadata in files FINAL.
@@ -131,8 +132,15 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	if e.collect != nil {
 		d.answerSources = sources
 	}
-	if dbRetentionExceeded(opts, sources, d.files, d.e.now) {
+	retentionOpts := dbFormRetentionOptions(opts)
+	if dbRetentionExceeded(retentionOpts, sources, d.files, d.e.now) {
 		return 0, errors.New("requested data may predate retained events")
+	}
+	if opts.worktime {
+		return d.worktime(sources, stdout, stderr)
+	}
+	if opts.openQuestions {
+		return d.openQuestions(sources, stdout, stderr)
 	}
 	d.tracef("sources", start, len(sources))
 	start = time.Now()
@@ -151,6 +159,23 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 		return reportUsage(res, sources, opts, e, stdout), nil
 	}
 	return report(res, opts, e, stdout), nil
+}
+
+func dbFormRetentionOptions(opts options) options {
+	if opts.worktime {
+		opts.roles = worktimeActivityRoles
+	} else if opts.openQuestions {
+		opts.roles = roleSet(transcript.Agent, transcript.Cmd, transcript.Out)
+	}
+	return opts
+}
+
+func roleSet(roles ...transcript.Role) map[transcript.Role]bool {
+	set := make(map[transcript.Role]bool, len(roles))
+	for _, role := range roles {
+		set[role] = true
+	}
+	return set
 }
 
 func (d *dbPath) captureAnswerLimits() {
@@ -251,6 +276,78 @@ func (d *dbPath) loadFiles() error {
 		}
 		d.files[f.path] = f
 	}
+	if !d.opts.until.IsZero() {
+		if err := d.loadFileStarts(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *dbPath) loadFileStarts() error {
+	files := make([]*dbFile, 0, len(d.files))
+	byID := make(map[uint64]*dbFile, len(d.files))
+	for _, f := range d.files {
+		base := filepath.Base(f.path)
+		if stamp, ok := strings.CutPrefix(base, "rollout-"); ok && len(stamp) >= len("2006-01-02T15-04-05") {
+			if at, err := time.ParseInLocation("2006-01-02T15-04-05", stamp[:len("2006-01-02T15-04-05")], time.Local); err == nil {
+				f.first = at
+				continue
+			}
+		}
+		// Match transcript.sourceStart: use the first parseable timestamp in
+		// the first 64 raw lines, including service rows and out-of-order events.
+		f.first = time.Time{}
+		files = append(files, f)
+		byID[f.id] = f
+	}
+	for start := 0; start < len(files); start += dbFileStartBatchSize {
+		end := min(start+dbFileStartBatchSize, len(files))
+		ids := make([]uint64, 0, end-start)
+		for _, f := range files[start:end] {
+			ids = append(ids, f.id)
+		}
+		if err := d.loadFileStartRows(ids, byID, "line = 1", "files-start-first"); err != nil {
+			return err
+		}
+		unresolved := make([]uint64, 0, len(ids))
+		for _, id := range ids {
+			if f := byID[id]; f != nil && f.first.IsZero() {
+				unresolved = append(unresolved, id)
+			}
+		}
+		if len(unresolved) > 0 {
+			if err := d.loadFileStartRows(unresolved, byID, "line BETWEEN 2 AND 64", "files-start-rest"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d *dbPath) loadFileStartRows(ids []uint64, byID map[uint64]*dbFile, linePredicate, name string) error {
+	rows, err := d.query(chQuery{Name: name, SQL: "SELECT file_id, line, JSONExtractString(raw, 'timestamp') FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + linePredicate + " ORDER BY file_id, line", Params: map[string]string{"files": chUints(ids)}})
+	if err != nil {
+		return err
+	}
+	seen := map[uint64]bool{}
+	for _, row := range rows {
+		if len(row) != 3 {
+			return fmt.Errorf("files start: got %d fields, want 3", len(row))
+		}
+		id, err := strconv.ParseUint(row[0], 10, 64)
+		if err != nil {
+			return fmt.Errorf("files start: parse file id %q: %w", row[0], err)
+		}
+		f := byID[id]
+		if f == nil || seen[id] {
+			continue
+		}
+		if at, e := time.Parse(time.RFC3339Nano, row[2]); e == nil {
+			f.first = at
+			seen[id] = true
+		}
+	}
 	return nil
 }
 
@@ -269,10 +366,6 @@ func (d *dbPath) allFilePredicate() where {
 	}
 	w.params["file_since"] = chTime(since)
 	conds := []string{"mtime >= {file_since:DateTime64(3, 'UTC')}"}
-	if !d.opts.until.IsZero() {
-		w.params["file_until"] = chTime(d.opts.until)
-		conds = append(conds, "first_ts <= {file_until:DateTime64(3, 'UTC')}")
-	}
 	if !d.opts.codex {
 		conds = append(conds, "kind != 'codex'")
 	}

@@ -252,6 +252,24 @@ func TestWorktimeRegexMatchesDecodedText(t *testing.T) {
 	}
 }
 
+func TestWorktimeCodexTokenCountSyntheticTextPassesRawPrefilter(t *testing.T) {
+	e, _ := workHome(t)
+	at := time.Date(2026, 11, 10, 11, 1, 49, 0, time.FixedZone("CET", 3600))
+	path := filepath.Join(e.home, ".local", "state", "worker", "synthetic", "codex", "sessions", "2026", "11", "10",
+		"rollout-2026-11-10T11-00-00-00000000-0000-4000-8000-000000000001.jsonl")
+	rawTokenCount := `{"timestamp":"` + at.Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":100.0,"window_minutes":10080}}}}`
+	rows := []string{
+		`{"timestamp":"2026-11-10T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,
+		rawTokenCount,
+	}
+	writeWorkFile(t, path, rows)
+
+	code, out, stderr := runTL(t, e, "--all", "--codex", "--worktime", "--grep", "100%", "--since", "2026-11-10T00:00:00+01:00")
+	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") || !strings.Contains(out, "total\t15m\n") {
+		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
 	for _, tc := range []struct {
 		name string

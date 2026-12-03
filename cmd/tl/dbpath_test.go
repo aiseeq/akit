@@ -278,6 +278,33 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
 				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd)
 		}
+	case "files-start-first", "files-start-rest":
+		ids := chArray(param("files"))
+		for _, f := range s.files {
+			if !slices.Contains(ids, strconv.FormatUint(f.id, 10)) {
+				continue
+			}
+			for i, raw := range f.raw {
+				if i >= 64 {
+					break
+				}
+				if name == "files-start-first" && i != 0 || name == "files-start-rest" && i == 0 {
+					continue
+				}
+				var rec struct {
+					Timestamp string `json:"timestamp"`
+				}
+				_ = json.Unmarshal([]byte(raw), &rec)
+				row(f.id, i+1, rec.Timestamp)
+			}
+		}
+	case "worktime-parent-files":
+		paths := chArray(param("paths"))
+		for _, f := range s.files {
+			if slices.Contains(paths, f.path) {
+				row(f.id, f.path, f.session)
+			}
+		}
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
@@ -338,6 +365,52 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					values = append(values, matched)
 				}
 				row(values...)
+			}
+		}
+	case "worktime":
+		files, roles := chArray(param("files")), chArray(param("roles"))
+		for _, f := range s.files {
+			if !slices.Contains(files, strconv.FormatUint(f.id, 10)) {
+				continue
+			}
+			for _, e := range f.events {
+				if !slices.Contains(roles, string(e.ev.Role)) || e.ev.Time.IsZero() {
+					continue
+				}
+				text := e.ev.Who + " " + e.ev.Shown()
+				if !hayPrefilterHolds(s.t, sql, lowerUTF8(text), param) {
+					continue
+				}
+				if strings.Contains(sql, "match(concat(who, ' ', text), {grep:String})") && !re2Match(tsvUnescape(param("grep")), text) {
+					continue
+				}
+				row(f.id, ms(e.ev.Time))
+			}
+		}
+	case "open-questions-events":
+		files, roles := chArray(param("files")), chArray(param("roles"))
+		for _, f := range s.files {
+			if !slices.Contains(files, strconv.FormatUint(f.id, 10)) {
+				continue
+			}
+			for _, e := range f.events {
+				if slices.Contains(roles, string(e.ev.Role)) && (!slices.Contains([]string{"cmd", "out"}, string(e.ev.Role)) || e.ev.Who == "AskUserQuestion") {
+					row(f.id, e.ev.Line, ms(e.ev.Time), e.ev.Role, e.ev.Who, e.ev.Shown(), e.ev.Images)
+				}
+			}
+		}
+	case "open-questions-raw":
+		pairs := map[[2]uint64]bool{}
+		for _, m := range regexp.MustCompile(`\((\d+),(\d+)\)`).FindAllStringSubmatch(sql, -1) {
+			a, _ := strconv.ParseUint(m[1], 10, 64)
+			b, _ := strconv.ParseUint(m[2], 10, 64)
+			pairs[[2]uint64{a, b}] = true
+		}
+		for _, f := range s.files {
+			for i, raw := range f.raw {
+				if pairs[[2]uint64{f.id, uint64(i + 1)}] {
+					row(f.id, i+1, raw)
+				}
 			}
 		}
 	case "bad":
@@ -1453,8 +1526,8 @@ func TestDBUntilUsesEarliestStoredEvent(t *testing.T) {
 	cutoff := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	d := &dbPath{opts: options{all: true, until: cutoff}, e: env{now: cutoff}}
 	w := d.allFilePredicate()
-	if !strings.Contains(w.sql, "first_ts <= {file_until:DateTime64(3, 'UTC')}") || w.params["file_until"] == "" {
-		t.Fatalf("file predicate does not bound first event by --until: SQL=%q params=%v", w.sql, w.params)
+	if strings.Contains(w.sql, "first_ts") || w.params["file_until"] != "" {
+		t.Fatalf("--until should be applied using the loaded first raw timestamp: SQL=%q params=%v", w.sql, w.params)
 	}
 	before := &dbFile{mtime: cutoff, first: cutoff.Add(-time.Second)}
 	after := &dbFile{mtime: cutoff, first: cutoff.Add(time.Second)}
