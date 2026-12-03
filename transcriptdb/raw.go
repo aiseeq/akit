@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// ErrRawGap marks a transcript whose lines raw does not hold as loaded: a lack, a repeat, another place. The server
+// answers as it should; every other error of a raw stream is a failed answer.
+var ErrRawGap = errors.New("raw lacks lines")
+
 // maxRawLine bounds the length the stream may announce for one line, so a damaged answer does not allocate it.
 const maxRawLine = 1 << 30
 
@@ -43,16 +47,78 @@ func (c *Client) OpenRaw(ctx context.Context, f File) (io.ReadCloser, error) {
 // come in a row from 1 and end exactly at f.Lines, nothing follows the last one; otherwise Read returns a
 // SourceError, not EOF.
 func (c *Client) OpenLoaded(ctx context.Context, f File) (io.ReadCloser, error) {
-	if f.Lines == 0 {
+	return c.OpenLines(ctx, f, 1, f.Lines)
+}
+
+// OpenLines is the stream of the lines first to last of a file, with the checks of OpenLoaded: in a row from first,
+// exactly to last. An empty range is an empty stream.
+func (c *Client) OpenLines(ctx context.Context, f File, first, last uint32) (io.ReadCloser, error) {
+	if first > last {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	q := Query{Name: "raw", SQL: "SELECT line, raw FROM " + c.db + ".raw WHERE file_id = {file_id:UInt64} AND line BETWEEN 1 AND {lines:UInt32} ORDER BY line FORMAT RowBinary",
-		Params: map[string]string{"file_id": strconv.FormatUint(f.ID, 10), "lines": strconv.FormatUint(uint64(f.Lines), 10)}}
-	resp, err := c.post(ctx, q)
+	body, err := c.postRaw(ctx, f, "raw", "raw", first, last)
 	if err != nil {
-		return nil, sourceErr("transcript %s: raw: %w", f.Path, err)
+		return nil, err
 	}
-	return &rawReader{body: resp.Body, r: bufio.NewReaderSize(resp.Body, 1<<16), file: f}, nil
+	short := func(got uint32) error { return c.shortErr(ctx, f, first, got, last) }
+	return &rawReader{body: body, r: bufio.NewReaderSize(body, 1<<16), file: f, last: first - 1, end: last, short: short}, nil
+}
+
+// postRaw asks for a column of the lines first to last of a file, in order.
+func (c *Client) postRaw(ctx context.Context, f File, name, column string, first, last uint32) (io.ReadCloser, error) {
+	q := Query{Name: name, SQL: "SELECT line, " + column + " FROM " + c.db + ".raw WHERE file_id = {file_id:UInt64} AND line BETWEEN " +
+		strconv.FormatUint(uint64(first), 10) + " AND {lines:UInt32} ORDER BY line FORMAT RowBinary",
+		Params: map[string]string{"file_id": strconv.FormatUint(f.ID, 10), "lines": strconv.FormatUint(uint64(last), 10)}}
+	resp, err := c.post(ctx, q)
+	if errors.Is(err, io.EOF) { // the connection was closed: not the end of the transcript
+		return nil, sourceErr("transcript %s: %s: %w: %s", f.Path, name, ErrUnavailable, err)
+	}
+	if err != nil {
+		return nil, sourceErr("transcript %s: %s: %w", f.Path, name, err)
+	}
+	return resp.Body, nil
+}
+
+// notOffset and more is text of an error where an offset was due: no file is that long.
+const notOffset = 1 << 56
+
+// LineOffsets gives the offset in the file of each line the database has loaded, the first line first. A gap, a
+// repeat or an offset past the loaded bytes is a SourceError.
+func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
+	if f.Lines == 0 {
+		return nil, nil
+	}
+	body, err := c.postRaw(ctx, f, "raw_offsets", "off", 1, f.Lines)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	r := bufio.NewReaderSize(body, 1<<16)
+	offs := make([]int64, 0, f.Lines)
+	var row [12]byte // line UInt32, off UInt64
+	next := uint64(0)
+	for {
+		last := uint32(len(offs))
+		if _, err := io.ReadFull(r, row[:]); errors.Is(err, io.EOF) && last == f.Lines {
+			return offs, nil
+		} else if errors.Is(err, io.EOF) {
+			return nil, c.shortErr(ctx, f, 1, last, f.Lines)
+		} else if err != nil {
+			return nil, cutErr(f, last, f.Lines, err)
+		}
+		line, off := binary.LittleEndian.Uint32(row[:4]), binary.LittleEndian.Uint64(row[4:])
+		if off >= notOffset {
+			return nil, noRowErr(f, last, f.Lines)
+		}
+		if line != last+1 {
+			return nil, orderErr(f, line, last, f.Lines)
+		}
+		if off < next || off >= f.Ingested || line == 1 && off != 0 {
+			return nil, sourceErr("transcript %s: %w: line %d at %d", f.Path, ErrRawGap, line, off)
+		}
+		offs = append(offs, int64(off))
+		next = off + 1
+	}
 }
 
 // rawReader turns the RowBinary answer (line UInt32, raw String) into the bytes of the file.
@@ -61,9 +127,12 @@ type rawReader struct {
 	r    *bufio.Reader
 	file File
 	last uint32 // the number of the last line given
+	end  uint32 // the number of the last line asked for
 	buf  []byte // the current line with its '\n'
 	off  int
 	err  error // the error, or io.EOF once the end is checked
+
+	short func(last uint32) error // the error of an answer that ended after line last
 }
 
 func (r *rawReader) Read(p []byte) (int, error) {
@@ -80,23 +149,17 @@ func (r *rawReader) Read(p []byte) (int, error) {
 }
 
 func (r *rawReader) next() ([]byte, error) {
-	if r.last == r.file.Lines {
-		_, err := r.r.ReadByte()
-		switch {
-		case err == nil:
-			return nil, sourceErr("transcript %s: data in the raw answer after line %d", r.file.Path, r.last)
-		case !errors.Is(err, io.EOF):
-			return nil, sourceErr("transcript %s: reading the end of the raw answer: %w", r.file.Path, err)
-		}
-		return nil, io.EOF
-	}
 	var head [4]byte
-	if _, err := io.ReadFull(r.r, head[:]); err != nil {
+	if _, err := io.ReadFull(r.r, head[:]); errors.Is(err, io.EOF) && r.last == r.end {
+		return nil, io.EOF
+	} else if errors.Is(err, io.EOF) {
+		return nil, r.short(r.last)
+	} else if err != nil {
 		return nil, r.truncated(err)
 	}
 	line := binary.LittleEndian.Uint32(head[:])
-	if line != r.last+1 {
-		return nil, sourceErr("transcript %s: raw gives line %d after line %d", r.file.Path, line, r.last)
+	if line != r.last+1 || r.last == r.end {
+		return nil, orderErr(r.file, line, r.last, r.end)
 	}
 	n, err := binary.ReadUvarint(r.r)
 	if err != nil {
@@ -114,11 +177,39 @@ func (r *rawReader) next() ([]byte, error) {
 	return buf, nil
 }
 
-func (r *rawReader) truncated(err error) error {
+func (r *rawReader) truncated(err error) error { return cutErr(r.file, r.last, r.end, err) }
+
+// cutErr never wraps io.EOF: a reader would take it for the end of the transcript.
+func cutErr(f File, last, end uint32, err error) error {
 	if errors.Is(err, io.EOF) {
 		err = io.ErrUnexpectedEOF
 	}
-	return sourceErr("transcript %s: the raw answer is cut after line %d of %d: %w", r.file.Path, r.last, r.file.Lines, err)
+	return sourceErr("transcript %s: the raw answer is cut after line %d of %d: %w", f.Path, last, end, err)
+}
+
+// noRowErr: the bytes after line last are not a row; the server writes the text of its error into the answer.
+func noRowErr(f File, last, end uint32) error {
+	return sourceErr("transcript %s: no row in the raw answer after line %d of %d", f.Path, last, end)
+}
+
+// orderErr is the error of a row with a line other than the next one; a line not asked for is no row.
+func orderErr(f File, line, last, end uint32) error {
+	if line > end {
+		return noRowErr(f, last, end)
+	}
+	return sourceErr("transcript %s: %w: line %d after line %d", f.Path, ErrRawGap, line, last)
+}
+
+// shortErr is the error of an answer to lines first to end that ended after a whole row, line last: the table holds no
+// more of them (ErrRawGap), or the answer is cut.
+func (c *Client) shortErr(ctx context.Context, f File, first, last, end uint32) error {
+	num := func(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
+	rows, err := c.Select(ctx, "raw_count", "SELECT toString(count()) FROM "+c.db+".raw WHERE file_id = {file_id:UInt64} AND line BETWEEN {first:UInt32} AND {end:UInt32}",
+		map[string]string{"file_id": strconv.FormatUint(f.ID, 10), "first": num(first), "end": num(end)})
+	if err == nil && len(rows) == 1 && len(rows[0]) == 1 && rows[0][0] == num(last+1-first) {
+		return sourceErr("transcript %s: %w: no line after %d of %d", f.Path, ErrRawGap, last, end)
+	}
+	return cutErr(f, last, end, errors.Join(io.ErrUnexpectedEOF, err))
 }
 
 func (r *rawReader) Close() error { return r.body.Close() }

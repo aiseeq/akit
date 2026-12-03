@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -49,7 +53,7 @@ func fakeDB(t *testing.T, answer func(sql string, params map[string]string) stri
 		if err != nil {
 			t.Error(err)
 		}
-		params := map[string]string{}
+		params := map[string]string{"log_comment": r.URL.Query().Get("log_comment")}
 		for name, values := range r.URL.Query() {
 			if after, ok := strings.CutPrefix(name, "param_"); ok {
 				params[after] = values[0]
@@ -62,6 +66,26 @@ func fakeDB(t *testing.T, answer func(sql string, params map[string]string) stri
 	t.Setenv("TL_BACKEND", "db")
 }
 
+// storedFiles — ответ на запрос строк files: транскрипты загружены целиком, как лежат на диске.
+func storedFiles(t *testing.T, sql string, params map[string]string, files map[string]uint64) (string, bool) {
+	t.Helper()
+	if sql != fakeFilesSQL+"kind = 'claude'"+fakeFilesEnd && sql != fakeFilesSQL+"path IN {paths:Array(String)}"+fakeFilesEnd {
+		return "", false
+	}
+	var b strings.Builder
+	for path, id := range files {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Error(err)
+			return "", true
+		}
+		if only := params["paths"]; only == "" || strings.Contains(only, path) {
+			_ = json.NewEncoder(&b).Encode(transcriptdb.File{ID: id, Path: path, Kind: "claude", Size: uint64(st.Size()), Ingested: uint64(st.Size()), Lines: 9, EvLines: 9})
+		}
+	}
+	return b.String(), true
+}
+
 func TestUserWordDatabaseLinesAndSearch(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	e := testEnv(t)
@@ -70,6 +94,9 @@ func TestUserWordDatabaseLinesAndSearch(t *testing.T) {
 	other := writeTranscript(t, e.home, "-home-x-other", "e7e7f8f8-0000", human("2026-10-05T08:07:09Z", "on disk"))
 	healthyLoader(t, e.home, time.Now())
 	fakeDB(t, func(sql string, params map[string]string) string {
+		if answer, ok := storedFiles(t, sql, params, map[string]uint64{session: 3, other: 5}); ok {
+			return answer
+		}
 		switch {
 		case strings.HasPrefix(sql, "SELECT toString(events.file_id), toString(events.line)"):
 			if params["path"] != session {
@@ -110,12 +137,12 @@ func TestUserWordDatabaseLinesAndSearch(t *testing.T) {
 	if strings.Count(stderr.String(), "данные актуальны на") != 1 {
 		t.Fatalf("freshness line: %q", stderr.String())
 	}
-	// Транскрипта нет в базе - он читается из файла, с предупреждением.
-	if _, err := readLines(filepath.Join(e.home, "missing.jsonl"), nil); err == nil {
-		t.Fatal("a missing file read without error")
+	// Транскрипта нет в базе - он читается из файла, остальные - из базы.
+	if _, err := readLines(filepath.Join(e.home, "missing.jsonl"), nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a missing file: %v", err)
 	}
-	if activeWordDB != nil || !strings.Contains(stderr.String(), "reading files instead") {
-		t.Fatalf("no fallback for a transcript missing in the database: %q", stderr.String())
+	if activeWordDB == nil || strings.Contains(stderr.String(), "reading files instead") {
+		t.Fatalf("the run left the database for a transcript it does not hold: %q", stderr.String())
 	}
 }
 
@@ -127,7 +154,7 @@ func TestUserWordBriefReadsOnlyNamedTranscripts(t *testing.T) {
 	named := writeTranscript(t, e.home, "-home-x-proj", "a1a1b2b2-0000",
 		agent("2026-10-31T09:58:00Z", "Что с кэшем?"),
 		human("2026-10-31T09:59:00Z", "оставь кэш сборки"))
-	writeTranscript(t, e.home, "-home-x-proj", "c3c3d4d4-0000",
+	second := writeTranscript(t, e.home, "-home-x-proj", "c3c3d4d4-0000",
 		human("2026-10-31T10:30:00Z", "оставь кэш сборки"))
 	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»).\nПрочее (пользователь 30.10: «чего не было»).\n")
 	t.Setenv("TL_BACKEND", "files")
@@ -141,6 +168,9 @@ func TestUserWordBriefReadsOnlyNamedTranscripts(t *testing.T) {
 	}
 	healthyLoader(t, e.home, time.Now())
 	fakeDB(t, func(sql string, params map[string]string) string {
+		if answer, ok := storedFiles(t, sql, params, map[string]uint64{named: 3, second: 4}); ok {
+			return answer
+		}
 		switch {
 		case strings.HasPrefix(sql, "SELECT DISTINCT files.path"):
 			if params["s1"] != "2026-10-31 00:00:00.000" || !strings.Contains(params["t1"], "'ставь'") {
@@ -217,7 +247,10 @@ func TestUserWordBriefScannedDaysCountAsRecords(t *testing.T) {
 		human("2026-10-31T09:59:00Z", "оставь кэш сборки"))
 	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»).\nПрочее (пользователь 30.10: «чего не было»).\n")
 	healthyLoader(t, e.home, time.Now())
-	fakeDB(t, func(sql string, _ map[string]string) string {
+	fakeDB(t, func(sql string, params map[string]string) string {
+		if answer, ok := storedFiles(t, sql, params, map[string]uint64{}); ok {
+			return answer
+		}
 		switch {
 		case strings.HasPrefix(sql, "SELECT DISTINCT files.path"):
 			return named + "\n"
@@ -246,6 +279,9 @@ func TestUserWordBriefSkipsRemovedTranscriptAndKeepsRecordDay(t *testing.T) {
 	}
 	healthyLoader(t, e.home, time.Now())
 	fakeDB(t, func(sql string, params map[string]string) string {
+		if answer, ok := storedFiles(t, sql, params, map[string]uint64{}); ok {
+			return answer
+		}
 		switch {
 		case strings.HasPrefix(sql, "SELECT DISTINCT files.path"):
 			return p + "\n"
@@ -290,8 +326,8 @@ func TestUserWordBriefBadCandidateReadsFile(t *testing.T) {
 	}
 }
 
-// Транскрипт с битой строкой читается из файла (предупреждение о ней - с ошибкой разбора), остальное - из базы.
-func TestUserWordDatabaseBadLinesReadFromFile(t *testing.T) {
+// Транскрипт с битой строкой читается из raw (предупреждение о ней - с ошибкой разбора), остальное - из events.
+func TestUserWordDatabaseBadLinesReadFromRaw(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-home-x-proj", "bad-line",
 		human("2026-10-24T09:00:00.000Z", "собери релиз"),
@@ -307,7 +343,7 @@ func TestUserWordDatabaseBadLinesReadFromFile(t *testing.T) {
 	}
 }
 
-// Сырой строки ответа окна вопроса в базе нет - ответ из базы не повторить: транскрипт читается из файла.
+// Сырой строки ответа окна вопроса в базе нет - ответ из базы не повторить: этот транскрипт читается из файла, запуск остаётся на базе.
 func TestUserWordDatabaseMissingRawReadsFile(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	e := testEnv(t)
@@ -315,8 +351,14 @@ func TestUserWordDatabaseMissingRawReadsFile(t *testing.T) {
 		ask("2026-10-24T09:00:00.000Z", "q1"),
 		answer("2026-10-24T09:01:00.000Z", "q1", "Что с веткой?", "Убрать"))
 	healthyLoader(t, e.home, time.Now())
-	fakeDB(t, func(sql string, _ map[string]string) string {
-		if strings.Contains(sql, " FROM raw ") {
+	fakeDB(t, func(sql string, params map[string]string) string {
+		if answer, ok := storedFiles(t, sql, params, map[string]uint64{p: 3}); ok {
+			return answer
+		}
+		if strings.HasPrefix(sql, fakeCountSQL) {
+			return "0\n"
+		}
+		if strings.Contains(sql, "raw WHERE ") {
 			return ""
 		}
 		return "3\t2\t1792832460000\task\tУбрать ← Что с веткой?\t0\t0\n"
@@ -324,7 +366,26 @@ func TestUserWordDatabaseMissingRawReadsFile(t *testing.T) {
 	var stderr bytes.Buffer
 	initWordDB(e, &stderr)
 	lines, err := readLines(p, nil)
-	if err != nil || len(lines) != 1 || lines[0].match != "Убрать" || !strings.Contains(stderr.String(), "raw: no line 2 of file 3; reading files instead") {
+	if err != nil || len(lines) != 1 || lines[0].match != "Убрать" || activeWordDB == nil || strings.Contains(stderr.String(), "reading files instead") {
 		t.Fatalf("lines %#v, %v, stderr %q", lines, err, stderr.String())
 	}
+}
+
+// failingRaw — сервер перед прежним фейком: на чтение строк raw отвечает ошибкой.
+func failingRaw(t *testing.T) *httptest.Server {
+	t.Helper()
+	behind, err := url.Parse(os.Getenv("TL_CLICKHOUSE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(behind)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("log_comment"), "user-word:raw") {
+			http.Error(w, "Code: 241. Memory limit exceeded", http.StatusInternalServerError)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Setenv("TL_CLICKHOUSE_URL", server.URL)
+	return server
 }

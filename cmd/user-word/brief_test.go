@@ -814,6 +814,18 @@ func TestPrefilterAnyUsesLaterFailureStates(t *testing.T) {
 	}
 }
 
+// Файл усечён после того, как узнали его размер: место за концом — без времени.
+func TestTranscriptTimestampAtCut(t *testing.T) {
+	for _, data := range []string{"", "x\n", "no stamp, no end"} {
+		for _, offset := range []int64{0, 1, 9000} {
+			stamp, _, err := transcriptTimestampAt(strings.NewReader(data), offset, 10000)
+			if err != nil || !stamp.IsZero() {
+				t.Errorf("%q at %d: %s %v", data, offset, stamp, err)
+			}
+		}
+	}
+}
+
 func TestTranscriptTimestampAtAdaptiveWindow(t *testing.T) {
 	short := human("2026-10-31T08:00:00Z", "short")
 	long := `{"type":"user","timestamp":"2026-10-31T08:01:00Z","text":"` + strings.Repeat("x", 12000) + `"}`

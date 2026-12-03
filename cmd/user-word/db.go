@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiseeq/akit/session"
@@ -24,7 +26,11 @@ type wordDB struct {
 	client  *transcriptdb.Client
 	through time.Time
 	stderr  io.Writer
-	fresh   bool
+	fresh   sync.Once
+	failed  atomic.Bool // база отказала
+	trial   sync.Mutex
+	proved  bool                         // под trial: база отдала транскрипт
+	known   map[string]transcriptdb.File // транскрипты Claude, прочитанные sessionFiles
 }
 
 var activeWordDB *wordDB
@@ -38,22 +44,37 @@ func initWordDB(e env, stderr io.Writer) {
 
 func (d *wordDB) query(name, sql string, params map[string]string) ([][]string, error) {
 	rows, err := d.client.Select(context.Background(), name, sql, params)
-	if err == nil && !d.fresh {
-		fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("user-word", d.through, time.Now()))
-		d.fresh = true
+	if err == nil {
+		d.answered()
 	}
 	return rows, err
+}
+
+func (d *wordDB) answered() {
+	d.fresh.Do(func() { fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("user-word", d.through, time.Now())) })
 }
 
 // userWordRoles — роли слов пользователя (transcript.UserWordRoles) значением параметра Array(String) запроса.
 var userWordRoles = transcriptdb.ArrayParam(transcript.UserWordRoles, func(r transcript.Role) string { return transcriptdb.Quote(string(r)) })
 
-// errReadFile — транскрипт читается из файла, а запуск остаётся на базе: в базе нет того, что даёт файл.
+// errReadFile — база отдаёт не всё, что даёт файл: events не хватает - читаются строки raw, не хватает и их - файл.
+// Запуск остаётся на базе.
 var errReadFile = errors.New("the database lacks what the file gives")
 
-// lines — реплики и ответы агента транскрипта path из базы, как readLines из файла. Транскрипта нет в базе - ошибка:
-// он читается из файла; в нём есть битые строки - тоже из файла (предупреждение о них - с ошибкой разбора первой).
+// lines — реплики и ответы агента транскрипта path из базы, как readLines из файла. Транскрипта в базе нет или events
+// дают не всё (битые строки: предупреждение о них - с ошибкой разбора первой) - errReadFile.
 func (d *wordDB) lines(path string) ([]line, error) {
+	file, err := d.file(path)
+	if err != nil {
+		return nil, err
+	}
+	size := int64(file.Ingested)
+	if st, err := os.Stat(path); err == nil {
+		size = st.Size()
+	}
+	if !file.EventsWhole(size) {
+		return nil, errReadFile
+	}
 	params := map[string]string{"path": transcriptdb.String(path)}
 	rows, err := d.query("lines", "SELECT toString(events.file_id), toString(events.line), toString(toUnixTimestamp64Milli(events.ts)), events.role, events.text, "+
 		"toString(events.images), toString(f.bad) FROM events "+
@@ -62,9 +83,6 @@ func (d *wordDB) lines(path string) ([]line, error) {
 		"AND events.role IN ('user','ask','agent') ORDER BY events.line", params)
 	if err != nil {
 		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, fmt.Errorf("transcript %s: no lines in the database", path)
 	}
 	out := make([]line, 0, len(rows))
 	var asks []rawKey
@@ -80,7 +98,7 @@ func (d *wordDB) lines(path string) ([]line, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if !ok || l.no > int(file.EvLines) { // строка загружена после чтения file: она придёт из хвоста
 			continue
 		}
 		if l.ask {
@@ -88,12 +106,23 @@ func (d *wordDB) lines(path string) ([]line, error) {
 		}
 		out = append(out, l)
 	}
-	raws, err := d.rawLines(asks)
+	raws, err := d.rawLinesPresent(asks)
 	if err != nil {
 		return nil, err
 	}
 	for i, key := range asks {
-		out[askAt[i]].match = askAnswer(raws[key])
+		raw, ok := raws[key]
+		if !ok {
+			return nil, errReadFile
+		}
+		out[askAt[i]].match = askAnswer(raw)
+	}
+	if size > int64(file.Ingested) {
+		tail, err := tailLines(file, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tail...)
 	}
 	return out, nil
 }
@@ -168,20 +197,6 @@ func askAnswer(raw []byte) string {
 		answers = append(answers, rec.Result.Answers[q])
 	}
 	return strings.Join(answers, "\n")
-}
-
-// rawLines — сырые строки файлов по ключам. Строки нет - ошибка: без неё ответ базы не повторить.
-func (d *wordDB) rawLines(keys []rawKey) (map[rawKey][]byte, error) {
-	out, err := d.rawLinesPresent(keys)
-	if err != nil {
-		return nil, err
-	}
-	for _, k := range keys {
-		if _, ok := out[k]; !ok {
-			return nil, fmt.Errorf("raw: no line %d of file %d", k.line, k.file)
-		}
-	}
-	return out, nil
 }
 
 // rawLinesPresent returns every available raw row without failing when an individual row is absent.
@@ -328,6 +343,16 @@ func (d *wordDB) briefLines(paths []string, from, until time.Time) ([][]string, 
 // dbFindHits — findHitsUsing по базе: реплики пользователя с куском из транскриптов сессий, которые выбрал бы
 // transcripts (путь вида проекты/*/*.jsonl, --project - подстрокой пути, файл есть на диске), в том же порядке.
 func dbFindHits(opts options, e env) ([]hit, []line, error) {
+	known, err := activeWordDB.sessionFiles()
+	if err != nil {
+		return nil, nil, err
+	}
+	paths, err := transcripts(e.home, "", opts.project, e.loc)
+	if err != nil {
+		return nil, nil, err
+	}
+	keep := hitKeep(opts.frag)
+	read, tails := searchTails(paths, known, keep)
 	params := map[string]string{"roles": userWordRoles}
 	filter := ""
 	// Кусок prefilterBest есть в lowerUTF8 реплики при любом регистре и «ё»; без него - все реплики окна.
@@ -350,32 +375,75 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keep := hitKeep(opts.frag)
 	candidates, need, err := searchCandidates(rows, opts, e, keep)
 	if err != nil {
 		return nil, nil, err
 	}
-	raws, err := activeWordDB.rawLines(need)
+	raws, err := activeWordDB.rawLinesPresent(need)
 	if err != nil {
 		return nil, nil, err
 	}
-	onDisk := make(map[string]bool)
-	var hits []hit
-	seen := map[string]bool{}
+	found := make(map[string][]line)
 	for i := range candidates {
 		c := &candidates[i]
-		if c.raw && !c.keptRaw(raws[c.key], keep, opts.frag) {
+		switch raw, ok := raws[c.key]; {
+		case c.raw && ok && !c.keptRaw(raw, keep, opts.frag):
 			continue
+		case c.raw && !ok:
+			read[c.path] = true
 		}
-		key := c.t.String() + "\x00" + c.text
-		if seen[key] || !fileOnDisk(onDisk, c.path) {
-			continue
-		}
-		seen[key] = true
-		hits = append(hits, c.hit)
+		found[c.path] = append(found[c.path], c.line)
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].t.Before(hits[j].t) })
-	return hits, nil, nil
+	return hitsIn(paths, opts, e, func(path string, keep func([]byte) bool) ([]line, error) {
+		if read[path] {
+			return readLines(path, keep)
+		}
+		return append(found[path], tails[path]...), nil
+	})
+}
+
+// searchTails — транскрипты paths, которых events не дают целиком (read), и хвосты остальных, выросших на диске.
+func searchTails(paths []string, known map[string]transcriptdb.File, keep func([]byte) bool) (read map[string]bool, tails map[string][]line) {
+	read, tails = make(map[string]bool), make(map[string][]line)
+	for _, path := range paths {
+		f, ok := known[path]
+		st, err := os.Stat(path)
+		if err == nil && ok && st.Size() > int64(f.Ingested) {
+			tails[path], err = tailLines(f, keep)
+		}
+		read[path] = err != nil || !ok || !f.EventsWhole(st.Size())
+	}
+	return read, tails
+}
+
+// sessionFiles — транскрипты Claude, которые знает база, по пути.
+func (d *wordDB) sessionFiles() (map[string]transcriptdb.File, error) {
+	files, err := d.client.Files(context.Background(), "kind = 'claude'", nil)
+	if err != nil {
+		return nil, err
+	}
+	d.answered()
+	d.known = make(map[string]transcriptdb.File, len(files))
+	for i := range files {
+		d.known[files[i].Path] = files[i]
+	}
+	return d.known, nil
+}
+
+// file — транскрипт path в базе; errReadFile — его там нет.
+func (d *wordDB) file(path string) (transcriptdb.File, error) {
+	if f, ok := d.known[path]; ok {
+		return f, nil
+	}
+	files, err := d.client.FilesByPath(context.Background(), path)
+	if err != nil {
+		return transcriptdb.File{}, err
+	}
+	d.answered()
+	if len(files) == 0 {
+		return transcriptdb.File{}, errReadFile
+	}
+	return files[0], nil
 }
 
 // searchCandidate — реплика из базы, которая может стать находкой; raw - решает её сырая строка.
@@ -446,9 +514,56 @@ func fileOnDisk(known map[string]bool, path string) bool {
 	return exists
 }
 
+// setWordFreshnessFailure снимает запуск с базы; файла нет или он не читается - не отказ базы.
 func setWordFreshnessFailure(err error) {
-	if activeWordDB != nil {
-		fmt.Fprintf(activeWordDB.stderr, "user-word: database: %v; reading files instead\n", err)
-		activeWordDB = nil
+	var file *fs.PathError
+	if errors.As(err, &file) && !transcriptdb.IsSourceError(err) {
+		return
 	}
+	if activeWordDB != nil {
+		activeWordDB.fail(err)
+	}
+}
+
+// workingWordDB — база запуска; nil — её нет или она отказала: дальше запуск читает файлы.
+func workingWordDB() *wordDB {
+	if activeWordDB == nil || activeWordDB.failed.Load() {
+		return nil
+	}
+	return activeWordDB
+}
+
+// fail снимает запуск с базы: она не отвечает, отвечает ошибкой или ответ оборван.
+func (d *wordDB) fail(err error) {
+	if !d.failed.Swap(true) {
+		fmt.Fprintf(d.stderr, "user-word: database: %v; reading files instead\n", err)
+	}
+}
+
+// read — чтение транскрипта из базы, run. Пока база не отдала ни одного, они читаются по одному: отказавшую не
+// спрашивают все сразу. Порча одного транскрипта (errReadFile, ErrRawGap) - не отказ.
+func (d *wordDB) read(run func() error) error {
+	d.trial.Lock()
+	proved := d.proved
+	if proved {
+		d.trial.Unlock()
+	} else {
+		defer d.trial.Unlock()
+	}
+	if d.failed.Load() {
+		return errReadFile
+	}
+	err := run()
+	gap := errors.Is(err, transcriptdb.ErrRawGap)
+	if !proved {
+		d.proved = err == nil || gap
+	}
+	switch {
+	case gap:
+		return errReadFile
+	case transcriptdb.IsSourceError(err):
+		d.fail(err)
+		return errReadFile
+	}
+	return err
 }

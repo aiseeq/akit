@@ -104,6 +104,10 @@ func TestFilesRejectsBrokenAnswer(t *testing.T) {
 func rawServer(t *testing.T, write func(io.Writer)) *Client {
 	return serve(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if string(body) == rawCountSQL {
+			fmt.Fprintln(w, 2)
+			return
+		}
 		if !strings.Contains(string(body), "FROM tr.raw") || !strings.Contains(string(body), "BETWEEN 1 AND {lines:UInt32}") ||
 			r.URL.Query().Get("param_file_id") != "12" || r.URL.Query().Get("param_lines") != "2" {
 			t.Errorf("raw query without the bounds of the version: %s %s", body, r.URL.RawQuery)
@@ -227,6 +231,160 @@ func TestOpenLoadedReadsLoadedLinesOfGrowingFile(t *testing.T) {
 	}
 	if got, err := io.ReadAll(r); err != nil || len(got) != 0 {
 		t.Fatalf("no lines: %q %v", got, err)
+	}
+}
+
+// OpenLines asks for its range alone and checks that the answer is exactly it.
+func TestOpenLinesReadsRange(t *testing.T) {
+	f := File{ID: 12, Path: "/g.jsonl", Ingested: 40, Lines: 5}
+	held := 2 // the rows the table has
+	read := func(rows ...uint32) (string, error) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			sql := rawSQL(t, r)
+			if sql == rawCountSQL {
+				if q := r.URL.Query(); q.Get("param_first") != "2" || q.Get("param_end") != "3" || q.Get("param_file_id") != "12" {
+					t.Errorf("query %s of %s", sql, r.URL.RawQuery)
+				}
+				fmt.Fprintln(w, held)
+				return
+			}
+			if !strings.Contains(sql, "WHERE file_id = {file_id:UInt64} AND line BETWEEN 2 AND {lines:UInt32} ORDER BY line") ||
+				r.URL.Query().Get("param_lines") != "3" || r.URL.Query().Get("param_file_id") != "12" {
+				t.Errorf("query %s of %s", sql, r.URL.RawQuery)
+			}
+			for _, n := range rows {
+				writeRow(w, n, fmt.Sprint("l", n))
+			}
+		})
+		r, err := c.OpenLines(context.Background(), f, 2, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		got, err := io.ReadAll(r)
+		return string(got), err
+	}
+	if got, err := read(2, 3); err != nil || got != "l2\nl3\n" {
+		t.Errorf("lines 2 to 3 = %q, %v", got, err)
+	}
+	for _, rows := range [][]uint32{nil, {2}, {1, 2}, {3}, {2, 3, 4}} {
+		if _, err := read(rows...); !IsSourceError(err) || errors.Is(err, io.EOF) {
+			t.Errorf("answer %v taken for lines 2 to 3: %v", rows, err)
+		}
+	}
+	for _, tc := range []struct {
+		held int
+		rows []uint32
+		gap  bool
+	}{{0, nil, true}, {2, nil, false}, {1, []uint32{2}, true}, {2, []uint32{2}, false}, {2, []uint32{3}, true}, {2, []uint32{2, 2}, true},
+		{2, []uint32{2, 4}, false}, {3, []uint32{2, 3, 4}, false}, {2, []uint32{2, 3, 3}, true}, {2, []uint32{2, 3, 2}, true}} {
+		held = tc.held
+		if _, err := read(tc.rows...); errors.Is(err, ErrRawGap) != tc.gap {
+			t.Errorf("answer %v with %d rows in the table: %v", tc.rows, tc.held, err)
+		}
+	}
+	none := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("an empty range is queried") })
+	r, err := none.OpenLines(context.Background(), f, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(r); err != nil || len(got) != 0 {
+		t.Errorf("empty range: %q %v", got, err)
+	}
+}
+
+const rawCountSQL = "SELECT toString(count()) FROM tr.raw WHERE file_id = {file_id:UInt64} AND line BETWEEN {first:UInt32} AND {end:UInt32} FORMAT TabSeparated"
+
+func rawSQL(t *testing.T, r *http.Request) string {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestLineOffsets(t *testing.T) {
+	type row struct {
+		line uint32
+		off  uint64
+	}
+	f := File{ID: 12, Path: "/o.jsonl", Ingested: 30, Lines: 3}
+	held := 3 // the rows the table has
+	ask := func(cut int, rows ...row) ([]int64, error) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			sql := rawSQL(t, r)
+			if sql == rawCountSQL {
+				fmt.Fprintln(w, held)
+				return
+			}
+			if sql != "SELECT line, off FROM tr.raw WHERE file_id = {file_id:UInt64} AND line BETWEEN 1 AND {lines:UInt32} ORDER BY line FORMAT RowBinary" ||
+				r.URL.Query().Get("param_lines") != "3" || r.URL.Query().Get("param_file_id") != "12" {
+				t.Errorf("query %s of %s", sql, r.URL.RawQuery)
+			}
+			var b bytes.Buffer
+			for _, r := range rows {
+				_ = binary.Write(&b, binary.LittleEndian, r)
+			}
+			_, _ = w.Write(b.Bytes()[:b.Len()-cut])
+		})
+		return c.LineOffsets(context.Background(), f)
+	}
+	if got, err := ask(0, row{1, 0}, row{2, 10}, row{3, 29}); err != nil || fmt.Sprint(got) != "[0 10 29]" {
+		t.Errorf("offsets %v, %v", got, err)
+	}
+	for name, rows := range map[string][]row{
+		"none":            {},
+		"gap":             {{1, 0}, {3, 10}},
+		"line twice":      {{1, 0}, {1, 0}, {2, 10}},
+		"renumbered":      {{1, 0}, {2, 10}, {4, 20}},
+		"not from zero":   {{1, 1}, {2, 10}, {3, 20}},
+		"not growing":     {{1, 0}, {2, 10}, {3, 10}},
+		"past the loaded": {{1, 0}, {2, 10}, {3, 30}},
+		"last missing":    {{1, 0}, {2, 10}},
+		"one too many":    {{1, 0}, {2, 10}, {3, 20}, {4, 25}},
+	} {
+		if got, err := ask(0, rows...); !IsSourceError(err) || errors.Is(err, io.EOF) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+	if got, err := ask(5, row{1, 0}, row{2, 10}, row{3, 20}); !IsSourceError(err) || errors.Is(err, io.EOF) {
+		t.Errorf("cut row: %v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		held int
+		rows []row
+		gap  bool
+	}{{0, nil, true}, {3, nil, false}, {2, []row{{1, 0}, {2, 10}}, true}, {3, []row{{1, 0}, {2, 10}}, false}, {3, []row{{1, 0}, {3, 10}}, true},
+		{3, []row{{1, 0}, {2, 30}}, true}, {3, []row{{1, 0}, {'C' | 'o'<<8, 10}}, false}, {3, []row{{1, 0}, {2, 'C' << 56}}, false}} {
+		held = tc.held
+		if _, err := ask(0, tc.rows...); errors.Is(err, ErrRawGap) != tc.gap {
+			t.Errorf("rows %v with %d in the table: %v", tc.rows, tc.held, err)
+		}
+	}
+	held = 3
+	f.Lines = 0
+	if got, err := ask(0); err != nil || len(got) != 0 {
+		t.Errorf("no lines: %v, %v", got, err)
+	}
+}
+
+// A connection closed before the answer is not the end of the transcript.
+func TestRawClosedConnectionIsNotEOF(t *testing.T) {
+	c := serve(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+	f := File{ID: 12, Path: "/a.jsonl", Ingested: 9, Lines: 2}
+	_, offsErr := c.LineOffsets(context.Background(), f)
+	_, openErr := c.OpenLoaded(context.Background(), f)
+	for _, err := range []error{offsErr, openErr} {
+		if !IsSourceError(err) || !errors.Is(err, ErrUnavailable) || errors.Is(err, io.EOF) {
+			t.Errorf("closed connection: %v", err)
+		}
+	}
+}
+
+func TestTailSum(t *testing.T) {
+	if TailSum(nil) != 0 || TailSum([]byte("a")) == TailSum([]byte("b")) || TailSum([]byte("a")) != 0xca978112ca1bbdca {
+		t.Errorf("TailSum: %x", TailSum([]byte("a")))
 	}
 }
 

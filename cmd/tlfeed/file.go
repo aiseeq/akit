@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -20,7 +18,7 @@ import (
 
 // tailBytes — how many of the last ingested bytes identify a file: a file cut back and grown past its old size
 // keeps its size larger than what is loaded, but not these bytes.
-const tailBytes = 256
+const tailBytes = transcriptdb.TailBytes
 
 // file is what the loader knows about one transcript: its identity, how far it is in the tables, and, while it is
 // active, the parser that keeps the state between lines.
@@ -148,15 +146,6 @@ func newID(path string, at time.Time, taken func(uint64) bool) uint64 {
 	return id
 }
 
-// tailSum — the sum of the tailBytes bytes before end.
-func tailSum(b []byte) uint64 {
-	if len(b) == 0 {
-		return 0
-	}
-	s := sha256.Sum256(b)
-	return binary.BigEndian.Uint64(s[:8])
-}
-
 // tailAt reads the tailBytes bytes before end of the file and sums them; ok false — the file is shorter.
 func tailAt(path string, end int64) (uint64, bool, error) {
 	if end == 0 {
@@ -175,7 +164,7 @@ func tailAt(path string, end int64) (uint64, bool, error) {
 		}
 		return 0, false, fmt.Errorf("tail sum: %w", err)
 	}
-	return tailSum(b), true, nil
+	return transcriptdb.TailSum(b), true, nil
 }
 
 // pieces reads the file from off up to size in pieces of about n bytes, each ending at a line end, and gives

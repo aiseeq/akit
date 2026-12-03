@@ -39,11 +39,10 @@ type line struct {
 }
 
 // readLines — реплики пользователя и ответы агента по порядку; keep отсеивает сырые строки до разбора.
-// Отсев keep видит сырые строки и бывает с побочным действием (запоминает ответ агента перед цитатой и дни записей):
-// строк базы он не видит, поэтому с отсевом транскрипт читается из файла.
+// Отсев keep видит сырые строки, поэтому с отсевом вместо events базы читаются строки raw.
 func readLines(path string, keep func([]byte) bool) ([]line, error) {
-	if activeWordDB != nil && keep == nil {
-		lines, err := activeWordDB.lines(path)
+	if db := workingWordDB(); db != nil && keep == nil {
+		lines, err := db.lines(path)
 		if err == nil {
 			return lines, nil
 		}
@@ -51,8 +50,26 @@ func readLines(path string, keep func([]byte) bool) ([]line, error) {
 			setWordFreshnessFailure(err)
 		}
 	}
+	return withTranscript(path, func(f transcriptFile) ([]line, error) { return readAllLines(path, f, keep) })
+}
+
+// readAllLines — readLines по байтам f, с предупреждением о битых строках.
+func readAllLines(path string, f transcriptFile, keep func([]byte) bool) ([]line, error) {
+	stream, err := f.stream()
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	out, meta, err := readEvents(path, stream, keep)
+	if meta.Bad > 0 {
+		out = append(out, malformedTranscriptWarning(meta.Bad, meta.FirstBad))
+	}
+	return out, err
+}
+
+func readEvents(path string, r io.Reader, keep func([]byte) bool) ([]line, transcript.Meta, error) {
 	var out []line
-	meta, err := transcript.Read(path, keep, func(ev transcript.Event) {
+	meta, err := transcript.ReadReader(path, r, keep, func(ev transcript.Event) {
 		switch ev.Role {
 		case transcript.User, transcript.Ask:
 			l := line{no: ev.Line, t: ev.Time, user: true, ask: ev.Role == transcript.Ask, text: ev.Text, match: ev.Text}
@@ -64,10 +81,7 @@ func readLines(path string, keep func([]byte) bool) ([]line, error) {
 			out = append(out, line{no: ev.Line, t: ev.Time, text: ev.Text})
 		}
 	})
-	if meta.Bad > 0 {
-		out = append(out, malformedTranscriptWarning(meta.Bad, meta.FirstBad))
-	}
-	return out, err
+	return out, meta, err
 }
 
 func searchableText(l line) string {
@@ -830,7 +844,7 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 
 // findHits — реплики пользователя с куском по всем транскриптам, по времени.
 func findHits(opts options, e env) ([]hit, []line, error) {
-	if activeWordDB != nil {
+	if workingWordDB() != nil {
 		hits, warnings, err := dbFindHits(opts, e)
 		if err == nil {
 			return hits, warnings, nil
@@ -845,6 +859,11 @@ func findHitsUsing(opts options, e env, read func(string, func([]byte) bool) ([]
 	if err != nil {
 		return nil, nil, err
 	}
+	return hitsIn(paths, opts, e, read)
+}
+
+// hitsIn — находки в строках транскриптов paths, которые даёт read.
+func hitsIn(paths []string, opts options, e env, read func(string, func([]byte) bool) ([]line, error)) ([]hit, []line, error) {
 	keep := hitKeep(opts.frag)
 	var hits []hit
 	var warnings []line
@@ -868,7 +887,7 @@ func findHitsUsing(opts options, e env, read func(string, func([]byte) bool) ([]
 			if opts.since != "" && l.t.In(e.loc).Format(time.DateOnly) < opts.since {
 				continue
 			}
-			key := l.t.String() + "\x00" + l.text
+			key := strconv.FormatInt(l.t.UnixMilli(), 10) + "\x00" + l.text
 			if seen[key] {
 				continue
 			}
@@ -900,7 +919,7 @@ func writeWarnings(w io.Writer, lines []line) {
 func showHit(w io.Writer, h hit, mins int, loc *time.Location) error {
 	fmt.Fprintf(w, "=== %s · %s\n", h.path, h.t.In(loc).Format(time.DateTime))
 	lines, err := readLines(h.path, nil)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	at := -1
@@ -974,6 +993,7 @@ type briefWord struct {
 type briefTranscript struct {
 	path     string
 	modified time.Time
+	size     int64
 }
 
 func runBrief(opts options, e env, stdout, stderr io.Writer) int {
@@ -1045,7 +1065,7 @@ func briefQuoteHitsByDay(words []briefWord, e env, until time.Time) (map[string]
 	if len(dayFragments) == 0 {
 		return map[string][]hit{}, map[string]bool{}, nil, nil
 	}
-	if activeWordDB != nil {
+	if workingWordDB() != nil {
 		hits, recordDays, warnings, err := dbBriefQuotes(dayFragments, recordWindows, e, until)
 		if err == nil {
 			return hits, recordDays, warnings, nil
@@ -1069,6 +1089,15 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 	if filters.from.IsZero() {
 		return map[string][]hit{}, map[string]bool{}, nil, nil
 	}
+	var recordDays map[string]bool
+	var daysErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { recordDays, daysErr = activeWordDB.briefRecordDays(recordWindows) })
+	_, err = activeWordDB.sessionFiles() // до кандидатов: загруженное после них - хвост
+	wg.Wait()
+	if err = errors.Join(err, daysErr); err != nil {
+		return nil, nil, nil, fmt.Errorf("brief: %w", err)
+	}
 	paths, err := activeWordDB.briefCandidates(e.home, fragments, e.loc)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1082,10 +1111,6 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 		}
 	}
 	paths = kept
-	recordDays, err := activeWordDB.briefRecordDays(recordWindows)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	rows, err := activeWordDB.briefLines(paths, filters.from.Add(-transcriptStampSlack), until)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1105,7 +1130,12 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 			missing = append(missing, path)
 		}
 	}
-	results = append(results, scanBriefTranscriptPaths(missing, filters, foldBriefQuotes(fragments), until, e.loc)...)
+	unindexed, err := briefUnindexed(e.home, paths, filters.from, until)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	results = append(results, scanBriefTranscriptPaths(append(missing, unindexed...), filters, foldBriefQuotes(fragments), until, e.loc)...)
+	slices.SortStableFunc(results, func(a, b briefQuoteScanResult) int { return strings.Compare(a.path, b.path) })
 	hits, scanned, warnings, err := mergeBriefQuoteResults(results, len(fragments), e.loc)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1114,6 +1144,31 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 		recordDays[key] = true
 	}
 	return hits, recordDays, warnings, nil
+}
+
+// briefUnindexed is the transcripts outside candidates modified at from or later that may hold a quote in lines
+// absent from events: the candidates are picked by events.
+func briefUnindexed(home string, candidates []string, from, until time.Time) ([]string, error) {
+	inventory, err := briefTranscriptInventory(home)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, file := range inventory {
+		if file.modified.Before(from) || slices.Contains(candidates, file.path) {
+			continue
+		}
+		f, ok := activeWordDB.known[file.path]
+		if ok = ok && f.EvLines >= f.Lines && file.size >= int64(f.Ingested); ok && file.size > int64(f.Ingested) {
+			var tail []line
+			tail, err = tailLines(f, nil)
+			ok = err == nil && !slices.ContainsFunc(tail, func(l line) bool { return !l.t.After(until) })
+		}
+		if !ok {
+			out = append(out, file.path)
+		}
+	}
+	return out, nil
 }
 
 // scanBriefDatabaseRows reconstructs quote hits and their nearby context from ordered events rows. Ask records need
@@ -1183,7 +1238,7 @@ func briefDatabaseStates(rows [][]string) (map[string]*briefDatabaseState, []str
 		lines, linesErr := strconv.Atoi(row[11])
 		stat, statErr := os.Stat(row[0])
 		if evErr != nil || ingestedErr != nil || sizeErr != nil || linesErr != nil || statErr != nil ||
-			stat.Size() != size || ingested > stat.Size() || evLines < 0 || evLines < lines {
+			stat.Size() != size || ingested != stat.Size() || evLines < 0 || evLines < lines {
 			state.stale = true
 		}
 		l, key, ok, err := eventLine(row[1], row[2], row[3], row[4], row[5], row[6])
@@ -1488,23 +1543,18 @@ func contextHasQuestion(lines []line, target line, question string) bool {
 var errTranscriptUnordered = errors.New("transcript timestamps are not chronological")
 
 func precedingAgentMessages(path string, target line) ([]line, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open transcript context %s: %w", path, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat transcript context %s: %w", path, err)
-	}
-	ordered, samples, err := transcriptChronological(f, info.Size())
+	return withTranscript(path, func(f transcriptFile) ([]line, error) { return precedingAgents(f, target) })
+}
+
+func precedingAgents(f transcriptFile, target line) ([]line, error) {
+	ordered, samples, err := transcriptChronological(f, f.size)
 	if err != nil {
 		return nil, err
 	}
 	if !ordered {
 		return nil, errTranscriptUnordered
 	}
-	end, err := transcriptTargetOffset(f, info.Size(), target, samples)
+	end, err := transcriptTargetOffset(f, f.size, target, samples)
 	if err != nil {
 		return nil, fmt.Errorf("locate transcript context: %w", err)
 	}
@@ -1545,7 +1595,7 @@ func precedingAgentMessages(path string, target line) ([]line, error) {
 	return agents, nil
 }
 
-func transcriptTargetOffset(f *os.File, size int64, target line, samples []transcriptSample) (int64, error) {
+func transcriptTargetOffset(f io.ReaderAt, size int64, target line, samples []transcriptSample) (int64, error) {
 	offset, err := transcriptOffset(f, size, target.t, samples)
 	if err != nil {
 		return 0, err
@@ -1577,7 +1627,7 @@ func transcriptTargetOffset(f *os.File, size int64, target line, samples []trans
 	return offset, nil
 }
 
-func previousTranscriptRecord(f *os.File, end int64) (int64, []byte, error) {
+func previousTranscriptRecord(f io.ReaderAt, end int64) (int64, []byte, error) {
 	if end <= 0 {
 		return 0, nil, nil
 	}
@@ -2484,16 +2534,15 @@ func readBriefQuoteContext(path string, at, until time.Time) ([]line, bool, erro
 	return lines, true, nil
 }
 
-func scanBriefQuoteContext(path string, from, at, until time.Time) ([]line, []byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open transcript: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, nil, fmt.Errorf("stat transcript: %w", err)
-	}
+func scanBriefQuoteContext(path string, from, at, until time.Time) (lines []line, agent []byte, err error) {
+	lines, err = withTranscript(path, func(f transcriptFile) (out []line, err error) {
+		out, agent, err = readBriefContext(path, f, from, at, until)
+		return out, err
+	})
+	return lines, agent, err
+}
+
+func readBriefContext(path string, f transcriptFile, from, at, until time.Time) ([]line, []byte, error) {
 	var agent []byte
 	later := briefLater + 1
 	var timestampErr error
@@ -2534,7 +2583,7 @@ func scanBriefQuoteContext(path string, from, at, until time.Time) ([]line, []by
 		return true
 	}
 	lines, err := readChronologicalBriefLines(briefReadOptions{
-		path: path, file: f, size: info.Size(), from: from, until: until,
+		path: path, file: f, from: from, until: until,
 		keep: func(raw []byte, _ briefRecordHints) bool { return keep == nil || keep(raw) },
 	})
 	if err == nil && timestampErr != nil {
@@ -2856,6 +2905,17 @@ func (c *briefQuoteCollector) trackLateUser(l line) bool {
 }
 
 func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) briefQuoteScanResult {
+	result, err := withTranscript(path, func(f transcriptFile) (briefQuoteScanResult, error) {
+		return scanBriefFile(path, f, filters, fragments, until, loc)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return briefQuoteScanResult{}
+	}
+	result.path, result.err = path, err
+	return result
+}
+
+func scanBriefFile(path string, f transcriptFile, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) (briefQuoteScanResult, error) {
 	collector := briefQuoteCollector{
 		filters:          filters,
 		fragments:        fragments,
@@ -2873,31 +2933,16 @@ func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[s
 	}
 
 	// Один хронологический проход собирает цитаты и строки их контекста, включая прежние ответы агента.
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return briefQuoteScanResult{}
-		}
-		return briefQuoteScanResult{path: path, err: err}
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return briefQuoteScanResult{path: path, err: err}
-	}
 	lines, err := readChronologicalBriefLines(briefReadOptions{
-		path: path, file: f, size: info.Size(), from: filters.from, until: until,
+		path: path, file: f, from: filters.from, until: until,
 		keep: collector.keepWithHints, setDay: collector.setRawDay,
 		fastHints: collector.fastHintsForRecord, parsed: collector.takeParsed,
 	})
 	if err == nil && collector.timestampErr != nil {
 		err = collector.timestampErr
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return briefQuoteScanResult{}
-	}
 	if err != nil {
-		return briefQuoteScanResult{path: path, err: err}
+		return briefQuoteScanResult{}, err
 	}
 	hits := matchBriefQuoteLines(path, lines, filters.byDay, fragments, until, loc, collector.quoteChecks)
 	for i := range lines {
@@ -2914,7 +2959,7 @@ func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[s
 			var parseErr error
 			agent, parseErr = briefAgentFromRaw(raw)
 			if parseErr != nil {
-				return briefQuoteScanResult{path: path, err: parseErr}
+				return briefQuoteScanResult{}, parseErr
 			}
 		}
 		at := findLine(lines, hits[i].line)
@@ -2933,7 +2978,7 @@ func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[s
 			warnings = append(warnings, l)
 		}
 	}
-	return briefQuoteScanResult{path: path, hits: hits, warnings: warnings, recordDays: collector.recordDays}
+	return briefQuoteScanResult{path: path, hits: hits, warnings: warnings, recordDays: collector.recordDays}, nil
 }
 
 func briefQuoteContextWithAgent(lines []line, at int, target line, agent *line, shownForQuote map[string]bool) []line {
@@ -3125,8 +3170,7 @@ func briefUserRecord(raw []byte) bool {
 
 type briefReadOptions struct {
 	path      string
-	file      *os.File
-	size      int64
+	file      transcriptFile
 	from      time.Time
 	until     time.Time
 	keep      func([]byte, briefRecordHints) bool
@@ -3136,7 +3180,7 @@ type briefReadOptions struct {
 }
 
 func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
-	path, f, size, from, until := options.path, options.file, options.size, options.from, options.until
+	path, f, size, from, until := options.path, options.file, options.file.size, options.from, options.until
 	keep, setDay, fastHints, parsed := options.keep, options.setDay, options.fastHints, options.parsed
 	var head [4 << 10]byte
 	n, err := f.ReadAt(head[:], 0)
@@ -3161,7 +3205,7 @@ func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 			}
 			return keep == nil || keep(raw, scanBriefRecordHints(raw))
 		}
-		lines, err := readLines(path, trackedKeep)
+		lines, err := readAllLines(path, f, trackedKeep)
 		for i := range lines {
 			if lines[i].warning != "" {
 				lines[i].warning = fmt.Sprintf("%s in %s", lines[i].warning, path)
@@ -3179,10 +3223,7 @@ func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 			return nil, err
 		}
 	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("seek to transcript range: %w", err)
-	}
-	r := bufio.NewReaderSize(f, 1<<20)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), 1<<20)
 	parser := transcript.NewParser()
 	// The line number of a malformed record counts from the file start; the
 	// lines before the seek point are counted only when a warning needs them.
@@ -3191,7 +3232,7 @@ func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 }
 
 // countLines counts the line breaks in the first n bytes of f.
-func countLines(f *os.File, n int64) (int, error) {
+func countLines(f io.ReaderAt, n int64) (int, error) {
 	count := 0
 	buf := make([]byte, 1<<20)
 	for off := int64(0); off < n; {
@@ -3455,7 +3496,7 @@ type transcriptSample struct {
 	stamp  time.Time
 }
 
-func transcriptChronological(f *os.File, size int64) (bool, []transcriptSample, error) {
+func transcriptChronological(f io.ReaderAt, size int64) (bool, []transcriptSample, error) {
 	var previous time.Time
 	const samples = 4
 	checked := make([]transcriptSample, 0, samples)
@@ -3473,7 +3514,7 @@ func transcriptChronological(f *os.File, size int64) (bool, []transcriptSample, 
 	return true, checked, nil
 }
 
-func transcriptTimestampAt(f *os.File, offset, size int64) (time.Time, int64, error) {
+func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64, error) {
 	pos := offset
 	if pos > 0 {
 		var chunk [4 << 10]byte
@@ -3502,14 +3543,14 @@ func transcriptTimestampAt(f *os.File, offset, size int64) (time.Time, int64, er
 	if err != nil {
 		return time.Time{}, 0, err
 	}
-	if stamp.IsZero() && pos < size {
+	if stamp.IsZero() {
 		for {
 			if end := bytes.IndexByte(prefix[:n], '\n'); end >= 0 {
 				pos += int64(end + 1)
 				break
 			}
 			pos += int64(n)
-			if pos >= size {
+			if pos >= size || n == 0 { // n == 0: the file is cut since its size was taken
 				return time.Time{}, pos, nil
 			}
 			n, err = f.ReadAt(prefix[:], pos)
@@ -3561,7 +3602,7 @@ func parseTranscriptTimestamp(value []byte) (time.Time, error) {
 	return stamp, nil
 }
 
-func transcriptOffset(f *os.File, size int64, target time.Time, samples []transcriptSample) (int64, error) {
+func transcriptOffset(f io.ReaderAt, size int64, target time.Time, samples []transcriptSample) (int64, error) {
 	// Some records stamp up to minutes before the ones they follow (attachments, snapshots); a probe on such a
 	// record would put the start past the records of the target's first minutes, so the start is searched earlier.
 	target = target.Add(-transcriptStampSlack)
@@ -3613,7 +3654,7 @@ const transcriptStampSlack = 15 * time.Minute
 
 // transcriptRecordFrom reads the record that starts at pos: its stamp from the first 4 KiB and the offset after it.
 // Reading forward from a known start skips the backward search of transcriptRecordAt.
-func transcriptRecordFrom(f *os.File, pos, size int64) (time.Time, int64, error) {
+func transcriptRecordFrom(f io.ReaderAt, pos, size int64) (time.Time, int64, error) {
 	if pos >= size {
 		return time.Time{}, size, nil
 	}
@@ -3644,7 +3685,7 @@ func transcriptRecordFrom(f *os.File, pos, size int64) (time.Time, int64, error)
 	return stamp, size, nil
 }
 
-func transcriptRecordAt(f *os.File, offset, size int64) (int64, time.Time, int64, error) {
+func transcriptRecordAt(f io.ReaderAt, offset, size int64) (int64, time.Time, int64, error) {
 	if offset >= size {
 		return size, time.Time{}, size, nil
 	}
@@ -3836,7 +3877,7 @@ func briefTranscriptInventory(home string) ([]briefTranscript, error) {
 					results[i].err = fmt.Errorf("transcript %s: %w", paths[i], err)
 					continue
 				}
-				results[i].file = briefTranscript{path: paths[i], modified: st.ModTime()}
+				results[i].file = briefTranscript{path: paths[i], modified: st.ModTime(), size: st.Size()}
 			}
 		})
 	}

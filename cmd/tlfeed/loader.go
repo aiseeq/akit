@@ -19,6 +19,7 @@ import (
 
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/transcriptdb"
 )
 
 // config — what the loader is told by its flags.
@@ -844,7 +845,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	if end := at + int64(len(data)); end > f.ingested {
 		f.lines, f.ingested = line-1, end
 		if len(data) >= tailBytes {
-			f.tail = tailSum(data[len(data)-tailBytes:])
+			f.tail = transcriptdb.TailSum(data[len(data)-tailBytes:])
 		} else {
 			// a short piece: the sum takes bytes before it from the file; unreadable now — the sum stays wrong
 			// and the next look at the file loads it again

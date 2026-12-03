@@ -3,6 +3,8 @@ package transcriptdb
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +54,28 @@ type File struct {
 	Ingested uint64 `json:"ingested"`
 	Lines    uint32 `json:"lines"`
 	Dirty    uint8  `json:"dirty"`
+	EvLines  uint32 `json:"ev_lines"` // the lines events hold
+	Bad      uint32 `json:"bad"`      // the lines that did not parse
+	Tail     uint64 `json:"tail"`     // TailSum of the loaded bytes
+}
+
+// EventsWhole: events give the same as the first Ingested bytes of the file of that size: every loaded line is parsed,
+// none is broken, the file was not cut.
+func (f *File) EventsWhole(size int64) bool {
+	return f.Bad == 0 && f.EvLines >= f.Lines && size >= int64(f.Ingested)
+}
+
+// TailBytes is how many of the last loaded bytes TailSum covers.
+const TailBytes = 256
+
+// TailSum is the sum of the bytes before the end of the loaded ones, at most TailBytes: a file that still has them
+// there was not rewritten.
+func TailSum(b []byte) uint64 {
+	if len(b) == 0 {
+		return 0
+	}
+	s := sha256.Sum256(b)
+	return binary.BigEndian.Uint64(s[:8])
 }
 
 // MTime is the modification time of the file, to the millisecond when available.
@@ -85,7 +109,7 @@ func DateTimeParam(t time.Time) string { return t.UTC().Format(time.DateTime) }
 // values go as typed parameters ({name:Type}) in params, never into the text. Every error is a SourceError.
 func (c *Client) Files(ctx context.Context, where string, params map[string]string) ([]File, error) {
 	q := Query{Name: "files", Params: params, SQL: "SELECT file_id, path, kind, project, session, parent, " +
-		"toInt64(toUnixTimestamp(mtime)) AS mtime_s, toInt64(toUnixTimestamp64Milli(mtime)) AS mtime_ms, size, ingested, lines, dirty FROM " + c.db + ".files FINAL WHERE " + where +
+		"toInt64(toUnixTimestamp(mtime)) AS mtime_s, toInt64(toUnixTimestamp64Milli(mtime)) AS mtime_ms, size, ingested, lines, dirty, ev_lines, bad, tail FROM " + c.db + ".files FINAL WHERE " + where +
 		" SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"}
 	resp, err := c.post(ctx, q)
 	if err != nil {
