@@ -28,7 +28,7 @@ func TestMachineHelp(t *testing.T) {
 			t.Errorf("accepted %q", a)
 		}
 	}
-	vals := map[string]string{"-F": "-", "--env": "PATH"}
+	vals := map[string]string{"-F": "-", "--env": "PATH", "--past-load": "ticket 7"}
 	clihelp.CheckFlags(t, machineHelp, func(f string) []string {
 		a := []string{f}
 		if v, ok := vals[f]; ok {

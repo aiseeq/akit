@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -622,6 +623,96 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 	o, err := parseArgs([]string{"--env", "A_1", "--env=b", "--", "./..."})
 	if err != nil || strings.Join(o.env, ",") != "A_1,b" {
 		t.Fatalf("valid names: %v %q", err, o.env)
+	}
+}
+
+// The baseline and every mutant go through graft with the same flags, and
+// without flags with exactly exec --heavy.
+func TestGraftArgv(t *testing.T) {
+	f := newFixture(t, goodTest)
+	spec := filepath.Join(f.dir, "spec")
+	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n\ncalc.go\n<<<<<<< SEARCH\na + b\n=======\na * b\n>>>>>>> REPLACE\n"
+	if err := os.WriteFile(spec, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(f.dir, "argv")
+	script := `#!/bin/sh
+for a in "$@"; do printf '[%s]' "$a" >> "$MUT_TEST_ARGV"; done
+echo >> "$MUT_TEST_ARGV"
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"--local"}, "[--local]"},
+		{[]string{"--past-load", "ticket 7, the owner's yes"}, "[--past-load][ticket 7, the owner's yes]"},
+		{[]string{"--past-load=a=b"}, "[--past-load][a=b]"},
+		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--test-db][--env][SAMPLE_VAR]"},
+	} {
+		if err := os.WriteFile(log, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := append(slices.Clone(c.flags), "-F", spec, "--", "./...")
+		out, _, code := f.runWithEnv(t, []string{"MUT_TEST_ARGV=" + log}, args...)
+		if code != 0 || strings.Count(out, "killed") != 2 {
+			t.Errorf("%q: %d %q", c.flags, code, out)
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Мутант, база, второй мутант.
+		line := "[exec][--heavy]" + c.want + "[--][go][test][-count=1][-json][./...]\n"
+		if string(got) != strings.Repeat(line, 3) {
+			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, got, line)
+		}
+		f.unchanged(t)
+	}
+}
+
+// graft refuses such reasons too, but only once the file is mutated.
+func TestPastLoadNeedsReason(t *testing.T) {
+	f := newFixture(t, goodTest)
+	started := filepath.Join(f.dir, "graft-started")
+	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte("#!/bin/sh\n: > "+started+"\nexit 125\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][]string{{"--past-load", ""}, {"--past-load", " \t"}, {"--past-load="}, {"--past-load", "--local"}, {"--past-load=-x"}, {"--past-load"}} {
+		args := append(slices.Clone(flags), "a + b", "a - b", "calc.go", "--", "./...")
+		if len(flags) == 1 && flags[0] == "--past-load" {
+			args = flags
+		}
+		out, stderr, code := f.runWithEnv(t, nil, args...)
+		if code != 2 || out != "" || !strings.HasPrefix(stderr, "mut: --past-load ") {
+			t.Errorf("%q: %d %q %q", flags, code, out, stderr)
+		}
+	}
+	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("graft was started: %v", err)
+	}
+	f.unchanged(t)
+}
+
+func TestValueFlags(t *testing.T) {
+	for args, want := range map[string]string{
+		"-F": "-F needs a value", "--env": "--env needs a variable name", "--past-load": "--past-load needs a reason",
+		"-x": "unknown flag -x", "--test-db=1": "unknown flag --test-db=1", "--local=1": "unknown flag --local=1",
+	} {
+		if _, err := parseArgs([]string{args}); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", args, err, want)
+		}
+	}
+	for _, args := range [][]string{{"-F", "s"}, {"-F=s"}} {
+		if o, err := parseArgs(append(args, "--local", "--", "./...")); err != nil || o.spec != "s" || !o.local {
+			t.Errorf("%q: %+v %v", args, o, err)
+		}
 	}
 }
 

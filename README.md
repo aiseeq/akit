@@ -244,10 +244,13 @@ Runs Go tests against each exact-text mutation in isolation, restores the source
     mut [-F SPEC] -- <go test arguments>
     mut --test-db -F SPEC -- -run TestStore ./store   # tests on the database of the graft test_db section
     SAMPLE_VAR=1 mut --env SAMPLE_VAR OLD NEW FILE -- ./...   # tests read SAMPLE_VAR
+    mut --local OLD NEW FILE -- ./...   # tests need this machine
 
 Tests that need the project test database run with `--test-db`: mut then calls `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
 
 A heavy run can move to another machine, which gets only the variables named with graft's `--env`; `mut --env NAME` (repeatable) passes each name on, so a test that reads the variable runs there as it does here.
+
+Tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy`, for the baseline and every mutant; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
 
 ## secrets
 

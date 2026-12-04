@@ -32,7 +32,10 @@ Usage:
                                  wait_calls rows with what the raw lines give; not seen: rows missing
                                  before the first one of a file, all of them too. Lines loaded meanwhile
                                  by a loader without the table count as problems until they expire
-  tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete
+  tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete; reads
+                                 all of them whole, over 10 minutes: next to other work run it under
+                                 nice ionice -c3; after an install --verify N and the state file's
+                                 db_through are enough
 
 Sources are the files tl --all --codex --codex-ext reads: Claude Code transcripts with subagents and
 the rollouts of worker codex sessions under --home (kind codex), and the rollouts under the Codex

@@ -45,6 +45,12 @@ Vet errors are reported as build failed (exit 2); a mutant outside the test pack
                 which raises the database of the graft test_db section and passes its DSN
   --env NAME    pass the caller's variable NAME to the tests (repeatable): graft exec --heavy --env NAME,
                 since a run moved to another machine gets only the variables named this way
+  --local       tests need this machine (its files, sockets, services): graft exec --heavy --local
+                keeps the runs here where remote_heavy would move them
+  --past-load REASON
+                pass the CPU load limits of the heavy queue: graft exec --heavy --past-load REASON;
+                for the baseline and every mutant; REASON names the authorization, it must not be blank or
+                start with "-"; no effect on a run remote_heavy moved to another machine: add --local
   -h            show this help
   --help-json   print machine-readable help
 
@@ -61,8 +67,29 @@ type opts struct {
 	positional []string
 	testArgs   []string
 	testDB     bool
+	local      bool
+	pastLoad   string
 	env        []string
 }
+
+// graftArgs — аргументы graft для базы и каждого мутанта, до "--".
+func (o *opts) graftArgs() []string {
+	args := []string{"exec", "--heavy"}
+	if o.pastLoad != "" {
+		args = append(args, "--past-load", o.pastLoad)
+	}
+	if o.local {
+		args = append(args, "--local")
+	}
+	if o.testDB {
+		args = append(args, "--test-db")
+	}
+	for _, name := range o.env {
+		args = append(args, "--env", name)
+	}
+	return args
+}
+
 type event struct{ Action, Package, ImportPath, Test, Output, FailedBuild string }
 type verdict struct {
 	text     string
@@ -104,7 +131,7 @@ func main() {
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
 var machineHelp = func() clihelp.Help {
-	help := clihelp.NewRoot("mut", []string{"-h", "--help", "--help-json", "-F", "--test-db", "--env"}, []string{"-F", "--env"}, "args", "run Go tests against source mutations")
+	help := clihelp.NewRoot("mut", []string{"-h", "--help", "--help-json", "-F", "--test-db", "--env", "--local", "--past-load"}, []string{"-F", "--env", "--past-load"}, "args", "run Go tests against source mutations")
 	return help
 }()
 var errFileChanged = errors.New("file content differs")
@@ -129,31 +156,22 @@ func parseArgs(args []string) (opts, error) {
 			return o, mutHelpError(a)
 		case "--test-db":
 			o.testDB = true
-		case "--env":
-			if i+1 == len(args) {
-				return o, errors.New("--env needs a variable name")
+		case "--local":
+			o.local = true
+		default:
+			if !strings.HasPrefix(a, "-") {
+				o.positional = append(o.positional, a)
+				continue
 			}
-			i++
-			if err := o.addEnv(args[i]); err != nil {
+			name, value, inline := strings.Cut(a, "=")
+			if !inline && i+1 < len(args) {
+				value = args[i+1]
+			}
+			if err := o.setValue(a, name, value, inline || i+1 < len(args)); err != nil {
 				return o, err
 			}
-		case "-F":
-			if i+1 == len(args) {
-				return o, errors.New("-F needs a value")
-			}
-			i++
-			o.spec = args[i]
-		default:
-			if after, ok := strings.CutPrefix(a, "-F="); ok {
-				o.spec = after
-			} else if after, ok := strings.CutPrefix(a, "--env="); ok {
-				if err := o.addEnv(after); err != nil {
-					return o, err
-				}
-			} else if strings.HasPrefix(a, "-") {
-				return o, fmt.Errorf("unknown flag %s", a)
-			} else {
-				o.positional = append(o.positional, a)
+			if !inline {
+				i++
 			}
 		}
 	}
@@ -167,6 +185,40 @@ func parseArgs(args []string) (opts, error) {
 		return o, errors.New("need OLD NEW FILE")
 	}
 	return o, nil
+}
+
+// setValue принимает флаг со значением, записанный в arg как "name value" или "name=value".
+func (o *opts) setValue(arg, name, value string, has bool) error {
+	var what string
+	var set func(string) error
+	switch name {
+	case "-F":
+		what, set = "a value", o.setSpec
+	case "--env":
+		what, set = "a variable name", o.addEnv
+	case "--past-load":
+		what, set = "a reason", o.setPastLoad
+	default:
+		return fmt.Errorf("unknown flag %s", arg)
+	}
+	if !has {
+		return fmt.Errorf("%s needs %s", name, what)
+	}
+	return set(value)
+}
+
+func (o *opts) setSpec(spec string) error {
+	o.spec = spec
+	return nil
+}
+
+// setPastLoad отвергает то же, что graft: его отказ пришёл бы уже после правки файла.
+func (o *opts) setPastLoad(reason string) error {
+	if strings.TrimSpace(reason) == "" || strings.HasPrefix(reason, "-") {
+		return fmt.Errorf("--past-load %q: want a reason, not blank and not starting with -", reason)
+	}
+	o.pastLoad = reason
+	return nil
 }
 
 // addEnv принимает имя переменной вызывающего; значение берёт graft, а заданная
@@ -230,13 +282,7 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 	if os.Getenv("GRAFT_ADMITTED") != "" {
 		fmt.Fprintln(os.Stderr, "mut: outer graft exec --heavy is unnecessary; mut queues each test run")
 	}
-	graft := []string{graftPath, "exec", "--heavy"}
-	if o.testDB {
-		graft = append(graft, "--test-db")
-	}
-	for _, name := range o.env {
-		graft = append(graft, "--env", name)
-	}
+	graft := append([]string{graftPath}, o.graftArgs()...)
 	jsonArgs := testArgs(o.testArgs)
 	// Сигналы ловятся на весь вызов: пришедший между правкой и прогоном не должен убить mut до отката.
 	sigc := make(chan os.Signal, 2)
