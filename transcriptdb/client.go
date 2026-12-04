@@ -9,12 +9,14 @@ package transcriptdb
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -135,6 +137,14 @@ type Query struct {
 	Params   map[string]string
 	Settings url.Values
 	Compress bool
+	Table    *Table
+}
+
+// Table is rows sent with a query: the query reads them as a table of that name, and the server drops them after it.
+type Table struct {
+	Name    string
+	Columns string // as in CREATE TABLE: "file_id UInt64, lines Array(UInt32)"
+	TSV     string // the rows in TabSeparated
 }
 
 // Select is SelectTSV of a query without its own settings: the name for log_comment, the statement and parameters.
@@ -217,9 +227,23 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	for name, value := range q.Params {
 		params.Set("param_"+name, value)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"?"+params.Encode(), strings.NewReader(q.SQL))
+	var body io.Reader = strings.NewReader(q.SQL)
+	contentType := ""
+	if q.Table != nil {
+		params.Set(q.Table.Name+"_structure", q.Table.Columns)
+		params.Set(q.Table.Name+"_format", "TabSeparated")
+		form, formType, err := tableForm(q)
+		if err != nil {
+			return nil, fmt.Errorf("clickhouse request: %w", err)
+		}
+		body, contentType = form, formType
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"?"+params.Encode(), body)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse request: %w", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	// The server is local; a compressed answer would only spend CPU on both ends.
 	if q.Compress {
@@ -241,6 +265,26 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 		return nil, &ServerError{status: resp.StatusCode, code: resp.Header.Get("X-ClickHouse-Exception-Code"), msg: first}
 	}
 	return resp, nil
+}
+
+// tableForm is the multipart body of a query with a table: the statement and the rows of the table as a file.
+func tableForm(q Query) (*bytes.Buffer, string, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("query", q.SQL); err != nil {
+		return nil, "", fmt.Errorf("query: %w", err)
+	}
+	rows, err := form.CreateFormFile(q.Table.Name, q.Table.Name)
+	if err != nil {
+		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
+	}
+	if _, err := io.WriteString(rows, q.Table.TSV); err != nil {
+		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
+	}
+	if err := form.Close(); err != nil {
+		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
+	}
+	return &body, form.FormDataContentType(), nil
 }
 
 // exceptionBlock reads the error the server wrote after the rows it had sent.

@@ -82,7 +82,9 @@ type dbPath struct {
 	f             *filter
 	files         map[string]*dbFile
 	answerSources []source
-	trace         io.Writer
+	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
+	rawLines *transcriptdb.Table
+	trace    io.Writer
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }
@@ -688,11 +690,13 @@ func kindOfSource(src source) string {
 	return "claude"
 }
 
-// where is the condition of the events of the call in the files ids, with its parameters and settings.
+// where is the condition of the events of the call in the files ids, with its parameters, settings and the table it
+// reads.
 type where struct {
 	sql      string
 	params   map[string]string
 	settings url.Values
+	table    *transcriptdb.Table
 }
 
 func (d *dbPath) where(ids []uint64, kinds []string) (where, error) {
@@ -717,12 +721,9 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	}
 	conds = append(conds, filter...)
 	if opts.raw != "" {
-		cond, params, err := rawCondition(opts.raw)
-		if err != nil {
-			return w, err
-		}
-		conds = append(conds, "(file_id, line) IN (SELECT file_id, line "+rawFromSQL+cond+")")
-		maps.Copy(w.params, params)
+		// the events of the matched lines are read with the same small blocks as the raw lines: their texts are long
+		conds = append(conds, rawLinesSQL)
+		w.table = d.rawLines
 		maps.Copy(w.settings, rawSettings)
 	}
 	w.sql = strings.Join(conds, " AND ")
@@ -746,9 +747,40 @@ func (d *dbPath) selectContextEvents(name string, build func(where) chQuery, ids
 	return d.query(q)
 }
 
-// rawFromSQL is the raw lines of the files that pass the condition after it: the event query and the raw summary
-// select the lines of --raw the same way.
-const rawFromSQL = "FROM raw WHERE file_id IN {files:Array(UInt64)} AND "
+// rawLinesSQL keeps the events of the lines of rawLines, the table raw_lines: a row of a file and its lines.
+const (
+	rawLinesSQL     = "(file_id, line) IN (SELECT file_id, arrayJoin(lines) FROM raw_lines)"
+	rawLinesTable   = "raw_lines"
+	rawLinesColumns = "file_id UInt64, lines Array(UInt32)"
+)
+
+// readRawLines reads the raw lines of the files once and returns the lines --raw matched as a table to send with the
+// queries over the events: raw has no text index, so a pass over it costs far more than sending the numbers, a few
+// bytes a line even when a common word matches most of them. No match is a table without rows.
+func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
+	cond, params, err := rawCondition(d.opts.raw)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint64, len(inDB))
+	for i, s := range inDB {
+		ids[i] = s.file.id
+	}
+	params["files"] = chUints(ids)
+	rows, err := d.query(chQuery{Name: "raw-lines", SQL: "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond +
+		" GROUP BY file_id", Params: params, Settings: rawSettings})
+	if err != nil {
+		return nil, err
+	}
+	var tsv strings.Builder
+	for _, row := range rows {
+		if len(row) != 2 {
+			return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+		}
+		tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+	}
+	return &transcriptdb.Table{Name: rawLinesTable, Columns: rawLinesColumns, TSV: tsv.String()}, nil
+}
 
 // eventFilter is the conditions of --since, --until and --grep over the events table; their parameters go to params.
 func eventFilter(opts options, params map[string]string) ([]string, error) {
@@ -820,12 +852,9 @@ func (d *dbPath) result(sources []source) (result, error) {
 	}
 	var all []sortedHit
 	var hitsErr error
-	var rawDone <-chan rawSummary
+	var raw rawSummary
 	if missing == nil && len(inDB) > 0 {
-		var cancelRaw context.CancelFunc
-		rawDone, cancelRaw = d.startRawSummary(inDB)
-		defer cancelRaw()
-		all, hitsErr = d.storedHits(inDB)
+		all, raw, hitsErr = d.hitsAndRaw(inDB)
 	}
 	res := <-links
 	if linkErr != nil {
@@ -837,9 +866,7 @@ func (d *dbPath) result(sources []source) (result, error) {
 	if hitsErr != nil {
 		return res, hitsErr
 	}
-	if rawDone != nil {
-		res.raw = <-rawDone
-	}
+	res.raw = raw
 	bad := map[string]badLines{}
 	if err := d.badLines(inDB, bad); err != nil {
 		return res, err
@@ -861,6 +888,28 @@ func (d *dbPath) result(sources []source) (result, error) {
 	return res, nil
 }
 
+// hitsAndRaw are the events of the sources and, under --raw, what it matched beyond them; both take the lines of
+// one pass over raw.
+func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
+	if d.opts.raw != "" {
+		lines, err := d.readRawLines(inDB)
+		if err != nil {
+			return nil, rawSummary{}, err
+		}
+		if lines.TSV == "" {
+			return nil, rawSummary{}, nil // no line matched: no events, shown or hidden
+		}
+		d.rawLines = lines
+	}
+	rawDone, cancelRaw := d.startRawSummary(inDB)
+	defer cancelRaw()
+	hits, err := d.storedHits(inDB)
+	if err != nil || rawDone == nil {
+		return hits, rawSummary{}, err
+	}
+	return hits, <-rawDone, nil
+}
+
 // startRawSummary counts on the server, beside the event query, what --raw matched but the listing leaves out
 // (rawSummary). The channel is nil when there is nothing to count: no --raw, or --usage, whose report has no such
 // note. The cancel func stops the count once the call no longer waits for it.
@@ -868,8 +917,12 @@ func (d *dbPath) startRawSummary(inDB []stored) (<-chan rawSummary, context.Canc
 	if d.opts.raw == "" || d.opts.usage {
 		return nil, func() {}
 	}
-	// a slow count drops only the note, so it gives up well before the call does
-	ctx, cancel := context.WithTimeout(d.ctx, dbQueryTimeout/2)
+	// a slow count drops only the note, so it gives up well before the call does: at half of the time left
+	left := dbQueryTimeout
+	if deadline, ok := d.ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, left/2)
 	done := make(chan rawSummary, 1)
 	go func() { done <- d.rawSummary(ctx, inDB) }()
 	return done, cancel
@@ -903,36 +956,23 @@ func (d *dbPath) rawSummaryQuery(inDB []stored) (chQuery, error) {
 	params := map[string]string{"files": chUints(ids), "ev_lines": chUints(evLines),
 		"kinds": chStrings(slices.Sorted(maps.Keys(kindSet))), "role_names": chStrings(names),
 		"visible": strconv.FormatUint(uint64(roleBits(d.opts.roles)), 10)}
-	rawCond, rawParams, err := rawCondition(d.opts.raw)
-	if err != nil {
-		return chQuery{}, err
-	}
-	maps.Copy(params, rawParams)
 	filter, err := eventFilter(d.opts, params)
 	if err != nil {
 		return chQuery{}, err
 	}
-	return chQuery{Name: "raw-hidden", SQL: rawSummarySQL(rawCond, filter), Params: params, Settings: rawSettings}, nil
+	return chQuery{Name: "raw-hidden", SQL: rawSummarySQL(filter), Params: params, Settings: rawSettings, Table: d.rawLines}, nil
 }
 
-// rawSummarySQL counts in one pass what --raw (rawCond over the raw lines) matched beyond the listing: the matched
-// lines whose events that pass filter are all of hidden roles, and the bits of those roles (bit i is
-// transcript.Roles[i]). A line counts only up to ev_lines of its file, as the event listing does. The raw lines are
-// read once, under the condition of the event query (rawFromSQL); the events of the files are grouped by line
-// without it, which costs far less than reading the raw lines again, and filter stays in WHERE, where the ngram
-// index of --grep answers.
-func rawSummarySQL(rawCond string, filter []string) string {
-	passing := ""
-	if len(filter) > 0 {
-		passing = " AND " + strings.Join(filter, " AND ")
-	}
-	const hiddenOnly = "kept AND roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0"
-	return "SELECT countIf(" + hiddenOnly + "), groupBitOrIf(roles, " + hiddenOnly + ") " +
-		"FROM (SELECT max(raw_match) AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0)) AS kept, " +
-		"groupBitOr(role_bit) AS roles FROM (" +
-		"SELECT file_id, line, true AS raw_match, toUInt16(0) AS role_bit " + rawFromSQL + rawCond +
-		" UNION ALL SELECT file_id, line, false, bitShiftLeft(toUInt16(1), indexOf({role_names:Array(String)}, toString(role)) - 1) " +
-		"FROM events WHERE file_id IN {files:Array(UInt64)} AND kind IN {kinds:Array(String)}" + passing + ") GROUP BY file_id, line)"
+// rawSummarySQL counts what --raw matched beyond the listing: the matched lines whose events that pass filter are
+// all of hidden roles, and the bits of those roles (bit i is transcript.Roles[i]). A line counts only up to ev_lines
+// of its file, as the event listing does. The lines are those of the event query (rawLinesSQL).
+func rawSummarySQL(filter []string) string {
+	conds := append([]string{"file_id IN {files:Array(UInt64)}", "kind IN {kinds:Array(String)}", rawLinesSQL,
+		"line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"}, filter...)
+	return "SELECT count(), groupBitOr(roles) FROM (" +
+		"SELECT groupBitOr(bitShiftLeft(toUInt16(1), indexOf({role_names:Array(String)}, toString(role)) - 1)) AS roles " +
+		"FROM events WHERE " + strings.Join(conds, " AND ") +
+		" GROUP BY file_id, line HAVING roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0)"
 }
 
 // roleBits is the set of roles as the bits of rawSummarySQL.
@@ -1254,7 +1294,7 @@ func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 			matchExpr = ", match(concat(who, ' ', text), {grep:String})"
 		}
 		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + matchExpr + " FROM events WHERE " + w.sql,
-			Params: w.params, Settings: w.settings}
+			Params: w.params, Settings: w.settings, Table: w.table}
 	}
 }
 
@@ -1264,7 +1304,7 @@ func (d *dbPath) contextMatchIDs(ids []uint64, kinds []string) ([]uint64, error)
 		return nil, err
 	}
 	rows, err := d.query(chQuery{Name: "context-matches", SQL: "SELECT DISTINCT file_id FROM events WHERE " + w.sql,
-		Params: w.params, Settings: w.settings})
+		Params: w.params, Settings: w.settings, Table: w.table})
 	if err != nil {
 		return nil, err
 	}
@@ -1463,7 +1503,7 @@ func (d *dbPath) usageHits(ids []uint64, kinds []string, byID map[uint64]stored)
 	rows, err := d.selectEvents("usage", func(w where) chQuery {
 		return chQuery{SQL: "SELECT file_id, usage_session = '' AS legacy, " + usageVersionSQL + ", toUnixTimestamp64Milli((min((ts, line)) AS first).1), first.2 FROM events WHERE " +
 			w.sql + " AND " + usageEventSQL + " GROUP BY file_id, legacy, " + usageVersionSQL + ", if(reply_id = '' AND request_id = '', (line, seq), (0, 0))",
-			Params: w.params, Settings: w.settings}
+			Params: w.params, Settings: w.settings, Table: w.table}
 	}, ids, kinds)
 	if err != nil {
 		return nil, err

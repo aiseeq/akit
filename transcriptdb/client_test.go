@@ -67,6 +67,42 @@ func TestSelectSendsSettingsParamsAndToolName(t *testing.T) {
 	}
 }
 
+// TestSelectSendsTable: the statement and the rows of the table go as a multipart form, the columns and the format
+// as parameters beside the settings every query has.
+func TestSelectSendsTable(t *testing.T) {
+	rows := strings.Repeat("7\t[1,2]\n", 100_000)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("readonly") != "1" || q.Get("log_comment") != "transcriptdb:q1" || q.Get("param_v") != "x" ||
+			q.Get("sent_structure") != "id UInt64, lines Array(UInt32)" || q.Get("sent_format") != "TabSeparated" {
+			t.Errorf("request %s", r.URL.RawQuery)
+		}
+		if got := r.FormValue("query"); got != "SELECT id FROM sent FORMAT TabSeparated" {
+			t.Errorf("query %q", got)
+		}
+		file, _, err := r.FormFile("sent")
+		if err != nil {
+			t.Errorf("table: %v", err)
+			return
+		}
+		defer file.Close()
+		if got, err := io.ReadAll(file); err != nil || string(got) != rows {
+			t.Errorf("table: %d bytes, %v", len(got), err)
+		}
+		io.WriteString(w, "7\n")
+	}))
+	defer s.Close()
+	c, err := New(s.URL, "tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.SelectTSV(context.Background(), Query{Name: "q1", SQL: "SELECT id FROM sent", Params: map[string]string{"v": "x"},
+		Table: &Table{Name: "sent", Columns: "id UInt64, lines Array(UInt32)", TSV: rows}})
+	if err != nil || len(got) != 1 || got[0][0] != "7" {
+		t.Fatalf("rows %q, %v", got, err)
+	}
+}
+
 func TestEachTSVStopsOnCallerError(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "1\n2\n3\n")

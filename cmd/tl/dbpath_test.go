@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -207,6 +209,23 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	body, _ := io.ReadAll(r.Body)
 	sql := string(body)
+	if boundary, ok := strings.CutPrefix(r.Header.Get("Content-Type"), "multipart/form-data; boundary="); ok {
+		sql = s.tableRequest(q, boundary, body)
+	}
+	// as the server: a query reads the table raw_lines only when it comes with one
+	if strings.Contains(sql, "FROM raw_lines") != q.Has("raw_lines_rows") {
+		s.t.Errorf("a query and its table do not go together (table sent: %t): %s", q.Has("raw_lines_rows"), sql)
+		http.Error(w, "Code: 60. DB::Exception: unknown table", http.StatusNotFound)
+		return
+	}
+	// every query of --raw holds long texts: it goes with the small blocks of rawSettings
+	if q.Has("raw_lines_rows") || strings.Contains(sql, "FROM raw WHERE") && q.Get("param_raw") != "" {
+		for name := range rawSettings {
+			if q.Get(name) != rawSettings.Get(name) {
+				s.t.Errorf("a query of --raw without %s=%s: %s", name, rawSettings.Get(name), sql)
+			}
+		}
+	}
 	if r.Method != http.MethodPost || q.Get("readonly") != "1" {
 		s.t.Errorf("request %s without readonly=1: %s", r.Method, r.URL.RawQuery)
 		http.Error(w, "Code: 164. DB::Exception: readonly", http.StatusInternalServerError)
@@ -305,6 +324,8 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				row(f.id, f.path, f.session)
 			}
 		}
+	case "raw-lines":
+		s.rawLines(q, sql, row)
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
@@ -452,11 +473,66 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(out.Bytes())
 }
 
+// tableRequest is the statement of a multipart request; the rows of its table go to q as raw_lines_rows.
+func (s *fakeCH) tableRequest(q url.Values, boundary string, body []byte) string {
+	if q.Get("raw_lines_structure") != "file_id UInt64, lines Array(UInt32)" || q.Get("raw_lines_format") != "TabSeparated" {
+		s.t.Errorf("table raw_lines: structure %q, format %q", q.Get("raw_lines_structure"), q.Get("raw_lines_format"))
+	}
+	form, err := multipart.NewReader(bytes.NewReader(body), boundary).ReadForm(1 << 20)
+	if err != nil || len(form.Value["query"]) != 1 || len(form.File["raw_lines"]) != 1 {
+		s.t.Errorf("multipart request: %+v, %v", form, err)
+		return ""
+	}
+	file, err := form.File["raw_lines"][0].Open()
+	if err != nil {
+		s.t.Error(err)
+		return ""
+	}
+	defer file.Close()
+	rows, err := io.ReadAll(file)
+	if err != nil || len(rows) == 0 {
+		s.t.Errorf("table raw_lines: %q, %v", rows, err)
+	}
+	q.Set("raw_lines_rows", string(rows))
+	return form.Value["query"][0]
+}
+
+// rawLines answers readRawLines: the lines of raw that --raw matches, also those past what the events table has.
+func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
+	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND "
+	if !strings.HasPrefix(sql, want) || !strings.Contains(sql, " GROUP BY file_id") {
+		s.t.Errorf("raw-lines query: %s", sql)
+	}
+	ids := chArray(q.Get("param_files"))
+	for _, f := range s.files {
+		var lines []string
+		for i := range f.raw {
+			if s.rawMatch(q, f, i+1) {
+				lines = append(lines, strconv.Itoa(i+1))
+			}
+		}
+		if len(lines) > 0 && slices.Contains(ids, strconv.FormatUint(f.id, 10)) {
+			row(f.id, "["+strings.Join(lines, ",")+"]")
+		}
+	}
+}
+
+// rawSent tells whether the table raw_lines of the request has the line.
+func rawSent(q url.Values, f *chFile, line int) bool {
+	for row := range strings.Lines(q.Get("raw_lines_rows")) {
+		id, lines, _ := strings.Cut(strings.TrimSpace(row), "\t")
+		if id == strconv.FormatUint(f.id, 10) && slices.Contains(strings.Split(strings.Trim(lines, "[]"), ","), strconv.Itoa(line)) {
+			return true
+		}
+	}
+	return false
+}
+
 // rawHidden answers rawSummarySQL from the synthetic files: what the server would count, so the tests of the
 // summary line run on it; the text of the query itself is checked by TestRawSummarySQL.
 func (s *fakeCH) rawHidden(q url.Values, sql string, row func(...any)) {
-	if strings.Count(sql, "FROM raw WHERE") != 1 || !strings.Contains(sql, "groupBitOrIf") || !strings.Contains(sql, "transform(file_id") {
-		s.t.Errorf("raw-hidden query is not the one-pass summary: %s", sql)
+	if strings.Contains(sql, "FROM raw WHERE") || !strings.Contains(sql, "groupBitOr") || !strings.Contains(sql, "transform(file_id") {
+		s.t.Errorf("raw-hidden query is not the summary over the events: %s", sql)
 	}
 	param := func(name string) string { return q.Get("param_" + name) }
 	// the events of every role pass s.match; the bits of the roles follow role_names
@@ -472,35 +548,25 @@ func (s *fakeCH) rawHidden(q url.Values, sql string, row func(...any)) {
 		file uint64
 		line int
 	}
-	matched := map[lineKey]bool{}
 	bits := map[lineKey]uint64{}
 	for _, f := range s.files {
-		for i := range min(f.evLines, len(f.raw)) {
-			if s.rawMatch(q, f, i+1) {
-				matched[lineKey{f.id, i + 1}] = true
-			}
-		}
 		for _, event := range f.events {
-			key := lineKey{f.id, event.ev.Line}
-			if s.match(all, sql, f, event) {
-				bits[key] |= 1 << slices.Index(names, string(event.ev.Role))
+			if event.ev.Line <= f.evLines && s.match(all, sql, f, event) {
+				bits[lineKey{f.id, event.ev.Line}] |= 1 << slices.Index(names, string(event.ev.Role))
 			}
 		}
 	}
 	count, roles := 0, uint64(0)
-	for key := range matched {
-		if bits[key] != 0 && bits[key]&visible == 0 {
+	for _, b := range bits {
+		if b&visible == 0 {
 			count++
-			roles |= bits[key]
+			roles |= b
 		}
 	}
 	row(count, roles)
 }
 
 func (s *fakeCH) rawMatch(q url.Values, f *chFile, line int) bool {
-	if line < 1 || line > len(f.raw) || line > f.evLines {
-		return false
-	}
 	param := func(name string) string { return q.Get("param_" + name) }
 	raw := f.raw[line-1]
 	for i := 0; param(fmt.Sprintf("rawlit%d", i)) != ""; i++ {
@@ -712,20 +778,7 @@ func (s *fakeCH) match(q url.Values, sql string, f *chFile, e chEvent) bool {
 	if strings.Contains(grep, "match(concat(who, ' ', text), {grep:String})") && !re2Match(tsvUnescape(param("grep")), text) {
 		return false
 	}
-	if strings.Contains(sql, "FROM raw WHERE") && param("raw") != "" {
-		raw := f.raw[ev.Line-1]
-		for i := 0; param(fmt.Sprintf("rawlit%d", i)) != ""; i++ {
-			if !slices.ContainsFunc(chArray(param(fmt.Sprintf("rawlit%d", i))), func(lit string) bool {
-				return strings.Contains(strings.ToLower(raw), strings.ToLower(lit))
-			}) {
-				return false
-			}
-		}
-		if !regexp.MustCompile(tsvUnescape(param("raw"))).MatchString(raw) {
-			return false
-		}
-	}
-	return true
+	return !q.Has("raw_lines_rows") || rawSent(q, f, ev.Line)
 }
 
 // lowerUTF8 is the server's lowerUTF8: full lower case, where İ is i with a combining dot and a final Σ is ς.
@@ -1000,10 +1053,10 @@ func TestRawHiddenSummaryDeduplicatesMergedRoles(t *testing.T) {
 	}
 }
 
-// TestRawSummarySQL pins the text of the one-pass summary: the fake server answers it from its own count, so a
-// change of a condition in the query is caught here and not by the summary line.
+// TestRawSummarySQL pins the text of the summary: the fake server answers it from its own count, so a change of a
+// condition in the query is caught here and not by the summary line.
 func TestRawSummarySQL(t *testing.T) {
-	d := &dbPath{opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
+	d := &dbPath{rawLines: &transcriptdb.Table{Name: "raw_lines"}, opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
 		until: time.Date(2026, 10, 25, 11, 0, 0, 0, time.UTC), roles: map[transcript.Role]bool{transcript.User: true, transcript.Agent: true}}}
 	inDB := []stored{{src: source{Path: "/a.jsonl"}, file: &dbFile{id: 11, evLines: 7, kind: "claude"}},
 		{src: source{Path: "/b.jsonl"}, file: &dbFile{id: 12, evLines: 9, kind: "sub"}}}
@@ -1011,16 +1064,13 @@ func TestRawSummarySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "SELECT countIf(kept AND roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0), " +
-		"groupBitOrIf(roles, kept AND roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0) " +
-		"FROM (SELECT max(raw_match) AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0)) AS kept, " +
-		"groupBitOr(role_bit) AS roles FROM (" +
-		"SELECT file_id, line, true AS raw_match, toUInt16(0) AS role_bit FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
-		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String}) " +
-		"UNION ALL SELECT file_id, line, false, bitShiftLeft(toUInt16(1), indexOf({role_names:Array(String)}, toString(role)) - 1) " +
-		"FROM events WHERE file_id IN {files:Array(UInt64)} AND kind IN {kinds:Array(String)} AND ts >= {since:DateTime64(3, 'UTC')} AND " +
-		"ts <= {until:DateTime64(3, 'UTC')} AND (hasAllTokens(hay, {hay0_0:Array(String)})) AND match(concat(who, ' ', text), {grep:String})) " +
-		"GROUP BY file_id, line)"
+	const want = "SELECT count(), groupBitOr(roles) FROM (" +
+		"SELECT groupBitOr(bitShiftLeft(toUInt16(1), indexOf({role_names:Array(String)}, toString(role)) - 1)) AS roles " +
+		"FROM events WHERE file_id IN {files:Array(UInt64)} AND kind IN {kinds:Array(String)} AND " +
+		"(file_id, line) IN (SELECT file_id, arrayJoin(lines) FROM raw_lines) AND " +
+		"line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0)) AND ts >= {since:DateTime64(3, 'UTC')} AND " +
+		"ts <= {until:DateTime64(3, 'UTC')} AND (hasAllTokens(hay, {hay0_0:Array(String)})) AND match(concat(who, ' ', text), {grep:String}) " +
+		"GROUP BY file_id, line HAVING roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0)"
 	if q.SQL != want {
 		t.Errorf("raw summary SQL:\n got %s\nwant %s", q.SQL, want)
 	}
@@ -1030,17 +1080,116 @@ func TestRawSummarySQL(t *testing.T) {
 			t.Errorf("param %s = %q, want %q", name, q.Params[name], value)
 		}
 	}
-	// the summary selects the raw lines of --raw the same way as the event query
-	w, err := (&dbPath{opts: d.opts}).where([]uint64{11, 12}, []string{"claude", "sub"})
+	// the summary selects the lines of --raw the same way as the event query
+	w, err := d.where([]uint64{11, 12}, []string{"claude", "sub"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawCond, _, err := rawCondition(d.opts.raw)
+	if !strings.Contains(w.sql, rawLinesSQL) || w.table != d.rawLines || q.Table != d.rawLines {
+		t.Errorf("the event query and the summary do not take the same lines: %s\n%s", w.sql, q.SQL)
+	}
+}
+
+// TestRawLinesSQL pins the only pass over the raw lines of a call.
+func TestRawLinesSQL(t *testing.T) {
+	var sql string
+	var params url.Values
+	answer := "11\t[3,1]\n12\t[7]\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sql, params = string(body), r.URL.Query()
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	c, err := newCHClient(srv.URL, "tr")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read := rawFromSQL + rawCond; !strings.Contains(w.sql, read) || !strings.Contains(q.SQL, read) {
-		t.Errorf("the event query and the summary read the raw lines under different conditions:\n%s\n%s", w.sql, q.SQL)
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}}
+	inDB := []stored{{file: &dbFile{id: 11}}, {file: &dbFile{id: 12}}}
+	got, err := d.readRawLines(inDB)
+	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
+		t.Fatalf("raw lines = %+v, %v", got, err)
+	}
+	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
+		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})" +
+		" GROUP BY file_id FORMAT TabSeparated"
+	if sql != want {
+		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
+	}
+	if params.Get("param_files") != "[11,12]" || params.Get("max_block_size") != "1024" || params.Get("max_threads") != "8" {
+		t.Errorf("raw lines params: %v", params)
+	}
+	answer = "11\n"
+	if _, err := d.readRawLines(inDB); err == nil {
+		t.Error("a malformed row was taken")
+	}
+}
+
+// TestRawLinesReadOncePerCall: the listing, the summary, the context windows and the usage of one call take the
+// lines of one pass over raw; a pattern without matches asks for nothing more, a failed pass or listing reads the
+// files.
+func TestRawLinesReadOncePerCall(t *testing.T) {
+	e, paths := rawHiddenCorpus(t)
+	e.backend = backendDB
+	for _, test := range []struct {
+		name string
+		args []string
+		fail string
+		want []string
+	}{
+		{"listing", []string{"--all", "--raw", "model", "--max", "0"}, "", []string{"events", "raw-hidden", "raw-lines"}},
+		{"usage", []string{"--all", "--raw", "model", "--usage"}, "", []string{"raw-lines", "usage"}},
+		{"context", []string{"--all", "--raw", "model", "--grep", "visible", "-C", "1", "--max", "0"}, "",
+			[]string{"context-matches", "events-context-events", "raw-hidden", "raw-lines"}},
+		{"no match", []string{"--all", "--raw", "nowhere-at-all", "--max", "0"}, "", []string{"raw-lines"}},
+		{"failed pass", []string{"--all", "--raw", "model", "--max", "0"}, "raw-lines", []string{"raw-lines"}},
+		{"failed listing", []string{"--all", "--raw", "model", "--max", "0"}, "events", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ch := newFakeCH(t, paths, map[string]int{})
+			ch.fail = map[string]bool{test.fail: true}
+			srv := httptest.NewServer(ch)
+			defer srv.Close()
+			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			_, _, errOut := runTL(t, e, test.args...)
+			if strings.Contains(errOut, "reading files instead") != (test.fail != "") {
+				t.Errorf("fallback to the files: %q", errOut)
+			}
+			if test.want == nil {
+				return // the count runs beside the listing and may not have started
+			}
+			var got []string
+			for _, name := range ch.requests() {
+				if strings.HasPrefix(name, "raw-") || strings.HasPrefix(name, "events") || name == "usage" || name == "context-matches" {
+					got = append(got, name)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("queries %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestRawSummaryGivesUpBeforeTheCall: a count that hangs drops the note at half of the time the call has left.
+func TestRawSummaryGivesUpBeforeTheCall(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	c, err := newCHClient(srv.URL, "tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	d := &dbPath{c: c, ctx: ctx, opts: options{raw: "x"}, rawLines: &transcriptdb.Table{Name: "raw_lines"}}
+	done, stop := d.startRawSummary([]stored{{file: &dbFile{id: 1, evLines: 1, kind: "claude"}}})
+	defer stop()
+	if got := <-done; got.err == nil || ctx.Err() != nil {
+		t.Fatalf("summary = %+v, the call: %v", got, ctx.Err())
 	}
 }
 
@@ -1050,8 +1199,7 @@ func TestRawSummaryWithoutFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(q.SQL, "FROM events WHERE file_id IN {files:Array(UInt64)} AND kind IN {kinds:Array(String)}) GROUP BY file_id, line)") ||
-		q.Params["visible"] != "256" {
+	if !strings.Contains(q.SQL, "toUInt64(0)) GROUP BY file_id, line") || q.Params["visible"] != "256" {
 		t.Errorf("summary without --since, --until and --grep: %s, visible %s", q.SQL, q.Params["visible"])
 	}
 }
