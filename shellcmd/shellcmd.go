@@ -253,6 +253,10 @@ type cmd struct {
 	budget         *nestedParseBudget
 	source         string
 	expansionDepth int
+	// currentShell is set for an eval the shell always runs itself, and inFunction for an eval or trap in a
+	// function body.
+	currentShell bool
+	inFunction   bool
 
 	stdinInput      *syntax.Redirect
 	stdinConsumed   bool
@@ -347,7 +351,43 @@ type nestedParseBudget struct {
 	parsedShells        map[string]int
 	// modeTexts are the eval and trap texts the mode walks of all scripts read.
 	modeTexts *modeTexts
+	// writeBack is what the next nested script does to the values of the shell that reads it; evalInFunction is set
+	// when that script runs in a function body, and walkInFunction while such a script is walked. assignedOnly is
+	// set while a script walked as writeBackAssigned is.
+	writeBack      writeBack
+	evalInFunction bool
+	walkInFunction bool
+	assignedOnly   bool
+	// readonlyNames are the names a declaration read so far may have made readonly; readonlyAll is set when any
+	// name may be.
+	readonlyNames map[string]bool
+	readonlyAll   bool
 }
+
+// setScriptWriteBack sets what the script of c does to the values of the shell running c: an eval that shell always
+// runs is its own script, another eval or a trap may run or not, the rest run in another process.
+func (b *nestedParseBudget) setScriptWriteBack(c cmd) {
+	switch {
+	case c.call.Name == "eval" && c.currentShell:
+		b.writeBack = writeBackApply
+	case c.call.Name == "eval" || c.call.Name == "trap":
+		b.writeBack = writeBackAssigned
+		b.evalInFunction = c.inFunction || c.call.Name == "trap"
+	}
+}
+
+// writeBack is what a nested script does to the values of the shell that reads it.
+type writeBack uint8
+
+const (
+	// writeBackNone: the script runs in another process.
+	writeBackNone writeBack = iota
+	// writeBackAssigned: the script may run in this shell or not; its plain assignments are taken as the parse took
+	// them before declarations were followed, and nothing else it does changes a value.
+	writeBackAssigned
+	// writeBackApply: this shell always runs the script itself, so its values are this shell's.
+	writeBackApply
+)
 
 func newNestedParseBudget(inputSize int) *nestedParseBudget {
 	limit := max(inputSize*(maxNestedScripts+1), 4096)
@@ -1477,8 +1517,9 @@ func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited
 	baseCalls := len(*calls)
 	info := collectWalkInfo(file, src, vars, budget)
 
-	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst}
-	syntax.Walk(file, walker.visit)
+	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly}
+	walker.visitFn = walker.visit
+	syntax.Walk(file, walker.visitFn)
 	if walker.parseErr != nil {
 		return fmt.Errorf("shellcmd: walk syntax tree: %w", walker.parseErr)
 	}
@@ -4264,9 +4305,34 @@ type callWalker struct {
 	subst        *mapped
 	parseErr     error
 	nestedErrs   []error
+	file         *syntax.File
+	visitFn      func(syntax.Node) bool
+	// rewalk is the node whose children visit walks again after its own work, to act once they are done.
+	rewalk syntax.Node
+	// scopes counts the subshells being walked; saved holds the values forgotten in them, to restore on leaving.
+	scopes int
+	saved  []savedValue
+	// funcSpans are the function bodies of file, found on first need; allInFunction is set for a script that runs
+	// in a function body.
+	funcSpans     []span
+	funcSpansDone bool
+	allInFunction bool
+	// assignedOnly is set for a script that may not run in the shell whose values it changes: only its plain
+	// assignments set values.
+	assignedOnly bool
+	// topCommands are the commands topLevel finds, on first need; lastPipe is 2 when the last command of a
+	// pipeline may run in this shell, 1 when not, 0 before it is known.
+	topCommands map[syntax.Command]bool
+	lastPipe    int8
 }
 
+type savedValue struct{ name, value string }
+
 func (w *callWalker) visit(node syntax.Node) bool {
+	if node != nil && node == w.rewalk {
+		w.rewalk = nil
+		return true
+	}
 	if w.budget.trackWork {
 		w.budget.visitedNodes++
 	}
@@ -4278,6 +4344,13 @@ func (w *callWalker) visit(node syntax.Node) bool {
 	case *syntax.CmdSubst, *syntax.ProcSubst:
 		if w.outerSubstitution(node) {
 			return false
+		}
+	}
+	switch node.(type) {
+	case *syntax.CallExpr, *syntax.DeclClause:
+	default:
+		if nodeWrites(node, w.src, false, walkerSink{w}) {
+			w.forgetAll()
 		}
 	}
 	if redirect, ok := node.(*syntax.Redirect); ok {
@@ -4301,12 +4374,368 @@ func (w *callWalker) visit(node syntax.Node) bool {
 				return true
 			}
 		}
-		w.visitCall(call)
+		written, writesAll := w.visitCall(call)
 		if w.parseErr != nil {
+			return false
+		}
+		if len(written) > 0 || writesAll {
+			// Bash expands the words before the command writes.
+			w.walkChildren(call)
+			w.forget(written, writesAll)
+			return false
+		}
+	}
+	return w.visitScope(node)
+}
+
+// visitScope walks the children of a node that changes values once they are done, or reports that Walk may.
+func (w *callWalker) visitScope(node syntax.Node) bool {
+	if decl, ok := node.(*syntax.DeclClause); ok {
+		w.walkChildren(decl)
+		w.declare(decl)
+		return false
+	}
+	if w.subshell(node) {
+		mark := len(w.saved)
+		w.scopes++
+		w.walkChildren(node)
+		w.scopes--
+		w.restore(mark)
+		return false
+	}
+	if _, ok := node.(*syntax.FuncDecl); ok {
+		// Values forgotten as the function's locals are the caller's again after it.
+		mark := len(w.saved)
+		w.walkChildren(node)
+		w.restore(mark)
+		return false
+	}
+	return true
+}
+
+// walkChildren walks the children of node, which visit has done its own work for.
+func (w *callWalker) walkChildren(node syntax.Node) {
+	w.rewalk = node
+	syntax.Walk(node, w.visitFn)
+}
+
+// subshell reports whether node runs in a subshell, whose writes leave the values of this shell as they were.
+func (w *callWalker) subshell(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
+		return true
+	case *syntax.Stmt:
+		return n.Background || n.Coprocess
+	case *syntax.BinaryCmd:
+		if n.Op != syntax.Pipe && n.Op != syntax.PipeAll {
+			return false
+		}
+		if w.lastPipe == 0 {
+			w.lastPipe = 1
+			if lastPipeInShell(w.src, w.inherited) {
+				w.lastPipe = 2
+			}
+		}
+		return w.lastPipe == 1
+	}
+	return false
+}
+
+// lastPipeInShell reports whether the last command of a pipeline may run in the shell itself: under lastpipe, zsh
+// or a Korn shell.
+func lastPipeInShell(src string, via []string) bool {
+	if strings.Contains(src, "lastpipe") {
+		return true
+	}
+	for i := len(via) - 1; i >= 0; i-- {
+		if isShell(via[i]) {
+			return via[i] == "zsh" || isKornShell(via[i])
+		}
+	}
+	return false
+}
+
+// restore puts back the values forgotten since mark, the earliest last.
+func (w *callWalker) restore(mark int) {
+	for i := len(w.saved) - 1; i >= mark; i-- {
+		w.vars[w.saved[i].name] = w.saved[i].value
+	}
+	w.saved = w.saved[:mark]
+}
+
+// declare forgets the names a declaration writes, after its words are expanded, and records the literal values it
+// sets when the shell always runs it itself and no name may be readonly.
+func (w *callWalker) declare(decl *syntax.DeclClause) {
+	if decl.Variant == nil {
+		return
+	}
+	args := declarationArgs(decl, w.src)
+	inFunction := w.inFunction(decl)
+	var forget nameSink = walkerSink{w}
+	if inFunction && localDeclaration(args) {
+		// The name is the function's own until it returns.
+		forget = localSink{w}
+	}
+	if nodeWrites(decl, w.src, inFunction, forget) {
+		w.forgetAll()
+	} else if !w.assignedOnly && !w.budget.readonlyAll && w.topLevel(decl) {
+		setDeclaredValues(decl, w.vars, w.budget.readonlyNames)
+	}
+	w.budget.noteReadonly(decl.Variant.Value, args)
+}
+
+// localDeclaration reports whether a declaration with these words in a function body makes its names local.
+func localDeclaration(args []string) bool {
+	if args[0] != "local" && args[0] != "declare" && args[0] != "typeset" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if strings.HasPrefix(arg, "-") && strings.Contains(arg, "g") {
 			return false
 		}
 	}
 	return true
+}
+
+// noteReadonly records the names a declaration with these words may make readonly.
+func (b *nestedParseBudget) noteReadonly(name string, args []string) {
+	readonly := name == "readonly"
+	for _, arg := range args[1:] {
+		readonly = readonly || name != "export" && strings.HasPrefix(arg, "-") && strings.Contains(arg, "r")
+	}
+	if !readonly {
+		return
+	}
+	for _, arg := range args[1:] {
+		if strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+") {
+			continue
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		name, _, _ = strings.Cut(name, "[")
+		if !shellVarName.MatchString(name) {
+			b.readonlyAll = true
+			continue
+		}
+		if b.readonlyNames == nil {
+			b.readonlyNames = make(map[string]bool)
+		}
+		b.readonlyNames[name] = true
+	}
+}
+
+// topLevel reports whether the shell running the script always runs command itself: not in a subshell, pipeline,
+// function body or background job, not after && or ||, and with no redirection that may fail.
+func (w *callWalker) topLevel(command syntax.Command) bool {
+	if w.topCommands == nil {
+		w.topCommands = make(map[syntax.Command]bool)
+		for _, stmt := range w.file.Stmts {
+			addTopLevel(stmt, w.topCommands)
+		}
+	}
+	return w.topCommands[command]
+}
+
+func addTopLevel(stmt *syntax.Stmt, top map[syntax.Command]bool) {
+	if stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 {
+		return
+	}
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.Block:
+		for _, inner := range cmd.Stmts {
+			addTopLevel(inner, top)
+		}
+	case *syntax.BinaryCmd:
+		if cmd.Op == syntax.AndStmt || cmd.Op == syntax.OrStmt {
+			addTopLevel(cmd.X, top)
+		}
+	case *syntax.CallExpr, *syntax.DeclClause:
+		top[cmd] = true
+	}
+}
+
+// inFunction reports whether node is in a function body, where a declaration makes a new local variable.
+func (w *callWalker) inFunction(node syntax.Node) bool {
+	if w.allInFunction {
+		return true
+	}
+	if !w.funcSpansDone {
+		w.funcSpansDone = true
+		syntax.Walk(w.file, func(node syntax.Node) bool {
+			if fn, ok := node.(*syntax.FuncDecl); ok {
+				w.funcSpans = append(w.funcSpans, nodeSpan(fn.Body))
+			}
+			return true
+		})
+	}
+	offset := int(node.Pos().Offset())
+	for _, body := range w.funcSpans {
+		if offset >= body.start && offset < body.end {
+			return true
+		}
+	}
+	return false
+}
+
+// callWrites gives the names a call may write, from its words as resolved before it runs. A command word of unknown
+// value is taken for a program, as before declarations were followed.
+func (w *callWalker) callWrites(call *syntax.CallExpr, args []string, literals []bool) (map[string]bool, bool) {
+	if len(args) == 0 || !literals[0] && strings.ContainsAny(args[0], "$`") {
+		return nil, false
+	}
+	name, rest := unwrapBuiltinCommand(commandName(args[0]), args)
+	if name == "eval" {
+		for _, word := range call.Args[1:] {
+			if !knownWord(word.Parts, w.vars) {
+				// A script the parse does not know may write any name.
+				return nil, true
+			}
+		}
+	}
+	if !declarationCommand(name) {
+		return callWrites(call, w.src, args, false)
+	}
+	written, all := callWrites(call, w.src, args, w.inFunction(call))
+	if !all {
+		w.budget.noteReadonly(name, rest)
+	}
+	return written, all
+}
+
+// knownWord reports whether the parse knows the whole text of a word: it has no expansion but of parameters of
+// known value.
+func knownWord(parts []syntax.WordPart, vars map[string]string) bool {
+	for _, part := range parts {
+		switch part := part.(type) {
+		case *syntax.Lit, *syntax.SglQuoted:
+		case *syntax.DblQuoted:
+			if !knownWord(part.Parts, vars) {
+				return false
+			}
+		case *syntax.ParamExp:
+			if _, ok := knownParam(part, vars); !ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// declaredValueOptions are the options with which a declaration sets a plain value, by declaration builtin.
+var declaredValueOptions = map[string]string{"export": "n", "readonly": "", "declare": "xrg", "typeset": "xrg"}
+
+// setDeclaredValues records the literal values a declaration sets as an assignment would, but for a name that may
+// be readonly; the names it writes otherwise are already forgotten.
+func setDeclaredValues(decl *syntax.DeclClause, vars map[string]string, readonly map[string]bool) {
+	allowed, ok := declaredValueOptions[decl.Variant.Value]
+	if !ok {
+		return
+	}
+	for _, assign := range decl.Args {
+		if !assign.Naked {
+			continue
+		}
+		word, literal := "", true
+		if assign.Name != nil {
+			word = assign.Name.Value
+		} else if assign.Value != nil {
+			word, literal = declaredLiteral(assign.Value)
+		}
+		if !literal || strings.HasPrefix(word, "+") || strings.HasPrefix(word, "-") && strings.Trim(word[1:], allowed) != "" {
+			return
+		}
+	}
+	for _, assign := range decl.Args {
+		if assign.Naked || assign.Name == nil || assign.Append || assign.Index != nil || assign.Array != nil || readonly[assign.Name.Value] {
+			continue
+		}
+		value := ""
+		if assign.Value != nil {
+			var literal bool
+			if value, literal = declaredLiteral(assign.Value); !literal {
+				continue
+			}
+		}
+		vars[assign.Name.Value] = value
+	}
+}
+
+// declaredLiteral is the value of a declaration word that Bash takes as written: no expansion, quoting with $,
+// brace expansion (it always has a closing brace), tilde or pattern.
+func declaredLiteral(word *syntax.Word) (string, bool) {
+	for _, part := range word.Parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(part.Value, "}~*?[") {
+				return "", false
+			}
+		case *syntax.SglQuoted:
+			if part.Dollar {
+				return "", false
+			}
+		case *syntax.DblQuoted:
+			if part.Dollar {
+				return "", false
+			}
+		}
+	}
+	return wordValue(word)
+}
+
+// declarationArgs gives the words of a declaration as a call gives them.
+func declarationArgs(decl *syntax.DeclClause, src string) []string {
+	args := make([]string, 0, len(decl.Args)+1)
+	args = append(args, decl.Variant.Value)
+	for _, assign := range decl.Args {
+		args = append(args, declarationOperand(assign, src))
+	}
+	return args
+}
+
+// forget drops the values of the names a command may write: a command word that names one is resolved no more.
+func (w *callWalker) forget(names map[string]bool, all bool) {
+	if all {
+		w.forgetAll()
+		return
+	}
+	for name := range names {
+		w.forgetName(name)
+	}
+}
+
+// forgetName drops the value of name, but for a name made readonly earlier, which no command changes. A readonly
+// declaration of a name not known keeps nothing: the name it made readonly is not known either.
+func (w *callWalker) forgetName(name string) {
+	w.drop(name, w.scopes > 0)
+}
+
+// walkerSink forgets the names nodeWrites finds; localSink forgets them as a function's locals, to restore when the
+// function body ends.
+type walkerSink struct{ w *callWalker }
+
+type localSink struct{ w *callWalker }
+
+func (s walkerSink) write(name string) { s.w.forgetName(name) }
+
+func (s localSink) write(name string) { s.w.drop(name, true) }
+
+func (w *callWalker) drop(name string, save bool) {
+	value, ok := w.vars[name]
+	if !ok || w.budget.readonlyNames[name] {
+		return
+	}
+	if save {
+		w.saved = append(w.saved, savedValue{name, value})
+	}
+	delete(w.vars, name)
+}
+
+// forgetAll drops every value that may change.
+func (w *callWalker) forgetAll() {
+	for name := range w.vars {
+		w.forgetName(name)
+	}
 }
 
 // outerSubstitution reports whether this node was already run by the outer shell.
@@ -4391,7 +4820,29 @@ func (w *callWalker) visitStmt(stmt *syntax.Stmt) {
 	}
 }
 
-func (w *callWalker) visitCall(call *syntax.CallExpr) {
+// emitCall records the calls of c. An eval or trap script runs in this shell: where, decides what it does to the
+// values here, and in a subshell they are restored when it ends.
+func (w *callWalker) emitCall(c cmd, call *syntax.CallExpr, args []string) error {
+	var before map[string]string
+	if name, _ := unwrapBuiltinCommand(commandName(args[0]), args); name == "eval" || name == "trap" {
+		c.currentShell = c.call.Name == "eval" && w.topLevel(call)
+		c.inFunction = w.inFunction(call)
+		if w.scopes > 0 {
+			before = maps.Clone(w.vars)
+		}
+	}
+	err := emit(c, w.lineBase, w.vars, w.calls, w.seen)
+	for name, value := range before {
+		if now, ok := w.vars[name]; !ok || now != value {
+			w.saved = append(w.saved, savedValue{name, value})
+		}
+	}
+	return err
+}
+
+// visitCall records the calls of a simple command and gives the names it may write, for visit to forget once its
+// words are expanded.
+func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, writesAll bool) {
 	if len(call.Args) == 0 {
 		collectAssignments(call, w.src, w.vars)
 		return
@@ -4399,6 +4850,7 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) {
 
 	args, split, literals := wordValues(call.Args, w.src, w.vars, true)
 	resolveZshDashTarget(call, args, w.src, w.vars)
+	written, writesAll = w.callWrites(call, args, literals)
 
 	start, end := int(call.Args[0].Pos().Offset()), int(call.Args[len(call.Args)-1].End().Offset())
 	if !validSpan(w.src, start, end) {
@@ -4446,15 +4898,15 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) {
 		}
 	}
 	setLiteralArgs(&c, call, w.src, w.info, w.budget)
-	if err := emit(c, w.lineBase, w.vars, w.calls, w.seen); err != nil {
+	if err = w.emitCall(c, call, args); err != nil {
 		var nested *NestedError
 		if errors.As(err, &nested) {
 			w.nestedErrs = append(w.nestedErrs, err)
 			return
 		}
 		w.parseErr = err
-		return
 	}
+	return
 }
 
 func resolveZshDashTarget(call *syntax.CallExpr, args []string, src string, vars map[string]string) {
@@ -4709,7 +5161,8 @@ func swallowedHeredocDelimiter(redirect *syntax.Redirect, src string, quoted boo
 	}
 	start = heredocScanStart(redirect, src, start, quoted)
 	body := src[start:end]
-	if !quoted && !strings.Contains(body, "\\\n") {
+	// Bash ends an unquoted body at the first delimiter line, even inside an expansion the parser goes on with.
+	if !quoted && !strings.Contains(body, "\\\n") && !strings.ContainsAny(body, "$`") {
 		return 0, 0, nil
 	}
 	line := int(redirect.Hdoc.Pos().Line())
@@ -6817,6 +7270,8 @@ func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, l
 		return &NestedError{Script: src, Err: fmt.Errorf("shellcmd: nested parse budget exceeds %d bytes", budget.limit)}
 	}
 	budget.used += len(src)
+	writeBack, restore := budget.enterNested()
+	defer restore()
 	nestedCalls := make([]Call, 0)
 	nestedVars := make(map[string]string, len(vars))
 	maps.Copy(nestedVars, vars)
@@ -6848,8 +7303,31 @@ func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, l
 		nestedCalls[i].Redirs = redirs
 	}
 	*calls = append(*calls, nestedCalls...)
-	maps.Copy(vars, nestedVars)
+	writeBack.apply(vars, nestedVars)
 	return err
+}
+
+// enterNested takes what the nested script about to be walked does to the values of its shell, and sets how it is
+// walked until restore.
+func (b *nestedParseBudget) enterNested() (writeBack, func()) {
+	writeBack, inFunction := b.writeBack, b.evalInFunction
+	b.writeBack, b.evalInFunction = writeBackNone, false
+	previousInFunction, previousAssigned := b.walkInFunction, b.assignedOnly
+	b.walkInFunction = inFunction
+	b.assignedOnly = previousAssigned || writeBack == writeBackAssigned
+	return writeBack, func() { b.walkInFunction, b.assignedOnly = previousInFunction, previousAssigned }
+}
+
+// apply gives vars the values a nested script left in nested.
+func (m writeBack) apply(vars, nested map[string]string) {
+	switch m {
+	case writeBackApply:
+		// The nested script may also have made a value unknown.
+		clear(vars)
+		maps.Copy(vars, nested)
+	case writeBackAssigned:
+		maps.Copy(vars, nested)
+	}
 }
 
 func staticCallDirect(inherited []string, staticName bool) bool {
@@ -10020,7 +10498,9 @@ func expandScriptInvocation(c cmd, vars map[string]string, calls *[]Call) error 
 	if c.call.Name == "flock" {
 		c.budget.initialPosixUnknown, c.budget.initialBraceUnknown = true, true
 	}
+	c.budget.setScriptWriteBack(c)
 	err := parseNestedMapped(script, c.call.Line-1, c.via(viaName), c.call.Loop, c.call.Background, vars, calls, c.budget)
+	c.budget.writeBack, c.budget.evalInFunction = writeBackNone, false
 	c.budget.initialPosix, c.budget.initialBrace = previousPosix, previousBrace
 	c.budget.initialPosixUnknown, c.budget.initialBraceUnknown = previousPosixUnknown, previousBraceUnknown
 	relocateNestedLines(c, first, calls)

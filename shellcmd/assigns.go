@@ -151,7 +151,6 @@ func Assigns(cmd string) ([]Assign, error) {
 	return out, nil
 }
 
-var arithmeticNames = regexp.MustCompile(`[[:alpha:]_][[:alnum:]_]*`)
 var shellVarName = regexp.MustCompile(`^[[:alpha:]_][[:alnum:]_]*$`)
 var numericValue = regexp.MustCompile(`^[+-]?[0-9]+$`)
 var integerDeclOption = regexp.MustCompile(`(^|[[:space:]])-[[:alpha:]]*i[[:alpha:]]*([[:space:]]|$)`)
@@ -404,6 +403,165 @@ func (s *suspiciousAssignScan) callEffects(name string, args []string, call *syn
 	}
 }
 
+func newWriteScan(src string) *suspiciousAssignScan {
+	return &suspiciousAssignScan{src: src, names: make(map[string]bool), arithmetic: make(map[string]bool),
+		integerVars: make(map[string]bool), writeNames: make(map[string]bool),
+		functionCounts: make(map[string]int), functionRefs: make(map[string][]int)}
+}
+
+// written gives the names the scan found written or made uncertain, and whether any name may be.
+func (s *suspiciousAssignScan) written() (map[string]bool, bool) {
+	s.collectArithmeticNames()
+	return s.names, s.all
+}
+
+// nodeWrites passes to write the variable names node may set, change or unset when it runs, and reports whether it
+// may change a name it does not spell out, by the rules Assigns marks values Unknown with. A declaration in a
+// function body makes even a bare name a new variable. Simple commands go to callWrites.
+func nodeWrites(node syntax.Node, src string, inFunction bool, sink nameSink) bool {
+	switch n := node.(type) {
+	case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.LetClause, *syntax.CStyleLoop:
+		text := nodeText(n, src)
+		for name, next := nextArithmeticName(text, 0); name != ""; name, next = nextArithmeticName(text, next) {
+			sink.write(name)
+		}
+		return false
+	case *syntax.Redirect:
+		if name, ok := redirectVariable(n); ok {
+			sink.write(name)
+		}
+		return false
+	}
+	if !mayWrite(node) {
+		return false
+	}
+	s := newWriteScan(src)
+	switch n := node.(type) {
+	case *syntax.DeclClause:
+		if n.Variant == nil {
+			return false
+		}
+		s.declarationWrites(n.Variant.Value, declarationArgs(n, src), inFunction)
+	case *syntax.ForClause:
+		if words, ok := n.Loop.(*syntax.WordIter); ok && words.Name != nil {
+			s.markName(words.Name.Value)
+		}
+	case *syntax.Assign:
+		s.visitAssign(n)
+	case *syntax.ParamExp:
+		s.parameter(n)
+	case *syntax.CoprocClause:
+		s.visitCoproc(n)
+	}
+	names, all := s.written()
+	for name := range names {
+		sink.write(name)
+	}
+	return all
+}
+
+// nameSink takes the names nodeWrites finds.
+type nameSink interface {
+	write(name string)
+}
+
+// mayWrite keeps nodeWrites from building a scan for a node that writes no name.
+func mayWrite(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.DeclClause, *syntax.ForClause:
+		return true
+	case *syntax.CoprocClause:
+		return n.Name != nil
+	case *syntax.Assign:
+		return n.Index != nil || n.Name != nil && n.Name.Value == "BASH_ALIASES"
+	case *syntax.ParamExp:
+		return n.Index != nil || n.Slice != nil || n.Exp != nil && (n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull)
+	}
+	return false
+}
+
+// writingBuiltins are the builtins callEffects and declarationWrites find writes of; eval is not one of them for
+// Calls, which walks its script.
+var writingBuiltins = map[string]bool{
+	"source": true, ".": true, "alias": true, "trap": true, "mapfile": true, "readarray": true, "read": true,
+	"getopts": true, "printf": true, "let": true, "declare": true, "local": true, "typeset": true, "export": true,
+	"readonly": true, "unset": true, "wait": true,
+}
+
+// callWrites is nodeWrites for a simple command whose words resolve to args. Eval is left out: its script is
+// walked as commands of its own.
+func callWrites(call *syntax.CallExpr, src string, args []string, inFunction bool) (map[string]bool, bool) {
+	name, args := unwrapBuiltinCommand(args[0], args)
+	if !writingBuiltins[name] && (len(call.Assigns) == 0 || !posixPrefixAffectsShell(name)) {
+		return nil, false
+	}
+	if name == "printf" && !slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "-v") }) {
+		return nil, false
+	}
+	s := newWriteScan(src)
+	if len(call.Assigns) > 0 {
+		s.posix = strings.Contains(src, "posix") || strings.Contains(src, "POSIX")
+	}
+	switch {
+	case declarationCommand(name):
+		s.declarationWrites(name, args, inFunction)
+	case name != "eval":
+		s.callEffects(name, args, call)
+	}
+	if len(call.Assigns) > 0 && (s.specialBuiltin(name) || strings.Contains(" declare local typeset ", " "+name+" ")) {
+		for _, assign := range call.Assigns {
+			if assign.Name != nil {
+				s.markWriteName(assign.Name.Value)
+			}
+		}
+	}
+	return s.written()
+}
+
+// declarationOperand is a declaration word as a call gives it: an option, a name, or NAME= for an assignment.
+func declarationOperand(assign *syntax.Assign, src string) string {
+	if !assign.Naked {
+		if assign.Name == nil {
+			return ""
+		}
+		return assign.Name.Value + "="
+	}
+	if assign.Name != nil {
+		return assign.Name.Value
+	}
+	if value, ok := wordValue(assign.Value); ok {
+		return value
+	}
+	return nodeText(assign.Value, src)
+}
+
+// declarationWrites marks what a declaration with these words writes: what Assigns marks for its options and
+// assignments, a bare name in local, declare or typeset in a function body, which there is a new unset variable,
+// and a word with an expansion, which may expand to an assignment. Outside a function local fails and a bare name
+// keeps its value; -f and -F name functions, and declare -p only prints.
+func (s *suspiciousAssignScan) declarationWrites(name string, args []string, inFunction bool) {
+	if name == "local" && !inFunction {
+		return
+	}
+	kept := []string{name}
+	for _, arg := range args[1:] {
+		switch {
+		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
+			if strings.HasPrefix(arg, "-") && (strings.ContainsAny(arg, "fF") || name != "export" && strings.Contains(arg, "p")) {
+				return
+			}
+			kept = append(kept, arg)
+		case strings.Contains(arg, "="):
+			kept = append(kept, arg)
+		case !shellVarName.MatchString(arg):
+			s.all = true
+		case inFunction && (name == "local" || name == "declare" || name == "typeset"):
+			s.markWriteName(arg)
+		}
+	}
+	s.wrappedDeclaration(name, kept)
+}
+
 func (s *suspiciousAssignScan) alias(args []string) {
 	for _, arg := range args[1:] {
 		if strings.Contains(arg, "=") {
@@ -445,7 +603,7 @@ func (s *suspiciousAssignScan) markWriteName(name string) {
 }
 
 func (s *suspiciousAssignScan) markTextByText(text string) {
-	for _, name := range arithmeticNames.FindAllString(text, -1) {
+	for name, next := nextArithmeticName(text, 0); name != ""; name, next = nextArithmeticName(text, next) {
 		s.names[name], s.arithmetic[name] = true, true
 	}
 }
@@ -591,6 +749,15 @@ func (s *suspiciousAssignScan) printfTarget(args []string) {
 }
 
 func (s *suspiciousAssignScan) unsetTargets(args []string) {
+	for _, arg := range args[1:] {
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if strings.Contains(arg, "f") {
+			// The names are functions.
+			return
+		}
+	}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if arg == "-v" || arg == "-f" {
@@ -862,12 +1029,18 @@ func (s *suspiciousAssignScan) redirect(redir *syntax.Redirect) {
 	if redir.Op == syntax.WordHdoc && redir.Word != nil {
 		s.uncertain = append(s.uncertain, span{int(redir.Word.Pos().Offset()), int(redir.Word.End().Offset())})
 	}
-	if redir.N != nil {
-		name := strings.Trim(redir.N.Value, "{}")
-		if shellVarName.MatchString(name) && !numericValue.MatchString(name) {
-			s.markWriteName(name)
-		}
+	if name, ok := redirectVariable(redir); ok {
+		s.markWriteName(name)
 	}
+}
+
+// redirectVariable is the name a {name}> redirection stores its descriptor in.
+func redirectVariable(redir *syntax.Redirect) (string, bool) {
+	if redir.N == nil {
+		return "", false
+	}
+	name := strings.Trim(redir.N.Value, "{}")
+	return name, shellVarName.MatchString(name)
 }
 
 func (s *suspiciousAssignScan) result() (map[string]bool, bool) {
@@ -984,10 +1157,31 @@ func (s *suspiciousAssignScan) collectArithmeticNames() {
 		}
 	}
 	for _, source := range merged {
-		for _, name := range arithmeticNames.FindAllString(s.src[source.start:source.end], -1) {
+		text := s.src[source.start:source.end]
+		for name, next := nextArithmeticName(text, 0); name != ""; name, next = nextArithmeticName(text, next) {
 			s.names[name], s.arithmetic[name] = true, true
 		}
 	}
+}
+
+// nextArithmeticName gives the first name in arithmetic text from offset i on, and the offset after it, or "" when
+// there is none: any name there may be assigned, also through the value of another.
+func nextArithmeticName(text string, i int) (string, int) {
+	for ; i < len(text); i++ {
+		if !nameStart(text[i]) {
+			continue
+		}
+		j := i + 1
+		for j < len(text) && (nameStart(text[j]) || text[j] >= '0' && text[j] <= '9') {
+			j++
+		}
+		return text[i:j], j
+	}
+	return "", len(text)
+}
+
+func nameStart(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 func stmtHasHeredoc(stmt *syntax.Stmt) bool {
