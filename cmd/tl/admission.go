@@ -24,16 +24,11 @@ const lightThreads = 2
 // отдаёт код дочернего; done — вызов уже выполнен там. Под очередью (GRAFT_THREADS задан) и для лёгкого
 // чтения — done false, читать здесь.
 func admission(sources []source, args []string, stdout, stderr io.Writer, cache *waitCache, replies *replycache.Cache, rejectBad bool) (int, bool, error) {
-	threads, set, err := configuredThreads()
-	if err != nil {
-		return exitUsage, true, err
+	env := map[string]string{}
+	if backendFromEnv(io.Discard) == backendDB {
+		env["TL_FALLBACK_CHILD"] = "1"
 	}
-	if set {
-		// Под очередью потоки — столько, сколько дала очередь: иначе фоновые и простаивающие воркеры GC
-		// займут все ядра сверх воркеров scan.
-		runtime.GOMAXPROCS(threads)
-	}
-	if !set {
+	return admitRead(func() int64 {
 		var size int64
 		for _, src := range sources {
 			if cache != nil && cache.valid(src.Path) || replies != nil && replies.Valid(src.Path, rejectBad) {
@@ -44,7 +39,23 @@ func admission(sources []source, args []string, stdout, stderr io.Writer, cache 
 				size += info.Size()
 			}
 		}
-		if size < heavyThreshold {
+		return size
+	}, env, args, stdout, stderr)
+}
+
+// admitRead — admission для чтения в readSize байт; env — переменные перезапуска под очередью.
+func admitRead(readSize func() int64, env map[string]string, args []string, stdout, stderr io.Writer) (int, bool, error) {
+	threads, set, err := configuredThreads()
+	if err != nil {
+		return exitUsage, true, err
+	}
+	if set {
+		// Под очередью потоки — столько, сколько дала очередь: иначе фоновые и простаивающие воркеры GC
+		// займут все ядра сверх воркеров scan.
+		runtime.GOMAXPROCS(threads)
+	}
+	if !set {
+		if readSize() < heavyThreshold {
 			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
 			return 0, false, nil
 		}
@@ -62,11 +73,7 @@ func admission(sources []source, args []string, stdout, stderr io.Writer, cache 
 		}
 		cmd := exec.Command(graft, append([]string{"exec", "--heavy", "--local", "--", executable}, args...)...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
-		values := map[string]string{}
-		if backendFromEnv(io.Discard) == backendDB {
-			values["TL_FALLBACK_CHILD"] = "1"
-		}
-		cmd.Env = shadowEnv(values)
+		cmd.Env = shadowEnv(env)
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {

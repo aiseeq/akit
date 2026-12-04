@@ -1,0 +1,1372 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
+	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
+)
+
+// waitCH is fakeCH with the queries of the wait forms: the files rows with sizes and generations, the commands, the
+// completions and the stored lines.
+type waitCH struct {
+	*fakeCH
+	mu sync.Mutex
+	// row changes the files row n-th answered (from 1) to the query name.
+	row func(name string, n int, f *chFile, r *waitFileRow)
+	// answer replaces the answer to the n-th query name; false — the fake answers itself.
+	answer func(name string, n int, w http.ResponseWriter, r *http.Request) bool
+	// line changes a stored line.
+	line func(f *chFile, line int, raw string) string
+	// waits are the rows of wait_calls; nil — there is no such table.
+	waits   map[uint64][]waitCallRow
+	count   map[string]int
+	at      map[string][]time.Time // when each query came
+	read    []string               // files whose lines were read, in order
+	asked   []url.Values
+	running int
+	most    int
+}
+
+type waitFileRow struct {
+	lines, evLines, ingested, size int
+	dirty                          int
+	gen                            int
+	gone                           bool
+}
+
+func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	name := strings.TrimPrefix(q.Get("log_comment"), "tl:")
+	if name != "files" && name != "raw" && name != "raw_count" && !strings.HasPrefix(name, "wait-") {
+		s.fakeCH.ServeHTTP(w, r)
+		return
+	}
+	s.mu.Lock()
+	s.count[name]++
+	n := s.count[name]
+	s.at[name] = append(s.at[name], time.Now())
+	answer := s.answer
+	s.asked = append(s.asked, q)
+	if name == "raw" {
+		s.running++
+		s.most = max(s.most, s.running)
+		defer func() {
+			s.mu.Lock()
+			s.running--
+			s.mu.Unlock()
+		}()
+	}
+	s.mu.Unlock()
+	if q.Get("readonly") != "1" {
+		s.t.Errorf("%s without readonly=1", name)
+	}
+	if answer != nil && answer(name, n, w, r) {
+		return
+	}
+	if name == "files" {
+		s.fakeCH.ServeHTTP(w, r)
+		return
+	}
+	var body bytes.Buffer
+	if _, err := body.ReadFrom(r.Body); err != nil {
+		s.t.Error(err)
+	}
+	var out bytes.Buffer
+	row := func(values ...any) {
+		for i, v := range values {
+			if i > 0 {
+				out.WriteByte('\t')
+			}
+			out.WriteString(tsvEscape(fmt.Sprint(v)))
+		}
+		out.WriteByte('\n')
+	}
+	if want := "SELECT file_id, lines, ev_lines, ingested, size, dirty, gen, toUnixTimestamp64Milli(first_ts) FROM files FINAL WHERE file_id IN {files:Array(UInt64)} FORMAT TabSeparated"; (name == "wait-files" || name == "wait-check") && body.String() != want {
+		s.t.Errorf("%s: %s", name, body.String())
+	}
+	files := chArray(q.Get("param_files"))
+	if slices.Contains(waitCallQueries, name) && !s.waitCalls(name, q, body.String(), w, row) {
+		return
+	}
+	for _, f := range s.files {
+		id := strconv.FormatUint(f.id, 10)
+		if name == "raw" && q.Get("param_file_id") == id {
+			s.mu.Lock()
+			s.read = append(s.read, f.path)
+			s.mu.Unlock()
+			s.rawLines(&out, f, q.Get("param_lines"))
+			continue
+		}
+		if name == "raw_count" && q.Get("param_file_id") == id {
+			row(s.storedLines(f, q.Get("param_first"), q.Get("param_end")))
+			continue
+		}
+		if !slices.Contains(files, id) {
+			continue
+		}
+		switch name {
+		case "wait-files", "wait-check":
+			loaded := 0
+			for _, l := range f.raw[:f.lines] {
+				loaded += len(l) + 1
+			}
+			wr := waitFileRow{lines: f.lines, evLines: f.evLines, ingested: loaded, size: loaded, gen: 7}
+			if s.row != nil {
+				s.row(name, n, f, &wr)
+			}
+			if !wr.gone {
+				first := f.first.UnixMilli()
+				if f.first.IsZero() {
+					first = 0
+				}
+				row(f.id, wr.lines, wr.evLines, wr.ingested, wr.size, wr.dirty, wr.gen, first)
+			}
+		case "wait-commands":
+			s.commands(q, body.String(), f, row)
+		case "wait-completions":
+			s.completions(body.String(), f, row)
+		case "wait-covered", "wait-completed", "wait-records":
+		default:
+			s.t.Errorf("unknown query %s", name)
+		}
+	}
+	_, _ = w.Write(out.Bytes())
+}
+
+func (s *waitCH) rawLines(out *bytes.Buffer, f *chFile, lines string) {
+	n, err := strconv.Atoi(lines)
+	if err != nil {
+		s.t.Error(err)
+	}
+	for i, raw := range f.raw[:n] {
+		if s.line != nil {
+			raw = s.line(f, i+1, raw)
+		}
+		out.Write(binary.LittleEndian.AppendUint32(nil, uint32(i+1)))
+		out.Write(binary.AppendUvarint(nil, uint64(len(raw))))
+		out.WriteString(raw)
+	}
+}
+
+// storedLines is how many lines from first to end of f the table holds.
+func (s *waitCH) storedLines(f *chFile, first, end string) int {
+	from, err := strconv.Atoi(first)
+	if err != nil {
+		s.t.Error(err)
+	}
+	to, err := strconv.Atoi(end)
+	if err != nil {
+		s.t.Error(err)
+	}
+	return max(0, min(to, len(f.raw))-from+1)
+}
+
+// commands answers what the statement of wait-commands selects.
+func (s *waitCH) commands(q url.Values, sql string, f *chFile, row func(...any)) {
+	for _, cond := range []string{"role = 'cmd'", "file_id IN {files:Array(UInt64)}", "who IN {tools:Array(String)}", "ts >= {since:DateTime64(3, 'UTC')}"} {
+		if !strings.Contains(sql, cond) {
+			s.t.Errorf("wait-commands lacks %s: %s", cond, sql)
+		}
+	}
+	until := q.Get("param_until")
+	if (until != "") != strings.Contains(sql, "ts <= {until:DateTime64(3, 'UTC')}") {
+		s.t.Errorf("wait-commands, until %q: %s", until, sql)
+	}
+	for _, e := range f.events {
+		at := e.ev.Time.Truncate(time.Millisecond)
+		if e.ev.Role != transcript.Cmd || !slices.Contains(chArray(q.Get("param_tools")), e.ev.Who) ||
+			at.Before(chParseTime(s.t, q.Get("param_since"))) || until != "" && at.After(chParseTime(s.t, until)) {
+			continue
+		}
+		row(f.id, e.ev.Shown())
+	}
+}
+
+// completions answers wait-completions as the server does; a line with a lone surrogate does not decode there.
+func (s *waitCH) completions(sql string, f *chFile, row func(...any)) {
+	const want = `SELECT DISTINCT file_id, if(position(raw, '"CommandExecution"') > 0, JSONExtractString(raw, 'payload', 'item', 'command', -1), '') ` +
+		`FROM raw WHERE file_id IN {files:Array(UInt64)} AND (position(raw, '"CommandExecution"') > 0 OR match(raw, '\\\\u00[4-7][0-9a-fA-F]')) FORMAT TabSeparated`
+	if sql != want {
+		s.t.Errorf("wait-completions: %s", sql)
+	}
+	escaped := regexp.MustCompile(`\\u00[4-7][0-9a-fA-F]`)
+	for _, raw := range f.raw[:f.lines] {
+		marked := strings.Contains(raw, `"CommandExecution"`)
+		if !marked && !escaped.MatchString(raw) {
+			continue
+		}
+		var rec struct {
+			Payload struct {
+				Item struct {
+					Command []string `json:"command"`
+				} `json:"item"`
+			} `json:"payload"`
+		}
+		command := ""
+		if marked && !strings.Contains(raw, `\ud83d`) && json.Unmarshal([]byte(raw), &rec) == nil && len(rec.Payload.Item.Command) > 0 {
+			command = rec.Payload.Item.Command[len(rec.Payload.Item.Command)-1]
+		}
+		row(f.id, command)
+	}
+}
+
+// waitRowsOf are the rows of three calls of a command from minute at, each delay seconds longer than the last.
+func waitRowsOf(at, delay int, id, command string) []string {
+	var rows []string
+	for i := range 3 {
+		stamp := func(sec int) string {
+			return time.Date(2026, 10, 25, 10, at+i, sec, 0, time.UTC).Format(time.RFC3339)
+		}
+		rows = append(rows,
+			fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"m%s%d","role":"assistant","content":[{"type":"tool_use","id":"%s%d","name":"Bash","input":{"command":%q}}]}}`,
+				stamp(0), id, i, id, i, command),
+			fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s%d","content":"ok"}]}}`,
+				stamp(delay+i), id, i))
+	}
+	return rows
+}
+
+// waitRollout are the rows of a rollout whose calls say text and whose completions say ran.
+func waitRollout(t *testing.T, delay int, id, text, ran string, change func(string) string) []string {
+	t.Helper()
+	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `"}}`}
+	for i := range 3 {
+		at := time.Date(2026, 10, 25, 10, 10+i, 0, 0, time.UTC)
+		end := at.Add(time.Duration(delay+i) * time.Second)
+		rows = append(rows, codexExecRow(at.Format("15:04:05"), fmt.Sprintf("%s%d", id, i), fmt.Sprintf("await tools.exec_command({cmd:%q})", text)))
+		if ran != "" {
+			rows = append(rows, change(fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc",%q],"exit_code":0,"aggregated_output":"ok"}}}`,
+				end.Format(time.RFC3339), at.UnixMilli(), end.UnixMilli(), ran)))
+		}
+		rows = append(rows, codexExecOutput(t, end.Add(time.Second).Format("15:04:05"), fmt.Sprintf("%s%d", id, i), "ok\n"))
+	}
+	return rows
+}
+
+const waitProgram = "toolprog"
+
+// The parser of the tracker finds the program in these commands, none has its name in the text.
+var waitComposed = []string{`tool''prog q`, `tool"prog" q`, `"tool"prog q`, `tool\prog q`, `$'\x74oolprog' q`, "tool\\\nprog q"}
+
+// waitCorpus is a home of transcripts by name; those of keep run waitProgram.
+func waitCorpus(t *testing.T) (e env, files map[string]string, keep []string) {
+	t.Helper()
+	e = fakeHome(t)
+	files = map[string]string{"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")}
+	claude := func(name string, n int, rows ...string) {
+		files[name] = writeReviewClaude(t, e, "-home-x-proj", fmt.Sprintf("%08d-0000-4000-8000-000000000001", n), rows...)
+	}
+	rollout := func(name string, n int, rows []string) {
+		files[name] = filepath.Join(e.home, ".local", "state", "worker", "t"+strconv.Itoa(n), "codex", "sessions", "2026", "10", "25",
+			fmt.Sprintf("rollout-2026-10-25T10-00-00-%08d-0000-7000-8000-000000000001.jsonl", n))
+		writeWorkFile(t, files[name], rows)
+	}
+	same := func(s string) string { return s }
+	claude("plain", 11, waitRowsOf(1, 2, "plain", waitProgram+" run")...)
+	claude("other", 12, waitRowsOf(1, 3, "other", "otherprog run")...)
+	claude("early", 13, append(waitRowsOf(1, 4, "early", waitProgram+" run"), userRecord("2026-10-25T11:30:00.000Z", "later"))...)
+	// the rows of early are moved before the window
+	data, err := os.ReadFile(files["early"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files["early"], bytes.ReplaceAll(data, []byte("2026-10-25T10:"), []byte("2026-10-25T05:")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// in its text the name is an argument: the file is not read
+	claude("mention", 14, waitRowsOf(1, 5, "mention", "otherprog "+waitProgram)...)
+	for i, command := range waitComposed {
+		if strings.Contains(command, waitProgram) || !matchedWaitCommand(command, waitProgram, "") {
+			t.Fatalf("%q does not compose %s", command, waitProgram)
+		}
+		claude(fmt.Sprintf("composed%d", i), 20+i, waitRowsOf(1, 6+3*i, fmt.Sprintf("c%d", i), command)...)
+		keep = append(keep, fmt.Sprintf("composed%d", i))
+	}
+	rollout("rollout-plain", 31, waitRollout(t, 30, "rp", waitProgram+" run", "", nil))
+	rollout("rollout-other", 32, waitRollout(t, 31, "ro", "otherprog run", "otherprog run", same))
+	// the completion adds the program to the text of the call
+	rollout("rollout-ran", 33, waitRollout(t, 32, "rr", "cd /work", "cd /work\n"+waitProgram+" run", same))
+	// the server's JSON parser takes no lone surrogate
+	rollout("rollout-undecoded", 34, waitRollout(t, 33, "ru", "cd /work", "cd /work\n"+waitProgram+" run", func(s string) string {
+		return strings.Replace(s, `"aggregated_output":"ok"`, `"aggregated_output":"\ud83d"`, 1)
+	}))
+	rollout("rollout-escaped", 35, waitRollout(t, 34, "re", "cd /work", "cd /work\n"+waitProgram+" run", func(s string) string {
+		return strings.Replace(s, `"CommandExecution"`, `"\u0043ommandExecution"`, 1)
+	}))
+	files["ext"] = filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-00000036-0000-7000-8000-000000000001.jsonl")
+	writeWorkFile(t, files["ext"], waitRollout(t, 35, "rx", waitProgram+" run", "", nil))
+	// the first line is after --until, a later one is not
+	claude("restarted", 41, append([]string{userRecord("2026-10-25T11:50:00.000Z", "start")}, waitRowsOf(1, 40, "restarted", waitProgram+" run")...)...)
+	keep = append(keep, "plain", "rollout-plain", "rollout-ran", "rollout-undecoded", "rollout-escaped", "ext", "restarted")
+	sub := filepath.Join(strings.TrimSuffix(files["plain"], ".jsonl"), "subagents", "agent-a1b2c3d4e5f6a7b8.jsonl")
+	writeWorkFile(t, sub, waitRowsOf(20, 50, "sub", waitProgram+" run"))
+	files["sub"] = sub
+	keep = append(keep, "sub")
+	return e, files, keep
+}
+
+func waitServer(t *testing.T, files map[string]string) *waitCH {
+	t.Helper()
+	dbWaitPause = time.Millisecond
+	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
+	paths := make([]string, 0, len(files))
+	for _, path := range files {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	ch := &waitCH{fakeCH: newFakeCH(t, paths, nil), count: map[string]int{}, at: map[string][]time.Time{}}
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	return ch
+}
+
+// setAnswer sets answer while the handler of a call that gave up may still run.
+func (s *waitCH) setAnswer(answer func(name string, n int, w http.ResponseWriter, r *http.Request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = answer
+}
+
+// reset forgets what was asked.
+func (s *waitCH) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.count, s.at, s.read, s.asked, s.most = map[string]int{}, map[string][]time.Time{}, nil, nil, 0
+}
+
+func (s *waitCH) readNames(files map[string]string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := []string{}
+	for name, path := range files {
+		if slices.Contains(s.read, path) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+var waitForms = [][]string{
+	{"--all", "--codex", "--codex-ext", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
+	{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram, "--q", "95"},
+	{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--until", "2026-10-25T11:00:00Z", "--wait", waitProgram + " run"},
+	{"--all", "--codex", "--since", "2026-10-25T10:02:00Z", "--until", "2026-10-25T10:12:00Z", "--wait", waitProgram},
+	{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
+	{"--all", "--codex", "--wait", waitProgram},
+	{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--wait", "noprog"},
+	{"--all", "--codex", "--codex-ext", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
+	{"--all", "--since", "2026-10-25T09:00:00Z", "--until", "2026-10-25T11:00:00Z", "--wait-all"},
+	{"--all", "--no-subagents", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
+	{"--all", "--codex", "--since", "2026-10-25T10:02:00Z", "--until", "2026-10-25T10:12:00Z", "--wait-all"},
+	{"--all", "--codex", "--wait-all"},
+	{"--all", "--codex", "--since", "2026-10-25T11:59:00Z", "--wait-all"},
+	{"00000011-0000", "--wait", waitProgram},
+	{"00000041-0000", "--until", "2026-10-25T11:00:00Z", "--wait", waitProgram},
+	{"00000011-0000", "--subagents", "--wait-all"},
+}
+
+// waitAnswer is an answer without the note about the wait cache, which only the files have.
+func waitAnswer(t *testing.T, e env, backend string, args ...string) string {
+	t.Helper()
+	e.backend = backend
+	code, out, errs := runTL(t, e, args...)
+	errs = regexp.MustCompile(`(?m)^tl: wait cache: .*\n`).ReplaceAllString(errs, "")
+	return fmt.Sprintf("exit %d\n%s%s", code, out, errs)
+}
+
+func TestDBWaitAnswersAsFiles(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	answers := map[string]bool{}
+	for _, args := range waitForms {
+		ch.reset()
+		want := waitAnswer(t, e, backendFiles, args...)
+		if len(ch.count) > 0 {
+			t.Errorf("%q: the files asked the database: %v", args, ch.count)
+		}
+		got := waitAnswer(t, e, backendDB, args...)
+		if got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+		if ch.count["wait-files"] != 1 || ch.count["wait-check"] != 1 {
+			t.Errorf("%q: not answered by the database: %v", args, ch.count)
+		}
+		if ch.most > dbWaitStreams {
+			t.Errorf("%q: %d streams at once", args, ch.most)
+		}
+		answers[got] = true
+	}
+	if len(answers) < len(waitForms)-3 {
+		t.Errorf("the forms give only %d different answers of %d", len(answers), len(waitForms))
+	}
+}
+
+// The answer does not open a transcript: it stays the same with the files emptied.
+func TestDBWaitReadsNoTranscriptFiles(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	waitServer(t, files)
+	want := map[string]string{}
+	for _, args := range waitForms {
+		want[strings.Join(args, " ")] = waitAnswer(t, e, backendDB, args...)
+	}
+	// nor are the lines kept in a temporary file
+	t.Setenv("TMPDIR", filepath.Join(e.home, "missing"))
+	for _, path := range files {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range waitForms {
+		if got := waitAnswer(t, e, backendDB, args...); got != want[strings.Join(args, " ")] {
+			t.Errorf("%q changed with the files emptied:\n%s\nwas:\n%s", args, got, want[strings.Join(args, " ")])
+		}
+	}
+}
+
+// --wait PROG reads only the transcripts where a command of the window runs the program, whatever its text.
+func TestDBWaitReadsTranscriptsOfTheProgram(t *testing.T) {
+	e, files, keep := waitCorpus(t)
+	ch := waitServer(t, files)
+	slices.Sort(keep)
+	waitAnswer(t, e, backendDB, waitForms[0]...)
+	if got := ch.readNames(files); !slices.Equal(got, keep) {
+		t.Errorf("read %v\nwant %v", got, keep)
+	}
+	every := []string{}
+	for name := range files {
+		every = append(every, name)
+	}
+	slices.Sort(every)
+	for _, args := range [][]string{
+		{"--all", "--codex", "--codex-ext", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
+		// events may lack the commands of these windows
+		{"--all", "--codex", "--codex-ext", "--wait", waitProgram},
+		{"--all", "--codex", "--codex-ext", "--since", "2026-07-28T11:59:59Z", "--wait", waitProgram},
+	} {
+		ch.reset()
+		waitAnswer(t, e, backendDB, args...)
+		if got := ch.readNames(files); !slices.Equal(got, every) || ch.count["wait-commands"] != 0 {
+			t.Errorf("%q read %v after %v", args, got, ch.count)
+		}
+	}
+	ch.reset()
+	waitAnswer(t, e, backendDB, "--all", "--codex", "--since", "2026-07-28T12:00:00Z", "--wait", waitProgram)
+	if ch.count["wait-commands"] != 1 || slices.Contains(ch.readNames(files), "other") {
+		t.Errorf("a window within the retention is not narrowed: %v", ch.count)
+	}
+	ch.reset()
+	waitAnswer(t, e, backendDB, "00000012-0000", "--wait", waitProgram, "--since", "2026-10-25T09:00:00Z")
+	if got := ch.readNames(files); !slices.Equal(got, []string{"other"}) {
+		t.Errorf("a named session: read %v", got)
+	}
+}
+
+// A command at the millisecond of --since is in the window though --since has a finer part of it.
+func TestDBWaitSelectsCommandsOfTheFirstMillisecond(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	var rows []string
+	for i := range 3 {
+		rows = append(rows, fmt.Sprintf(`{"type":"assistant","timestamp":"2026-10-25T10:00:00.0005Z","message":{"id":"ms%d","role":"assistant","content":[{"type":"tool_use","id":"ms%d","name":"Bash","input":{"command":"%s run"}}]}}`, i, i, waitProgram),
+			fmt.Sprintf(`{"type":"user","timestamp":"2026-10-25T10:00:1%dZ","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ms%d","content":"ok"}]}}`, i, i))
+	}
+	ms := writeReviewClaude(t, e, "-home-x-proj", "00000051-0000-4000-8000-000000000001", rows...)
+	for name := range files {
+		delete(files, name)
+	}
+	files["ms"] = ms
+	waitServer(t, files)
+	args := []string{"--all", "--project", "-home-x-proj", "--since", "2026-10-25T10:00:00.0004Z", "--until", "2026-10-25T10:00:30Z", "--wait", waitProgram}
+	opts, err := parseArgs(args, e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.since = time.Date(2026, 10, 25, 10, 0, 0, 400_000, time.UTC)
+	e.backend = backendDB
+	var out, errs bytes.Buffer
+	if code := run(opts, e, &out, &errs); code != 0 || !strings.Contains(errs.String(), "3 wait event(s)") {
+		t.Errorf("exit %d: %s%s", code, out.String(), errs.String())
+	}
+}
+
+// The transcripts are those on disk, modified in the window to the nanosecond.
+func TestDBWaitTranscriptsAreThoseOnDisk(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	if err := os.Remove(files["other"]); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Date(2026, 10, 25, 9, 0, 0, 500_000_000, time.UTC)
+	for name, at := range map[string]time.Time{"plain": since.Add(-time.Millisecond), "mention": since} {
+		if err := os.Chtimes(files[name], at, at); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range ch.files {
+			if f.path == files[name] {
+				f.mtime = at
+			}
+		}
+	}
+	args := []string{"--all", "--codex", "--since", "2026-10-25T09:00:00.5Z", "--wait-all"}
+	if opts, err := parseArgs(args, e.now); err != nil || !opts.since.Equal(since) {
+		t.Fatalf("--since = %s, %v", opts.since, err)
+	}
+	want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+	if got != want {
+		t.Errorf("files: %s\ndb: %s", want, got)
+	}
+	read := ch.readNames(files)
+	if slices.Contains(read, "other") || slices.Contains(read, "plain") || !slices.Contains(read, "mention") {
+		t.Errorf("read %v", read)
+	}
+}
+
+// Without --since the window is the default one before now.
+func TestDBWaitDefaultWindow(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	for name, at := range map[string]time.Time{"plain": e.now.Add(-sinceDefault + time.Minute), "mention": e.now.Add(-sinceDefault - time.Minute)} {
+		if err := os.Chtimes(files[name], at, at); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range ch.files {
+			if f.path == files[name] {
+				f.mtime = at
+			}
+		}
+	}
+	args := []string{"--all", "--codex", "--wait-all"}
+	if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+		t.Errorf("files: %s\ndb: %s", want, got)
+	}
+	if read := ch.readNames(files); !slices.Contains(read, "plain") || slices.Contains(read, "mention") {
+		t.Errorf("read %v", read)
+	}
+}
+
+// waitFallback runs the call and returns what its stderr says, requiring the answer of the files and the journal.
+func waitFallback(t *testing.T, e env, args ...string) string {
+	t.Helper()
+	want := waitAnswer(t, e, backendFiles, args...)
+	e.backend, e.fallback = backendDB, &fallbackState{}
+	code, out, errs := runTL(t, e, args...)
+	warning, _, ok := strings.Cut(errs, "; reading files instead\n")
+	if !ok || e.fallback.reason == "" || !strings.Contains(warning, e.fallback.reason) {
+		t.Errorf("%q: stderr %q, reason %q", args, errs, e.fallback.reason)
+	}
+	if got := fmt.Sprintf("exit %d\n%s", code, out); !strings.HasPrefix(want, got) || out == "" {
+		t.Errorf("%q: answered %q, the files %q", args, got, want)
+	}
+	return e.fallback.reason
+}
+
+// A transcript loaded in part, rewritten during the read or gone from the database sends the call to the files.
+func TestDBWaitFallsBackOnPartlyLoadedTranscripts(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	only := func(path string, change func(*waitFileRow)) func(string, int, *chFile, *waitFileRow) {
+		return func(name string, _ int, f *chFile, r *waitFileRow) {
+			if name == "wait-files" && f.path == path {
+				change(r)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		row  func(string, int, *chFile, *waitFileRow)
+		want string
+		asks int
+	}{
+		"dirty":    {only(files["plain"], func(r *waitFileRow) { r.dirty, r.size = 1, 0 }), "is loaded in part (dirty=1", dbWaitAttempts},
+		"unsent":   {only(files["plain"], func(r *waitFileRow) { r.size++ }), "is loaded in part (dirty=0", dbWaitAttempts},
+		"events":   {only(files["plain"], func(r *waitFileRow) { r.evLines-- }), "ev_lines=5)", dbWaitAttempts},
+		"gone":     {only(files["plain"], func(r *waitFileRow) { r.gone = true }), "is no longer in the database", 1},
+		"rewound":  {func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["plain"], r) }, "was loaded anew during the read", 1},
+		"left out": {func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["other"], r) }, "was loaded anew during the read", 1},
+		"dropped": {func(name string, _ int, f *chFile, r *waitFileRow) {
+			r.gone = name == "wait-check" && f.path == files["plain"]
+		}, "was loaded anew during the read", 1},
+		"dropped, never rewound": {func(name string, _ int, f *chFile, r *waitFileRow) {
+			r.gen, r.gone = 0, name == "wait-check" && f.path == files["plain"]
+		}, "was loaded anew during the read", 1},
+	} {
+		ch.reset()
+		ch.row = tc.row
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, tc.want) {
+			t.Errorf("%s: reason %q", name, reason)
+		}
+		if ch.count["wait-files"] != tc.asks {
+			t.Errorf("%s: the rows were asked %d times", name, ch.count["wait-files"])
+		}
+	}
+	// a piece being sent is waited for
+	ch.reset()
+	ch.row = func(name string, n int, _ *chFile, r *waitFileRow) {
+		if name == "wait-files" && n < 3 {
+			r.dirty, r.size = 1, 0
+		}
+	}
+	if want, got := waitAnswer(t, e, backendFiles, waitForms[0]...), waitAnswer(t, e, backendDB, waitForms[0]...); got != want || ch.count["wait-files"] != 3 {
+		t.Errorf("after the load: %v\nfiles: %s\ndb: %s", ch.count, want, got)
+	}
+}
+
+func changeGen(name string, is bool, r *waitFileRow) {
+	if name == "wait-check" && is {
+		r.gen++
+	}
+}
+
+// Only the lines of the snapshot are read: those loaded later may be half sent.
+func TestDBWaitReadsTheLinesOfTheSnapshot(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	var cut int
+	for _, f := range ch.files {
+		if f.path == files["plain"] {
+			f.lines -= 2
+			f.evLines -= 2
+			cut = f.lines
+		}
+	}
+	got := waitAnswer(t, e, backendDB, "00000011-0000", "--wait", waitProgram)
+	if !strings.Contains(got, "2 wait event(s)") {
+		t.Errorf("lines past the snapshot were read: %s", got)
+	}
+	last := ch.asked[len(ch.asked)-2]
+	if last.Get("param_lines") != strconv.Itoa(cut) {
+		t.Errorf("asked lines %q, want %d", last.Get("param_lines"), cut)
+	}
+}
+
+// Every read error is a fallback with its reason, never an answer without the transcript.
+func TestDBWaitReadErrorsFallBack(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	fail := func(code string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-ClickHouse-Exception-Code", code)
+			http.Error(w, "Code: "+code+". DB::Exception: synthetic", http.StatusInternalServerError)
+		}
+	}
+	for _, tc := range []struct {
+		name, query string
+		answer      func(http.ResponseWriter, *http.Request)
+		want        string
+		times       int
+	}{
+		{"sources", "files", fail("241"), "code 241", 1},
+		{"busy sources", "files", fail("202"), "code 202", dbWaitAttempts},
+		{"rows", "wait-files", fail("241"), "code 241", 1},
+		{"commands", "wait-commands", fail("241"), "code 241", 1},
+		{"completions", "wait-completions", fail("241"), "code 241", 1},
+		{"check", "wait-check", fail("241"), "code 241", 1},
+		{"lines", "raw", fail("241"), "code 241", 0},
+		{"busy", "wait-commands", fail("202"), "code 202", dbWaitAttempts},
+		{"row fields", "wait-files", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("1\t2\n")) }, "2 fields in a row", 1},
+		{"row number", "wait-check", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("1\t2\t3\t4\t5\t6\tx\t8\n")) }, `"x"`, 1},
+		{"text fields", "wait-commands", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("1\n")) }, "1 fields in a row", 1},
+		{"text id", "wait-commands", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("x\ty\n")) }, `file id "x"`, 1},
+		{"no lines", "raw", func(http.ResponseWriter, *http.Request) {}, "cut after line 0", 0},
+	} {
+		ch.reset()
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
+			if name == tc.query {
+				tc.answer(w, r)
+			}
+			return name == tc.query
+		})
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, tc.want) {
+			t.Errorf("%s: reason %q", tc.name, reason)
+		}
+		if tc.times > 0 && ch.count[tc.query] != tc.times {
+			t.Errorf("%s: asked %d times, want %d", tc.name, ch.count[tc.query], tc.times)
+		}
+	}
+	// a busy server is asked again
+	ch.reset()
+	ch.setAnswer(func(name string, n int, w http.ResponseWriter, r *http.Request) bool {
+		if n < 3 && (name == "files" || name == "raw" || strings.HasPrefix(name, "wait-")) {
+			fail("202")(w, r)
+			return true
+		}
+		return false
+	})
+	if want, got := waitAnswer(t, e, backendFiles, waitForms[0]...), waitAnswer(t, e, backendDB, waitForms[0]...); got != want {
+		t.Errorf("after a busy server:\nfiles: %s\ndb: %s", want, got)
+	}
+}
+
+// A server that stops sending lines does not hold the call.
+func TestDBWaitStalledServerReadsFiles(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	dbWaitStall = 200 * time.Millisecond
+	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	for name, sent := range map[string]int{"headers": 0, "a line": 1} {
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
+			if name != "raw" {
+				return false
+			}
+			if sent > 0 {
+				var out bytes.Buffer
+				for _, f := range ch.files {
+					if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
+						ch.rawLines(&out, f, "1")
+					}
+				}
+				_, _ = w.Write(out.Bytes())
+				w.(http.Flusher).Flush()
+			}
+			select {
+			case <-release:
+			case <-time.After(20 * time.Second):
+			}
+			return true
+		})
+		start := time.Now()
+		if reason := waitFallback(t, e, "00000011-0000", "--wait", waitProgram); !strings.Contains(reason, errWaitStalled.Error()) {
+			t.Errorf("after %s: reason %q", name, reason)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("after %s: held %s", name, took)
+		}
+	}
+}
+
+// A slow read that keeps coming is not cut off.
+func TestDBWaitSlowReadIsNotStalled(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	dbWaitStall = 400 * time.Millisecond
+	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
+		if name != "raw" {
+			return false
+		}
+		var out bytes.Buffer
+		for _, f := range ch.files {
+			if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
+				ch.rawLines(&out, f, r.URL.Query().Get("param_lines"))
+			}
+		}
+		for part := range slices.Chunk(out.Bytes(), out.Len()/5+1) {
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write(part)
+			w.(http.Flusher).Flush()
+		}
+		return true
+	})
+	args := []string{"00000011-0000", "--wait", waitProgram}
+	if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+		t.Errorf("files: %s\ndb: %s", want, got)
+	}
+}
+
+// A changed stored line changes the answer: the comparison with the files sees the lines of the database.
+func TestDBWaitAnswerComesFromTheStoredLines(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.line = func(f *chFile, line int, raw string) string {
+		if f.path == files["plain"] && line == 2 {
+			return strings.Replace(raw, "10:01:02Z", "10:01:59Z", 1)
+		}
+		return raw
+	}
+	for _, args := range [][]string{waitForms[7], {"00000011-0000", "--wait", waitProgram}, {"00000011-0000", "--wait-all"}} {
+		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got == want {
+			t.Errorf("%q: the damaged line is not seen: %s", args, got)
+		}
+	}
+}
+
+// The read counts for the machine queue by the stored bytes of the transcripts it reads; the call run under the
+// queue goes through the database and tells its freshness itself.
+func TestDBWaitAdmission(t *testing.T) {
+	e, files, keep := waitCorpus(t)
+	ch := waitServer(t, files)
+	ran := []string{"rollout-ran", "rollout-undecoded", "rollout-escaped"} // known by the completions alone
+	var rollouts, selected, every int64
+	for name, path := range files {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		every += st.Size()
+		if slices.Contains(keep, name) {
+			selected += st.Size()
+		}
+		if waitrec.IsRollout(path) {
+			rollouts += st.Size()
+		}
+		if slices.Contains(ran, name) || name == "rollout-other" {
+			selected += st.Size() // searched for completions
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	graft, selection := filepath.Join(dir, "graft"), filepath.Join(dir, "selection")
+	if err := os.WriteFile(graft, []byte("#!/bin/sh\necho \"queued $TL_FALLBACK_CHILD $*\"\n"+
+		"[ -z \"$TL_WAIT_SELECTION\" ] || mv \"$TL_WAIT_SELECTION\" "+dir+"/selection && touch \"$TL_WAIT_SELECTION\"\nexit 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	unsetEnv(t, "GRAFT_THREADS")
+	old := heavyThreshold
+	t.Cleanup(func() { heavyThreshold = old })
+	for _, tc := range []struct {
+		args      []string
+		threshold int64
+		queued    bool
+		searches  int
+		handed    bool
+	}{
+		{waitForms[0], rollouts, true, 0, false},
+		{waitForms[0], rollouts + 1, true, 1, true},
+		{waitForms[0], selected, true, 1, true},
+		{waitForms[0], selected + 1, false, 1, false},
+		{waitForms[7], every, true, 0, false},
+		{waitForms[7], every + 1, false, 0, false},
+	} {
+		ch.reset()
+		heavyThreshold = tc.threshold
+		opts, err := parseArgs(tc.args, e.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.backend = backendDB
+		var out, errs bytes.Buffer
+		code := run(opts, e, &out, &errs)
+		if queued := strings.HasPrefix(out.String(), "queued  exec --heavy --local -- "); queued != tc.queued || queued != (code == 5) {
+			t.Errorf("%q at %d: exit %d, %q", tc.args, tc.threshold, code, out.String())
+		}
+		if fresh := strings.Contains(errs.String(), "данные актуальны"); fresh == tc.queued || strings.Contains(errs.String(), "instead") {
+			t.Errorf("%q at %d: stderr %q", tc.args, tc.threshold, errs.String())
+		}
+		if ch.count["wait-commands"] != tc.searches || ch.count["wait-completions"] != tc.searches || tc.queued && ch.count["raw"] > 0 {
+			t.Errorf("%q at %d: asked %v", tc.args, tc.threshold, ch.count)
+		}
+		_, err = os.Stat(selection)
+		if handed := err == nil; handed != tc.handed {
+			t.Errorf("%q at %d: selection handed over: %v", tc.args, tc.threshold, err)
+		}
+		if left, err := filepath.Glob(filepath.Join(dir, "tl-wait-selection-*")); len(left) > 0 || err != nil {
+			t.Errorf("%q at %d: left %q, %v", tc.args, tc.threshold, left, err)
+		}
+		if tc.handed {
+			if err := os.Remove(selection); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// without the queue the call says so once, before or after the search
+	t.Setenv("PATH", "/usr/bin:/bin")
+	for _, threshold := range []int64{1, rollouts + 1} {
+		heavyThreshold = threshold
+		if got := waitAnswer(t, e, backendDB, waitForms[0]...); strings.Count(got, "graft not in PATH") != 1 || strings.Contains(got, "instead") {
+			t.Errorf("at %d without the queue: %s", threshold, got)
+		}
+	}
+	// the call under the queue has no threshold and nothing to hand over
+	t.Setenv("GRAFT_THREADS", "1")
+	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+	for _, threshold := range []int64{1, rollouts + 1} {
+		heavyThreshold = threshold
+		if got := waitAnswer(t, e, backendDB, waitForms[0]...); strings.Contains(got, "queue") || strings.Contains(got, "instead") {
+			t.Errorf("at %d under the queue: %s", threshold, got)
+		}
+	}
+}
+
+// The call run under the queue searches only what its caller could not.
+func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
+	e, files, keep := waitCorpus(t)
+	ch := waitServer(t, files)
+	dir := t.TempDir()
+	graft := filepath.Join(dir, "graft")
+	selection := filepath.Join(dir, "selection")
+	if err := os.WriteFile(graft, []byte("#!/bin/sh\ncp \"$TL_WAIT_SELECTION\" "+selection+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	unsetEnv(t, "GRAFT_THREADS")
+	old := heavyThreshold
+	t.Cleanup(func() { heavyThreshold = old })
+	var rollouts int64
+	for _, f := range ch.files {
+		if waitrec.IsRollout(f.path) {
+			for _, l := range f.raw {
+				rollouts += int64(len(l)) + 1
+			}
+		}
+	}
+	heavyThreshold = rollouts + 1
+	hand := func(args ...string) {
+		waitAnswer(t, e, backendDB, args...)
+		t.Setenv("GRAFT_THREADS", "1")
+		t.Setenv(waitSelectionEnv, selection)
+		ch.reset()
+	}
+	window := func(since, until string) []string {
+		args := []string{"--all", "--codex", "--codex-ext", "--wait", waitProgram, "--since", since}
+		if until != "" {
+			args = append(args, "--until", until)
+		}
+		return args
+	}
+	searched := func() int {
+		n := 0
+		for _, q := range ch.asked {
+			if q.Get("log_comment") == "tl:wait-commands" {
+				n += len(chArray(q.Get("param_files")))
+			}
+		}
+		return n
+	}
+	hand(window("2026-10-25T09:00:00Z", "2026-10-25T11:30:00Z")...)
+	slices.Sort(keep)
+	// the first line of restarted is after --until: it is not a transcript of such a window
+	closed := slices.DeleteFunc(slices.Clone(keep), func(name string) bool { return name == "restarted" })
+	for _, tc := range []struct {
+		since, until string
+		row          func(name string, n int, f *chFile, r *waitFileRow)
+		searched     int
+	}{
+		{since: "2026-10-25T09:00:00Z", until: "2026-10-25T11:30:00Z"},
+		{since: "2026-10-25T09:10:00Z", until: "2026-10-25T11:20:00Z"},
+		{since: "2026-10-25T08:59:00Z", until: "2026-10-25T11:30:00Z", searched: len(files) - len(keep)},
+		{since: "2026-10-25T09:00:00Z", until: "2026-10-25T11:31:00Z", searched: len(files) - len(keep)},
+		{since: "2026-10-25T09:00:00Z", searched: len(files) - len(closed)},
+		{since: "2026-10-25T09:00:00Z", until: "2026-10-25T11:30:00Z", searched: 1, row: func(_ string, _ int, f *chFile, r *waitFileRow) {
+			if f.path == files["other"] {
+				r.gen++
+			}
+		}},
+		{since: "2026-10-25T09:00:00Z", until: "2026-10-25T11:30:00Z", searched: 1, row: func(_ string, _ int, f *chFile, r *waitFileRow) {
+			if f.path == files["mention"] {
+				r.lines--
+				r.evLines--
+			}
+		}},
+		// what runs the program is read whatever it got
+		{since: "2026-10-25T09:00:00Z", until: "2026-10-25T11:30:00Z", row: func(_ string, _ int, f *chFile, r *waitFileRow) {
+			if f.path == files["plain"] {
+				r.gen++
+			}
+		}},
+	} {
+		args := window(tc.since, tc.until)
+		ch.reset()
+		ch.row = tc.row
+		got := waitAnswer(t, e, backendDB, args...)
+		if n := searched(); n != tc.searched {
+			t.Errorf("%q: %d transcripts searched, want %d", args, n, tc.searched)
+		}
+		want := keep
+		if tc.until != "" {
+			want = closed
+		}
+		if read := ch.readNames(files); !slices.Equal(read, want) {
+			t.Errorf("%q: read %v\nwant %v", args, read, want)
+		}
+		if want := waitAnswer(t, e, backendFiles, args...); got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+	}
+	ch.row = nil
+	// a window without an end is searched to the end of each transcript
+	unsetEnv(t, "GRAFT_THREADS")
+	unsetEnv(t, waitSelectionEnv)
+	hand(window("2026-10-25T09:00:00Z", "")...)
+	for _, until := range []string{"", "2026-10-25T11:30:00Z"} {
+		ch.reset()
+		waitAnswer(t, e, backendDB, window("2026-10-25T09:00:00Z", until)...)
+		if n := searched(); n != 0 {
+			t.Errorf("until %q: %d transcripts searched", until, n)
+		}
+	}
+	// a selection for another program, subcommand or database says nothing of this call
+	t.Run("another database", func(t *testing.T) {
+		t.Setenv("TL_CLICKHOUSE_DB", "tr_other")
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, `for "toolprog" of database "tr", the call for "toolprog" of "tr_other"`) {
+			t.Errorf("reason %q", reason)
+		}
+	})
+	for _, asked := range []string{waitProgram + " run", "otherprog"} {
+		args := append(slices.Clone(waitForms[0][:len(waitForms[0])-1]), asked)
+		if reason := waitFallback(t, e, args...); !strings.Contains(reason, `for "toolprog" of database "tr", the call for "`+asked+`"`) {
+			t.Errorf("%q: reason %q", args, reason)
+		}
+	}
+	// a selection that does not read is a fallback
+	for name, content := range map[string]string{"cut": "{", "empty": "", "none": "null", "no fields": "{}"} {
+		if err := os.WriteFile(selection, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, "selection of the call") {
+			t.Errorf("%s: reason %q", name, reason)
+		}
+	}
+	if err := os.Remove(selection); err != nil {
+		t.Fatal(err)
+	}
+	if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, "selection of the call") {
+		t.Errorf("missing: reason %q", reason)
+	}
+}
+
+// A rollout whose name tells a start after --until is neither asked for nor read, and it holds no wait for the files.
+func TestDBWaitLeavesOutLaterRollouts(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	until := time.Date(2026, 10, 25, 11, 0, 0, 0, time.UTC)
+	for name, at := range map[string]time.Time{"late": until.Add(time.Second), "last": until} {
+		files[name] = filepath.Join(e.home, ".local", "state", "worker", "t7"+name, "codex", "sessions", "2026", "10", "25",
+			"rollout-"+at.Local().Format("2006-01-02T15-04-05")+"-00000077-0000-7000-8000-000000000001.jsonl")
+		writeWorkFile(t, files[name], waitRollout(t, 60, name, waitProgram+" run", "", nil))
+	}
+	ch := waitServer(t, files)
+	var late string
+	for _, f := range ch.files {
+		if f.path == files["late"] {
+			late = strconv.FormatUint(f.id, 10)
+		}
+	}
+	for _, args := range [][]string{
+		{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--until", until.Format(time.RFC3339), "--wait", waitProgram},
+		{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--until", until.Format(time.RFC3339), "--wait-all"},
+	} {
+		ch.reset()
+		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+		if got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+		read := ch.readNames(files)
+		if slices.Contains(read, "late") || !slices.Contains(read, "last") {
+			t.Errorf("%q: read %v", args, read)
+		}
+		for _, q := range ch.asked {
+			if strings.HasPrefix(q.Get("log_comment"), "tl:wait-") && slices.Contains(chArray(q.Get("param_files")), late) {
+				t.Errorf("%q: %s asks for the later rollout", args, q.Get("log_comment"))
+			}
+		}
+	}
+}
+
+// Every transcript left out of the reading is checked: rewritten, it could have got commands of the program.
+func TestDBWaitChecksWhatItLeavesOut(t *testing.T) {
+	e, files, keep := waitCorpus(t)
+	ch := waitServer(t, files)
+	for name, path := range files {
+		if slices.Contains(keep, name) {
+			continue
+		}
+		ch.row = func(query string, _ int, f *chFile, r *waitFileRow) { changeGen(query, f.path == path, r) }
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, "was loaded anew during the read") {
+			t.Errorf("%s: reason %q", name, reason)
+		}
+	}
+}
+
+// slowWriter takes pause for a line that holds mark.
+type slowWriter struct {
+	mark  string
+	pause time.Duration
+	slept int
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.mark) {
+		w.slept++
+		time.Sleep(w.pause)
+	}
+	return len(p), nil
+}
+
+// The work of the call between its queries does not count against the time of a query.
+func TestDBWaitTimesQueriesOnly(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	waitServer(t, files)
+	dbWaitQuery = time.Second
+	t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
+	want := waitAnswer(t, e, backendFiles, waitForms[0]...)
+	for _, after := range []string{"tl: db wait-files ", "tl: db wait-commands ", "wait read"} {
+		trace := &slowWriter{mark: after, pause: dbWaitQuery + dbWaitQuery/4}
+		e.dbTrace = trace
+		if got := waitAnswer(t, e, backendDB, waitForms[0]...); got != want || trace.slept == 0 {
+			t.Errorf("%d pauses after %s:\nfiles: %s\ndb: %s", trace.slept, after, want, got)
+		}
+	}
+}
+
+// A query that does not end sends the call to the files, and is not asked again.
+func TestDBWaitQueryThatHangs(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	dbWaitQuery = 300 * time.Millisecond
+	t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
+	for _, query := range []string{"files", "wait-files", "wait-commands", "wait-completions", "wait-check"} {
+		ch.reset()
+		ch.setAnswer(func(name string, _ int, _ http.ResponseWriter, r *http.Request) bool {
+			if name != query {
+				return false
+			}
+			// the server sees the client leave once the body is read
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+			return true
+		})
+		start := time.Now()
+		if reason := waitFallback(t, e, waitForms[0]...); !strings.Contains(reason, "deadline exceeded") || time.Since(start) > 10*time.Second {
+			t.Errorf("%s: %s, reason %q", query, time.Since(start), reason)
+		}
+		if ch.count[query] != 1 {
+			t.Errorf("%s: asked %d times", query, ch.count[query])
+		}
+	}
+}
+
+// Each next attempt comes later than the last: repeating does not load a busy server more.
+func TestDBWaitPausesBetweenAttempts(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	dbWaitPause = 20 * time.Millisecond
+	busy := func(query string) {
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+			if name != query {
+				return false
+			}
+			w.Header().Set("X-ClickHouse-Exception-Code", "202")
+			http.Error(w, "Code: 202. DB::Exception: synthetic", http.StatusInternalServerError)
+			return true
+		})
+	}
+	for _, tc := range []struct {
+		name, query string
+		args        []string
+		set         func()
+	}{
+		{"busy files", "files", waitForms[0], func() { busy("files") }},
+		{"busy commands", "wait-commands", waitForms[0], func() { busy("wait-commands") }},
+		{"busy lines", "raw", []string{"00000011-0000", "--wait", waitProgram}, func() { busy("raw") }},
+		{"being loaded", "wait-files", waitForms[0], func() {
+			ch.setAnswer(nil)
+			ch.row = func(_ string, _ int, _ *chFile, r *waitFileRow) { r.dirty, r.size = 1, 0 }
+		}},
+	} {
+		ch.reset()
+		tc.set()
+		waitFallback(t, e, tc.args...)
+		at := ch.at[tc.query]
+		if len(at) != dbWaitAttempts {
+			t.Errorf("%s: %d attempts", tc.name, len(at))
+		}
+		for i := 1; i < len(at); i++ {
+			if gap, want := at[i].Sub(at[i-1]), time.Duration(i)*dbWaitPause; gap < want {
+				t.Errorf("%s: attempt %d after %s, want %s", tc.name, i+1, gap, want)
+			}
+		}
+	}
+}
+
+func TestWaitPauseEndsWithTheCall(t *testing.T) {
+	dbWaitPause = time.Hour
+	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
+	ctx, cancel := context.WithCancelCause(t.Context())
+	stop := errors.New("the call ended")
+	time.AfterFunc(20*time.Millisecond, func() { cancel(stop) })
+	done := make(chan error, 1)
+	go func() { done <- waitPause(ctx, 1) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, stop) {
+			t.Errorf("waitPause = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the pause outlasts the call")
+	}
+}
+
+// keepsProgram checks that the text is not skipped for any program it runs.
+func keepsProgram(t *testing.T, text string) (programs int) {
+	t.Helper()
+	calls, invalid := parseWaitCalls(text)
+	for i := range calls {
+		if name := calls[i].Name; matchedWaitCallData(calls, invalid, name, "") {
+			programs++
+			if !mayRunProgram(text, name) {
+				t.Errorf("%q runs %q and is skipped", text, name)
+			}
+		}
+	}
+	return programs
+}
+
+// A command is skipped without a parse only when the parse would find no call of the program: in the ways to write a
+// name the parser of commands is tested with, and in random commands put together from them.
+func TestMayRunProgramSkipsNoCall(t *testing.T) {
+	var pool []string
+	tests, err := filepath.Glob("../../shellcmd/*_test.go")
+	if err != nil || len(tests) == 0 {
+		t.Fatalf("no tests of the parser: %v", err)
+	}
+	for _, path := range tests {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && len(lit.Value) < 400 {
+				if text, err := strconv.Unquote(lit.Value); err == nil {
+					pool = append(pool, text)
+				}
+			}
+			return true
+		})
+	}
+	programs := 0
+	for _, text := range pool {
+		programs += keepsProgram(t, text)
+	}
+	if programs < 500 {
+		t.Errorf("%d commands of the parser's tests run %d programs", len(pool), programs)
+	}
+	parts := []string{"tool", "prog", "toolprog", "t", "ool", "'", "'", `"`, `"`, `\`, "\\\n", "\\\x00\r\n", "\n", "\r", "\t", " ", " ", ";", "&&", "|", "$", "$'", `$"`, "$p", "${p}", `"$p"`,
+		"p=", "p+=", "export p=", "`", "$(", ")", "(", "{", "}", "/bin/", `\x74`, `\164`, `\0164`, `\u0074`, `\c@`, "printf ", "echo ", "echo -e ", "| bash", "eval ", "bash -c ", "env ", "timeout 5 ",
+		"cat ", "head ", "cd /x", "<<E\n", "<<-E\n\t", "\nE\n", "IFS=x", "#", "&", "%s", "*", "~", ",", "+", "=", "-", "\x00", "\xff", "é"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	programs = 0
+	skipped := 0
+	for range 60000 {
+		var b strings.Builder
+		for range 1 + rng.IntN(9) {
+			b.WriteString(parts[rng.IntN(len(parts))])
+		}
+		text := b.String()
+		programs += keepsProgram(t, text)
+		if matched := matchedWaitCommand(text, waitProgram, ""); !mayRunProgram(text, waitProgram) {
+			skipped++
+			if matched {
+				t.Errorf("%q runs %s and is skipped", text, waitProgram)
+			}
+		}
+	}
+	if programs < 5000 || skipped < 5000 {
+		t.Errorf("random commands run %d programs, %d are skipped", programs, skipped)
+	}
+	for _, text := range append([]string{`$'\164oolprog'`, `$'\u0074oolprog'`, `$'\U00000074oolprog'`, `$"tool"prog`, "tool\x00prog", "tool\\\x00\r\nprog", "p=to'ol'prog; $p x"}, waitComposed...) {
+		if strings.Contains(text, waitProgram) || !matchedWaitCommand(text, waitProgram, "") {
+			t.Errorf("%q does not compose %s", text, waitProgram)
+		}
+		if !mayRunProgram(text, waitProgram) {
+			t.Errorf("%q is skipped", text)
+		}
+	}
+	for _, text := range []string{"otherprog run", "grep -rn 'tool' \"$HOME\"", "tool prog", "$tool/prog", `sed 's/\.//' x`, "for f in a; do\n\techo $f\ndone"} {
+		if mayRunProgram(text, waitProgram) {
+			t.Errorf("%q is parsed", text)
+		}
+	}
+	for _, prog := range []string{"a'b", "a b", "a\tb", "a$b", `a\b`, "a/b", ""} {
+		if !mayRunProgram("x", prog) {
+			t.Errorf("a command is skipped for %q", prog)
+		}
+	}
+}
+
+func TestDBWaitIsNotShadowed(t *testing.T) {
+	t.Setenv("TL_SHADOW_RATE", "1")
+	for _, args := range waitForms {
+		opts, err := parseArgs(args, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, backend := range []string{backendFiles, backendDB} {
+			if pick, err := pickShadow(opts, backend); pick || err != nil {
+				t.Errorf("%q through %s is shadowed: %v", args, backend, err)
+			}
+		}
+	}
+}
+
+func TestHeadLinesKeepsTheFirstLines(t *testing.T) {
+	for _, step := range []int{1, 2, 3, 100} {
+		h := &headLines{left: 2}
+		for part := range slices.Chunk([]byte("a\nbb\nccc\n"), step) {
+			if n, err := h.Write(part); n != len(part) || err != nil {
+				t.Fatalf("Write = %d, %v", n, err)
+			}
+		}
+		if got := h.text.String(); got != "a\nbb\n" {
+			t.Errorf("by %d: %q", step, got)
+		}
+	}
+}
+
+// A call of any other tool has no command, so the events of CommandTools are all the commands there are.
+func TestToolsWithCommandsAreCommandTools(t *testing.T) {
+	for _, who := range []string{"Bash", "exec", "exec_command", "shell", "shell_command", "Read", "Write", "write_stdin", "mcp__x__exec", "bash"} {
+		r := waitrec.FromEvent(transcript.Event{Role: transcript.Cmd, Who: who, Text: "run it", Raw: json.RawMessage(`{"command":"run it"}`)})
+		if r.Command != "" && !slices.Contains(transcriptwaits.CommandTools(), who) {
+			t.Errorf("%s has a command", who)
+		}
+	}
+	if slices.Contains(transcriptwaits.CommandTools(), "Read") || len(transcriptwaits.CommandTools()) != 5 {
+		t.Errorf("CommandTools = %q", transcriptwaits.CommandTools())
+	}
+}
+
+// The timer runs only while a read waits for the server, not while the lines are parsed.
+func TestStallReaderTimesReadsOnly(t *testing.T) {
+	dbWaitStall = 50 * time.Millisecond
+	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+	fired := make(chan struct{}, 1)
+	timer := time.AfterFunc(dbWaitStall, func() { fired <- struct{}{} })
+	defer timer.Stop()
+	r := &stallReader{r: strings.NewReader("ab"), timer: timer}
+	if _, err := r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fired:
+		t.Error("the timer ran after the read")
+	case <-time.After(4 * dbWaitStall):
+	}
+}

@@ -224,40 +224,52 @@ func (c *waitCache) events(path string) ([]cachedWaitEvent, error) {
 // readWaitEvents reads what a wait needs; a codex rollout gets its command
 // completions in the same pass, matched to the calls.
 func readWaitEvents(path string) ([]cachedWaitEvent, error) {
-	events := make([]cachedWaitEvent, 0)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
+	}
+	defer f.Close()
+	return readWaitEventsFrom(path, f)
+}
+
+// readWaitEventsFrom is readWaitEvents over the lines r gives for the transcript path.
+func readWaitEventsFrom(path string, r io.Reader) ([]cachedWaitEvent, error) {
+	var records []waitrec.Record
 	var commandResults []transcript.CodexCommandResult
-	var err error
 	addEvent := func(ev transcript.Event) {
 		if record := waitrec.FromEvent(ev); waitrec.Keep(record) {
-			calls, invalid := cachedCallsFor(record.Command)
-			events = append(events, cachedWaitEvent{Record: record, Calls: calls, Invalid: invalid})
+			records = append(records, record)
 		}
 	}
-	codex := waitrec.IsRollout(path)
-	if codex {
-		_, err = transcript.ReadWithCodexCommandsDiscardOutput(path, addEvent, func(result transcript.CodexCommandResult) {
-			commandResults = append(commandResults, result)
-		})
-	} else {
-		_, err = transcript.Read(path, nil, addEvent)
+	var addResult func(transcript.CodexCommandResult)
+	if waitrec.IsRollout(path) {
+		addResult = func(result transcript.CodexCommandResult) { commandResults = append(commandResults, result) }
 	}
+	_, err := transcript.ReadReaderCalls(path, r, addEvent, addResult)
 	if err != nil {
 		return nil, err
 	}
-	if len(commandResults) > 0 {
-		matcher := matchCodexWaitResults(codexCallsFromCache(events), commandResults)
-		for i := range events {
-			matcher.applyCached(&events[i])
-		}
-	}
-	return events, nil
+	return waitEventsOf(records, commandResults, parseWaitCalls), nil
 }
 
-func cachedCallsFor(command string) ([]cachedShellCall, bool) {
-	if command == "" {
-		return nil, false
+// waitEventsOf are the wait events of one transcript: its kept records in the order of its lines, with its Codex
+// command completions, none for other transcripts. parse gives the calls of a command.
+func waitEventsOf(records []waitrec.Record, results []transcript.CodexCommandResult, parse func(string) ([]cachedShellCall, bool)) []cachedWaitEvent {
+	events := make([]cachedWaitEvent, len(records))
+	for i := range records {
+		events[i].Record = records[i]
 	}
-	return parseWaitCalls(command)
+	var matcher codexWaitMatcher
+	if len(results) > 0 {
+		matcher = matchCodexWaitResults(codexCallsFromCache(events), results)
+	}
+	for i := range events {
+		event := &events[i]
+		if command := matcher.applyCached(event); command != "" {
+			event.Calls, event.Invalid = parse(command)
+		}
+	}
+	return events
 }
 
 // saveRecord пишет запись атомарно: временный файл, Sync, переименование — усечённой записи читатель не

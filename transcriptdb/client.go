@@ -121,6 +121,12 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("clickhouse: HTTP %d, code %s: %s", e.status, e.code, e.msg)
 }
 
+// Busy reports whether the server refused the query because too many ran at once.
+func (e *ServerError) Busy() bool { return e.code == tooManyQueries }
+
+// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES.
+const tooManyQueries = "202"
+
 // Query is one read: the statement with typed parameters, their values and the settings of this query.
 // Name goes to log_comment after the tool name, so the query is found in system.query_log by it.
 type Query struct {

@@ -139,15 +139,18 @@ func (m *codexWaitMatcher) take(key codexWaitEventKey) (codexWaitResult, bool) {
 	return results[index], true
 }
 
-func (m *codexWaitMatcher) applyCached(event *cachedWaitEvent) {
+// applyCached is the command the event ran, by its completion if it has one, "" for an output; an output gets the time
+// its command ended.
+func (m *codexWaitMatcher) applyCached(event *cachedWaitEvent) string {
 	if event.Role == transcript.Cmd {
 		key := codexWaitEventKey{line: event.Line, call: event.CallID, text: event.Command}
 		if result, ok := m.take(key); ok {
-			event.Calls, event.Invalid = parseWaitCalls(result.command)
+			return result.command
 		}
 	} else if event.Role == transcript.Out {
 		if end := m.byCall[event.CallID]; !end.IsZero() {
 			event.Time = end
 		}
 	}
+	return event.Command
 }

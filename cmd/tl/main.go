@@ -99,7 +99,9 @@ path (Claude Code or codex rollout).
   --key-gap D   maximum time after a key match to keep a key chunk open (default 30m)
   --wait PROG [SUB]  nearest-rank percentile of program wait time in milliseconds
                 (default --q 50; example: --all --since 24h --wait 'tk done' --q 95)
-                Completed calls are cached in $XDG_CACHE_HOME/akit/tl-wait (or the user cache directory)
+                Read from files, completed calls are cached in $XDG_CACHE_HOME/akit/tl-wait
+                (or the user cache directory); from the database the wait records of the loader are taken;
+                a transcript they do not cover has its stored lines parsed anew
   --wait-all    TSV per start day, program and subcommand; wrapper-only commands use their first program;
                 subcommand * is the row over all calls of the program that day
   --q N         percentile for --wait, from 1 to 99 (default 50); needs at least
@@ -121,7 +123,7 @@ one. The value itself is not recoverable. The mask also hides some names that lo
 pk_test_… identifier): N tells whether it may be the name you expect, and the
 same TAG elsewhere shows where the same text recurs. Without the key the
 markers are [скрыто:KIND] and stderr says why.
-Database: tl answers --all, --grep, --raw, --usage, SESSION and REF from
+Database: tl answers --all, --grep, --raw, --usage, --wait, --wait-all, SESSION and REF from
 the ClickHouse tables of the transcript loader (TL_CLICKHOUSE_URL, default
 http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Files missing
 from the database are not visible. REF may read its requested line from disk.
@@ -136,10 +138,11 @@ recorded in seen-forms is always repeated when the share is above zero; later
 calls use the share. The files repeat runs in the heavy queue and is limited to
 the database's captured line counts. A database
 fallback is always journaled, independent of the share; expected retention
-fallbacks are marked. Each result appends one JSON line with its primary path to
+fallbacks are marked. A --wait call the wait records of the loader do not answer is
+journaled too, with the reason in "lines". Each result appends one JSON line with its primary path to
 TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
-repeat failed), both times. --usage is not shadowed. TL_DB_TRACE=1 prints the
+repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
 time of each query.
 Exit: 0 found, 1 none, 2 usage/IO error.
 `
@@ -319,6 +322,7 @@ type env struct {
 
 type fallbackState struct {
 	reason  string
+	lines   string // why a wait call read the stored lines instead of the wait records
 	started time.Time
 	filesS  float64
 }
@@ -793,8 +797,19 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 	if err == nil {
 		var out, errs bytes.Buffer
 		var code int
-		if code, err = runDB(context.Background(), c, opts, e, refs, &out, &errs); err == nil {
-			errs.WriteString(transcriptdb.FreshnessLine("tl", e.dbThrough, time.Now()))
+		queued := false // a call run under the machine queue told its own freshness
+		if waitForm(opts) && len(refs) == 0 {
+			code, queued, err = runWaitDB(context.Background(), c, opts, e, &out, &errs)
+			if queued && e.fallback != nil {
+				e.fallback.lines = "" // that tl journals its own
+			}
+		} else {
+			code, err = runDB(context.Background(), c, opts, e, refs, &out, &errs)
+		}
+		if err == nil {
+			if !queued {
+				errs.WriteString(transcriptdb.FreshnessLine("tl", e.dbThrough, time.Now()))
+			}
 			_, outErr := io.Copy(stdout, &out)
 			_, errErr := io.Copy(stderr, &errs)
 			if err := errors.Join(outErr, errErr); err != nil {

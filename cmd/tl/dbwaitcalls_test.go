@@ -1,0 +1,734 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcript/waitrec"
+)
+
+// waitCallRow is a row of wait_calls.
+type waitCallRow struct {
+	ver    int
+	seq    uint64
+	rec    string
+	record waitrec.Record
+}
+
+// storeWaits fills wait_calls as the loader does: a row for each command and output of the events, and for each
+// completion of a rollout.
+func (s *waitCH) storeWaits(t *testing.T) {
+	t.Helper()
+	s.waits = map[uint64][]waitCallRow{}
+	for _, f := range s.files {
+		rows := []waitCallRow{}
+		for _, e := range f.events {
+			if e.ev.Role == transcript.Cmd || e.ev.Role == transcript.Out {
+				rows = append(rows, waitCallRow{waitrec.Version, e.seq, string(e.ev.Role), waitrec.FromEvent(e.ev)})
+			}
+		}
+		if waitrec.IsRollout(f.path) {
+			_, err := transcript.ReadReaderCalls(f.path, strings.NewReader(strings.Join(f.raw[:f.lines], "\n")+"\n"), func(transcript.Event) {}, func(c transcript.CodexCommandResult) {
+				if record, ok := waitrec.Stored(c); ok {
+					rows = append(rows, waitCallRow{waitrec.Version, 0, "done", record})
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.waits[f.id] = rows
+	}
+}
+
+const (
+	wantWaitLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	wantCovered   = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sum(bytes), min(line) FROM (" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND ts >= {since:DateTime64(3, 'UTC')}" +
+		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE ver = {ver:UInt16} AND rec IN ('cmd', 'out') AND " + wantWaitLines + " AND ts >= {since:DateTime64(3, 'UTC')}" +
+		") GROUP BY file_id, side FORMAT TabSeparated"
+	wantWaitFirst = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
+	wantCompleted = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
+		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE ver = {ver:UInt16} AND rec = 'done' AND ` + wantWaitLines + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
+	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text " +
+		"FROM wait_calls WHERE ver = {ver:UInt16} AND " + wantWaitLines + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND ts >= {since:DateTime64(3, 'UTC')}) ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
+)
+
+var waitCallQueries = []string{"wait-covered", "wait-completed", "wait-records"}
+
+// waitCalls answers the queries of wait_calls; false — it answered that there is no such table.
+func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.ResponseWriter, row func(...any)) bool {
+	if want := map[string]string{"wait-covered": wantCovered, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; sql != want {
+		s.t.Errorf("%s:\n%s\nwant %s", name, sql, want)
+	}
+	if s.waits == nil {
+		w.Header().Set("X-ClickHouse-Exception-Code", "60")
+		http.Error(w, "Code: 60. DB::Exception: Unknown table expression identifier 'wait_calls'", http.StatusNotFound)
+		return false
+	}
+	since := chParseTime(s.t, q.Get("param_since"))
+	ids, lines := chArray(q.Get("param_files")), chArray(q.Get("param_lines"))
+	for _, f := range s.files {
+		at := slices.Index(ids, strconv.FormatUint(f.id, 10))
+		if at < 0 {
+			continue
+		}
+		last, err := strconv.Atoi(lines[at])
+		if err != nil {
+			s.t.Error(err)
+		}
+		in := func(line int, ts time.Time) bool { return line <= last && !ts.Truncate(time.Millisecond).Before(since) }
+		ver := func(r waitCallRow) bool { return strconv.Itoa(r.ver) == q.Get("param_ver") }
+		type sum struct{ n, hash, bytes, first uint64 }
+		var events, calls sum
+		add := func(s *sum, line int, seq uint64, rec string, ts time.Time, bytes int) {
+			h := fnv.New64a()
+			fmt.Fprintf(h, "%d %d %s %d", line, seq, rec, ts.UnixMilli())
+			if s.n == 0 || uint64(line) < s.first {
+				s.first = uint64(line)
+			}
+			s.n, s.hash, s.bytes = s.n+1, s.hash^h.Sum64(), s.bytes+uint64(bytes)
+		}
+		tell := func() {
+			if events.n > 0 {
+				row(f.id, "lines", events.n, events.hash, 0, events.first)
+			}
+			if calls.n > 0 {
+				row(f.id, "calls", calls.n, calls.hash, calls.bytes, calls.first)
+			}
+		}
+		first := 0
+		if name != "wait-covered" {
+			if first, err = strconv.Atoi(chArray(q.Get("param_first"))[at]); err != nil {
+				s.t.Error(err)
+			}
+		}
+		switch name {
+		case "wait-completed":
+			for i, l := range f.raw[:last] {
+				if i+1 >= first && strings.Contains(l, `"CommandExecution"`) && !strings.Contains(l, `"exit_code":-`) {
+					add(&events, i+1, 0, "", time.Time{}, 0)
+				}
+			}
+			for _, r := range s.waits[f.id] {
+				if r.rec == "done" && ver(r) && r.record.Line >= first && r.record.Line <= last {
+					add(&calls, r.record.Line, 0, "", time.Time{}, len(r.record.Command))
+				}
+			}
+			tell()
+			continue
+		case "wait-covered":
+			for _, e := range f.events {
+				if (e.ev.Role == transcript.Cmd || e.ev.Role == transcript.Out) && in(e.ev.Line, e.ev.Time) {
+					add(&events, e.ev.Line, e.seq, string(e.ev.Role), e.ev.Time, 0)
+				}
+			}
+			for _, r := range s.waits[f.id] {
+				if r.rec != "done" && ver(r) && in(r.record.Line, r.record.Time) {
+					add(&calls, r.record.Line, r.seq, r.rec, r.record.Time, len(r.record.Command)+len(r.record.ErrText))
+				}
+			}
+			tell()
+			continue
+		}
+		rows := slices.Clone(s.waits[f.id])
+		slices.SortStableFunc(rows, func(a, b waitCallRow) int {
+			if a.record.Line != b.record.Line {
+				return a.record.Line - b.record.Line
+			}
+			return int(a.seq) - int(b.seq)
+		})
+		for _, r := range rows {
+			if c := r.record; ver(r) && (r.rec == "done" && c.Line >= first && c.Line <= last || r.rec != "done" && in(c.Line, c.Time)) {
+				row(f.id, c.Line, r.rec, c.Time.UnixMilli(), max(c.Started.UnixMilli(), 0), c.CallID, c.MessageID, c.Who, c.Sidechain, c.BG, c.Poll, c.Running, c.Session, c.Command, c.ErrText)
+			}
+		}
+	}
+	return true
+}
+
+// unsureRollouts have a completion the server does not find: their lines are read though wait_calls holds it.
+var unsureRollouts = []string{"rollout-escaped"}
+
+// The records answer as the files do: no line is read but those of a rollout whose completions do not agree.
+func TestDBWaitAnswersFromRecords(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	for _, args := range waitForms {
+		ch.reset()
+		e.backend, e.fallback = backendDB, &fallbackState{}
+		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+		for _, name := range ch.readNames(files) {
+			if !slices.Contains(unsureRollouts, name) {
+				t.Errorf("%q: the lines of %s were read", args, name)
+			}
+		}
+		if ch.count["wait-covered"] != 1 || e.fallback.lines != "" || e.fallback.reason != "" {
+			t.Errorf("%q: asked %v, reasons %q %q", args, ch.count, e.fallback.lines, e.fallback.reason)
+		}
+	}
+	ch.reset()
+	waitAnswer(t, e, backendDB, waitForms[7]...)
+	if read := ch.readNames(files); !slices.Equal(read, unsureRollouts) {
+		t.Errorf("read the lines of %v, want %v", read, unsureRollouts)
+	}
+	for _, q := range ch.asked {
+		if q.Get("log_comment") == "tl:wait-records" && (q.Get("param_since") != "2026-10-25 08:00:00.000" || len(chArray(q.Get("param_files"))) != len(chArray(q.Get("param_lines")))) {
+			t.Errorf("records asked by %v", q)
+		}
+	}
+}
+
+// waitDamage changes the rows of wait_calls of one transcript.
+type waitDamage struct {
+	file   string
+	change func([]waitCallRow) []waitCallRow
+}
+
+// Rows that differ from the events send their transcript to its lines, and the answer stays the one of the files.
+func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
+	first := func(change func(*waitCallRow)) func([]waitCallRow) []waitCallRow {
+		return func(rows []waitCallRow) []waitCallRow {
+			change(&rows[0])
+			return rows
+		}
+	}
+	noDone := func(n int) func([]waitCallRow) []waitCallRow {
+		return func(rows []waitCallRow) []waitCallRow {
+			return slices.DeleteFunc(rows, func(r waitCallRow) bool {
+				if r.rec == "done" {
+					n--
+				}
+				return r.rec == "done" && n == 0
+			})
+		}
+	}
+	for name, d := range map[string]waitDamage{
+		"no rows":              {"plain", func([]waitCallRow) []waitCallRow { return nil }},
+		"lost command":         {"plain", func(rows []waitCallRow) []waitCallRow { return rows[1:] }},
+		"lost output":          {"plain", func(rows []waitCallRow) []waitCallRow { return rows[:len(rows)-1] }},
+		"stored twice":         {"plain", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[0]) }},
+		"stored thrice":        {"plain", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[0], rows[0]) }},
+		"twice for another":    {"plain", func(rows []waitCallRow) []waitCallRow { rows[2] = rows[0]; return rows }},
+		"another version":      {"plain", first(func(r *waitCallRow) { r.ver++ })},
+		"another time":         {"plain", first(func(r *waitCallRow) { r.record.Time = r.record.Time.Add(time.Millisecond) })},
+		"another place":        {"plain", first(func(r *waitCallRow) { r.seq++ })},
+		"another line":         {"plain", first(func(r *waitCallRow) { r.record.Line++ })},
+		"another kind":         {"plain", first(func(r *waitCallRow) { r.rec = "out" })},
+		"kept as a completion": {"plain", first(func(r *waitCallRow) { r.rec = "done" })},
+		"left behind": {"plain", func(rows []waitCallRow) []waitCallRow {
+			r := rows[0]
+			r.seq += 5
+			return append(rows, r)
+		}},
+		"first completion lost":      {"rollout-ran", noDone(1)},
+		"last completion lost":       {"rollout-ran", noDone(3)},
+		"completion of no version":   {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-1].ver++; return rows }},
+		"completion stored twice":    {"rollout-ran", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[len(rows)-1]) }},
+		"completion of another line": {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-1].record.Line++; return rows }},
+		"completions of one line":    {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-2] = rows[len(rows)-1]; return rows }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			for _, f := range ch.files {
+				if f.path == files[d.file] {
+					ch.waits[f.id] = d.change(ch.waits[f.id])
+				}
+			}
+			want := append([]string{d.file}, unsureRollouts...)
+			slices.Sort(want)
+			for _, args := range [][]string{waitForms[0], waitForms[7]} {
+				ch.reset()
+				if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+					t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+				}
+				if read := ch.readNames(files); !slices.Equal(read, want) {
+					t.Errorf("%q: read the lines of %v, want %v", args, read, want)
+				}
+			}
+		})
+	}
+}
+
+// Without the table, or when it does not answer as asked, the call reads the lines of all its transcripts, and the
+// journal tells why.
+func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
+	e, files, keep := waitCorpus(t)
+	ch := waitServer(t, files)
+	text := func(body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { _, _ = w.Write([]byte(body)) }
+	}
+	row := func(fields ...string) func(http.ResponseWriter) { return text(strings.Join(fields, "\t") + "\n") }
+	record := func(at int, value string) func(http.ResponseWriter) {
+		fields := strings.Fields("4194304 1 cmd 1 0 c m Bash false false false false s x e")
+		fields[at] = value
+		return row(fields...)
+	}
+	slices.Sort(keep)
+	for _, tc := range []struct {
+		name, query, want string
+		answer            func(http.ResponseWriter)
+	}{
+		{"no table", "", "Unknown table", nil},
+		{"refused", "wait-covered", "code 241", func(w http.ResponseWriter) {
+			w.Header().Set("X-ClickHouse-Exception-Code", "241")
+			http.Error(w, "Code: 241. DB::Exception: synthetic "+strings.Repeat("0", 1000), http.StatusInternalServerError)
+		}},
+		{"records refused", "wait-records", "code 241", func(w http.ResponseWriter) {
+			w.Header().Set("X-ClickHouse-Exception-Code", "241")
+			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
+		}},
+		{"completions refused", "wait-completed", "code 241", func(w http.ResponseWriter) {
+			w.Header().Set("X-ClickHouse-Exception-Code", "241")
+			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
+		}},
+		{"fields", "wait-covered", "wait-covered: 4 fields in a row", row("1", "events", "2", "3")},
+		{"id", "wait-covered", `"x"`, row("x", "events", "2", "3", "4", "5")},
+		{"number", "wait-covered", `"x"`, row("1", "calls", "2", "3", "4", "x")},
+		{"completion fields", "wait-completed", "wait-completed: 4 fields in a row", row("1", "lines", "2", "3")},
+		{"record fields", "wait-records", "2 fields in a row", row("1", "2")},
+		{"record id", "wait-records", `"x"`, record(0, "x")},
+		{"record line", "wait-records", `"x"`, record(1, "x")},
+		{"record time", "wait-records", `"x"`, record(3, "x")},
+		{"record start", "wait-records", `"x"`, record(4, "x")},
+		{"record flag", "wait-records", `"maybe"`, record(11, "maybe")},
+		{"record of another", "wait-records", "file id 7 was not asked for", record(0, "7")},
+	} {
+		if tc.answer != nil {
+			ch.storeWaits(t)
+		}
+		ch.reset()
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+			if name == tc.query {
+				tc.answer(w)
+			}
+			return name == tc.query
+		})
+		want := waitAnswer(t, e, backendFiles, waitForms[0]...)
+		e.fallback = &fallbackState{}
+		if got := waitAnswer(t, e, backendDB, waitForms[0]...); got != want {
+			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		}
+		if !strings.Contains(e.fallback.lines, tc.want) || len(e.fallback.lines) > 310 || e.fallback.reason != "" {
+			t.Errorf("%s: reason %q, of the fallback %q", tc.name, e.fallback.lines, e.fallback.reason)
+		}
+		if read := ch.readNames(files); !slices.Equal(read, keep) {
+			t.Errorf("%s: read %v\nwant %v", tc.name, read, keep)
+		}
+	}
+	// the reason of a call that ends with a fallback is told besides the reason of the fallback
+	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+		if name == "wait-covered" || name == "raw" {
+			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
+		}
+		return name == "wait-covered" || name == "raw"
+	})
+	e.backend, e.fallback = backendDB, &fallbackState{}
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	if code, _, errs := runTL(t, e, waitForms[0]...); code != 0 || e.fallback.lines == "" || e.fallback.reason == "" {
+		t.Errorf("exit %d, %q, reasons %q and %q", code, errs, e.fallback.lines, e.fallback.reason)
+	}
+	for _, tc := range []struct {
+		state fallbackState
+		want  string
+		told  bool
+	}{
+		{fallbackState{}, "", false},
+		{fallbackState{lines: "no table"}, `{"primary":"db","lines":"no table","diff":-1,"files_s":0,"db_s":1.5,"files_code":0,"db_code":3}`, true},
+		{fallbackState{lines: "no table", reason: "cut"}, `{"primary":"db","fallback":"cut","lines":"no table","diff":-1,"files_s":1.5,"db_s":0,"files_code":3,"db_code":0}`, true},
+	} {
+		if err := os.WriteFile(journal, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if told := journalFallback(options{}, env{home: e.home, fallback: &tc.state}, 3, 1500*time.Millisecond, os.Stderr); told != tc.told {
+			t.Errorf("%+v: told %v", tc.state, told)
+		}
+		data, err := os.ReadFile(journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) == 0 && tc.want == "" {
+			continue
+		}
+		var rec shadowRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatalf("%q: %v", data, err)
+		}
+		got := fmt.Sprintf(`{"primary":%q,`, rec.Primary)
+		if rec.Fallback != "" {
+			got += fmt.Sprintf(`"fallback":%q,`, rec.Fallback)
+		}
+		got += fmt.Sprintf(`"lines":%q,"diff":%d,"files_s":%v,"db_s":%v,"files_code":%d,"db_code":%d}`, rec.Lines, rec.Diff, rec.FilesS, rec.DBS, rec.FilesCode, rec.DBCode)
+		if got != tc.want {
+			t.Errorf("%+v: journal %s, want %s", tc.state, got, tc.want)
+		}
+	}
+}
+
+// A transcript whose records come not as they were counted is read by its lines.
+func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	lose := func(n int) func([]waitCallRow) []waitCallRow {
+		return func(rows []waitCallRow) []waitCallRow { return slices.Delete(rows, n, n+1) }
+	}
+	for name, d := range map[string]waitDamage{
+		"output":     {"plain", lose(5)},
+		"all":        {"plain", func([]waitCallRow) []waitCallRow { return []waitCallRow{} }},
+		"one more":   {"plain", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[5]) }},
+		"completion": {"rollout-ran", func(rows []waitCallRow) []waitCallRow { return rows[:len(rows)-1] }},
+	} {
+		for _, args := range [][]string{waitForms[0], waitForms[7]} {
+			want := waitAnswer(t, e, backendFiles, args...)
+			ch.storeWaits(t)
+			ch.reset()
+			ch.setAnswer(func(query string, n int, _ http.ResponseWriter, _ *http.Request) bool {
+				for _, f := range ch.files {
+					if query == "wait-records" && n == 1 && f.path == files[d.file] {
+						ch.waits[f.id] = d.change(ch.waits[f.id])
+					}
+				}
+				return false
+			})
+			var trace strings.Builder
+			e.dbTrace = &trace
+			if got := waitAnswer(t, e, backendDB, args...); got != want {
+				t.Errorf("%s, %q:\nfiles: %s\ndb: %s", name, args, want, got)
+			}
+			e.dbTrace = nil
+			read := append([]string{d.file}, unsureRollouts...)
+			slices.Sort(read)
+			if got := ch.readNames(files); !slices.Equal(got, read) || !strings.Contains(trace.String(), " came\n") {
+				t.Errorf("%s, %q: read the lines of %v, want %v\n%s", name, args, got, read, trace.String())
+			}
+		}
+	}
+}
+
+// A transcript rewritten after its records were compared sends the call to the files, though none of its lines is read.
+func TestDBWaitChecksWhatTheRecordsAnswer(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	for _, f := range ch.files {
+		if f.path != files["plain"] {
+			continue
+		}
+		ch.setAnswer(func(query string, _ int, _ http.ResponseWriter, _ *http.Request) bool {
+			if query == "wait-records" { // the records of the old lines are still there, with another command
+				for i := range ch.waits[f.id] {
+					ch.waits[f.id][i].record.Command = strings.Replace(ch.waits[f.id][i].record.Command, waitProgram, "otherprog", 1)
+				}
+			}
+			return false
+		})
+	}
+	ch.row = func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["plain"], r) }
+	for _, args := range [][]string{waitForms[0], waitForms[7]} {
+		if reason := waitFallback(t, e, args...); !strings.Contains(reason, "was loaded anew during the read") {
+			t.Errorf("%q: reason %q", args, reason)
+		}
+		if read := ch.readNames(files); slices.Contains(read, "plain") || ch.count["wait-records"] == 0 {
+			t.Errorf("%q: read the lines of %v, asked %v", args, read, ch.count)
+		}
+		ch.storeWaits(t)
+	}
+}
+
+// Rows of lines past the snapshot are of the next load.
+func TestDBWaitReadsRecordsOfTheSnapshot(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	for _, f := range ch.files {
+		if f.path == files["plain"] {
+			f.lines -= 2
+			f.evLines -= 2
+		}
+	}
+	got := waitAnswer(t, e, backendDB, "00000011-0000", "--wait", waitProgram)
+	if !strings.Contains(got, "2 wait event(s)") || len(ch.read) > 0 {
+		t.Errorf("read the lines of %v: %s", ch.read, got)
+	}
+}
+
+// Both tables drop rows of the same age, so their equality proves nothing for a transcript that has such lines.
+func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	kept := transcript.EventRetention - 24*time.Hour
+	first := time.Date(2026, 10, 25, 10, 1, 0, 0, time.UTC) // of plain
+	for _, tc := range []struct {
+		name  string
+		now   time.Time
+		since string
+		read  bool
+	}{
+		{"kept", first.Add(kept), "", false},
+		{"old", first.Add(kept + time.Millisecond), "", true},
+		{"old, kept window", first.Add(kept + time.Millisecond), "2026-10-25T11:02:00Z", false},
+		{"old, old window", first.Add(kept + time.Millisecond), "2026-10-25T11:01:00Z", true},
+		{"kept, old window", first.Add(kept), "2026-10-25T09:00:00Z", false},
+	} {
+		ch.reset()
+		e.now = tc.now
+		args := []string{"00000011-0000", "--wait-all"}
+		if tc.since != "" {
+			args = append(args, "--since", tc.since)
+		}
+		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		}
+		if read := len(ch.read) > 0; read != tc.read {
+			t.Errorf("%s: read the lines of %v", tc.name, ch.read)
+		}
+	}
+	// no event with a time: nothing tells how old the lines are
+	ch.reset()
+	e.now = first.Add(kept)
+	for _, f := range ch.files {
+		f.first = time.Time{}
+	}
+	waitAnswer(t, e, backendDB, "00000011-0000", "--wait-all")
+	if len(ch.read) == 0 {
+		t.Error("a transcript of unknown age was answered from the records")
+	}
+}
+
+// The call goes to the machine queue by what it reads: the records of the transcripts wait_calls holds, a quarter of the
+// rollout lines the server searches for their completions, the lines of the other transcripts.
+func TestDBWaitAdmissionCountsRecords(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	for id, rows := range ch.waits {
+		for i := range rows {
+			if rows[i].rec == "out" {
+				ch.waits[id][i].record.ErrText = "an error"
+			}
+		}
+	}
+	var records, search, unsure, rollouts int64
+	for _, f := range ch.files {
+		for _, r := range ch.waits[f.id] {
+			if r.rec != "done" && !r.record.Time.Before(time.Date(2026, 10, 25, 8, 0, 0, 0, time.UTC)) {
+				records += int64(len(r.record.Command) + len(r.record.ErrText))
+			}
+		}
+		if waitrec.IsRollout(f.path) {
+			var size int64
+			for _, l := range f.raw {
+				size += int64(len(l)) + 1
+			}
+			rollouts += size
+			search += size * int64(f.lines-1) / int64(f.lines) // the first line is no record
+			if f.path != files["rollout-plain"] && f.path != files["ext"] {
+				unsure += size
+				ch.waits[f.id] = slices.DeleteFunc(ch.waits[f.id], func(r waitCallRow) bool { return r.rec == "done" && f.path != files["rollout-escaped"] })
+			}
+		}
+	}
+	records += search / 4
+	if records+1 >= unsure || unsure >= rollouts {
+		t.Fatalf("records %d, unsure %d, rollouts %d: the thresholds do not differ", records, unsure, rollouts)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "graft"), []byte("#!/bin/sh\necho queued\nexit 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	unsetEnv(t, "GRAFT_THREADS")
+	old := heavyThreshold
+	t.Cleanup(func() { heavyThreshold = old })
+	for _, tc := range []struct {
+		args            []string
+		threshold       int64
+		queued, records bool
+	}{
+		{waitForms[7], records, true, false},
+		{waitForms[7], records + 1, true, true},
+		{waitForms[7], unsure, true, true},
+		{waitForms[7], unsure + 1, false, true},
+		{waitForms[0], records, true, false},
+		{waitForms[0], unsure, true, true},
+		{waitForms[0], 1 << 30, false, true},
+	} {
+		ch.reset()
+		heavyThreshold = tc.threshold
+		e.fallback = &fallbackState{}
+		got := waitAnswer(t, e, backendDB, tc.args...)
+		if queued := strings.HasPrefix(got, "exit 5\nqueued"); queued != tc.queued || (ch.count["wait-records"] > 0) != tc.records {
+			t.Errorf("%q at %d: asked %v, %s", tc.args, tc.threshold, ch.count, got)
+		}
+	}
+	// without the table the rollouts are searched
+	ch.waits = nil
+	heavyThreshold = rollouts
+	e.fallback = &fallbackState{}
+	if got := waitAnswer(t, e, backendDB, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") || e.fallback.lines != "" {
+		t.Errorf("without the table: %s, journal %q", got, e.fallback.lines)
+	}
+	ch.storeWaits(t)
+	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+		if name == "wait-records" {
+			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
+		}
+		return name == "wait-records"
+	})
+	if got := waitAnswer(t, e, backendDB, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") {
+		t.Errorf("after records that were refused: %s", got)
+	}
+}
+
+// The lines the records do not cover count besides the records, before these are asked.
+func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	only := map[string]string{"plain": files["plain"], "rollout-plain": files["rollout-plain"]}
+	for name, path := range files {
+		if only[name] == "" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ch := waitServer(t, only)
+	ch.storeWaits(t)
+	var size int64
+	for _, f := range ch.files {
+		if f.path == only["rollout-plain"] {
+			ch.waits[f.id] = nil
+			for _, l := range f.raw {
+				size += int64(len(l)) + 1
+			}
+			continue
+		}
+		for _, r := range ch.waits[f.id] {
+			size += int64(len(r.record.Command) + len(r.record.ErrText))
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "graft"), []byte("#!/bin/sh\necho queued\nexit 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	unsetEnv(t, "GRAFT_THREADS")
+	old := heavyThreshold
+	t.Cleanup(func() { heavyThreshold = old })
+	for _, queued := range []bool{true, false} {
+		ch.reset()
+		heavyThreshold = size
+		if !queued {
+			heavyThreshold++
+		}
+		got := waitAnswer(t, e, backendDB, waitForms[7]...)
+		if strings.HasPrefix(got, "exit 5\nqueued") != queued || (ch.count["wait-records"] == 0) != queued || queued != (ch.count["raw"] == 0) {
+			t.Errorf("at %d of %d: asked %v, %s", heavyThreshold, size, ch.count, got)
+		}
+	}
+}
+
+// Many records are asked in parts, each transcript in one.
+func TestDBWaitAsksRecordsInParts(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	oldRows, oldBytes := waitBatchRows, waitBatchBytes
+	t.Cleanup(func() { waitBatchRows, waitBatchBytes = oldRows, oldBytes })
+	want := waitAnswer(t, e, backendFiles, waitForms[7]...)
+	for _, tc := range []struct {
+		rows    int
+		bytes   int64
+		most    int // transcripts of one query
+		queries int
+	}{{6, 1 << 20, 1, 17}, {12, 1 << 20, 2, 10}, {1 << 20, 1, 1, 17}, {1 << 20, 100, 3, 10}, {1 << 20, 1 << 20, len(files), 1}} {
+		waitBatchRows, waitBatchBytes = tc.rows, tc.bytes
+		ch.reset()
+		if got := waitAnswer(t, e, backendDB, waitForms[7]...); got != want {
+			t.Errorf("%+v:\nfiles: %s\ndb: %s", tc, want, got)
+		}
+		asked, most := []string{}, 0
+		for _, q := range ch.asked {
+			if q.Get("log_comment") == "tl:wait-records" {
+				ids := chArray(q.Get("param_files"))
+				asked, most = append(asked, ids...), max(most, len(ids))
+			}
+		}
+		if n := ch.count["wait-records"]; n != tc.queries {
+			t.Errorf("%+v: %d queries", tc, n)
+		}
+		slices.Sort(asked)
+		if all := len(asked); all != len(slices.Compact(asked)) || all < len(files)-4 || most > tc.most || tc.most < len(files) && most != tc.most || tc.most == len(files) && most != all {
+			t.Errorf("%+v: %d transcripts asked, %d at once", tc, all, most)
+		}
+	}
+}
+
+// A command that a completion without an end or of another time takes is not taken by the next one, as in the files.
+func TestDBWaitCompletionsAsFiles(t *testing.T) {
+	e := fakeHome(t)
+	path := filepath.Join(e.home, ".local", "state", "worker", "t1", "codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-00000031-0000-7000-8000-000000000001.jsonl")
+	row := func(started, completed int64, command string) string {
+		return fmt.Sprintf(`{"timestamp":"2026-10-25T10:20:00Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["/bin/bash","-lc",%q],"exit_code":0,"aggregated_output":"ok"}}}`, started, completed, command)
+	}
+	at := func(sec int) int64 { return time.Date(2026, 10, 25, 10, 10, sec, 0, time.UTC).UnixMilli() }
+	call := func(id, clock string) string {
+		return codexExecRow(clock, id, fmt.Sprintf("await tools.exec_command({cmd:%q})", waitProgram+" run"))
+	}
+	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"x"}}`,
+		call("a", "10:10:00"), row(at(0), 0, waitProgram+" run"), codexExecOutput(t, "10:10:05", "a", "ok\n"),
+		call("b", "10:10:10"), row(at(10), at(17)+1, waitProgram+" run"), codexExecOutput(t, "10:10:30", "b", "ok\n"),
+		call("c", "10:10:40"), row(at(40), at(41), waitProgram+" run"), row(at(40), at(52), "otherprog"),
+		strings.Replace(row(at(42), at(43), waitProgram+" run"), `"exit_code":0`, `"exit_code":-1`, 1), codexExecOutput(t, "10:10:59", "c", "ok\n"),
+		call("d", "10:11:00"), codexExecOutput(t, "10:11:05", "d", "ok\n"), row(at(60), at(80), waitProgram+" run"),
+		// the command still runs: its completion has no end, and the next one is of another call
+		call("e", "10:12:00"), row(at(120), 0, waitProgram+" run"), row(at(121), at(122), waitProgram+" run"), codexExecOutput(t, "10:12:20", "e", "ok\n"),
+	}
+	writeWorkFile(t, path, rows)
+	untimed := func(row, stamp string) string { return strings.Replace(row, `"timestamp":"`+stamp+`",`, "", 1) }
+	pair := waitRowsOf(1, 5, "untimed", waitProgram+" run")
+	plain := writeReviewClaude(t, e, "-home-x-proj", "00000032-0000-4000-8000-000000000001", untimed(pair[0], "2026-10-25T10:01:00Z"), pair[1], pair[2], pair[3])
+	// a tool that takes no part in the chain of a message does not end it
+	use := func(clock, message, id, name, command string) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-10-25T%sZ","message":{"id":%q,"role":"assistant","content":[{"type":"tool_use","id":%q,"name":%q,"input":{"command":%q}}]}}`, clock, message, id, name, command)
+	}
+	toolResult := func(clock, id string) string {
+		return fmt.Sprintf(`{"type":"user","timestamp":"2026-10-25T%sZ","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":%q,"content":"ok"}]}}`, clock, id)
+	}
+	chained := writeReviewClaude(t, e, "-home-x-proj", "00000033-0000-4000-8000-000000000001", use("10:20:00", "m1", "k1", "Bash", waitProgram+" a"), use("10:20:01", "m1", "k2", "Bash", waitProgram+" b"),
+		use("10:20:02", "m2", "k3", "Read", ""), toolResult("10:20:10", "k1"), toolResult("10:20:30", "k2"), toolResult("10:20:31", "k3"))
+	ch := waitServer(t, map[string]string{"x": path, "untimed": plain, "chained": chained, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
+	ch.storeWaits(t)
+	for _, args := range [][]string{
+		{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
+		{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
+		{"--all", "--codex", "--since", "2026-10-25T10:10:08Z", "--wait-all"},
+		{"--all", "--codex", "--since", "2026-10-25T10:12:00Z", "--until", "2026-10-25T10:12:30Z", "--wait", waitProgram},
+		{"--all", "--codex", "--wait-all"},
+		{"--all", "--codex", "--wait", waitProgram},
+		{"--all", "--codex", "--since", "1970-01-01T00:00:00Z", "--wait-all"},
+		{"--all", "--codex", "--since", "2026-10-25T11:11:10Z", "--wait-all"}, // after the first completions
+	} {
+		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+		if got != want || len(ch.read) > 0 {
+			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
+		}
+	}
+}

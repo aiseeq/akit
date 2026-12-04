@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -236,22 +237,46 @@ const rolloutStamp = "2006-01-02T15-04-05"
 // rollout name, or the first timestamp among the first lines of the file. Unknown when
 // neither tells, so the caller keeps the source.
 func sourceStart(path string) (time.Time, bool, error) {
-	base := filepath.Base(path)
-	if stamp, ok := strings.CutPrefix(base, "rollout-"); ok {
-		if len(stamp) >= len(rolloutStamp) {
-			if at, err := time.ParseInLocation(rolloutStamp, stamp[:len(rolloutStamp)], time.Local); err == nil {
-				return at, true, nil
-			}
-		}
+	if at, ok := rolloutStart(path); ok {
+		return at, true, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("open transcript start: %w", err)
 	}
 	defer f.Close()
-	s := bufio.NewScanner(f)
+	return linesStart(f)
+}
+
+// SourceStartLines is how many first lines of a transcript may tell its start.
+const SourceStartLines = 64
+
+// StartsAfter is the until choice of SelectSources for a transcript read from another place than its file: head
+// gives the first SourceStartLines lines.
+func StartsAfter(path string, head io.Reader, until time.Time) bool {
+	if until.IsZero() {
+		return false
+	}
+	if at, ok := rolloutStart(path); ok {
+		return at.After(until)
+	}
+	started, known, err := linesStart(head)
+	return err == nil && known && started.After(until)
+}
+
+func rolloutStart(path string) (time.Time, bool) {
+	stamp, ok := strings.CutPrefix(filepath.Base(path), "rollout-")
+	if !ok || len(stamp) < len(rolloutStamp) {
+		return time.Time{}, false
+	}
+	at, err := time.ParseInLocation(rolloutStamp, stamp[:len(rolloutStamp)], time.Local)
+	return at, err == nil
+}
+
+func linesStart(r io.Reader) (time.Time, bool, error) {
+	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 4096), 1<<20)
-	for lines := 0; lines < 64 && s.Scan(); lines++ {
+	for lines := 0; lines < SourceStartLines && s.Scan(); lines++ {
 		var rec struct {
 			Timestamp string `json:"timestamp"`
 		}

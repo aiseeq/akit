@@ -52,7 +52,7 @@ var rawSettings = url.Values{"max_threads": {"8"}, "max_block_size": {"1024"}, "
 
 // dbForm tells whether the database path answers this call; the other forms read files.
 func dbForm(opts options) bool {
-	return !opts.version && !(opts.usage && opts.context > 0) && opts.waitProg == "" && !opts.waitAll
+	return !opts.version && !(opts.usage && opts.context > 0)
 }
 
 // dbFile is one transcript's metadata in files FINAL.

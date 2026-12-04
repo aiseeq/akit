@@ -519,6 +519,9 @@ func (r *Recognizer) endTime(ev transcript.Event, p *pending) time.Time {
 // shells — инструменты, которые запускают команду: Bash у Claude, у codex — exec и старые вызовы.
 var shells = map[string]bool{"Bash": true, "exec": true, "exec_command": true, "shell": true, "shell_command": true}
 
+// CommandTools are the names of the tools that run a command.
+func CommandTools() []string { return slices.Sorted(maps.Keys(shells)) }
+
 // CodexShell reports whether a tool runs a codex command: only its output can name a running session.
 func CodexShell(who string) bool {
 	return who != "Bash" && shells[who]

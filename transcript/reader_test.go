@@ -78,6 +78,61 @@ func TestReadReaderFixtures(t *testing.T) {
 	}
 }
 
+// ReadReaderCalls gives the calls and outputs of the two-pass reader from a stream, without a temporary file.
+func TestReadReaderCalls(t *testing.T) {
+	codex := strings.Join([]string{
+		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"c1","originator":"codex_exec"}}`,
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}`,
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`,
+		``,
+		`not-json`,
+		`{"timestamp":"2026-10-25T10:00:02Z","type":"response_item","payload":{"type":"function_call","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"go test\"}"}}`,
+		`{"timestamp":"2026-10-25T10:00:03Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1,"completed_at_ms":2,"item":{"type":"CommandExecution","command":["sh","-c","go test"],"exit_code":0,"aggregated_output":"ok"}}}`,
+		`{"timestamp":"2026-10-25T10:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"ok"}}`,
+		`{"timestamp":"2026-10-25T10:00:05Z","type":"event_msg","payload":{"type":"agent_message","message":"done"}}`,
+	}, "\n")
+	claude := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"doing"},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"go test"}}]}}`,
+		`{"type":"user","timestamp":"2026-10-25T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}}`,
+	}, "\n") + "\n"
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	for name, tc := range map[string]struct {
+		input    string
+		commands int
+	}{"codex": {codex, 1}, "claude": {claude, 0}} {
+		var want, got []Event
+		var wantCommands, gotCommands []CodexCommandResult
+		wm, err := ReadReaderWithCodexCommandsDiscardOutput(name, strings.NewReader(tc.input), func(e Event) {
+			if e.Role == Cmd || e.Role == Out {
+				want = append(want, e)
+			}
+		}, func(c CodexCommandResult) { wantCommands = append(wantCommands, c) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		gm, err := ReadReaderCalls(name, onlyReader{strings.NewReader(tc.input)}, func(e Event) { got = append(got, e) },
+			func(c CodexCommandResult) { gotCommands = append(gotCommands, c) })
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(got) != 2 || !reflect.DeepEqual(got, want) || len(gotCommands) != tc.commands || !reflect.DeepEqual(gotCommands, wantCommands) || !reflect.DeepEqual(gm, wm) {
+			t.Errorf("%s: %+v %+v %+v\nwant %+v %+v %+v", name, got, gotCommands, gm, want, wantCommands, wm)
+		}
+		got = nil
+		if _, err := ReadReaderCalls(name, onlyReader{strings.NewReader(tc.input)}, func(e Event) { got = append(got, e) }, nil); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s without completions: %+v, %v", name, got, err)
+		}
+		boom := errors.New("stream broke")
+		if _, err := ReadReaderCalls(name, &errorReader{data: []byte(tc.input), err: boom}, func(Event) {}, nil); !errors.Is(err, boom) {
+			t.Errorf("%s: stream error lost: %v", name, err)
+		}
+	}
+	if _, err := ReadReaderCalls("none", nil, func(Event) {}, nil); err == nil {
+		t.Error("nil reader is read")
+	}
+}
+
 func TestReadReaderPipe(t *testing.T) {
 	input := `{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"pipe"}}` + "\n"
 	reader, writer, err := os.Pipe()

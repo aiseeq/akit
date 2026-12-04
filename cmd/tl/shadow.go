@@ -104,6 +104,7 @@ type shadowRecord struct {
 	Primary   string   `json:"primary"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
+	Lines     string   `json:"lines,omitempty"` // why a wait call parsed the stored lines of all its transcripts
 	Args      []string `json:"args"`
 	Until     string   `json:"until"`
 	FilesKeys int      `json:"files_keys"`
@@ -593,7 +594,7 @@ func holdSlot(dir, prefix string, n int) (bool, error) {
 	return false, nil
 }
 
-// shadowAfter journals database fallbacks and starts a repeat for a selected primary answer.
+// shadowAfter journals database fallbacks, waits read without their records, and starts a repeat for a selected primary answer.
 func shadowAfter(a *answer, opts options, e env, code int, elapsed time.Duration, stderr io.Writer) {
 	if journalFallback(opts, e, code, elapsed, stderr) {
 		return
@@ -636,16 +637,20 @@ func shadowAfter(a *answer, opts options, e env, code int, elapsed time.Duration
 }
 
 func journalFallback(opts options, e env, code int, elapsed time.Duration, stderr io.Writer) bool {
-	if e.fallback == nil || e.fallback.reason == "" {
+	if e.fallback == nil || e.fallback.reason == "" && e.fallback.lines == "" {
 		return false
 	}
-	filesS := elapsed.Seconds()
-	if e.fallback.filesS > 0 {
-		filesS = e.fallback.filesS
+	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Args: hideArgs(opts.originalArgs), Primary: backendDB, Lines: e.fallback.lines, Diff: -1}
+	if e.fallback.reason == "" {
+		rec.DBS, rec.DBCode = round3(elapsed.Seconds()), code
+	} else {
+		filesS := elapsed.Seconds()
+		if e.fallback.filesS > 0 {
+			filesS = e.fallback.filesS
+		}
+		rec.Fallback, rec.Expected = e.fallback.reason, strings.Contains(e.fallback.reason, "requested data may predate retained events")
+		rec.FilesS, rec.FilesCode = round3(filesS), code
 	}
-	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Args: hideArgs(opts.originalArgs), Primary: backendDB,
-		Fallback: e.fallback.reason, Expected: strings.Contains(e.fallback.reason, "requested data may predate retained events"),
-		FilesS: round3(filesS), FilesCode: code, Diff: -1}
 	if err := appendJournal(shadowJournal(e.home), rec); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: shadow journal: %v\n", err))
 	}
@@ -868,7 +873,8 @@ func pickShadow(opts options, backend string) (bool, error) {
 	// --usage aggregates events into session rows, so its keys have no event line to cap.
 	// Context output is derived from neighbouring events; shadow's per-row line/time cap can drop the
 	// matching event while retaining its neighbour and report a false backend difference.
-	if !dbForm(opts) || opts.usage || opts.context > 0 || backend != backendFiles && backend != backendDB {
+	// --wait and --wait-all give durations, not events: there are no keys to compare.
+	if !dbForm(opts) || waitForm(opts) || opts.usage || opts.context > 0 || backend != backendFiles && backend != backendDB {
 		return false, nil
 	}
 	rate, err := shadowRate()

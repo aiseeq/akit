@@ -902,13 +902,19 @@ func (f *filter) cachedWaitFile(src source, wt *waitTracker) ([]hit, []time.Dura
 	if err != nil {
 		return nil, nil, nil, transcript.Meta{}, fmt.Errorf("read %s: %w", src.Path, err)
 	}
+	waits, rows := f.trackWaits(events, wt)
+	return nil, waits, rows, transcript.Meta{}, nil
+}
+
+// trackWaits is what the tracker finds in the wait events of one file.
+func (f *filter) trackWaits(events []cachedWaitEvent, wt *waitTracker) ([]time.Duration, []waitSample) {
 	for i := range events {
 		if !f.opts.waitAll && !f.cachedWaitEventInWindow(&events[i]) {
 			continue
 		}
 		wt.cachedEvent(events[i])
 	}
-	return nil, wt.waits, f.waitRowsInWindow(wt.waitRows), transcript.Meta{}, nil
+	return wt.waits, f.waitRowsInWindow(wt.waitRows)
 }
 
 func (f *filter) cachedWaitEventInWindow(event *cachedWaitEvent) bool {

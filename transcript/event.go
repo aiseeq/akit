@@ -264,6 +264,22 @@ func ReadReaderWithCodexCommandsDiscardOutput(name string, r io.Reader, fn func(
 	return readReader(name, r, nil, nil, fn, commandFn)
 }
 
+// ReadReaderCalls reads the calls and their outputs from r, the Cmd and Out events, with the line numbers of Read, and
+// the Codex command completions without their output when commandFn is not nil. Messages are not given, so a Codex
+// stream takes one pass and no spool. In a rollout with several session_meta records, as a fork writes, the Cwd of the
+// Meta and the SessionID and Cwd of the events may differ from those of Read, which looks through the stream first.
+func ReadReaderCalls(name string, r io.Reader, fn func(Event), commandFn func(CodexCommandResult)) (Meta, error) {
+	if r == nil {
+		return Meta{}, fmt.Errorf("transcript %s: nil reader", name)
+	}
+	rd := reader{claude: newClaudeParser(), codex: newCodexParser(), commandFn: commandFn, fn: func(ev Event) {
+		if ev.Role == Cmd || ev.Role == Out {
+			fn(ev)
+		}
+	}}
+	return rd.lines(name, bufio.NewReaderSize(r, 1<<20))
+}
+
 const maxReaderSpool = int64(2 << 30)
 
 func readReader(name string, source io.Reader, keep func([]byte) bool, keepWithTools func([]byte, ToolNames) bool, fn func(Event), commandFn func(CodexCommandResult)) (meta Meta, retErr error) {
@@ -338,9 +354,15 @@ func readStream(name string, source io.Reader, start int64, keep func([]byte) bo
 		}
 		r.Reset(source)
 	}
+	return rd.lines(name, r)
+}
+
+// lines reads the transcript to its end.
+func (rd *reader) lines(name string, r *bufio.Reader) (Meta, error) {
 	for {
 		var raw []byte
-		if keepWithTools == nil {
+		var err error
+		if rd.keepWithTools == nil {
 			raw, err = readLine(r)
 		} else {
 			raw, err = readLineView(r)

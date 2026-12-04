@@ -418,8 +418,8 @@ such as long `pk_test_…` identifiers: `N` tells whether it may be the name you
 its output; calls without output, background Bash calls, and commands that also run unrelated programs
 are excluded. The default percentile is 50; `--q` accepts 1–99. Fewer matching events than the
 percentile needs (3 for `--q` 50 and below, 20 above) returns exit 3 with the count in stderr and no
-stdout. Completed calls are cached per transcript in `$XDG_CACHE_HOME/akit/tl-wait` (or the user cache
-directory when `XDG_CACHE_HOME` is unset); changing the transcript, the code that fills the entry (the `cmd/tl` sources and the module packages and versions it builds from) or the Go version invalidates its entry; reinstalling an unchanged `tl` keeps it. `graft build` computes the hash of that code and links it into `tl`; a `tl` built otherwise (plain `go build`, `go run`, `go install`) has none: it neither reads nor writes this cache or the one of replies, and `--wait` says so in stderr. When some transcripts were read without the cache, stderr says how many.
+stdout. Read from files, completed calls are cached per transcript in `$XDG_CACHE_HOME/akit/tl-wait` (or the user cache
+directory when `XDG_CACHE_HOME` is unset); changing the transcript, the code that fills the entry (the `cmd/tl` sources and the module packages and versions it builds from) or the Go version invalidates its entry; reinstalling an unchanged `tl` keeps it. `graft build` computes the hash of that code and links it into `tl`; a `tl` built otherwise (plain `go build`, `go run`, `go install`) has none: it neither reads nor writes this cache or the one of replies, and `--wait` says so in stderr. When some transcripts were read without the cache, stderr says how many. From the database the wait records of the loader (`wait_calls`) are taken, one transcript at a time: where they do not hold the same commands, outputs and Codex completions as the stored events and lines, the stored lines are parsed instead.
 
 ## user-word
 
