@@ -1133,7 +1133,12 @@ func TestParseCacheCorruptAndForeignVersionRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range [][]byte{[]byte("invalid gzip"), []byte("\\x1f\\x8b invalid")} {
+	good, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An interrupted write without fsync leaves an empty file or a prefix of a valid one.
+	for _, bad := range [][]byte{{}, []byte("invalid gzip"), []byte("\x1f\x8b invalid"), good[:4], good[:len(good)/2], good[:len(good)-4]} {
 		if err := os.WriteFile(cachePath, bad, 0o600); err != nil {
 			t.Fatal(err)
 		}

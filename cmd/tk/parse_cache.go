@@ -338,10 +338,9 @@ func writeParseCacheEntries(path, binary string, entries map[string]parseCacheEn
 		_ = tmp.Close()
 		return fmt.Errorf("write temporary parse cache: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temporary parse cache: %w", err)
-	}
+	// No fsync: the rename is atomic for running readers, and after a crash an empty or truncated cache is
+	// read as a miss. On btrfs an fsync waits for the running transaction commit, so it made a list command
+	// take seconds and count the commit's writes as its own.
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temporary parse cache: %w", err)
 	}
