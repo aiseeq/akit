@@ -18,7 +18,7 @@ import (
 	"github.com/aiseeq/akit/taskstate"
 )
 
-const parseCacheVersion = 5
+const parseCacheVersion = 6
 const parseCacheRacyWindow = 2 * time.Second
 
 var parseCacheAfterStat func(string)
@@ -204,7 +204,7 @@ func taskFromParseCache(ticket string, current os.FileInfo, entry parseCacheEntr
 	}
 	changed := current.ModTime()
 	if entry.Task.ChangedStamp != "" {
-		changed, err = time.ParseInLocation("2006-01-02 15:04", entry.Task.ChangedStamp, time.Local)
+		changed, err = time.ParseInLocation(journalStampLayout, entry.Task.ChangedStamp, time.Local)
 		if err != nil { //nolint:error-masked-as-false-bool // A malformed cached stamp is a cache miss; ticket contents remain authoritative.
 			return task{}, false
 		}
@@ -225,18 +225,23 @@ func cacheTooFresh(info os.FileInfo, written int64) bool {
 	return time.Duration(delta) < parseCacheRacyWindow
 }
 
+// lastChangeStamp is the one reader of the last change, so a ticket shows the same one from the cache and from its file.
 func lastChangeStamp(body string) string {
+	inJournal := false
 	last := ""
-	for line := range strings.SplitSeq(journalSection(body), "\n") {
-		if !strings.HasPrefix(line, "- ") {
+	for line := range strings.SplitSeq(body, "\n") {
+		if line == "## Журнал" {
+			inJournal = true
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
+		if inJournal && strings.HasPrefix(line, "## ") {
+			break
+		}
+		if !inJournal || !strings.HasPrefix(line, "- ") {
 			continue
 		}
-		stamp := fields[1] + " " + fields[2]
-		if _, err := time.Parse("2006-01-02 15:04", stamp); err == nil { //nolint:error-masking // Malformed journal lines are ignored, matching the uncached parser.
+		stamp, _ := journalHead(line)
+		if _, err := time.Parse(journalStampLayout, stamp); err == nil { //nolint:error-masking // Malformed journal lines are ignored.
 			last = stamp
 		}
 	}

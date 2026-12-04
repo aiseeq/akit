@@ -179,20 +179,22 @@ type task struct {
 }
 
 type taskFacts struct {
-	Back, Why, Executor, Opener, Waits string
-	NoCheck, Journal                   bool
-	Checker, Check, CheckerSession     string
-	Plan                               []planJSON
-	Blocks, BlockedBy                  []string
-	Actors                             map[string]string
-	RenamedFrom                        []string
-	ClosedBlockers                     []string // blockers the journal records as closed since the last wait
-	Unlinked                           bool     // the journal records a blocking link taken off since the last wait
+	Back, Why, Executor, Opener, Waits string            `json:",omitempty"`
+	NoCheck, Journal                   bool              `json:",omitempty"`
+	Checker, Check, CheckerSession     string            `json:",omitempty"`
+	Plan                               []planJSON        `json:",omitempty"`
+	Blocks, BlockedBy                  []string          `json:",omitempty"`
+	Actors                             map[string]string `json:",omitempty"`
+	RenamedFrom                        []string          `json:",omitempty"`
+	ClosedBlockers                     []string          `json:",omitempty"` // blockers the journal records as closed since the last wait
+	Unlinked                           bool              `json:",omitempty"` // the journal records a blocking link taken off since the last wait
+	WaitedStamp, ClosedStamp           string            `json:",omitempty"` // the latest records of a wait and of a close
 }
 
 func factsFromBody(body string) *taskFacts {
 	checker, check, checkerSession := completion(body)
 	closedBlockers, unlinked := blockersGoneSinceWait(body)
+	waited, closed := waitAndCloseStamps(body)
 	return &taskFacts{
 		Back: headerValue(body, "Заказчик: "), Why: lineValue(body, "Причина: "),
 		Executor: executor(body), Opener: opener(body), Waits: waiting(body),
@@ -201,6 +203,7 @@ func factsFromBody(body string) *taskFacts {
 		Plan: planItems(body), Blocks: headerLinks(body, blocksPrefix),
 		BlockedBy: headerLinks(body, blockedPrefix), Actors: journalActors(body), RenamedFrom: renamedFrom(body),
 		ClosedBlockers: closedBlockers, Unlinked: unlinked,
+		WaitedStamp: waited, ClosedStamp: closed,
 	}
 }
 
@@ -2331,26 +2334,9 @@ func lineValue(s, prefix string) string {
 	return ""
 }
 func lastChange(s string, mtime time.Time) time.Time {
-	inJournal := false
 	var changed time.Time
-	for line := range strings.SplitSeq(s, "\n") {
-		if line == "## Журнал" {
-			inJournal = true
-			continue
-		}
-		if inJournal && strings.HasPrefix(line, "## ") {
-			break
-		}
-		if !inJournal || !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		if parsed, err := time.ParseInLocation("2006-01-02 15:04", fields[1]+" "+fields[2], time.Local); err == nil {
-			changed = parsed
-		}
+	if parsed, err := time.ParseInLocation(journalStampLayout, lastChangeStamp(s), time.Local); err == nil { // no stamp — no record of a change
+		changed = parsed
 	}
 	if changed.IsZero() {
 		return mtime
@@ -5123,7 +5109,7 @@ func waitConditionReachedErr(t task) (bool, error) {
 			if !taskstate.ClosedStatus(linked.status) {
 				return false, nil
 			}
-			if closedAfterWait(linked, t.body) {
+			if closedAfterWait(linked, &t) {
 				found = true
 			}
 		}
@@ -5148,7 +5134,7 @@ func waitConditionReachedErr(t task) (bool, error) {
 		if !taskstate.ClosedStatus(linked.status) {
 			return false, nil
 		}
-		if closedAfterWait(linked, t.body) {
+		if closedAfterWait(linked, &t) {
 			found = true
 		}
 	}
@@ -5174,25 +5160,43 @@ func waitHasUnresolvedCandidate(value string, refs []string) bool {
 	return false
 }
 
-func journalStatusTime(body string, statuses ...string) time.Time {
-	wanted := make(map[string]bool, len(statuses))
-	for _, status := range statuses {
-		wanted[status] = true
+// journalStampLayout is the time of a journal record; stamps written by it compare as text.
+const journalStampLayout = "2006-01-02 15:04"
+
+// journalHead reads the time and the status of a journal record without splitting its text, which may be long.
+func journalHead(line string) (stamp, status string) {
+	var head [4]string // the dash, the date, the clock and the status
+	n := 0
+	for field := range strings.FieldsSeq(line) {
+		head[n] = field
+		if n++; n == len(head) {
+			break
+		}
 	}
-	var found time.Time
+	return head[1] + " " + head[2], head[3]
+}
+
+// waitAndCloseStamps are the latest records of a wait and of a close, empty when there is none.
+func waitAndCloseStamps(body string) (waited, closed string) {
 	for line := range strings.SplitSeq(journalSection(body), "\n") {
 		if !strings.HasPrefix(line, "- ") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 4 || !wanted[fields[3]] {
+		stamp, status := journalHead(line)
+		var latest *string
+		switch status {
+		case "ждёт":
+			latest = &waited
+		case "готово", "отклонён":
+			latest = &closed
+		default:
 			continue
 		}
-		if parsed, err := time.ParseInLocation("2006-01-02 15:04", fields[1]+" "+fields[2], time.Local); err == nil && parsed.After(found) {
-			found = parsed
+		if parsed, err := time.Parse(journalStampLayout, stamp); err == nil {
+			*latest = max(*latest, parsed.Format(journalStampLayout))
 		}
 	}
-	return found
+	return waited, closed
 }
 
 func journalSection(body string) string {
@@ -5223,13 +5227,13 @@ func journalSection(body string) string {
 	return body[start:]
 }
 
-func closedAfterWait(linked *task, waitingBody string) bool {
+func closedAfterWait(linked, waiting *task) bool {
 	if linked == nil || !taskstate.ClosedStatus(linked.status) {
 		return false
 	}
-	waited := journalStatusTime(waitingBody, "ждёт")
-	closed := journalStatusTime(linked.body, "готово", "отклонён")
-	return !waited.IsZero() && !closed.IsZero() && closed.After(waited)
+	waited, _ := taskWaitAndCloseStamps(*waiting)
+	_, closed := taskWaitAndCloseStamps(*linked)
+	return waited != "" && closed > waited
 }
 
 var waitCanonicalIDRE = regexp.MustCompile(`(?i)^\d{8}-\d{4}-[a-z]+-(?:(?:do|hunt|arch)-)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\.md)?$`)
@@ -5744,6 +5748,13 @@ func taskRenamedFrom(t task) []string {
 		return t.facts.RenamedFrom
 	}
 	return renamedFrom(t.body)
+}
+
+func taskWaitAndCloseStamps(t task) (waited, closed string) {
+	if t.facts != nil {
+		return t.facts.WaitedStamp, t.facts.ClosedStamp
+	}
+	return waitAndCloseStamps(t.body)
 }
 
 func taskBlockedBy(t task) []string {

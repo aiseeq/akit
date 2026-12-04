@@ -1074,6 +1074,13 @@ func TestParseCacheLastChangeStampStopsAtSectionEnd(t *testing.T) {
 	}
 }
 
+func TestParseCacheLastChangeStampReadsAdjacentJournals(t *testing.T) {
+	body := "## Журнал\n- 2020-01-02 11:30 note — actor: first\n## Журнал\n- no stamp\n"
+	if got, want := lastChangeStamp(body), "2020-01-02 11:30"; got != want {
+		t.Fatalf("lastChangeStamp=%q, want %q", got, want)
+	}
+}
+
 func TestParseCacheNullEntriesAreIgnored(t *testing.T) {
 	root, ticket := cacheProject(t, cacheBody("null-cache", "открыт", "x"))
 	cachePath, _, err := parseCachePath(ticket)
