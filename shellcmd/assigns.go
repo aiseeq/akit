@@ -1058,7 +1058,8 @@ func assignmentsForNode(node syntax.Node, full string, ctx assignContext) []Assi
 			return nil
 		}
 		assignments := assignmentsFromSyntax(n.Args, full, ctx, declHasGlobal(n))
-		if ctx.uncertainDecls[n] {
+		// A prefix assignment to the same name takes the declared value away with it.
+		if ctx.uncertainDecls[n] || len(n.Assigns) > 0 {
 			for i := range assignments {
 				assignments[i].Value = ""
 				assignments[i].Tilde = 0

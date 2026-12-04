@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"sort"
@@ -1156,6 +1157,24 @@ func preprocessedCommentCommands(file *syntax.File, src string) [][2]int {
 	}
 	return ignored
 }
+
+// commentOutLines starts every line of the spans with a #, keeping offsets. A line that starts with a backquote
+// stays: it may close the substitution.
+func commentOutLines(src string, spans [][2]int) string {
+	data := []byte(src)
+	for _, span := range spans {
+		for start := span[0]; start < span[1]; {
+			text, _, _ := strings.Cut(src[start:span[1]], "\n")
+			_, width := utf8.DecodeRuneInString(text)
+			if bare := strings.TrimLeft(text, `\`); bare != "" && bare[0] != '`' {
+				copy(data[start:], "#"+strings.Repeat(" ", width-1))
+			}
+			start += len(text) + 1
+		}
+	}
+	return string(data)
+}
+
 func parseShell(src string) (*syntax.File, string, error) {
 	file, full, _, err := parseShellWithMetadata(src)
 	return file, full, err
@@ -1184,25 +1203,8 @@ func parseShellWithMetadata(src string) (*syntax.File, string, [][2]int, error) 
 }
 
 func parseShellCarriageReturns(src string) (*syntax.File, string, [][2]int, error) {
-	// A CR escaped by an odd run of backslashes must not be parsed as
-	// whitespace or as part of a CRLF line continuation. Preserve offsets.
-	var positions []int
-	for i := 0; i < len(src); {
-		n := strings.Index(src[i:], "\\\r")
-		if n < 0 {
-			break
-		}
-		cr := i + n + 1
-		start := cr - 1
-		for start > 0 && src[start-1] == '\\' {
-			start--
-		}
-		if (cr-start)%2 == 1 {
-			positions = append(positions, cr)
-		}
-		i = cr + 1
-	}
-	if len(positions) == 0 {
+	positions, escaped := carriageReturnPositions(src)
+	if !escaped {
 		return parseShellEncoded(src)
 	}
 	for marker := byte(1); marker < 32; marker++ {
@@ -1215,8 +1217,11 @@ func parseShellCarriageReturns(src string) (*syntax.File, string, [][2]int, erro
 		}
 		file, full, ignored, err := parseCarriageReturnEncoded(string(encoded), marker)
 		if err == nil && len(full) > len(src) {
-			_, originalFull, _, originalErr := parseShellEncoded(src)
-			if originalErr == nil && len(originalFull) == len(src) {
+			// An encoded carriage return that keeps a here-document open takes the text below it from the parser:
+			// the original parse closes that here-document and runs into the last line only after it, if at all.
+			originalFile, _, _, originalErr := parseShellEncoded(src)
+			lastLine := strings.LastIndexByte(src, '\n') + 1
+			if originalErr != nil || firstHeredocPastEnd(file, lastLine) < firstHeredocPastEnd(originalFile, lastLine) {
 				return nil, src, nil, fmt.Errorf("shellcmd: inconsistent here-document termination")
 			}
 		}
@@ -1227,6 +1232,61 @@ func parseShellCarriageReturns(src string) (*syntax.File, string, [][2]int, erro
 		return file, strings.ReplaceAll(full, string(marker), "\r"), ignored, err
 	}
 	return nil, src, nil, fmt.Errorf("shellcmd: cannot represent carriage return in shell input")
+}
+
+// heredocInSpans reports whether a here-document opens inside one of the spans.
+func heredocInSpans(file *syntax.File, spans [][2]int) bool {
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if redirect, ok := node.(*syntax.Redirect); ok && redirect.Hdoc != nil {
+			offset := int(redirect.OpPos.Offset())
+			found = found || slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] <= offset && offset < span[1] })
+		}
+		return !found
+	})
+	return found
+}
+
+// carriageReturnPositions finds the carriage returns to encode and reports whether a backslash escapes one. A CR
+// escaped by an odd run of backslashes must not be parsed as whitespace or as part of a CRLF line continuation, and
+// inside a line the CR after any run belongs to the word. Bash keeps every other CR that LF does not follow in its
+// word too: encoded alike, a closing line matches its word. Offsets stay.
+func carriageReturnPositions(src string) ([]int, bool) {
+	var positions []int
+	escaped := false
+	for cr := strings.IndexByte(src, '\r'); cr >= 0; cr = indexByteFrom(src, cr+1, '\r') {
+		start := cr
+		for start > 0 && src[start-1] == '\\' {
+			start--
+		}
+		odd := (cr-start)%2 == 1
+		escaped = escaped || odd || cr > start && cr+1 < len(src) && src[cr+1] != '\n'
+		if odd || cr+1 == len(src) || src[cr+1] != '\n' {
+			positions = append(positions, cr)
+		}
+	}
+	return positions, escaped
+}
+
+// indexByteFrom is the offset of the first c in src at or after from, or -1.
+func indexByteFrom(src string, from int, c byte) int {
+	if n := strings.IndexByte(src[from:], c); n >= 0 {
+		return from + n
+	}
+	return -1
+}
+
+// firstHeredocPastEnd is the offset of the first here-document closed at or after end, or the largest int.
+func firstHeredocPastEnd(file *syntax.File, end int) int {
+	first := math.MaxInt
+	syntax.Walk(file, func(node syntax.Node) bool {
+		redirect, ok := node.(*syntax.Redirect)
+		if ok && redirect.ClosePos.IsValid() && int(redirect.ClosePos.Offset()) >= end && int(redirect.Pos().Offset()) < first {
+			first = int(redirect.Pos().Offset())
+		}
+		return true
+	})
+	return first
 }
 
 func parseCarriageReturnEncoded(encoded string, marker byte) (*syntax.File, string, [][2]int, error) {
@@ -1272,7 +1332,19 @@ func parseShellEncoded(src string) (*syntax.File, string, [][2]int, error) {
 		}
 		offsets := commentContinuations(file, working)
 		if len(offsets) == 0 {
-			return file, parsedFull, preprocessedCommentCommands(file, working), nil
+			ignored := preprocessedCommentCommands(file, working)
+			if joined := commentOutLines(working, ignored); joined != working {
+				// A here-document opened on a joined line takes the lines below it.
+				_, _, err := parseShellVariant(joined, true)
+				if err == nil {
+					working = joined
+					continue
+				}
+				if heredocInSpans(file, ignored) {
+					return nil, src, nil, err
+				}
+			}
+			return file, parsedFull, ignored, nil
 		}
 		data := []byte(working)
 		for _, offset := range offsets {
@@ -1525,9 +1597,6 @@ func collectWalkInfo(file *syntax.File, src string, vars map[string]string, budg
 
 		scriptInputs:     make(map[*syntax.CallExpr]bool),
 		knownShellInputs: make(map[*syntax.CallExpr]*syntax.Redirect),
-	}
-	if strings.Contains(src, "coproc") {
-		info.coprocCalls = make(map[*syntax.CallExpr]bool)
 	}
 	knownPipes := make(map[*syntax.BinaryCmd]bool)
 	visit := func(node syntax.Node) {
@@ -4604,6 +4673,9 @@ func collectCallContextNode(node syntax.Node, info *walkInfo) {
 			mark(n, info.backgroundCalls)
 		}
 	case *syntax.CoprocClause:
+		if info.coprocCalls == nil {
+			info.coprocCalls = make(map[*syntax.CallExpr]bool)
+		}
 		mark(n.Stmt, info.coprocCalls)
 	case *syntax.TimeClause:
 		// `time` без команды разбор даёт TimeClause без Stmt.
@@ -4630,6 +4702,10 @@ func swallowedHeredocDelimiter(redirect *syntax.Redirect, src string, quoted boo
 	start, end := int(redirect.Hdoc.Pos().Offset()), min(int(redirect.Hdoc.End().Offset()), len(src))
 	if !validSpan(src, start, end) {
 		return 0, 0, nil
+	}
+	if wordEnd := int(redirect.Word.End().Offset()); strings.HasPrefix(src[min(wordEnd, len(src)):], "\r\n") {
+		// Bash keeps the carriage return before the newline in the word, the parser drops it.
+		delim += "\r"
 	}
 	start = heredocScanStart(redirect, src, start, quoted)
 	body := src[start:end]
