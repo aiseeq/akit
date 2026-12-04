@@ -381,3 +381,36 @@ func TestCritOnlyClosesAllButCrit(t *testing.T) {
 		t.Fatalf("an untrusted gate keeps HIGH open: %+v, %v", s, err)
 	}
 }
+
+func TestQuestion(t *testing.T) {
+	for slug, want := range map[string]bool{"q-x": true, "q-": true, "qx": false, "x-q-y": false, "Q-x": false, "": false} {
+		if got := Question(slug); got != want {
+			t.Errorf("Question(%q) = %v, want %v", slug, got, want)
+		}
+	}
+}
+
+func TestPassesTicketLetsQuestionsThroughCritOnly(t *testing.T) {
+	crit := Scope{Valid: true, Live: true, Open: []string{"MED-DO"}, CritRoot: "/w", CritOnly: "day off"}
+	closed := Scope{Valid: true, Live: true}
+	for _, tc := range []struct {
+		name             string
+		scope            Scope
+		slug, prio, diff string
+		want             bool
+	}{
+		{"crit_only: question MED", crit, "q-x", "MED", "DO", true},
+		{"crit_only: question LOW, closed pair", crit, "q-x", "LOW", "ARCH", true},
+		{"crit_only: question HIGH", crit, "q-x", "HIGH", "", true},
+		{"crit_only: plain MED", crit, "x", "MED", "DO", false},
+		{"crit_only: plain HIGH", crit, "x", "HIGH", "DO", false},
+		{"crit_only: plain CRIT", crit, "x", "CRIT", "DO", true},
+		{"no crit_only: question in a closed pair", closed, "q-x", "MED", "DO", false},
+		{"no crit_only: question HIGH", closed, "q-x", "HIGH", "DO", true},
+		{"untrusted: question MED", Scope{}, "q-x", "MED", "DO", false},
+	} {
+		if got := tc.scope.PassesTicket(tc.slug, tc.prio, tc.diff); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

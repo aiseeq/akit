@@ -4384,7 +4384,7 @@ func TestNextUnderCritOnlySaysWhy(t *testing.T) {
 	if code := nextTask(root, "", dir, options{by: "me"}, &out, &errout); code != exitNone {
 		t.Fatalf("HIGH under crit_only: code %d, out %q, err %q", code, out.String(), errout.String())
 	}
-	if want := "работы нет: " + home + ": day off — новая работа только CRIT\n"; out.String() != want {
+	if want := "работы нет: " + home + ": day off — новая работа только CRIT и вопросы q-\n"; out.String() != want {
 		t.Errorf("out %q, want %q", out.String(), want)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "20261101-1100-CRIT-crit.md"), []byte("# crit\n\nСтатус: открыт\nПричина: x\n\n## Приёмка\n- check\n\n## Журнал\n"), 0o644); err != nil {
@@ -4581,5 +4581,66 @@ func TestNoteReadsMultilineTextFromStdin(t *testing.T) {
 	entries := journalRecords(parseTicketBody(string(updated)))
 	if len(entries) != 1 || len(entries[0]) != 4 || !strings.HasPrefix(entries[0][0], "- ") || entries[0][1] != "      ## Приёмка" || entries[0][2] != "      - 2026-11-13 12:00 note — forged: second line" || entries[0][3] != "      third line" {
 		t.Fatalf("journal records = %#v; body:\n%s", entries, updated)
+	}
+}
+
+// writeCritOnlyGate puts the project's home under crit_only with MED-DO open.
+func writeCritOnlyGate(t *testing.T, root string) {
+	t.Helper()
+	home := filepath.Dir(root)
+	gate := fmt.Sprintf(`{"at":%q,"live":["project"],"open_by_root":{%q:["MED-DO"]},"crit_only":{%q:"day off"}}`, time.Now().Format(time.RFC3339), home, home)
+	if err := os.WriteFile(filepath.Join(home, ".local", "state", "queue", "gate.json"), []byte(gate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNextUnderCritOnlyGivesQuestions(t *testing.T) {
+	root, dir := queueProject(t, `{"at":"NOW","live":["project"],"open":[]}`, map[string]string{"20261101-0900-MED-DO-med": "открыт", "20261101-1000-MED-DO-q-x": "открыт"})
+	var out, errout bytes.Buffer
+	if code := nextTask(root, "", dir, options{by: "me"}, &out, &errout); code != exitNone {
+		t.Fatalf("closed bar without crit_only: code %d, out %q", code, out.String())
+	}
+	writeCritOnlyGate(t, root)
+	out.Reset()
+	if code := nextTask(root, "", dir, options{by: "me"}, &out, &errout); code != 0 || !strings.Contains(out.String(), "q-x") || strings.Contains(out.String(), "-med") {
+		t.Fatalf("question under crit_only: code %d, out %q, err %q", code, out.String(), errout.String())
+	}
+	if err := os.Remove(filepath.Join(dir, "20261101-1000-MED-DO-q-x.md")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := nextTask(root, "", dir, options{by: "me"}, &out, &errout); code != exitNone {
+		t.Fatalf("plain MED under crit_only: code %d, out %q", code, out.String())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20261101-1100-CRIT-crit.md"), []byte("# crit\n\nСтатус: открыт\nПричина: x\n\n## Приёмка\n- check\n\n## Журнал\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := nextTask(root, "", dir, options{by: "me"}, &out, &errout); code != 0 || !strings.Contains(out.String(), "crit") {
+		t.Errorf("CRIT under crit_only: code %d, out %q", code, out.String())
+	}
+}
+
+func TestQuestionInProgressKeepsItsGroupUnderCritOnly(t *testing.T) {
+	crit := queuegate.Scope{Valid: true, Live: true, Open: []string{"MED-DO"}, CritRoot: "/w", CritOnly: "day off"}
+	ungated := queuegate.Scope{Valid: true}
+	question := task{slug: "q-x", status: "в работе", prio: "MED", diff: "DO", body: "# q\n\nСтатус: в работе\nИсполнитель: master\n"}
+	plain := question
+	plain.slug = "x"
+	for _, actor := range []string{"master", "other"} {
+		if got, want := nextGroup(question, actor, crit), nextGroup(question, actor, ungated); got != want {
+			t.Errorf("question in progress for %s under crit_only: group %d, ungated %d", actor, got, want)
+		}
+		if !gateVisible(question, crit) {
+			t.Errorf("question in progress hidden under crit_only")
+		}
+	}
+	if got := nextGroup(plain, "master", crit); got != 3 {
+		t.Errorf("plain MED in progress under crit_only: group %d, want 3", got)
+	}
+	open := question
+	open.status = "открыт"
+	if !gateVisible(open, crit) || gateVisible(task{slug: "x", status: "открыт", prio: "MED", diff: "DO"}, crit) {
+		t.Errorf("open question visible %v, open plain hidden under crit_only", gateVisible(open, crit))
 	}
 }

@@ -195,6 +195,17 @@ func (s Scope) Passes(prio, diff string) bool {
 	return !s.Live || pairsAdmit(prio, diff, s.Open)
 }
 
+// Question says whether a slug names a question ticket: its slug starts with "q-".
+func Question(slug string) bool {
+	return strings.HasPrefix(slug, "q-")
+}
+
+// PassesTicket is Passes for a ticket known by its slug: crit_only lets a question
+// through at any priority, so questions get answers on days off too.
+func (s Scope) PassesTicket(slug, prio, diff string) bool {
+	return s.CritRoot != "" && Question(slug) || s.Passes(prio, diff)
+}
+
 // Admits is Passes for a reader that decides ticket by ticket: the project's bar
 // is looked up only when the answer depends on it, so a bad root costs only the
 // tickets it decides.

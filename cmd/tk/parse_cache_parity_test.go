@@ -286,3 +286,33 @@ func parityObjects(t *testing.T, out string) map[string]map[string]json.RawMessa
 	}
 	return objects
 }
+
+func TestCanTakeOfAQuestionUnderCritOnlyIsTheSameFromTheCache(t *testing.T) {
+	q := parityQueue(t)
+	root := filepath.Join(q.home, "git")
+	gate, err := json.Marshal(map[string]any{
+		"at": time.Now().Add(-time.Minute).Format(time.RFC3339), "live": []string{"p1"},
+		"open_by_root": map[string][]string{root: {"MED-DO"}}, "crit_only": map[string]string{root: "day off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(q.home, ".local", "state", "queue", "gate.json"), gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q.old(q.dir, "20260101-1000-MED-DO-plain", parityTicket("открыт", ""))
+	q.old(q.dir, "20260101-1100-MED-DO-q-x", parityTicket("открыт", ""))
+	for _, pass := range q.passes() {
+		got := map[string]bool{}
+		for _, row := range parityRows(t, pass.out) {
+			got[row.Slug] = row.CanTake
+		}
+		if !got["q-x"] || got["plain"] || len(got) != 2 {
+			t.Errorf("%s: can_take %v", pass.name, got)
+		}
+	}
+	var out, errout bytes.Buffer
+	if code := runMain([]string{"next", "--by", "taker"}, time.Now(), &out, &errout); code != 0 || !strings.HasPrefix(out.String(), "q-x ") {
+		t.Errorf("tk next: code %d, out %q, err %q", code, out.String(), errout.String())
+	}
+}

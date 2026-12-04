@@ -4740,7 +4740,7 @@ func nextTask(root, main, dir string, o options, out, errout io.Writer) int {
 			fmt.Fprintln(out, "местных тикетов нет, источник недоступен: очередь неполная")
 		} else {
 			if why := choice.gate.CritOnlyReason(); why != "" {
-				fmt.Fprintf(out, "работы нет: %s — новая работа только CRIT\n", why)
+				fmt.Fprintf(out, "работы нет: %s — новая работа только CRIT и вопросы q-\n", why)
 			} else {
 				fmt.Fprintln(out, "работы нет")
 			}
@@ -5060,7 +5060,12 @@ func nextCandidates(tasks []task, actor string, gate queuegate.Scope) []task {
 // tells which pairs are open or which projects are live, so of new work only what
 // is always open stays visible.
 func gateVisible(t task, gate queuegate.Scope) bool {
-	return t.status != "открыт" || gate.Passes(t.prio, t.diff)
+	return t.status != "открыт" || ticketPasses(t, gate)
+}
+
+// ticketPasses: the one bar of a local ticket, for its visibility and its group.
+func ticketPasses(t task, gate queuegate.Scope) bool {
+	return gate.PassesTicket(t.slug, t.prio, t.diff)
 }
 
 func eligibleForNext(t task, actor string) bool {
@@ -5771,7 +5776,7 @@ func nextGroup(t task, actor string, gate queuegate.Scope) int {
 	if prio == "CRIT" {
 		return 0
 	}
-	if t.status != "открыт" && !gate.Passes(t.prio, t.diff) {
+	if t.status != "открыт" && !ticketPasses(t, gate) {
 		return 3
 	}
 	if t.status == "в работе" && strings.EqualFold(taskExecutor(t), actor) {
