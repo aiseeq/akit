@@ -1,0 +1,415 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type unblockQueue struct {
+	t    *testing.T
+	home string
+	dir  string
+}
+
+func newUnblockQueue(t *testing.T) unblockQueue {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "git", "p1")
+	q := unblockQueue{t: t, home: home, dir: filepath.Join(project, "docs", "tasks")}
+	docsFolderDirs(t, q.dir, filepath.Join(home, "git", "p2", "docs", "tasks"), filepath.Join(home, "work"))
+	t.Chdir(project)
+	return q
+}
+
+func (q unblockQueue) ticket(dir, slug, status string) {
+	q.t.Helper()
+	writeRunMainTask(q.t, dir, "20260101-1000-MED-"+slug+".md", "# "+slug+"\n\nСтатус: "+status+"\n\n## Приёмка\n- check\n\n## Журнал\n- 2026-01-01 10:00 открыт — tester\n")
+}
+
+// waiting writes a wait without a date, a form tk wait no longer takes.
+func (q unblockQueue) waiting(slug, until string) {
+	q.t.Helper()
+	body := "# " + slug + "\n\nСтатус: ждёт\n"
+	if until != "" {
+		body += "Ждёт: " + until + "\n"
+	}
+	writeRunMainTask(q.t, q.dir, "20260101-1100-MED-"+slug+".md", body+"\n## Приёмка\n- check\n\n## Журнал\n- 2026-01-01 11:00 ждёт — tester — "+until+"\n")
+}
+
+func (q unblockQueue) run(args ...string) string {
+	q.t.Helper()
+	var out, errout bytes.Buffer
+	if code := runMain(append(args, "--by", "tester"), time.Now(), &out, &errout); code != 0 {
+		q.t.Fatalf("tk %v: code=%d out=%q err=%q", args, code, out.String(), errout.String())
+	}
+	return out.String()
+}
+
+func (q unblockQueue) done(slug string) {
+	q.t.Helper()
+	q.run("done", slug, "--check", "checked", "--doer", "maker")
+}
+
+func (q unblockQueue) wakes(slug string) bool {
+	q.t.Helper()
+	var out, errout bytes.Buffer
+	runMain([]string{"next", "--by", "taker"}, time.Now(), &out, &errout)
+	woke := strings.HasPrefix(out.String(), slug+" ждёт ")
+	if woke != strings.Contains(out.String(), "условие наступило") {
+		q.t.Fatalf("wake of %s without its mark: %q %q", slug, out.String(), errout.String())
+	}
+	return woke
+}
+
+func TestLosingTheOnlyBlockerWakesAWait(t *testing.T) {
+	remove := map[string]func(q unblockQueue){
+		"done":   func(q unblockQueue) { q.done("blocker") },
+		"reject": func(q unblockQueue) { q.run("reject", "blocker", "--why", "no need") },
+		"unblocks": func(q unblockQueue) {
+			q.run("set", "blocker", "--unblocks", "waiter")
+		},
+	}
+	for name, off := range remove {
+		for _, until := range []string{"ответ", ""} {
+			t.Run(fmt.Sprintf("%s/%q", name, until), func(t *testing.T) {
+				q := newUnblockQueue(t)
+				q.ticket(q.dir, "blocker", "в работе")
+				q.waiting("waiter", until)
+				q.run("set", "blocker", "--blocks", "waiter")
+				if q.wakes("waiter") {
+					t.Fatal("woke with the blocker open")
+				}
+				off(q)
+				if name == "unblocks" {
+					q.done("blocker")
+				}
+				if !q.wakes("waiter") {
+					t.Fatal("the wait was stranded")
+				}
+			})
+		}
+	}
+}
+
+func TestDoneNamesTheWokenWaitAsNext(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	out := q.run("done", "blocker", "--check", "checked", "--doer", "maker")
+	if !strings.Contains(out, "разблокирован waiter") || !strings.Contains(out, "waiter ждёт") {
+		t.Fatalf("out=%q", out)
+	}
+}
+
+func TestCrossProjectBlockerWakesAWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(filepath.Join(q.home, "git/p2/docs/tasks"), "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	t.Chdir(filepath.Join(q.home, "git/p2"))
+	q.run("set", "blocker", "--blocks", "git/p1/waiter")
+	q.done("blocker")
+	t.Chdir(filepath.Join(q.home, "git/p1"))
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+func TestASecondBlockerKeepsTheWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "first", "в работе")
+	q.ticket(q.dir, "second", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "first", "--blocks", "waiter")
+	q.run("set", "second", "--blocks", "waiter")
+	q.done("first")
+	if q.wakes("waiter") {
+		t.Fatal("woke with the second blocker open")
+	}
+	q.done("second")
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+func TestATransferredBlockerKeepsTheWaitUntilUnlinked(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "first", "в работе")
+	q.ticket(q.dir, "second", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "first", "--blocks", "waiter")
+	q.run("set", "second", "--blocks", "waiter")
+	if err := os.WriteFile(filepath.Join(q.dir, ".transferred.jsonl"), []byte(`{"slug":"second","stem":"20260101-1000-MED-second","key":"ABC-7","url":"https://tracker.example/ABC-7"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(q.dir, "20260101-1000-MED-second.md")); err != nil {
+		t.Fatal(err)
+	}
+	q.done("first")
+	if q.wakes("waiter") {
+		t.Fatal("woke with the transferred blocker linked")
+	}
+	q.run("set", "ABC-7", "--unblocks", "waiter")
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+func TestUnlinkingATransferredBlockerWakesAWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	if err := os.WriteFile(filepath.Join(q.dir, ".transferred.jsonl"), []byte(`{"slug":"blocker","stem":"20260101-1000-MED-blocker","key":"ABC-7","url":"https://tracker.example/ABC-7"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(q.dir, "20260101-1000-MED-blocker.md")); err != nil {
+		t.Fatal(err)
+	}
+	if q.wakes("waiter") {
+		t.Fatal("woke with the transferred blocker linked")
+	}
+	q.run("set", "ABC-7", "--unblocks", "waiter")
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+// The whole path by commands: tk wait always takes a date.
+func TestLosingABlockerWakesAWaitWithADateAhead(t *testing.T) {
+	for name, off := range map[string]func(q unblockQueue){
+		"done":   func(q unblockQueue) { q.done("blocker") },
+		"reject": func(q unblockQueue) { q.run("reject", "blocker", "--why", "no need") },
+		"unblocks": func(q unblockQueue) {
+			q.run("set", "blocker", "--unblocks", "waiter")
+			q.done("blocker")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newUnblockQueue(t)
+			q.ticket(q.dir, "blocker", "в работе")
+			q.ticket(q.dir, "waiter", "открыт")
+			q.run("set", "blocker", "--blocks", "waiter")
+			q.run("wait", "waiter", "--until", time.Now().Add(48*time.Hour).Format("2006-01-02 15:04")+": ответ")
+			if q.wakes("waiter") {
+				t.Fatal("woke with the blocker open")
+			}
+			off(q)
+			if !q.wakes("waiter") {
+				t.Fatal("the wait was stranded")
+			}
+		})
+	}
+}
+
+func TestABlockerGoneBeforeTheWaitDoesNotWakeIt(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.ticket(q.dir, "other", "в работе")
+	q.ticket(q.dir, "waiter", "открыт")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.run("set", "other", "--blocks", "waiter")
+	q.done("blocker")
+	q.run("set", "other", "--unblocks", "waiter")
+	q.done("other")
+	q.run("wait", "waiter", "--until", time.Now().Add(48*time.Hour).Format("2006-01-02 15:04")+": ответ")
+	if q.wakes("waiter") {
+		t.Fatal("a blocker closed before the wait woke it")
+	}
+}
+
+func TestAReopenedBlockerKeepsTheWaitUntilClosedAgain(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	q.run("start", "blocker", "--reopen")
+	if q.wakes("waiter") {
+		t.Fatal("woke with the blocker open again")
+	}
+	q.done("blocker")
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+func TestADeletedOrArchivedBlockerStillWakes(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "blocker", "в работе")
+		q.waiting("waiter", "ответ")
+		q.run("set", "blocker", "--blocks", "waiter")
+		q.done("blocker")
+		path := filepath.Join(q.dir, "20260101-1000-MED-blocker.md")
+		if archived {
+			archive := filepath.Join(filepath.Dir(q.dir), "tasks-archive")
+			docsFolderDirs(t, archive)
+			if err := os.Rename(path, filepath.Join(archive, filepath.Base(path))); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if !q.wakes("waiter") {
+			t.Fatalf("archived=%v: the wait was stranded", archived)
+		}
+	}
+}
+
+// Losing a ticket it blocks is no condition of a wait.
+func TestUnlinkingWhatItBlocksDoesNotWakeAWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.waiting("waiter", "ответ")
+	q.ticket(q.dir, "blocked", "в работе")
+	q.run("note", "waiter", "пишут: блокирующих нет")
+	q.run("set", "waiter", "--blocks", "blocked")
+	q.run("set", "waiter", "--unblocks", "blocked")
+	q.done("blocked")
+	if q.wakes("waiter") {
+		t.Fatal("woke without a condition")
+	}
+}
+
+func TestANoteAboutABlockerDoesNotWakeAWait(t *testing.T) {
+	for _, note := range []string{
+		"блокирующая связь с blocker снята", "блокирующий релиз закрыт", "блокирующий blocker закрыт", "связь с blocker снята",
+		"разблокирован — tester — blocker: закрыт", "blocker: связь снята",
+		"первая строка\n- 2026-01-02 10:00 разблокирован — tester — blocker: закрыт",
+	} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "blocker", "готово")
+		q.waiting("waiter", "ответ")
+		text := filepath.Join(q.home, "note.txt")
+		if err := os.WriteFile(text, []byte(note), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		q.run("note", "waiter", "--text", text)
+		if q.wakes("waiter") {
+			t.Errorf("woke on the note %q", note)
+		}
+	}
+}
+
+func TestUnlinkingWithoutALinkDoesNotWakeAWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--unblocks", "waiter")
+	q.done("blocker")
+	if q.wakes("waiter") {
+		t.Fatal("woke without a link taken off")
+	}
+}
+
+func TestLosingTheLastBlockerWakesAWaitWithUnresolvedText(t *testing.T) {
+	for _, until := range []string{"ответ от Jira.", "PROJ-12…15", "git/p2/docs/tasks/20260101-1000-MED-x.md"} {
+		for _, off := range []string{"done", "unblocks"} {
+			q := newUnblockQueue(t)
+			q.ticket(q.dir, "blocker", "в работе")
+			q.waiting("waiter", until)
+			q.run("set", "blocker", "--blocks", "waiter")
+			if off == "unblocks" {
+				q.run("set", "blocker", "--unblocks", "waiter")
+			}
+			q.done("blocker")
+			if !q.wakes("waiter") {
+				t.Errorf("%s %q: the wait was stranded", off, until)
+			}
+		}
+	}
+}
+
+func TestAnOpenTicketNamedInTheWaitStillKeepsIt(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.ticket(q.dir, "open-one", "в работе")
+	q.waiting("waiter", "закрытия open-one")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	if q.wakes("waiter") {
+		t.Fatal("woke with the named ticket open")
+	}
+}
+
+// The record of a lost blocker passes every reader of the journal.
+func TestUnblockedRecordPassesTheReaders(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	for _, args := range [][]string{{"lint"}, {"ls"}, {"ls", "--json"}, {"show", "waiter"}, {"show", "waiter", "--json"}} {
+		var out, errout bytes.Buffer
+		if code := runMain(args, time.Now(), &out, &errout); code != 0 {
+			t.Errorf("tk %v: code=%d out=%q err=%q", args, code, out.String(), errout.String())
+		}
+		if args[0] == "show" && !strings.Contains(out.String(), "разблокирован — tester — blocker: закрыт") {
+			t.Errorf("tk %v lacks the record: %q", args, out.String())
+		}
+		if slices.Equal(args, []string{"ls", "--json"}) && !strings.Contains(out.String(), `"actors":{"tester":"`+time.Now().Format("2006")) {
+			t.Errorf("the record gives no actor time: %s", out.String())
+		}
+	}
+	q.run("start", "waiter")
+	q.run("done", "waiter", "--check", "checked", "--doer", "maker")
+	q.run("archive", "--older", "0d")
+	if got, err := filepath.Glob(filepath.Join(filepath.Dir(q.dir), "tasks-archive", "*-waiter.md")); err != nil || len(got) != 1 {
+		t.Fatalf("archived %q: %v", got, err)
+	}
+}
+
+// Only a ticket in the queue can be open again: the archive is not read.
+func TestAClosedBlockerIsNotLookedUpInTheArchive(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	if err := os.Remove(filepath.Join(q.dir, "20260101-1000-MED-blocker.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(q.dir), "tasks-archive"), []byte("not a folder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+func TestCanTakeSeesTheWokenWaitFromTheCache(t *testing.T) {
+	q := newUnblockQueue(t)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(q.home, ".cache"))
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(q.dir, "20260101-1100-MED-waiter.md"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var out, errout bytes.Buffer
+		if code := runMain([]string{"ls", "--json"}, time.Now(), &out, &errout); code != 0 {
+			t.Fatalf("code=%d err=%q", code, errout.String())
+		}
+		var rows []struct {
+			Slug    string `json:"slug"`
+			CanTake bool   `json:"can_take"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Slug != "waiter" || !rows[0].CanTake {
+			t.Fatalf("rows=%+v", rows)
+		}
+	}
+}

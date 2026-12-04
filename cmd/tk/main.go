@@ -65,7 +65,7 @@ Flags:
   --prio P       new/set/start: CRIT, HIGH, MED, MEDIUM, or LOW (new default MED)
   --diff D       new/set/start: difficulty DO, HUNT, or ARCH
   --why TEXT     new: record a reason for CRIT/HIGH; set/start: record one when promoting to CRIT/HIGH; reject/release: reason
-  --to PROJECT   new: create in PROJECT/docs/tasks; absolute path or project name
+  --to PROJECT   new: create in PROJECT/docs/tasks; absolute path or project name; PROJECT/docs means PROJECT
   --journal      new/set: mark the ticket as a journal entry, hidden from next unless a wait is due
   --parent KEY   transfer: parent item key passed to the transfer command
   --blocks ID    new/set: ticket this ticket blocks (repeatable)
@@ -186,10 +186,13 @@ type taskFacts struct {
 	Blocks, BlockedBy                  []string
 	Actors                             map[string]string
 	RenamedFrom                        []string
+	ClosedBlockers                     []string // blockers the journal records as closed since the last wait
+	Unlinked                           bool     // the journal records a blocking link taken off since the last wait
 }
 
 func factsFromBody(body string) *taskFacts {
 	checker, check, checkerSession := completion(body)
+	closedBlockers, unlinked := blockersGoneSinceWait(body)
 	return &taskFacts{
 		Back: headerValue(body, "Заказчик: "), Why: lineValue(body, "Причина: "),
 		Executor: executor(body), Opener: opener(body), Waits: waiting(body),
@@ -197,6 +200,7 @@ func factsFromBody(body string) *taskFacts {
 		Checker: checker, Check: check, CheckerSession: checkerSession,
 		Plan: planItems(body), Blocks: headerLinks(body, blocksPrefix),
 		BlockedBy: headerLinks(body, blockedPrefix), Actors: journalActors(body), RenamedFrom: renamedFrom(body),
+		ClosedBlockers: closedBlockers, Unlinked: unlinked,
 	}
 }
 
@@ -1062,6 +1066,10 @@ const guideText = `Зависимости
   «требует даты». Когда срок наступил или закрыт названный тикет/блокер,
   tk next выдаёт задачу с пометкой «условие наступило»; tk ls --due показывает
   ожидания с наступившим сроком.
+  tk done и tk reject блокера и tk set --unblocks убирают связь у ждущей задачи.
+  Без открытых блокеров задача сразу попадает в tk next, даже если срок впереди.
+  Другой открытый блокер, в том числе перенесённый, держит её дальше; блокер,
+  открытый заново, — до закрытия.
   tk start ID снимает ожидание; закрытый тикет требует явного tk start ID --reopen.
   Переоткрытие записывается в журнал; остальные переходы по закрытому тикету отказывают.
 `
@@ -1130,27 +1138,10 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 		if err != nil {
 			return fail(errout, err)
 		}
-		root, dir = target, filepath.Join(target, "docs/tasks")
-		main = ""
-	}
-	if o.to != "" {
-		var err error
-		main, err = gitMainRoot(root)
-		if err != nil {
+		if root, main, err = mainProject(filepath.Clean(target)); err != nil {
 			return fail(errout, err)
 		}
-	}
-	if o.to != "" {
-		// --to names a project: a worktree path leads to its main tree whatever the tickets are.
-		if main != "" && main != root {
-			bare, err := bareRepository(main)
-			if err != nil {
-				return fail(errout, err)
-			}
-			if !bare {
-				root, dir = main, filepath.Join(main, "docs/tasks")
-			}
-		}
+		dir = filepath.Join(root, "docs/tasks")
 	} else if main != "" && o.baseRoot != "" {
 		shared, err := sharedTaskRoot(o.baseRoot, main)
 		if err != nil {
@@ -1160,6 +1151,17 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 			root, dir = shared, filepath.Join(shared, "docs/tasks")
 		}
 	}
+	project, err := createProject(root, main, o, errout)
+	if err != nil {
+		return fail(errout, err)
+	}
+	if project != root {
+		if root, main, err = mainProject(project); err != nil {
+			return fail(errout, err)
+		}
+		dir = filepath.Join(root, "docs/tasks")
+		o.to = project // the path from here is not the path from the project: print it whole
+	}
 	if code := validateNewBlockTargets(root, main, o, errout); code != 0 {
 		return code
 	}
@@ -1167,6 +1169,29 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	return createAtBaseTask(root, dir, main, o, out, errout)
+}
+
+// mainProject: a path in a repository leads to its main tree whatever the tickets are.
+func mainProject(path string) (root, main string, err error) {
+	main, err = gitMainRoot(path)
+	if err != nil || main == "" || main == path {
+		return path, main, err
+	}
+	bare, err := bareRepository(main)
+	if err != nil || bare {
+		return path, main, err
+	}
+	return main, main, nil
+}
+
+func createProject(root, main string, o options, errout io.Writer) (string, error) {
+	if o.to != "" {
+		return projectForNew(o.to, root, errout)
+	}
+	if main != "" && main != root { // a linked worktree: its folder name says nothing of the project
+		return root, nil
+	}
+	return newTicketProject(root, errout)
 }
 
 func validateNewBlockTargets(root, main string, o options, errout io.Writer) int {
@@ -1840,7 +1865,13 @@ func resolveTaskBase() (string, string, string, bool, error) {
 	}
 	for candidate := cwd; ; candidate = filepath.Dir(candidate) {
 		if _, err := os.Stat(filepath.Join(candidate, "docs/tasks")); err == nil {
-			return candidate, filepath.Join(candidate, "docs/tasks"), "", true, nil
+			past, err := readsPastNested(candidate)
+			if err != nil {
+				return "", "", "", false, err
+			}
+			if !past {
+				return candidate, filepath.Join(candidate, "docs/tasks"), "", true, nil
+			}
 		}
 		if candidate == home || candidate == filepath.Dir(candidate) {
 			break
@@ -5097,6 +5128,11 @@ func waitConditionReachedErr(t task) (bool, error) {
 			}
 		}
 	}
+	gone, err := removedBlockersReached(t, project, index)
+	if err != nil {
+		return false, err
+	}
+	found = found || gone
 	refs, err := waitReferencesUsing(taskWait(t), index.resolveProject)
 	if err != nil {
 		return false, err
@@ -5117,7 +5153,7 @@ func waitConditionReachedErr(t task) (bool, error) {
 		}
 	}
 	if waitHasUnresolvedCandidate(taskWait(t), refs) {
-		return false, nil
+		return gone, nil
 	}
 	return found, nil
 }
@@ -5364,6 +5400,8 @@ func collectWaitReferenceRequirements(tasks []task, index *waitReferenceIndex) (
 			continue
 		}
 		refs := append([]string(nil), taskBlockedBy(*t)...)
+		closed, _ := taskGoneBlockers(*t)
+		refs = append(refs, closed...)
 		parsed, err := waitReferencesUsing(taskWait(*t), index.resolveProject)
 		if err != nil {
 			return nil, err
@@ -5484,20 +5522,8 @@ func (index *waitReferenceIndex) lookupErr(project, id string) (*task, bool, err
 	} else if ok {
 		return found, ok, nil
 	}
-	if !entry.activeLoaded {
-		entry.activeLoaded = true
-		entry.activeDir = filepath.Join(project, "docs/tasks")
-		entry.activeEntries, entry.activeErr = readWaitEntries(entry.activeDir)
-	}
-	if entry.activeErr != nil {
-		return nil, false, entry.activeErr
-	}
-	if found, ok, ambiguous, err := lookupWaitEntry(entry.activeEntries, filepath.Join(project, "docs/tasks"), id); err != nil {
-		return nil, false, err
-	} else if ambiguous {
-		return nil, false, fmt.Errorf("ambiguous wait reference %q in %s", id, project)
-	} else if ok {
-		return found, ok, nil
+	if found, ok, err := index.lookupActive(project, id); err != nil || ok {
+		return found, ok, err
 	}
 	if !entry.archiveLoaded {
 		entry.archiveLoaded = true
@@ -5513,6 +5539,32 @@ func (index *waitReferenceIndex) lookupErr(project, id string) (*task, bool, err
 		return nil, false, entry.archiveErr
 	}
 	found, ok, ambiguous, err := lookupWaitEntry(entry.archiveEntries, entry.archiveDir, id)
+	if err != nil {
+		return nil, false, err
+	}
+	if ambiguous {
+		return nil, false, fmt.Errorf("ambiguous wait reference %q in %s", id, project)
+	}
+	return found, ok, nil
+}
+
+// lookupActive looks a ticket up in docs/tasks alone, without the archive.
+func (index *waitReferenceIndex) lookupActive(project, id string) (*task, bool, error) {
+	entry := index.project(project)
+	if found, ok, ambiguous := findWaitIndexTask(entry.active, id); ambiguous {
+		return nil, false, fmt.Errorf("ambiguous wait reference %q in %s", id, project)
+	} else if ok {
+		return found, ok, nil
+	}
+	if !entry.activeLoaded {
+		entry.activeLoaded = true
+		entry.activeDir = filepath.Join(project, "docs/tasks")
+		entry.activeEntries, entry.activeErr = readWaitEntries(entry.activeDir)
+	}
+	if entry.activeErr != nil {
+		return nil, false, entry.activeErr
+	}
+	found, ok, ambiguous, err := lookupWaitEntry(entry.activeEntries, filepath.Join(project, "docs/tasks"), id)
 	if err != nil {
 		return nil, false, err
 	}

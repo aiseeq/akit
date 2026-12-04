@@ -550,7 +550,7 @@ func TestUnblockTransferredKeyEdges(t *testing.T) {
 			t.Fatalf("cross-project unblock code=%d", code)
 		}
 		updated, err := readTaskLocked(sampleDir, "b")
-		if err != nil || strings.Contains(updated.body, blockedPrefix+"git/other/a") || !strings.Contains(updated.body, "связь с ABC-7 снята") {
+		if err != nil || strings.Contains(updated.body, blockedPrefix+"git/other/a") || !strings.Contains(updated.body, "разблокирован — tester — ABC-7: связь снята") {
 			t.Fatalf("cross-project relation remains: task=%#v err=%v", updated, err)
 		}
 		if strings.Contains(b.body, "снята") {

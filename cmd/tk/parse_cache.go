@@ -18,7 +18,7 @@ import (
 	"github.com/aiseeq/akit/taskstate"
 )
 
-const parseCacheVersion = 4
+const parseCacheVersion = 5
 const parseCacheRacyWindow = 2 * time.Second
 
 var parseCacheAfterStat func(string)

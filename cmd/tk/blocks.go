@@ -638,7 +638,7 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 				return current.body, nil
 			}
 			body := removeHeaderLink(current.body, blockedPrefix, back)
-			return journal(body, fmt.Sprintf("- %s note — %s: связь с %s снята", timeStamp(), o.by, back)), nil
+			return journal(body, unlinkedRecord(o.by, back)), nil
 		})
 		missing := errors.Is(err, os.ErrNotExist)
 		if err != nil && !missing {
@@ -752,7 +752,7 @@ func unblockTransferredKey(o options, key string, out, errout io.Writer) int {
 				return current.body, nil
 			}
 			changed = true
-			return journal(body, fmt.Sprintf("- %s note — %s: связь с %s снята", timeStamp(), o.by, key)), nil
+			return journal(body, unlinkedRecord(o.by, key)), nil
 		})
 		if err != nil {
 			return fail(errout, err)
@@ -829,7 +829,7 @@ func closeBlockRelations(t task, o options, out, errout io.Writer, code int) int
 				return current.body, nil
 			}
 			removed = true
-			return journal(removeHeaderLink(current.body, blockedPrefix, back), "- "+timeStamp()+" note — "+o.by+": блокирующий "+back+" закрыт"), nil
+			return journal(removeHeaderLink(current.body, blockedPrefix, back), closedBlockerRecord(o.by, back)), nil
 		}); err != nil {
 			fmt.Fprintf(errout, "tk: warning: cannot update %s: %v\n", ref, err)
 			continue

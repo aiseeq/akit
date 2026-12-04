@@ -307,7 +307,8 @@ local tickets available with a warning. `tk external --json` prints that whole l
 reader, without gates and local tickets: `[]` when the project has no source, a nonzero code and
 nothing on stdout when the source fails; `can_take` on each record says whether `tk next` would show
 it to the project's master under the current gate and frozen list. `tk new --to NAME` resolves names in either projects root
-and reports an error if both contain that name. When creating tickets in an eligible repository,
+and reports an error if both contain that name; a path that ends in the `docs` folder of a project means that
+project, and a project of its own named `docs` is a repository or has its own `docs/tasks`. When creating tickets in an eligible repository,
 `tk new` links `docs/tasks` to the shared `tasks/PROJECT` store and records the ignore rule in the
 repository's exclude file when needed.
 
