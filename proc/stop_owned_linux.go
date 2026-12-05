@@ -78,6 +78,12 @@ func StopDescendants(grace time.Duration, sig syscall.Signal) (StopResult, error
 // StopOwnUnit stops a process and its observed descendants when the target and
 // caller share an approved agent cgroup v2 leaf. This is a convenience guard,
 // not a security boundary; pidfds pin each verified process before signaling.
+// The target's parent must be a process manager: PID 1 or a process whose comm
+// is "systemd". A process can set its own comm (prctl PR_SET_NAME), so this
+// check only tells a reparented process from one still owned by a shell or
+// another program. The target's start time is recorded when the stop begins;
+// later scans take only descendants of that same process, so a process that
+// reuses the target PID is not treated as the target.
 func StopOwnUnit(pid int, grace time.Duration, sig syscall.Signal) (StopResult, error) {
 	if err := validateOwnedStopArgs(grace, sig); err != nil {
 		return StopResult{}, err
@@ -100,10 +106,16 @@ func stopOwnUnit(procRoot, cgRoot string, self, pid, uid int, grace time.Duratio
 	if err := ownUnitTargetHasManagerParent(procRoot, pid); err != nil {
 		return StopResult{}, err
 	}
+	target, err := ReadStat(procRoot, pid)
+	if err != nil {
+		return StopResult{}, fmt.Errorf("read target PID %d start: %w", pid, err)
+	}
 	ops := ownedStopOps{
-		scan: func() ([]int, error) { return ownUnitDescendantPIDs(procRoot, cgRoot, self, pid, cg, clPID, uid) },
+		scan: func() ([]int, error) {
+			return ownUnitDescendantPIDs(procRoot, cgRoot, self, pid, target.Start, cg, clPID, uid)
+		},
 		open: func(candidate int) (*trackedOwnedProcess, error) {
-			return ownUnitDescendantTarget(procRoot, self, pid, candidate, cg, clPID, uid)
+			return ownUnitDescendantTarget(procRoot, self, pid, target.Start, candidate, cg, clPID, uid)
 		},
 		verify: func(candidate int, start string) error {
 			return revalidateOwnUnitDescendant(procRoot, self, pid, candidate, cg, clPID, uid, start)
@@ -224,7 +236,14 @@ func processStatus(root string, pid int) (uid, tgid int, err error) {
 	return uid, tgid, nil
 }
 
-func ownUnitDescendantPIDs(root, cgRoot string, self, target int, cg string, clPID, uid int) ([]int, error) {
+// ownUnitChainReachesTarget tells whether an ancestry chain from processAncestry
+// ends at the target recorded when the stop began, not at a process that has
+// since reused its PID.
+func ownUnitChainReachesTarget(chain []processIdentity, targetStart string) bool {
+	return len(chain) != 0 && chain[len(chain)-1].start == targetStart
+}
+
+func ownUnitDescendantPIDs(root, cgRoot string, self, target int, targetStart, cg string, clPID, uid int) ([]int, error) {
 	procs, err := os.ReadFile(filepath.Join(cgRoot, strings.TrimPrefix(cg, "/"), "cgroup.procs"))
 	if err != nil {
 		return nil, fmt.Errorf("read own cgroup.procs: %w", err)
@@ -241,18 +260,22 @@ func ownUnitDescendantPIDs(root, cgRoot string, self, target int, cg string, clP
 			}
 			return nil, fmt.Errorf("verify own-unit cgroup member PID %d: %w", pid, err)
 		}
-		if _, err := processAncestry(root, pid, target); err != nil {
+		chain, err := processAncestry(root, pid, target)
+		if err != nil {
 			if errors.Is(err, errNotDescendant) || Gone(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrProcessDone) {
 				continue
 			}
 			return nil, fmt.Errorf("verify own-unit descendant PID %d ancestry: %w", pid, err)
+		}
+		if !ownUnitChainReachesTarget(chain, targetStart) {
+			continue
 		}
 		pids = append(pids, pid)
 	}
 	return pids, nil
 }
 
-func ownUnitDescendantTarget(root string, self, target, pid int, cg string, clPID, uid int) (*trackedOwnedProcess, error) {
+func ownUnitDescendantTarget(root string, self, target int, targetStart string, pid int, cg string, clPID, uid int) (*trackedOwnedProcess, error) {
 	if err := validateOwnUnitTarget(root, self, pid, cg, clPID, uid); err != nil {
 		return nil, err
 	}
@@ -264,6 +287,9 @@ func ownUnitDescendantTarget(root string, self, target, pid int, cg string, clPI
 	before, err := processAncestry(root, pid, target)
 	if err != nil {
 		return nil, err
+	}
+	if !ownUnitChainReachesTarget(before, targetStart) {
+		return nil, fmt.Errorf("%w: target PID %d was replaced by another process", errStopTargetChanged, target)
 	}
 	stat, err := ReadStat(root, pid)
 	if err != nil {

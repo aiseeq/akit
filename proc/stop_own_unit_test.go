@@ -189,7 +189,7 @@ func TestStopOwnUnitRejectsPIDReuseAfterPidfdOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ownUnitDescendantTarget(procRoot, 600, 500, 500, cg, clPID, 1000)
+	_, err = ownUnitDescendantTarget(procRoot, 600, 500, "42", 500, cg, clPID, 1000)
 	if err == nil || !strings.Contains(err.Error(), "changed during validation") || signals != 0 {
 		t.Fatalf("ownUnitDescendantTarget error=%v, signals=%d; want PID reuse rejection and no signal", err, signals)
 	}
@@ -207,7 +207,7 @@ func TestStopOwnUnitRevalidatesAfterPidfdOpen(t *testing.T) {
 		writeTestFile(t, filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"), "0::/user.slice/other.scope\n")
 	}
 	t.Cleanup(func() { openProcessPidfd, afterDescendantPidfdOpen = oldOpen, oldAfterOpen })
-	_, err = ownUnitDescendantTarget(procRoot, 600, 500, 500, cg, clPID, 1000)
+	_, err = ownUnitDescendantTarget(procRoot, 600, 500, "42", 500, cg, clPID, 1000)
 	if err == nil || !strings.Contains(err.Error(), "different cgroup") {
 		t.Fatalf("ownUnitDescendantTarget after cgroup change = %v; want repeated membership refusal", err)
 	}
@@ -228,7 +228,7 @@ func TestStopOwnUnitRevalidatesAncestryAfterPidfdOpen(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { openProcessPidfd, afterDescendantPidfdOpen = oldOpen, oldAfterOpen })
-	_, err = ownUnitDescendantTarget(procRoot, 600, 500, 501, cg, clPID, 1000)
+	_, err = ownUnitDescendantTarget(procRoot, 600, 500, "42", 501, cg, clPID, 1000)
 	if err == nil || !strings.Contains(err.Error(), "changed during validation") {
 		t.Fatalf("ownUnitDescendantTarget after ancestry change = %v; want ancestry refusal", err)
 	}
@@ -248,7 +248,7 @@ func TestStopOwnUnitRevalidatesStartAfterAncestryRead(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { openProcessPidfd, afterOwnUnitAncestryRead = oldOpen, oldAfterAncestry })
-	_, err = ownUnitDescendantTarget(procRoot, 600, 500, 500, cg, clPID, 1000)
+	_, err = ownUnitDescendantTarget(procRoot, 600, 500, "42", 500, cg, clPID, 1000)
 	if err == nil || !strings.Contains(err.Error(), "changed during validation") {
 		t.Fatalf("ownUnitDescendantTarget after stat change = %v; want PID reuse refusal", err)
 	}
@@ -268,7 +268,7 @@ func TestStopOwnUnitRevalidatesPIDBeforeSignal(t *testing.T) {
 	ops := ownedStopOps{
 		scan: func() ([]int, error) { return []int{500}, nil },
 		open: func(pid int) (*trackedOwnedProcess, error) {
-			return ownUnitDescendantTarget(procRoot, 600, 500, pid, cg, clPID, 1000)
+			return ownUnitDescendantTarget(procRoot, 600, 500, "42", pid, cg, clPID, 1000)
 		},
 		verify: func(pid int, start string) error {
 			if !replaced {
@@ -298,7 +298,7 @@ func TestStopOwnUnitRevalidatesCgroupBeforeSignal(t *testing.T) {
 	ops := ownedStopOps{
 		scan: func() ([]int, error) { return []int{500}, nil },
 		open: func(pid int) (*trackedOwnedProcess, error) {
-			return ownUnitDescendantTarget(procRoot, 600, 500, pid, cg, clPID, 1000)
+			return ownUnitDescendantTarget(procRoot, 600, 500, "42", pid, cg, clPID, 1000)
 		},
 		verify: func(pid int, start string) error {
 			writeTestFile(t, filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"), "0::/user.slice/other.scope\n")
@@ -388,14 +388,16 @@ func TestStopOwnUnitLiveScope(t *testing.T) {
 	launcherUnit := fmt.Sprintf("agent-pstoptest-launch-%d.service", os.Getpid())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	// --pipe connects the helper's stdout and stderr to this test, so a helper
+	// failure shows its own message rather than only the launcher exit status.
 	cmd := exec.CommandContext(ctx, systemdRun,
-		"--user", "--wait", "--unit", launcherUnit,
+		"--user", "--wait", "--pipe", "--unit", launcherUnit,
 		"--setenv=AKIT_LIVE_OWN_UNIT_HELPER=1",
 		"--setenv=AKIT_LIVE_OWN_UNIT_PID="+pidFile,
 		"--setenv=AKIT_PSTOP_PATH="+pstop,
 		"--", systemdRun, "--user", "--scope", "--slice=agents.slice", "-u", unit, "--", os.Args[0], "-test.run=^TestStopOwnUnitLiveScope$")
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("systemd-run test launcher: %v: %s", err, output)
+		t.Fatalf("systemd-run test launcher: %v; helper output:\n%s", err, output)
 	}
 }
 

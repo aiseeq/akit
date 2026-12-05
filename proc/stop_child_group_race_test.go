@@ -180,10 +180,11 @@ func TestStopChildGroupCancelRaceStress(t *testing.T) {
 				var mu sync.Mutex
 				var cancelCalled bool
 				var cancelErr error
+				var cancelResult StopResult
 				cmd.Cancel = func() error {
-					_, err := StopChildGroup(cmd, 0, syscall.SIGKILL)
+					result, err := StopChildGroup(cmd, 0, syscall.SIGKILL)
 					mu.Lock()
-					cancelCalled, cancelErr = true, err
+					cancelCalled, cancelResult, cancelErr = true, result, err
 					mu.Unlock()
 					return err
 				}
@@ -221,7 +222,7 @@ func TestStopChildGroupCancelRaceStress(t *testing.T) {
 				timer.Stop()
 				cancel()
 				mu.Lock()
-				wasCalled, stopErr := cancelCalled, cancelErr
+				wasCalled, stopResult, stopErr := cancelCalled, cancelResult, cancelErr
 				mu.Unlock()
 				if isGuaranteed {
 					guaranteed.Add(1)
@@ -238,7 +239,8 @@ func TestStopChildGroupCancelRaceStress(t *testing.T) {
 						t.Errorf("iteration %d: Cancel returned %v", i, stopErr)
 					}
 					if !trackedMemberGone(fd, time.Second) {
-						t.Errorf("iteration %d: group member survived Cancel", i)
+						memberStat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+						t.Errorf("iteration %d: group member survived Cancel: leader %d, Cancel result %+v, member stat %.60q", i, cmd.Process.Pid, stopResult, memberStat)
 					}
 				} else {
 					alive, err := processAlive(&trackedProcess{fd: fd})
@@ -305,4 +307,35 @@ func startRaceGroup(t *testing.T) (*exec.Cmd, int) {
 	})
 	waitReady(t, ready)
 	return cmd, readPID(t, pidFile)
+}
+
+// groupStatLine is a /proc/<pid>/stat line with the given parent and group.
+func groupStatLine(pid, ppid, pgid int) string {
+	return fmt.Sprintf("%d (sleep) S %d %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 42\n", pid, ppid, pgid)
+}
+
+// A discovery scan reads /proc in name order, so a member (1002) is read before
+// its leader (999). If the leader exits between the two reads, the snapshot
+// holds the member under a parent that is gone, while the member has already
+// been reparented to the caller. Discovery must still find it.
+func TestDiscoverCommandTargetsFindsMemberWhoseLeaderExitedDuringScan(t *testing.T) {
+	root := t.TempDir()
+	const self, leader, member, outsider = 114, 999, 1002, 1003
+	writeTestFile(t, filepath.Join(root, strconv.Itoa(self), "stat"), groupStatLine(self, 1, self))
+	writeTestFile(t, filepath.Join(root, strconv.Itoa(member), "stat"), groupStatLine(member, leader, leader))
+	// An unrelated process whose parent also exited is not taken by its group.
+	writeTestFile(t, filepath.Join(root, strconv.Itoa(outsider), "stat"), groupStatLine(outsider, leader, outsider))
+	realRead := readCommandAncestryStat
+	readCommandAncestryStat = func(root string, pid int) (Stat, error) {
+		stat, err := realRead(root, pid)
+		if pid == member || pid == outsider {
+			stat.Ppid = self
+		}
+		return stat, err
+	}
+	t.Cleanup(func() { readCommandAncestryStat = realRead })
+	targets, err := discoverCommandTargets(root, self, leader)
+	if err != nil || len(targets) != 1 || targets[0] != member {
+		t.Fatalf("discoverCommandTargets = (%v, %v); want [%d]", targets, err, member)
+	}
 }

@@ -57,6 +57,13 @@ func discoverCommandTargets(root string, self, leader int) ([]int, error) {
 			continue
 		}
 		chain, descendant := snapshotAncestry(stats, pid, self)
+		if !descendant && stat.Pgid == leader {
+			// The snapshot reads processes one by one: a parent that exited
+			// after its child was read leaves a gap, though the child is
+			// already reparented to a subreaper. Walk the live chain instead.
+			live, err := processAncestry(root, pid, self)
+			chain, descendant = live, err == nil
+		}
 		if !descendant {
 			continue
 		}
