@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +25,11 @@ type waitCallRow struct {
 	seq    uint64
 	rec    string
 	record waitrec.Record
+	gen    uint64
 }
+
+// waitGen is the generation of the files rows of the fake.
+const waitGen = 7
 
 // storeWaits fills wait_calls as the loader does: a row for each command and output of the events, and for each
 // completion of a rollout.
@@ -35,13 +40,13 @@ func (s *waitCH) storeWaits(t *testing.T) {
 		rows := []waitCallRow{}
 		for _, e := range f.events {
 			if e.ev.Role == transcript.Cmd || e.ev.Role == transcript.Out {
-				rows = append(rows, waitCallRow{waitrec.Version, e.seq, string(e.ev.Role), waitrec.FromEvent(e.ev)})
+				rows = append(rows, waitCallRow{waitrec.Version, e.seq, string(e.ev.Role), waitrec.FromEvent(e.ev), waitGen})
 			}
 		}
 		if waitrec.IsRollout(f.path) {
 			_, err := transcript.ReadReaderCalls(f.path, strings.NewReader(strings.Join(f.raw[:f.lines], "\n")+"\n"), func(transcript.Event) {}, func(c transcript.CodexCommandResult) {
 				if record, ok := waitrec.Stored(c); ok {
-					rows = append(rows, waitCallRow{waitrec.Version, 0, "done", record})
+					rows = append(rows, waitCallRow{waitrec.Version, 0, "done", record, waitGen})
 				}
 			})
 			if err != nil {
@@ -54,23 +59,49 @@ func (s *waitCH) storeWaits(t *testing.T) {
 
 const (
 	wantWaitLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
-	wantCovered   = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sum(bytes), min(line) FROM (" +
-		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND ts >= {since:DateTime64(3, 'UTC')}" +
-		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE ver = {ver:UInt16} AND rec IN ('cmd', 'out') AND " + wantWaitLines + " AND ts >= {since:DateTime64(3, 'UTC')}" +
+	wantWaitRows  = "ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND " + wantWaitLines
+	wantSince     = "ts >= {since:DateTime64(3, 'UTC')}"
+	wantCovered   = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sumIf(bytes, " + wantSince + "), minIf(line, " + wantSince + "), countIf(" + wantSince + ") FROM (" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND " + wantSince +
+		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND " + wantSince +
 		") GROUP BY file_id, side FORMAT TabSeparated"
+	wantCoveredWhole = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sumIf(bytes, " + wantSince + "), minIf(line, " + wantSince + "), countIf(" + wantSince + ") FROM (" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND (" + wantSince + " OR " + wantWaitFirst + ")" +
+		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND (" + wantSince + " OR " + wantWaitFirst + ")" +
+		" UNION ALL SELECT file_id, 'early', line, seq, toString(rec), ts, toUInt64(0) FROM wait_calls WHERE rec = 'cmd' AND " + wantWaitRows + " AND ts < {since:DateTime64(3, 'UTC')} AND (" +
+		"(file_id, call_id) IN (SELECT file_id, call_id FROM wait_calls WHERE " + wantWaitRows + " AND rec = 'cmd' AND " + wantSince + ")" +
+		" OR poll AND (file_id, call_id) IN (SELECT file_id, call_id FROM wait_calls WHERE " + wantWaitRows + " AND rec = 'out' AND " + wantSince + ")" +
+		" OR message_id != '' AND (file_id, message_id) IN (SELECT file_id, message_id FROM wait_calls WHERE " + wantWaitRows + " AND rec = 'cmd' AND " + wantSince + "))" +
+		` UNION ALL SELECT file_id, 'unrecorded', line, toUInt16(0), '', toDateTime64(0, 3, 'UTC'), toUInt64(0) FROM raw ARRAY JOIN extractAll(raw, '"(?:id|call_id)":\\s*"([^"]+)"') AS id` +
+		" PREWHERE file_id IN {unrecorded:Array(UInt64)} AND NOT " + wantWaitFirst +
+		" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + wantWaitFirst + ")" +
+		" WHERE (file_id, id) IN (SELECT file_id, call_id FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND " + wantSince +
+		" UNION ALL SELECT file_id, message_id FROM wait_calls WHERE rec = 'cmd' AND message_id != '' AND " + wantWaitRows + " AND " + wantSince + ")" +
+		") GROUP BY file_id, side FORMAT TabSeparated"
+	wantRecorded  = "SELECT file_id, min(line) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " GROUP BY file_id FORMAT TabSeparated"
 	wantWaitFirst = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
-	wantCompleted = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
-		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE ver = {ver:UInt16} AND rec = 'done' AND ` + wantWaitLines + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
-	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text " +
-		"FROM wait_calls WHERE ver = {ver:UInt16} AND " + wantWaitLines + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND ts >= {since:DateTime64(3, 'UTC')}) ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
+	wantCompleted = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count() FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
+		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND ` + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
+	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns " +
+		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantSince + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )
 
-var waitCallQueries = []string{"wait-covered", "wait-completed", "wait-records"}
+var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-completed", "wait-records"}
+
+// waitIDsRe is the pattern of waitIDs in the SQL.
+var waitIDsRe = regexp.MustCompile(`"(?:id|call_id)":\s*"([^"]+)"`)
 
 // waitCalls answers the queries of wait_calls; false — it answered that there is no such table.
 func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.ResponseWriter, row func(...any)) bool {
-	if want := map[string]string{"wait-covered": wantCovered, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; sql != want {
+	whole := name == "wait-covered" && sql == wantCoveredWhole
+	if want := map[string]string{"wait-recorded": wantRecorded, "wait-covered": wantCovered, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; sql != want && !whole {
 		s.t.Errorf("%s:\n%s\nwant %s", name, sql, want)
+	}
+	// a query of raw holds long texts: it goes with the small blocks of rawSettings
+	for setting := range rawSettings {
+		if strings.Contains(sql, "FROM raw") && q.Get(setting) != rawSettings.Get(setting) {
+			s.t.Errorf("%s without %s=%s", name, setting, rawSettings.Get(setting))
+		}
 	}
 	if s.waits == nil {
 		w.Header().Set("X-ClickHouse-Exception-Code", "60")
@@ -78,7 +109,7 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		return false
 	}
 	since := chParseTime(s.t, q.Get("param_since"))
-	ids, lines := chArray(q.Get("param_files")), chArray(q.Get("param_lines"))
+	ids, lines, gens := chArray(q.Get("param_files")), chArray(q.Get("param_lines")), chArray(q.Get("param_gens"))
 	for _, f := range s.files {
 		at := slices.Index(ids, strconv.FormatUint(f.id, 10))
 		if at < 0 {
@@ -88,30 +119,54 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		if err != nil {
 			s.t.Error(err)
 		}
-		in := func(line int, ts time.Time) bool { return line <= last && !ts.Truncate(time.Millisecond).Before(since) }
-		ver := func(r waitCallRow) bool { return strconv.Itoa(r.ver) == q.Get("param_ver") }
-		type sum struct{ n, hash, bytes, first uint64 }
-		var events, calls sum
+		taken := func(r waitCallRow) bool {
+			return strconv.Itoa(r.ver) == q.Get("param_ver") && strconv.FormatUint(r.gen, 10) == gens[at] && r.record.Line <= last
+		}
+		if name == "wait-recorded" {
+			recorded := 0
+			for _, r := range s.waits[f.id] {
+				if r.rec != "done" && taken(r) && (recorded == 0 || r.record.Line < recorded) {
+					recorded = r.record.Line
+				}
+			}
+			if recorded > 0 {
+				row(f.id, recorded)
+			}
+			continue
+		}
+		first := 0
+		if name != "wait-covered" || whole {
+			if first, err = strconv.Atoi(chArray(q.Get("param_first"))[at]); err != nil {
+				s.t.Error(err)
+			}
+		}
+		from := func(ts time.Time) bool { return !ts.Truncate(time.Millisecond).Before(since) }
+		in := func(line int, ts time.Time) bool { return line <= last && (from(ts) || whole && line >= first) }
+		type sum struct{ n, hash, bytes, first, from uint64 }
+		var events, calls, early, unrecorded sum
 		add := func(s *sum, line int, seq uint64, rec string, ts time.Time, bytes int) {
 			h := fnv.New64a()
 			fmt.Fprintf(h, "%d %d %s %d", line, seq, rec, ts.UnixMilli())
-			if s.n == 0 || uint64(line) < s.first {
-				s.first = uint64(line)
+			s.n, s.hash = s.n+1, s.hash^h.Sum64()
+			if name != "wait-covered" || from(ts) {
+				if s.from == 0 || uint64(line) < s.first {
+					s.first = uint64(line)
+				}
+				s.from, s.bytes = s.from+1, s.bytes+uint64(bytes)
 			}
-			s.n, s.hash, s.bytes = s.n+1, s.hash^h.Sum64(), s.bytes+uint64(bytes)
 		}
 		tell := func() {
 			if events.n > 0 {
-				row(f.id, "lines", events.n, events.hash, 0, events.first)
+				row(f.id, "lines", events.n, events.hash, 0, events.first, events.from)
 			}
 			if calls.n > 0 {
-				row(f.id, "calls", calls.n, calls.hash, calls.bytes, calls.first)
+				row(f.id, "calls", calls.n, calls.hash, calls.bytes, calls.first, calls.from)
 			}
-		}
-		first := 0
-		if name != "wait-covered" {
-			if first, err = strconv.Atoi(chArray(q.Get("param_first"))[at]); err != nil {
-				s.t.Error(err)
+			if early.n > 0 {
+				row(f.id, "early", early.n, early.hash, 0, 0, 0)
+			}
+			if unrecorded.n > 0 {
+				row(f.id, "unrecorded", unrecorded.n, 0, 0, 0, 0)
 			}
 		}
 		switch name {
@@ -122,7 +177,7 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 				}
 			}
 			for _, r := range s.waits[f.id] {
-				if r.rec == "done" && ver(r) && r.record.Line >= first && r.record.Line <= last {
+				if r.rec == "done" && taken(r) && r.record.Line >= first {
 					add(&calls, r.record.Line, 0, "", time.Time{}, len(r.record.Command))
 				}
 			}
@@ -134,9 +189,38 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 					add(&events, e.ev.Line, e.seq, string(e.ev.Role), e.ev.Time, 0)
 				}
 			}
+			after := map[string]bool{}
 			for _, r := range s.waits[f.id] {
-				if r.rec != "done" && ver(r) && in(r.record.Line, r.record.Time) {
+				if r.rec != "done" && taken(r) && in(r.record.Line, r.record.Time) {
 					add(&calls, r.record.Line, r.seq, r.rec, r.record.Time, len(r.record.Command)+len(r.record.ErrText))
+				}
+				if r.rec != "done" && taken(r) && from(r.record.Time) {
+					after[r.rec+" call "+r.record.CallID] = true
+					after[r.rec+" message "+r.record.MessageID] = true
+				}
+			}
+			for _, r := range s.waits[f.id] {
+				c := r.record
+				if whole && r.rec == "cmd" && taken(r) && !from(c.Time) &&
+					(after["cmd call "+c.CallID] || c.Poll && after["out call "+c.CallID] || c.MessageID != "" && after["cmd message "+c.MessageID]) {
+					add(&early, c.Line, r.seq, r.rec, c.Time, 0)
+				}
+			}
+			searched := whole && slices.Contains(chArray(q.Get("param_unrecorded")), strconv.FormatUint(f.id, 10))
+			if searched && (first <= 1 || first > last) {
+				s.t.Errorf("the lines of %s before its first record %d of %d are searched", f.path, first, last)
+			}
+			commands := map[int]bool{}
+			for _, e := range f.events {
+				if searched && e.ev.Role == transcript.Cmd && e.ev.Line < first {
+					commands[e.ev.Line] = true
+				}
+			}
+			for line := range commands {
+				for _, id := range waitIDsRe.FindAllStringSubmatch(f.raw[line-1], -1) {
+					if after["cmd call "+id[1]] || after["out call "+id[1]] || after["cmd message "+id[1]] {
+						unrecorded.n++
+					}
 				}
 			}
 			tell()
@@ -149,9 +233,11 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 			}
 			return int(a.seq) - int(b.seq)
 		})
+		subMS := func(t time.Time) int { return t.Nanosecond() % int(time.Millisecond) }
 		for _, r := range rows {
-			if c := r.record; ver(r) && (r.rec == "done" && c.Line >= first && c.Line <= last || r.rec != "done" && in(c.Line, c.Time)) {
-				row(f.id, c.Line, r.rec, c.Time.UnixMilli(), max(c.Started.UnixMilli(), 0), c.CallID, c.MessageID, c.Who, c.Sidechain, c.BG, c.Poll, c.Running, c.Session, c.Command, c.ErrText)
+			if c := r.record; taken(r) && (r.rec == "done" && c.Line >= first || r.rec != "done" && from(c.Time)) {
+				row(f.id, c.Line, r.rec, c.Time.UnixMilli(), max(c.Started.UnixMilli(), 0), c.CallID, c.MessageID, c.Who, c.Sidechain, c.BG, c.Poll, c.Running, c.Session, c.Command, c.ErrText,
+					subMS(c.Time), subMS(c.Started))
 			}
 		}
 	}
@@ -225,6 +311,7 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 		"stored thrice":        {"plain", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[0], rows[0]) }},
 		"twice for another":    {"plain", func(rows []waitCallRow) []waitCallRow { rows[2] = rows[0]; return rows }},
 		"another version":      {"plain", first(func(r *waitCallRow) { r.ver++ })},
+		"another generation":   {"plain", first(func(r *waitCallRow) { r.gen++ })},
 		"another time":         {"plain", first(func(r *waitCallRow) { r.record.Time = r.record.Time.Add(time.Millisecond) })},
 		"another place":        {"plain", first(func(r *waitCallRow) { r.seq++ })},
 		"another line":         {"plain", first(func(r *waitCallRow) { r.record.Line++ })},
@@ -238,6 +325,7 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 		"first completion lost":      {"rollout-ran", noDone(1)},
 		"last completion lost":       {"rollout-ran", noDone(3)},
 		"completion of no version":   {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-1].ver++; return rows }},
+		"completion of another gen":  {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-1].gen++; return rows }},
 		"completion stored twice":    {"rollout-ran", func(rows []waitCallRow) []waitCallRow { return append(rows, rows[len(rows)-1]) }},
 		"completion of another line": {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-1].record.Line++; return rows }},
 		"completions of one line":    {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-2] = rows[len(rows)-1]; return rows }},
@@ -276,7 +364,7 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 	}
 	row := func(fields ...string) func(http.ResponseWriter) { return text(strings.Join(fields, "\t") + "\n") }
 	record := func(at int, value string) func(http.ResponseWriter) {
-		fields := strings.Fields("4194304 1 cmd 1 0 c m Bash false false false false s x e")
+		fields := strings.Fields("4194304 1 cmd 1 0 c m Bash false false false false s x e 0 0")
 		fields[at] = value
 		return row(fields...)
 	}
@@ -299,8 +387,8 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
 		}},
 		{"fields", "wait-covered", "wait-covered: 4 fields in a row", row("1", "events", "2", "3")},
-		{"id", "wait-covered", `"x"`, row("x", "events", "2", "3", "4", "5")},
-		{"number", "wait-covered", `"x"`, row("1", "calls", "2", "3", "4", "x")},
+		{"id", "wait-covered", `"x"`, row("x", "events", "2", "3", "4", "5", "6")},
+		{"number", "wait-covered", `"x"`, row("1", "calls", "2", "3", "4", "5", "x")},
 		{"completion fields", "wait-completed", "wait-completed: 4 fields in a row", row("1", "lines", "2", "3")},
 		{"record fields", "wait-records", "2 fields in a row", row("1", "2")},
 		{"record id", "wait-records", `"x"`, record(0, "x")},
@@ -308,6 +396,8 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 		{"record time", "wait-records", `"x"`, record(3, "x")},
 		{"record start", "wait-records", `"x"`, record(4, "x")},
 		{"record flag", "wait-records", `"maybe"`, record(11, "maybe")},
+		{"record time past its millisecond", "wait-records", `"x"`, record(15, "x")},
+		{"record start past its millisecond", "wait-records", `"x"`, record(16, "x")},
 		{"record of another", "wait-records", "file id 7 was not asked for", record(0, "7")},
 	} {
 		if tc.answer != nil {
@@ -382,6 +472,36 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 	}
 }
 
+// Between the new tl and the restart of the loader that adds gen to wait_calls the server knows no such column: each
+// form reads the lines of all its transcripts at once, says nothing of it on stderr, and the journal keeps the reason.
+func TestDBWaitBeforeTheLoaderAddsGen(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+		if name != "wait-covered" {
+			return false
+		}
+		w.Header().Set("X-ClickHouse-Exception-Code", "47")
+		http.Error(w, "Code: 47. DB::Exception: Unknown expression or function identifier `gen` in scope SELECT file_id FROM wait_calls", http.StatusNotFound)
+		return true
+	})
+	for _, args := range waitForms {
+		want := waitAnswer(t, e, backendFiles, args...)
+		ch.reset()
+		e.fallback = &fallbackState{}
+		if got := waitAnswer(t, e, backendDB, args...); got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+		if !strings.Contains(e.fallback.lines, "code 47") || e.fallback.reason != "" {
+			t.Errorf("%q: reason %q, of the fallback %q", args, e.fallback.lines, e.fallback.reason)
+		}
+		if ch.count["wait-covered"] != 1 || ch.count["wait-completed"]+ch.count["wait-records"] != 0 {
+			t.Errorf("%q: asked %v", args, ch.count)
+		}
+	}
+}
+
 // A transcript whose records come not as they were counted is read by its lines.
 func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
 	e, files, _ := waitCorpus(t)
@@ -452,6 +572,206 @@ func TestDBWaitChecksWhatTheRecordsAnswer(t *testing.T) {
 	}
 }
 
+// A transcript rewritten in place with the same lines and times and loaded again by a loader without the table has
+// its old rows still there, which agree with the new events: their generation sends it to its lines.
+func TestDBWaitReadsLinesOfARewrittenTranscript(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	old := ch.waits
+	data, err := os.ReadFile(files["plain"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files["plain"], []byte(strings.ReplaceAll(string(data), waitProgram+" run", "toolgrog run")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch = waitServer(t, files)
+	ch.waits = old
+	ch.row = func(_ string, _ int, f *chFile, r *waitFileRow) {
+		if f.path == files["plain"] {
+			r.gen = waitGen + 1
+		}
+	}
+	for _, args := range [][]string{waitForms[0], waitForms[7], {"00000011-0000", "--wait", waitProgram}} {
+		ch.reset()
+		var trace strings.Builder
+		e.dbTrace = &trace
+		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		}
+		e.dbTrace = nil
+		// --wait over all transcripts leaves it out once its events tell it runs no such program
+		read, narrows := ch.readNames(files), slices.Contains(args, "--all") && !slices.Contains(args, "--wait-all")
+		if slices.Contains(read, "plain") == narrows || !strings.Contains(trace.String(), "/"+filepath.Base(files["plain"])+": 6 events, 0 records") {
+			t.Errorf("%q: read the lines of %v\n%s", args, read, trace.String())
+		}
+	}
+}
+
+// earlyUse — a call of waitProgram at a clock time of 2026-10-25.
+func earlyUse(clock, message, id string) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-10-25T%sZ","message":{"id":%q,"role":"assistant","content":[{"type":"tool_use","id":%q,"name":"Bash","input":{"command":"%s a"}}]}}`, clock, message, id, waitProgram)
+}
+
+// earlyOut — the result of call id at a clock time of 2026-10-25.
+func earlyOut(clock, id string) string {
+	return fmt.Sprintf(`{"type":"user","timestamp":"2026-10-25T%sZ","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":%q,"content":"ok"}]}}`, clock, id)
+}
+
+// --wait-all tracks all records of a transcript: a call before the records read that shares an id or a message with
+// them sends the transcript to its lines.
+func TestDBWaitAllReadsLinesOfEarlyCalls(t *testing.T) {
+	use, out := earlyUse, earlyOut
+	for _, tc := range []struct {
+		name string
+		rows []string
+		read bool
+	}{
+		// the call id was given two hours before the window, never answered: the files take the second call for a repeat
+		{"repeated id", []string{use("08:00:00", "m1", "k1"), use("10:20:00", "m2", "k1"), out("10:20:10", "k1")}, true},
+		// the first call of the message starts the second
+		{"message of an hour and more", []string{use("08:59:00", "m1", "k1"), use("10:20:00", "m1", "k2"), out("10:20:05", "k1"), out("10:20:10", "k2")}, true},
+		{"answered before", []string{use("08:00:00", "m1", "k1"), out("08:00:10", "k1"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, false},
+		{"answered in the window", []string{use("08:00:00", "m1", "k1"), use("10:20:00", "m2", "k2"), out("10:20:05", "k1"), out("10:20:10", "k2")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeHome(t)
+			files := map[string]string{
+				"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
+				"early":   writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", tc.rows...),
+			}
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			for _, args := range [][]string{{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}, {"--all", "--since", "2026-10-25T10:00:00Z", "--wait", waitProgram}} {
+				ch.reset()
+				if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+					t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+				}
+				// --wait tracks only the window
+				if read := slices.Contains(ch.readNames(files), "early"); read != (tc.read && args[3] == "--wait-all") {
+					t.Errorf("%q: read the lines of %v", args, ch.readNames(files))
+				}
+			}
+		})
+	}
+}
+
+// A transcript begun before wait_calls was there has no records of its first lines. --wait-all compares it from its
+// first record, and the command lines before that are searched for the ids of the records instead.
+func TestDBWaitAllBeforeTheTable(t *testing.T) {
+	use, out := earlyUse, earlyOut
+	for _, tc := range []struct {
+		name string
+		rows []string
+		born int    // the first line with records
+		lost int    // a line whose records are lost
+		why  string // of the read
+	}{
+		{"no shared id", []string{use("06:00:00", "m0", "k0"), out("06:00:10", "k0"), use("08:00:00", "m1", "k1"), out("08:00:10", "k1"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, 3, 0, ""},
+		{"all lines recorded", []string{use("06:00:00", "m0", "k0"), out("06:00:10", "k0"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, 1, 0, ""},
+		{"repeated id", []string{use("06:00:00", "m0", "k2"), use("08:00:00", "m1", "k1"), out("08:00:10", "k1"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, 2, 0, "1 command lines without records"},
+		{"message of an hour and more", []string{use("08:59:00", "m1", "k1"), use("10:20:00", "m1", "k2"), out("10:20:05", "k1"), out("10:20:10", "k2")}, 2, 0, "2 command lines without records"},
+		{"id of an output", []string{use("06:00:00", "m0", "k0"), use("08:00:00", "m1", "k1"), out("08:00:10", "k1"), use("10:20:00", "m2", "k2"), out("10:20:05", "k0"), out("10:20:10", "k2")}, 2, 0, "1 command lines without records"},
+		{"no records, none in the window", []string{use("06:00:00", "m0", "k0"), out("06:00:10", "k0"), userRecord("2026-10-25T10:30:00.000Z", "later")}, 4, 0, ""},
+		{"no records, none in the window, the last a command", []string{userRecord("2026-10-25T10:30:00.000Z", "later"), use("06:00:00", "m0", "k0")}, 3, 0, ""},
+		{"a record lost before the window", []string{use("06:00:00", "m0", "k0"), out("06:00:10", "k0"), use("08:00:00", "m1", "k1"), out("08:00:10", "k1"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, 1, 3, "6 events, 5 records"},
+		{"records begin in the window", []string{use("06:00:00", "m0", "k0"), out("06:00:10", "k0"), use("10:20:00", "m2", "k2"), out("10:20:10", "k2")}, 4, 0, "2 events, 1 records"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeHome(t)
+			files := map[string]string{
+				"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
+				"early":   writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", tc.rows...),
+			}
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			for _, f := range ch.files {
+				if f.path == files["early"] {
+					ch.waits[f.id] = slices.DeleteFunc(ch.waits[f.id], func(r waitCallRow) bool { return r.record.Line < tc.born || r.record.Line == tc.lost })
+				}
+			}
+			var trace strings.Builder
+			e.dbTrace = &trace
+			args := []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}
+			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+				t.Errorf("files: %s\ndb: %s", want, got)
+			}
+			if read := slices.Contains(ch.readNames(files), "early"); read != (tc.why != "") || !strings.Contains(trace.String(), tc.why) {
+				t.Errorf("read the lines of %v\n%s", ch.readNames(files), trace.String())
+			}
+		})
+	}
+}
+
+// When the first records are not told as asked, --wait-all reads the lines of all its transcripts.
+func TestDBWaitAllWithoutFirstRecordsReadsLines(t *testing.T) {
+	e := fakeHome(t)
+	files := map[string]string{
+		"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
+		"early":   writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2")),
+	}
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	args := []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}
+	for _, tc := range []struct {
+		name, want string
+		answer     func(http.ResponseWriter)
+	}{
+		{"refused", "code 241", func(w http.ResponseWriter) {
+			w.Header().Set("X-ClickHouse-Exception-Code", "241")
+			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
+		}},
+		{"fields", "wait-recorded: 3 fields in a row", func(w http.ResponseWriter) { _, _ = w.Write([]byte("1\t2\t3\n")) }},
+		{"line", `"x"`, func(w http.ResponseWriter) { _, _ = w.Write([]byte("1\tx\n")) }},
+	} {
+		ch.reset()
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+			if name == "wait-recorded" {
+				tc.answer(w)
+			}
+			return name == "wait-recorded"
+		})
+		want := waitAnswer(t, e, backendFiles, args...)
+		e.fallback = &fallbackState{}
+		if got := waitAnswer(t, e, backendDB, args...); got != want {
+			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		}
+		if !strings.Contains(e.fallback.lines, tc.want) || e.fallback.reason != "" {
+			t.Errorf("%s: reason %q, of the fallback %q", tc.name, e.fallback.lines, e.fallback.reason)
+		}
+		if read := ch.readNames(files); !slices.Contains(read, "early") {
+			t.Errorf("%s: read %v", tc.name, read)
+		}
+	}
+}
+
+// Times finer than a millisecond come back whole: a wait of 2000.1 ms is not one of 2001.
+func TestDBWaitTimesPastTheMillisecond(t *testing.T) {
+	e := fakeHome(t)
+	var rows []string
+	for _, r := range waitRowsOf(1, 2, "u", waitProgram+" run") {
+		if strings.Contains(r, "tool_use_id") {
+			rows = append(rows, strings.Replace(r, `Z","message"`, `.001000Z","message"`, 1))
+		} else {
+			rows = append(rows, strings.Replace(r, `Z","message"`, `.000999Z","message"`, 1))
+		}
+	}
+	files := map[string]string{
+		"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
+		"micro":   writeReviewClaude(t, e, "-home-x-proj", "00000043-0000-4000-8000-000000000001", rows...),
+	}
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	for _, args := range [][]string{{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, {"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}} {
+		ch.reset()
+		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+		if got != want || len(ch.read) > 0 || !strings.Contains(want, "9000") && !strings.Contains(want, "3 wait event(s)") {
+			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
+		}
+	}
+}
+
 // Rows of lines past the snapshot are of the next load.
 func TestDBWaitReadsRecordsOfTheSnapshot(t *testing.T) {
 	e, files, _ := waitCorpus(t)
@@ -481,16 +801,23 @@ func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
 		now   time.Time
 		since string
 		read  bool
+		wait  bool // --wait instead of --wait-all
 	}{
-		{"kept", first.Add(kept), "", false},
-		{"old", first.Add(kept + time.Millisecond), "", true},
-		{"old, kept window", first.Add(kept + time.Millisecond), "2026-10-25T11:02:00Z", false},
-		{"old, old window", first.Add(kept + time.Millisecond), "2026-10-25T11:01:00Z", true},
-		{"kept, old window", first.Add(kept), "2026-10-25T09:00:00Z", false},
+		{"kept", first.Add(kept), "", false, false},
+		{"old", first.Add(kept + time.Millisecond), "", true, false},
+		// --wait-all tracks the whole transcript, events have lost its start
+		{"old, kept window", first.Add(kept + time.Millisecond), "2026-10-25T11:02:00Z", true, false},
+		{"old, kept window, --wait", first.Add(kept + time.Millisecond), "2026-10-25T11:02:00Z", false, true},
+		{"old, old window", first.Add(kept + time.Millisecond), "2026-10-25T11:01:00Z", true, false},
+		{"old, old window, --wait", first.Add(kept + time.Millisecond), "2026-10-25T11:01:00Z", true, true},
+		{"kept, old window", first.Add(kept), "2026-10-25T09:00:00Z", false, false},
 	} {
 		ch.reset()
 		e.now = tc.now
 		args := []string{"00000011-0000", "--wait-all"}
+		if tc.wait {
+			args = []string{"00000011-0000", "--wait", waitProgram}
+		}
 		if tc.since != "" {
 			args = append(args, "--since", tc.since)
 		}

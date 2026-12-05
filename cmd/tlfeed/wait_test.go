@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,18 +69,41 @@ func waitClaude(base time.Time) []byte {
 	}, "\n") + "\n")
 }
 
-// waitRows — the rows wait_calls has of the file, as rec, place and fields, in order.
+// waitRows — the rows wait_calls has of the file, as rec, place and fields but the generation, in order.
 func (f *fakeCH) waitRows(id uint64) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
 	for _, r := range f.rows["wait_calls"] {
 		if r[1] == strconv.FormatUint(id, 10) {
-			out = append(out, fmt.Sprintf("%6s/%s/%s v%s %q", r[2], r[3], r[4], r[0], r[5:]))
+			out = append(out, fmt.Sprintf("%6s/%s/%s v%s %q", r[2], r[3], r[4], r[0], r[5:len(r)-1]))
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// waitGens — the generations of the rows wait_calls has of the file.
+func (f *fakeCH) waitGens(id uint64) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.rows["wait_calls"] {
+		if r[1] == strconv.FormatUint(id, 10) && !slices.Contains(out, r[len(r)-1]) {
+			out = append(out, r[len(r)-1])
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// sameGen: the rows of the file are all of its generation.
+func (h *harness) sameGen(l *loader, path string) {
+	h.t.Helper()
+	f := l.files[path]
+	if got, want := h.fake.waitGens(f.id), []string{strconv.FormatUint(f.gen, 10)}; !slices.Equal(got, want) {
+		h.t.Fatalf("generations of the wait rows %v, of the file %v", got, want)
+	}
 }
 
 func ranAt(t time.Time) bool { return t.UTC().Year() >= 2000 && t.UTC().Year() < 2100 }
@@ -93,7 +117,8 @@ func readWaits(t *testing.T, path string, lines int) []string {
 			return
 		}
 		fields := []string{msTime(w.Time), msTime(w.Started), w.CallID, w.MessageID, w.Who, strconv.FormatBool(w.Sidechain), strconv.FormatBool(w.BG),
-			strconv.FormatBool(w.Poll), strconv.FormatBool(w.Running), w.Session, w.Command, w.ErrText}
+			strconv.FormatBool(w.Poll), strconv.FormatBool(w.Running), w.Session, w.Command, w.ErrText,
+			strconv.FormatUint(subMS(w.Time), 10), strconv.FormatUint(subMS(w.Started), 10)}
 		out = append(out, fmt.Sprintf("%6d/%d/%s v%d %q", w.Line, seq, rec, waitrec.Version, fields))
 	}
 	line, seq := 0, 0
@@ -187,6 +212,7 @@ func TestWaitRowsInPieces(t *testing.T) {
 				}
 				h.same(l, path)
 				h.sameWaits(l, path)
+				h.sameGen(l, path)
 			})
 		}
 	}
@@ -375,13 +401,57 @@ func TestWaitRowsAfterRewind(t *testing.T) {
 	l := h.loader(nil)
 	h.sameWaits(l, path)
 	write(t, path, append(waitRollout(waitBase.Add(time.Minute)), waitRollout(waitBase.Add(time.Hour))...)) // other bytes, longer
+	was := l.files[path].gen
 	h.pass(l)
 	h.sameWaits(l, path)
+	h.sameGen(l, path)
+	if l.files[path].gen == was {
+		t.Fatal("a rewind kept the generation")
+	}
 	write(t, path, waitRollout(waitBase.Add(2 * time.Minute))[:900]) // shorter than loaded
 	h.pass(l)
 	h.sameWaits(l, path)
+	h.sameGen(l, path)
 	if !strings.Contains(h.log.String(), "rewind") {
 		t.Fatalf("log %q", h.log.String())
+	}
+}
+
+// Times finer than a millisecond keep the rest in their own columns; verify compares it.
+func TestWaitSubMillisecond(t *testing.T) {
+	data := strings.Replace(string(waitClaude(waitBase)), `01.000Z"`, `01.000250Z"`, 1)
+	data = strings.Replace(data, `09.000Z"`, `09.000999999Z"`, 1)
+	for name, change := range map[string]func(r []string){"as loaded": func([]string) {}, "ts_ns": func(r []string) { r[17] = "250001" }, "started_ns": func(r []string) { r[18] = "1" }} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			path := claudePath(h.home)
+			write(t, path, []byte(data))
+			l := h.loader(nil)
+			h.sameWaits(l, path)
+			rows := strings.Join(h.fake.waitRows(l.files[path].id), "\n")
+			for _, want := range []string{`"t1" "m1" "Bash" "false" "false" "false" "false" "" "make test" "" "250000" "0"`, `"" "999999" "0"`} {
+				if !strings.Contains(rows, want) {
+					t.Errorf("no %s in\n%s", want, rows)
+				}
+			}
+			f := l.files[path]
+			h.fake.set(func(c *fakeCH) {
+				for _, r := range c.rows["wait_calls"] {
+					if r[2] == "2" && r[3] == "1" {
+						change(r)
+					}
+				}
+			})
+			var out bytes.Buffer
+			c := &checker{srv: h.srv, db: "tq", out: &out, now: func() time.Time { return waitBase.Add(24 * time.Hour) }}
+			var n waitCounts
+			if err := c.verifyWaits(&n, strconv.FormatUint(f.id, 10), path, f.evLines, strconv.FormatUint(f.gen, 10)); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 0, false: 1}[name == "as loaded"]; n.bad != want {
+				t.Errorf("%d problems, want %d: %s", n.bad, want, out.String())
+			}
+		})
 	}
 }
 
@@ -508,8 +578,13 @@ func TestVerifyWaits(t *testing.T) {
 		"started":        {change: cell(6, "2026-10-25 10:00:04.001"), want: "rows [", bad: 1},
 		"past ev_lines":  {change: func(r [][]string) [][]string { return append(r, append([]string{r[0][0], r[0][1], "99"}, r[0][3:]...)) }, ok: waitCounts{files: 1, rows: 9}},
 		"expired":        {change: cell(5, "2026-01-01 10:00:04.000"), want: "no row", bad: 1},
+		// a reader leaves out a row of another generation; for verify it is none of its business
+		"gen": {change: cell(len(strings.Split(waitColumns, ", "))-1, "5"), ok: waitCounts{files: 1, rows: 9}},
 	}
 	for i, name := range strings.Split(waitColumns, ", ")[7:] {
+		if name == "gen" {
+			continue
+		}
 		v := "x"
 		if i := i + 7; i >= 10 && i <= 13 {
 			v = "true"
@@ -690,24 +765,29 @@ func TestLiveWaitRows(t *testing.T) {
 			t.Fatalf("%s wait_calls rows, want %s", got, rows)
 		}
 	}
-	same(strconv.Itoa(len(readWaits(t, path, bytes.Count(data[:900], []byte{'\n'}))) + 4))
+	// the rows the lines loaded give: a result without an end among them, as Stored keeps it
+	rows := func(lines int) string {
+		return strconv.Itoa(len(readWaits(t, path, lines)) + len(readWaits(t, claude, 100)))
+	}
+	same(rows(bytes.Count(data[:900], []byte{'\n'})))
 	appendTo(t, path, data[900:])
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
-	same("12")
+	same(rows(100))
 	write(t, path, append(waitRollout(base.Add(time.Minute)), waitRollout(base.Add(time.Hour))...))
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
-	same("20")
+	both := rows(100)
+	same(both)
 	if err := l.reloadEvents(l.files[path]); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
-	same("20")
+	same(both)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
@@ -720,12 +800,348 @@ func TestLiveWaitRows(t *testing.T) {
 		}
 		return ok, out.String()
 	}
-	if ok, out := verify(); !ok || !strings.Contains(out, "20 rows of 2 files compared with raw: problems=0, 0 files without rows, 0 changed meanwhile") {
+	if ok, out := verify(); !ok || !strings.Contains(out, both+" rows of 2 files compared with raw: problems=0, 0 files without rows, 0 changed meanwhile") {
 		t.Fatalf("verify: %t %s", ok, out)
 	}
 	scalar(t, srv, fmt.Sprintf("DELETE FROM %s.wait_calls WHERE line = 14", db))
 	scalar(t, srv, fmt.Sprintf("INSERT INTO %s.wait_calls SELECT * FROM %s.wait_calls WHERE rec = 'done' AND line = 13", db, db))
 	if ok, out := verify(); ok || !strings.Contains(out, "line 14 seq 0 out: no row") || !strings.Contains(out, "line 13 seq 0 done: rows [") || !strings.Contains(out, "diff=0 gone=0") {
 		t.Fatalf("verify of a row lost and a row twice: %t %s", ok, out)
+	}
+}
+
+// Rows of a loader that wrote no generation get the column default: those that agree with raw are taken into the
+// generation of their file, a few files a pass, the newest first; a file whose rows say what its lines no longer do
+// keeps none of them. A loader started later finds nothing to take.
+func TestWaitRowsOfOtherGenerations(t *testing.T) {
+	h := newHarness(t)
+	rollout, claude := rolloutPath(h.home), claudePath(h.home)
+	changed := filepath.Join(filepath.Dir(claude), "00000000-0000-4000-8000-0000000000c2.jsonl")
+	write(t, rollout, waitRollout(waitBase.Add(2*time.Hour)))
+	write(t, claude, waitClaude(waitBase.Add(time.Hour)))
+	write(t, changed, waitClaude(waitBase))
+	l := h.loader(nil)
+	ids := map[string]string{}
+	for _, p := range []string{rollout, claude, changed} {
+		ids[strconv.FormatUint(l.files[p].id, 10)] = p
+	}
+	h.fake.set(func(c *fakeCH) {
+		for _, r := range c.rows["wait_calls"] {
+			r[len(r)-1] = "18446744073709551615"
+			if ids[r[1]] == changed {
+				r[7] += "x" // each of its rows: the problems are told in order
+			}
+		}
+	})
+	defer func(was time.Duration) { adoptBudget = was }(adoptBudget)
+	adoptBudget = time.Nanosecond // one file a pass
+	l = h.loader(nil)
+	f := l.files[changed]
+	for range 8 { // a map gives its keys in an order of its own each time
+		var out bytes.Buffer
+		c := &checker{srv: h.srv, db: "tq", out: &out, now: func() time.Time { return waitBase.Add(24 * time.Hour) }}
+		var n waitCounts
+		if err := c.verifyWaits(&n, strconv.FormatUint(f.id, 10), changed, f.evLines, strconv.FormatUint(f.gen, 10)); err != nil {
+			t.Fatal(err)
+		}
+		if told := strings.Split(strings.TrimSpace(out.String()), "\n"); n.bad != 4 || len(told) != 4 || !slices.IsSorted(told) {
+			t.Fatalf("verify %+v, told not in order:\n%s", n, out.String())
+		}
+	}
+	// lines that come after: their rows are of the generation of the file already
+	at := waitBase.Add(time.Hour + time.Minute).Format("2006-01-02T15:04:05.000Z")
+	appendTo(t, claude, fmt.Appendf(nil, `{"type":"assistant","timestamp":%q,"message":{"id":"m2","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"make lint"}}]}}`+"\n"+
+		`{"type":"user","timestamp":%q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"ok"}]}}`+"\n", at, at))
+	var queued []string
+	for _, f := range l.adopt {
+		queued = append(queued, f.src.Path)
+	}
+	if want := []string{rollout, claude, changed}; !slices.Equal(queued, want) {
+		t.Fatalf("queued %v, want %v", queued, want)
+	}
+	deleted := func() int { // the deletes of rows of other generations so far
+		h.fake.mu.Lock()
+		defer h.fake.mu.Unlock()
+		return strings.Count(strings.Join(h.fake.deletes, " "), "wait_calls:other")
+	}
+	for left := 2; left >= 0; left-- {
+		h.pass(l)
+		if len(l.adopt) != left {
+			t.Fatalf("%d files left, want %d", len(l.adopt), left)
+		}
+		want := 0 // one delete, once the queue is empty
+		if left == 0 {
+			want = 1
+		}
+		if deleted() != want {
+			t.Fatalf("%d files left, %d deletes, want %d", left, deleted(), want)
+		}
+	}
+	for _, p := range []string{rollout, claude} {
+		h.sameWaits(l, p)
+		h.sameGen(l, p)
+	}
+	if rows := h.fake.waitRows(l.files[changed].id); len(rows) != 0 {
+		t.Errorf("rows that disagree with the lines kept: %v", rows)
+	}
+	if !strings.Contains(h.log.String(), "disagree with raw") {
+		t.Errorf("no word of the rows dropped: %s", h.log.String())
+	}
+	if l = h.loader(nil); len(l.adopt) != 0 {
+		t.Errorf("%d files queued again", len(l.adopt))
+	}
+	defaultGen := func() {
+		h.fake.set(func(c *fakeCH) {
+			for _, r := range c.rows["wait_calls"] {
+				r[len(r)-1] = "18446744073709551615"
+			}
+		})
+	}
+	// a run stopped with the copy of rollout made and its rows of before kept: the next start finds both and keeps the
+	// copy; a budget that lasts takes the files in one pass
+	defaultGen()
+	l = h.loader(nil)
+	h.pass(l)
+	if gens := h.fake.waitGens(l.files[rollout].id); len(gens) != 2 {
+		t.Fatalf("rollout rows of generations %v, want the copy and the rows of before", gens)
+	}
+	adoptBudget = time.Hour
+	l = h.loader(nil)
+	if n := len(l.adopt); n != 2 {
+		t.Fatalf("%d files queued, want 2", n)
+	}
+	h.pass(l)
+	if len(l.adopt) != 0 {
+		t.Fatalf("%d files left after a pass of an hour's budget", len(l.adopt))
+	}
+	for _, p := range []string{rollout, claude} {
+		h.sameWaits(l, p)
+		h.sameGen(l, p)
+	}
+	// --once takes them all whatever the budget; the same files at the same generation and lines are a copy of their own
+	adoptBudget = time.Nanosecond
+	defaultGen()
+	l = newLoader(config{home: h.home, db: "tq", once: true, batch: 32 << 20}, h.srv, h.stopOnUnknown(), &h.log, newStatus(""))
+	l.dirs.w = noWatch{}
+	if err := l.once(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rollout, claude} {
+		h.sameWaits(l, p)
+		h.sameGen(l, p)
+	}
+}
+
+// A file whose rows cannot be compared keeps its rows of another generation for the next start, and with no file
+// compared the empty queue sends no delete.
+func TestWaitRowsKeptWhenNotCompared(t *testing.T) {
+	h := newHarness(t)
+	claude := claudePath(h.home)
+	write(t, claude, waitClaude(waitBase))
+	h.loader(nil)
+	h.fake.set(func(c *fakeCH) {
+		for _, r := range c.rows["wait_calls"] {
+			r[len(r)-1] = "18446744073709551615"
+		}
+	})
+	l := h.loader(nil)
+	h.fake.set(func(c *fakeCH) { c.down = true }) // the rows to compare are not read
+	err := l.adoptWaits(time.Hour)
+	h.fake.set(func(c *fakeCH) { c.down = false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.adopt) != 0 || len(l.adopted) != 0 || !strings.Contains(h.log.String(), "kept till the next start") {
+		t.Fatalf("queued %d, compared %d:\n%s", len(l.adopt), len(l.adopted), h.log.String())
+	}
+	if gens := h.fake.waitGens(l.files[claude].id); !slices.Equal(gens, []string{"18446744073709551615"}) {
+		t.Errorf("rows of generations %v, want those of before", gens)
+	}
+}
+
+// Against a live server: a table whose gen column a later loader adds holds the rows of before with its default; the
+// passes take those that agree with raw into the generation of their file and drop the rows of a file whose lines say
+// other things now, so every row left is of the generation of its file and agrees with raw.
+func TestLiveWaitAdopt(t *testing.T) {
+	srv, db := liveServer(t)
+	h := &harness{t: t, home: t.TempDir()}
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	rollout, claude := rolloutPath(h.home), claudePath(h.home)
+	changed := filepath.Join(filepath.Dir(claude), "00000000-0000-4000-8000-0000000000c2.jsonl")
+	write(t, rollout, waitRollout(base))
+	write(t, claude, waitClaude(base.Add(time.Minute)))
+	write(t, changed, waitClaude(base.Add(2*time.Minute)))
+	l := h.liveLoader(srv, db)
+	id := l.files[changed].id
+	all := scalar(t, srv, "SELECT count() FROM "+db+".wait_calls")
+	scalar(t, srv, "ALTER TABLE "+db+".wait_calls DROP COLUMN gen SETTINGS mutations_sync = 2")
+	scalar(t, srv, fmt.Sprintf("ALTER TABLE %s.wait_calls UPDATE command = 'make best' WHERE file_id = %d AND command = 'make test' SETTINGS mutations_sync = 2", db, id))
+	defer func(was time.Duration) { adoptBudget = was }(adoptBudget)
+	adoptBudget = time.Nanosecond // one file a pass
+	l = h.liveLoader(srv, db)
+	if got := scalar(t, srv, "SELECT countIf(gen = 18446744073709551615), count() FROM "+db+".wait_calls"); got != all+"\t"+all {
+		t.Fatalf("rows of the default generation and all: %s, want %s of %s", got, all, all)
+	}
+	for left := len(l.adopt) - 1; left >= 0; left-- {
+		if err := l.pass(false); err != nil {
+			t.Fatal(err)
+		}
+		if len(l.adopt) != left {
+			t.Fatalf("%d files left, want %d", len(l.adopt), left)
+		}
+	}
+	other := scalar(t, srv, fmt.Sprintf("SELECT count() FROM %s.wait_calls WHERE (file_id, gen) NOT IN (SELECT file_id, gen FROM %s.files FINAL)", db, db))
+	kept := scalar(t, srv, fmt.Sprintf("SELECT count() FROM %s.wait_calls WHERE file_id = %d", db, id))
+	want := strconv.Itoa(len(readWaits(t, rollout, 100)) + len(readWaits(t, claude, 100)))
+	if left := scalar(t, srv, "SELECT count() FROM "+db+".wait_calls"); other != "0" || kept != "0" || left != want {
+		t.Fatalf("rows of another generation %s, of the changed file %s, all %s, want 0, 0, %s", other, kept, left, want)
+	}
+	verifyAll(t, srv, db, h.home)
+}
+
+// waitGenRows — the number of wait_calls rows of a file by generation.
+func (f *fakeCH) waitGenRows(id uint64) map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int{}
+	for _, r := range f.rows["wait_calls"] {
+		if r[1] == strconv.FormatUint(id, 10) {
+			out[r[len(r)-1]]++
+		}
+	}
+	return out
+}
+
+// adoptCase — four transcripts whose rows the comparison takes, as one pass sees them 60 days on: old is past retention
+// then; early moves to a new generation before the first copy, late before the first delete; plain does not.
+type adoptCase struct {
+	old, early, late, plain string
+	now                     time.Time // the clock of the comparison
+}
+
+func newAdoptCase(t *testing.T, home string) adoptCase {
+	dir := filepath.Dir(claudePath(home))
+	name := func(n int) string {
+		return filepath.Join(dir, fmt.Sprintf("00000000-0000-4000-8000-0000000000d%d.jsonl", n))
+	}
+	c := adoptCase{old: name(1), early: name(2), late: name(3), plain: rolloutPath(home)}
+	base := time.Now().UTC().Truncate(time.Second)
+	write(t, c.old, waitClaude(base.Add(-30*24*time.Hour)))
+	write(t, c.early, waitClaude(base.Add(-2*time.Hour)))
+	write(t, c.late, waitClaude(base.Add(-2*time.Hour)))
+	write(t, c.plain, waitRollout(base.Add(-2*time.Hour)))
+	c.now = base.Add(60 * 24 * time.Hour)
+	return c
+}
+
+// run compares the queued files of l in statements of one file, moving early and late to a new generation by bump;
+// then the rows of each file by generation are as they should be.
+func (c adoptCase) run(t *testing.T, l *loader, bump func(id uint64), rows func(id uint64) map[string]int) {
+	t.Helper()
+	defer func(was int) { filesBatch = was }(filesBatch)
+	filesBatch = 1
+	if len(l.adopt) != 4 {
+		t.Fatalf("%d files queued, want 4", len(l.adopt))
+	}
+	l.now = func() time.Time { return c.now }
+	moved := map[string]bool{}
+	l.adoptHook = func(stmt string) {
+		if !moved[stmt] {
+			moved[stmt] = true
+			bump(l.files[map[string]string{"copy": c.early, "delete": c.late}[stmt]].id)
+		}
+	}
+	if err := l.adoptWaits(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.adopt) != 0 || len(l.adopted) != 0 {
+		t.Fatalf("queued %d, to delete %d", len(l.adopt), len(l.adopted))
+	}
+	gen := func(p string) string { return strconv.FormatUint(l.files[p].gen, 10) }
+	n := func(p string) int { return len(readWaits(t, p, l.files[p].evLines)) }
+	const before = "18446744073709551615"
+	for _, w := range []struct {
+		path string
+		want map[string]int
+	}{
+		{c.old, map[string]int{}},                                           // past retention: nothing copied, the rows of before gone
+		{c.early, map[string]int{before: n(c.early)}},                       // moved before the copy: as it was
+		{c.late, map[string]int{gen(c.late): n(c.late), before: n(c.late)}}, // moved before the delete: the copy and the rows of before
+		{c.plain, map[string]int{gen(c.plain): n(c.plain)}},                 // the copy only
+	} {
+		if got := rows(l.files[w.path].id); !maps.Equal(got, w.want) {
+			t.Errorf("%s: rows by generation %v, want %v", filepath.Base(w.path), got, w.want)
+		}
+	}
+}
+
+// The copy and the delete hold file by file to the generation the comparison saw: a file that moves to a new one in
+// between keeps what it has. The copy takes the rows within retention only, and a statement lists filesBatch files.
+func TestWaitAdoptGuards(t *testing.T) {
+	h := newHarness(t)
+	c := newAdoptCase(t, h.home)
+	h.loader(nil)
+	h.fake.set(func(f *fakeCH) {
+		for _, r := range f.rows["wait_calls"] {
+			r[len(r)-1] = "18446744073709551615"
+		}
+	})
+	c.run(t, h.loader(nil), h.fake.bumpGen, h.fake.waitGenRows)
+	if copies, deletes := h.fake.adoptStatements(); len(copies) != 4 || len(deletes) != 4 {
+		t.Errorf("%d copies and %d deletes, want 4 of each", len(copies), len(deletes))
+	}
+}
+
+// TestWaitAdoptManyFiles: the first start after the update compares thousands of files; the copy and the delete list
+// each of them, so they go in statements of filesBatch files that fit the server's max_query_size.
+func TestWaitAdoptManyFiles(t *testing.T) {
+	h := newHarness(t)
+	l, _ := h.started(nil)
+	n := 10 * filesBatch
+	for i := range n {
+		f := &file{id: 7_520_000_000_000_000 + uint64(i), kind: "claude", gen: 1_796_370_053_485_658_840 + uint64(i)}
+		f.src.Path = filepath.Join(h.home, fmt.Sprintf("f%05d.jsonl", i))
+		f.ack.evLines = 1000 + i
+		l.adopt = append(l.adopt, f)
+	}
+	done := make(chan error, 1)
+	go func() { done <- l.adoptWaits(0) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(60 * time.Second): // a refused statement is sent again without end
+		t.Fatalf("compare %d files: no end in 60 s, a statement is refused:\n%s", n, shorten(h.log.String(), 2000))
+	}
+	if copies, deletes := h.fake.adoptStatements(); len(copies) != 10 || len(deletes) != 10 {
+		t.Errorf("%d copies and %d deletes, want 10 of each", len(copies), len(deletes))
+	}
+}
+
+// Against a live server: the guards of TestWaitAdoptGuards, and statements of one file each.
+func TestLiveWaitAdoptGuards(t *testing.T) {
+	srv, db := liveServer(t)
+	h := &harness{t: t, home: t.TempDir()}
+	c := newAdoptCase(t, h.home)
+	h.liveLoader(srv, db)
+	scalar(t, srv, "ALTER TABLE "+db+".wait_calls DROP COLUMN gen SETTINGS mutations_sync = 2")
+	l := h.liveLoader(srv, db)
+	bump := func(id uint64) {
+		scalar(t, srv, fmt.Sprintf("INSERT INTO %s.files SELECT * REPLACE (gen + 1 AS gen, ver + 1 AS ver) FROM %s.files FINAL WHERE file_id = %d", db, db, id))
+	}
+	rows := func(id uint64) map[string]int {
+		out := map[string]int{}
+		for _, r := range tsvRows([]byte(scalar(t, srv, fmt.Sprintf("SELECT gen, count() FROM %s.wait_calls WHERE file_id = %d GROUP BY gen FORMAT TabSeparated", db, id)))) {
+			out[r[0]], _ = strconv.Atoi(r[1])
+		}
+		return out
+	}
+	c.run(t, l, bump, rows)
+	scalar(t, srv, "SYSTEM FLUSH LOGS")
+	got := scalar(t, srv, fmt.Sprintf("SELECT countIf(query LIKE 'INSERT INTO %[1]s.wait_calls (%%) SELECT %% FROM %[1]s.wait_calls WHERE file_id IN (%%'), countIf(query LIKE 'DELETE FROM %[1]s.wait_calls WHERE %%') "+
+		"FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query LIKE '%%%[1]s.wait_calls%%'", db))
+	if got != "4\t4" {
+		t.Errorf("copies and deletes %s, want 4 of each", got)
 	}
 }

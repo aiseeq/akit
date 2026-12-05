@@ -63,6 +63,9 @@ func (l *loader) start() ([]string, error) {
 	if err := l.loadKnown(); err != nil {
 		return nil, err
 	}
+	if err := l.findAdopt(); err != nil {
+		return nil, err
+	}
 	paths, err := l.listAll()
 	if err != nil {
 		return nil, err
@@ -92,6 +95,7 @@ func (l *loader) once() error {
 	l.report()
 	if err == nil {
 		l.completePass(passStart)
+		err = l.adoptWaits(0)
 	}
 	return err
 }
@@ -184,7 +188,7 @@ func (l *loader) pass(full bool) error {
 	if complete && !l.needsFullList {
 		l.completePass(boundary)
 	}
-	return nil
+	return l.adoptWaits(adoptBudget)
 }
 
 func (l *loader) listPass(full, lost bool, want map[string]bool) bool {

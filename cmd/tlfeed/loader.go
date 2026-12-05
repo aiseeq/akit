@@ -55,7 +55,10 @@ type loader struct {
 	run           string // id of this run in the query_id of its writes
 	seq           int
 	readSource    func(string) (transcript.Source, error)
-	needsFullList bool // a full listing failed, so later incremental passes cannot advance db_through
+	needsFullList bool              // a full listing failed, so later incremental passes cannot advance db_through
+	adopt         []*file           // files with wait_calls rows of another generation, to compare with raw (adopt.go)
+	adopted       []*file           // files compared, whose rows of other generations go once the queue is empty
+	adoptHook     func(stmt string) // tests: called before each copy and delete of adopt.go
 	// errText is the last error of a retried call; it is cleared when a call succeeds
 	errText string
 	backoff time.Duration // first wait of a retry
@@ -548,7 +551,8 @@ func (l *loader) truncate(f *file, why string, clearUsage bool) error {
 }
 
 // purge deletes the rows of a file of the new generation past its lines and evLines (wait_calls: of every version, with
-// the lines of events), then stores it clean. usage
+// the lines of events), then stores it clean. The wait_calls rows it keeps stay of the old generation, which a reader
+// does not take, until the next start compares them with raw (adopt.go). usage
 // has rows merged over the parts of a reply, so rows inside 89 days are made again from events; older rows stay when
 // the transcript is unchanged because their events may have been removed by TTL. A raw-file rewind clears all usage
 // because replies removed from the transcript can no longer be matched after TTL removes their events. Every statement
@@ -600,9 +604,10 @@ func (l *loader) storeFilesKeepSize(fs []*file, was []uint64) error {
 	return l.writeFiles(fs, false, was, true)
 }
 
-// filesBatch bounds the files of one files insert: the generation guard lists every file id in the query, which
-// goes in the request URI, and the server refuses a URI past its limit (a startup rewrites thousands of rows).
-const filesBatch = 500
+// filesBatch bounds the files of one statement that lists them: the generation guard of a files insert lists every
+// file id in the query, which goes in the request URI, and the server refuses a URI past its limit (a startup rewrites
+// thousands of rows); the copy and the delete of adopt.go list them in a query past max_query_size else.
+var filesBatch = 500
 
 func (l *loader) writeFiles(fs []*file, dirty bool, was []uint64, keepSize bool) error {
 	for len(fs) > filesBatch {

@@ -12,11 +12,15 @@ import (
 
 // The loader keeps the wait records of the lines in wait_calls, so a call need not parse the lines anew. It is
 // trusted one transcript at a time: lines loaded before the table was there or by a loader without it have no rows,
-// and a transcript loaded again by such a loader keeps the rows of its old lines. So the rows are first compared with
-// events, which every loader writes; a transcript that differs is read by its lines.
+// and a transcript loaded again by such a loader keeps the rows of its old lines, which may say other things now with
+// the same times. Such a loader gives the transcript a new generation, so only the rows of the generation of the
+// snapshot are read, and they are first compared with events, which every loader writes; a transcript that differs is
+// read by its lines.
 
-// waitBefore is how long before --since a record can matter to a wait of the window: a call starts no earlier than
-// its message, and the calls of one message are not further apart.
+// waitBefore is how long before --since the records are read: a call of the window starts no earlier than its message,
+// and the calls of one message are seldom further apart. --wait tracks only the records of the window. --wait-all
+// tracks all records of a transcript, so for it waitCovered also finds the calls before that share an id or a message
+// with those after.
 const waitBefore = time.Hour
 
 // waitBatchRows and waitBatchBytes bound the answer of one query for the records.
@@ -28,7 +32,7 @@ var (
 // storedWaits is a transcript whose records of the window wait_calls holds all.
 type storedWaits struct {
 	waitFile
-	rows  int    // those of the window, with the completions since the first once waitCompleted counted them
+	rows  int    // those from waitFrom, with the completions since the first once waitCompleted counted them
 	bytes int64  // of their texts
 	first uint64 // the line of the first record
 }
@@ -51,27 +55,41 @@ func (d *dbPath) waitFrom() time.Time {
 
 // waitParams bound the records of the transcripts by the snapshot and the window.
 func (d *dbPath) waitParams(files []waitFile) map[string]string {
-	ids, lines := make([]uint64, len(files)), make([]uint64, len(files))
+	ids, lines, gens := make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files))
 	for i := range files {
-		ids[i], lines[i] = files[i].row.ID, uint64(files[i].row.Lines)
+		ids[i], lines[i], gens[i] = files[i].row.ID, uint64(files[i].row.Lines), files[i].gen
 	}
-	return map[string]string{"files": chUints(ids), "lines": chUints(lines), "since": chTime(d.waitFrom()), "ver": strconv.Itoa(waitrec.Version)}
+	return map[string]string{"files": chUints(ids), "lines": chUints(lines), "gens": chUints(gens), "since": chTime(d.waitFrom()), "ver": strconv.Itoa(waitrec.Version)}
 }
 
 const (
 	waitLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	// waitRows are the rows of wait_calls a call may take: of its version and of the generation of the snapshot.
+	waitRows  = "ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND " + waitLines
 	waitFirst = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
 	waitSince = "ts >= {since:DateTime64(3, 'UTC')}"
 )
 
+// waitWhole tells whether waitCovered compares the records of the whole transcripts: --wait-all tracks them all, so
+// calls before waitFrom may change a wait of the window.
+func (d *dbPath) waitWhole() bool { return d.opts.waitAll && !d.opts.since.IsZero() }
+
 // waitCovered parts the transcripts into those whose commands and outputs wait_calls holds as events does and the rest.
 // The number is compared besides the hash: two equal rows leave the xor as it was. Rows go from both tables when their
-// time of keeping ends, which the comparison does not show, so a transcript with such lines is of the rest.
+// time of keeping ends, which the comparison does not show, so a transcript with such lines is of the rest. For
+// --wait-all the transcripts are compared from waitFrom or from their first record, whichever is earlier, and one is of
+// the rest when a call before waitFrom has the id of a call after it or of an output of a poll it made, or the message
+// of a call after it: the tracker of the lines would see the call there. The lines before the first record were loaded
+// without the table, so their ids are searched in raw: a command line there that holds an id of a call or an output
+// from waitFrom, or the message of such a call, sends the transcript to its lines. Only transcripts with records past
+// their first line are searched; the search is repeated by the call run under the machine queue, as the rest of the
+// comparison: it is of the transcripts that began before the table, and their lines read under the queue cost more.
 func (d *dbPath) waitCovered(files []waitFile) (covered []storedWaits, rest []waitFile, err error) {
 	kept := d.e.now.Add(-transcript.EventRetention + 24*time.Hour)
+	whole := d.waitWhole()
 	var ask []waitFile
 	for i := range files {
-		if d.waitFrom().Before(kept) && files[i].first.Before(kept) {
+		if (whole || d.waitFrom().Before(kept)) && files[i].first.Before(kept) {
 			d.waitTellRaw(files[i].src.Path, "older than the kept events")
 			rest = append(rest, files[i])
 			continue
@@ -81,53 +99,135 @@ func (d *dbPath) waitCovered(files []waitFile) (covered []storedWaits, rest []wa
 	if len(ask) == 0 {
 		return nil, rest, nil
 	}
-	sides, err := d.waitSides(chQuery{Name: "wait-covered", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sum(bytes), min(line) FROM (" +
-		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + waitLines + " AND " + waitSince +
-		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE ver = {ver:UInt16} AND rec IN ('cmd', 'out') AND " + waitLines + " AND " + waitSince +
-		") GROUP BY file_id, side", Params: d.waitParams(ask)})
+	q := chQuery{Name: "wait-covered", SQL: waitCoveredSQL(whole), Params: d.waitParams(ask)}
+	if whole {
+		first, err := d.waitRecorded(ask)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A transcript without records is not searched: with a command or an output from waitFrom it differs anyway, and
+		// without one it has no wait.
+		var unrecorded []uint64
+		for i := range ask {
+			if first[i] > 1 && first[i] <= uint64(ask[i].row.Lines) {
+				unrecorded = append(unrecorded, ask[i].row.ID)
+			}
+		}
+		q.Params["first"], q.Params["unrecorded"], q.Settings = chUints(first), chUints(unrecorded), rawSettings
+	}
+	sides, err := d.waitSides(q)
 	if err != nil {
 		return nil, nil, err
 	}
 	for i := range ask {
 		side := sides[ask[i].row.ID]
-		if !side[0].equal(side[1]) {
+		switch {
+		case !side[0].equal(side[1]):
 			d.waitTellRaw(ask[i].src.Path, fmt.Sprintf("%d events, %d records", side[0].rows, side[1].rows))
 			rest = append(rest, ask[i])
-		} else if side[1].rows > 0 { // otherwise no command of the window, no wait
-			covered = append(covered, storedWaits{waitFile: ask[i], rows: int(side[1].rows), bytes: int64(side[1].bytes), first: side[1].first})
+		case side[2].rows > 0:
+			d.waitTellRaw(ask[i].src.Path, fmt.Sprintf("%d calls before the records share an id or a message with them", side[2].rows))
+			rest = append(rest, ask[i])
+		case side[3].rows > 0:
+			d.waitTellRaw(ask[i].src.Path, fmt.Sprintf("%d command lines without records share an id or a message with the records", side[3].rows))
+			rest = append(rest, ask[i])
+		case side[1].from > 0: // otherwise no command of the window, no wait
+			covered = append(covered, storedWaits{waitFile: ask[i], rows: int(side[1].from), bytes: int64(side[1].bytes), first: side[1].first})
 		}
 	}
 	return covered, rest, nil
 }
 
-// waitSide is what one of two tables has of a transcript.
-type waitSide struct{ rows, hash, bytes, first uint64 }
+// waitRecorded is, by transcript, the first line of a command or an output in wait_calls; past the last line if none.
+func (d *dbPath) waitRecorded(files []waitFile) ([]uint64, error) {
+	rows, err := d.waitQuery(chQuery{Name: "wait-recorded", SQL: "SELECT file_id, min(line) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + waitRows + " GROUP BY file_id", Params: d.waitParams(files)})
+	if err != nil {
+		return nil, err
+	}
+	recorded := make(map[uint64]uint64, len(rows))
+	for _, row := range rows {
+		if len(row) != 2 {
+			return nil, fmt.Errorf("wait-recorded: %d fields in a row, want 2", len(row))
+		}
+		p := fields{row: row}
+		if recorded[p.uint(0)] = p.uint(1); p.err != nil {
+			return nil, fmt.Errorf("wait-recorded: %w", p.err)
+		}
+	}
+	first := make([]uint64, len(files))
+	for i := range files {
+		if line, ok := recorded[files[i].row.ID]; ok {
+			first[i] = line
+		} else {
+			first[i] = uint64(files[i].row.Lines) + 1
+		}
+	}
+	return first, nil
+}
+
+// waitIDs finds in a raw line the ids of a call, an output or a message: "id" of Claude, "call_id" of Codex.
+const waitIDs = `'"(?:id|call_id)":\\s*"([^"]+)"'`
+
+// waitCoveredSQL compares the commands and outputs of events and wait_calls from waitFrom or, whole, from waitFrom or
+// the first record, with the calls before waitFrom that the tracker would match to those after and, whole, with the
+// command lines before the first record whose ids it would.
+func waitCoveredSQL(whole bool) string {
+	window := " AND " + waitSince
+	if whole {
+		window = " AND (" + waitSince + " OR " + waitFirst + ")"
+	}
+	after := func(rec, column string) string {
+		return "(file_id, " + column + ") IN (SELECT file_id, " + column + " FROM wait_calls WHERE " + waitRows + " AND rec = '" + rec + "' AND " + waitSince + ")"
+	}
+	sql := "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, rec, ts)), sumIf(bytes, " + waitSince + "), minIf(line, " + waitSince + "), countIf(" + waitSince + ") FROM (" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS rec, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + waitLines + window +
+		" UNION ALL SELECT file_id, 'calls', line, seq, toString(rec), ts, length(command) + length(err_text) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + waitRows + window
+	if whole {
+		sql += " UNION ALL SELECT file_id, 'early', line, seq, toString(rec), ts, toUInt64(0) FROM wait_calls WHERE rec = 'cmd' AND " + waitRows + " AND ts < {since:DateTime64(3, 'UTC')} AND (" +
+			after("cmd", "call_id") + " OR poll AND " + after("out", "call_id") + " OR message_id != '' AND " + after("cmd", "message_id") + ")" +
+			" UNION ALL SELECT file_id, 'unrecorded', line, toUInt16(0), '', toDateTime64(0, 3, 'UTC'), toUInt64(0) FROM raw ARRAY JOIN extractAll(raw, " + waitIDs + ") AS id" +
+			" PREWHERE file_id IN {unrecorded:Array(UInt64)} AND NOT " + waitFirst +
+			" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + waitFirst + ")" +
+			" WHERE (file_id, id) IN (SELECT file_id, call_id FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + waitRows + " AND " + waitSince +
+			" UNION ALL SELECT file_id, message_id FROM wait_calls WHERE rec = 'cmd' AND message_id != '' AND " + waitRows + " AND " + waitSince + ")"
+	}
+	return sql + ") GROUP BY file_id, side"
+}
+
+// waitSide is what one table has of a transcript; from — of its rows those from waitFrom, bytes and first of them.
+type waitSide struct{ rows, hash, bytes, first, from uint64 }
 
 func (s waitSide) equal(o waitSide) bool { return s.rows == o.rows && s.hash == o.hash }
 
-// waitSides reads the two sides of a comparison by file id; the second is wait_calls.
-func (d *dbPath) waitSides(q chQuery) (map[uint64][2]waitSide, error) {
+// waitSides reads the sides of a comparison by file id: the lines or events, wait_calls, the early calls, the unrecorded
+// command lines.
+func (d *dbPath) waitSides(q chQuery) (map[uint64][4]waitSide, error) {
 	rows, err := d.waitQuery(q)
 	if err != nil {
 		return nil, err
 	}
-	sides := make(map[uint64][2]waitSide)
+	sides := make(map[uint64][4]waitSide)
 	for _, row := range rows {
-		if len(row) != 6 {
-			return nil, fmt.Errorf("%s: %d fields in a row, want 6", q.Name, len(row))
+		if len(row) != 7 {
+			return nil, fmt.Errorf("%s: %d fields in a row, want 7", q.Name, len(row))
 		}
 		p := fields{row: row}
-		id, side := p.uint(0), waitSide{p.uint(2), p.uint(3), p.uint(4), p.uint(5)}
+		id, side := p.uint(0), waitSide{p.uint(2), p.uint(3), p.uint(4), p.uint(5), p.uint(6)}
 		if p.err != nil {
 			return nil, fmt.Errorf("%s: %w", q.Name, p.err)
 		}
-		both := sides[id]
-		if row[1] == "calls" {
-			both[1] = side
-		} else {
-			both[0] = side
+		all := sides[id]
+		switch row[1] {
+		case "calls":
+			all[1] = side
+		case "early":
+			all[2] = side
+		case "unrecorded":
+			all[3] = side
+		default:
+			all[0] = side
 		}
-		sides[id] = both
+		sides[id] = all
 	}
 	return sides, nil
 }
@@ -166,9 +266,9 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 	}
 	params := d.waitParams(ask)
 	params["first"] = chUints(first)
-	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0 FROM (" +
+	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count() FROM (" +
 		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0` +
-		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE ver = {ver:UInt16} AND rec = 'done' AND " + waitLines + " AND " + waitFirst +
+		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
 		") GROUP BY file_id, side", Params: params, Settings: rawSettings})
 	if err != nil {
 		return nil, nil, err
@@ -279,7 +379,7 @@ func (d *dbPath) waitRecords(ctx context.Context, stored []storedWaits) (map[uin
 	params := d.waitParams(files)
 	params["first"] = chUints(first)
 	rows, err := d.waitQueryIn(ctx, chQuery{Name: "wait-records", SQL: "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, " +
-		"sidechain, bg, poll, running, session, command, err_text FROM wait_calls WHERE ver = {ver:UInt16} AND " + waitLines + " AND (rec = 'done' AND " + waitFirst + " OR rec IN ('cmd', 'out') AND " + waitSince + ") ORDER BY file_id, line, seq, rec",
+		"sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns FROM wait_calls WHERE " + waitRows + " AND (rec = 'done' AND " + waitFirst + " OR rec IN ('cmd', 'out') AND " + waitSince + ") ORDER BY file_id, line, seq, rec",
 		Params: params})
 	if err != nil {
 		return nil, err
@@ -308,10 +408,10 @@ func (d *dbPath) waitRecords(ctx context.Context, stored []storedWaits) (map[uin
 	return records, nil
 }
 
-// waitRecordOf reads a row of wait-records.
+// waitRecordOf reads a row of wait-records: the times are in milliseconds, with their nanoseconds past them last.
 func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
-	if len(row) != 15 {
-		return 0, r, fmt.Errorf("%d fields in a row, want 15", len(row))
+	if len(row) != 17 {
+		return 0, r, fmt.Errorf("%d fields in a row, want 17", len(row))
 	}
 	p := fields{row: row}
 	flag := func(i int) bool {
@@ -321,15 +421,15 @@ func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
 		}
 		return v
 	}
-	at := func(i int) time.Time {
+	at := func(i, ns int) time.Time {
 		ms, err := strconv.ParseInt(row[i], 10, 64)
 		if err != nil && p.err == nil {
 			p.err = fmt.Errorf("field %d: %w", i+1, err)
 		}
-		return time.UnixMilli(ms)
+		return time.UnixMilli(ms).Add(time.Duration(p.uint(ns)))
 	}
 	id = p.uint(0)
-	r = waitrec.Record{Role: transcript.Role(row[2]), Line: p.int(1), Time: at(3), Started: at(4), CallID: row[5], MessageID: row[6], Who: row[7],
+	r = waitrec.Record{Role: transcript.Role(row[2]), Line: p.int(1), Time: at(3, 15), Started: at(4, 16), CallID: row[5], MessageID: row[6], Who: row[7],
 		Sidechain: flag(8), BG: flag(9), Poll: flag(10), Running: flag(11), Session: row[12], Command: row[13], ErrText: row[14]}
 	return id, r, p.err
 }
@@ -338,7 +438,16 @@ func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
 // none, and the journal tells why.
 func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)) (res result, rest []waitFile, queued bool) {
 	start := time.Now()
-	covered, rest, err := d.waitCovered(files)
+	var whole []waitFile
+	for i := range files {
+		if files[i].part != "" { // its records may lack what its lines have
+			rest = append(rest, files[i])
+		} else {
+			whole = append(whole, files[i])
+		}
+	}
+	covered, others, err := d.waitCovered(whole)
+	rest = append(rest, others...)
 	if err != nil {
 		covered, rest = nil, files
 		d.waitRaw(err)
