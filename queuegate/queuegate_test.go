@@ -363,6 +363,21 @@ func TestCritOnlyClosesAllButCrit(t *testing.T) {
 		if err != nil || s.Passes(tc.prio, "DO") != tc.want {
 			t.Errorf("Passes %s: %+v, %v", tc.name, s, err)
 		}
+		for _, slug := range []string{"x", "q-x"} {
+			got, err := tc.gate.AdmitsTicket(tc.project, slug, tc.prio, "DO")
+			if err != nil || got != s.PassesTicket(slug, tc.prio, "DO") {
+				t.Errorf("AdmitsTicket %s %s: %v, %v; PassesTicket %v", tc.name, slug, got, err, s.PassesTicket(slug, tc.prio, "DO"))
+			}
+		}
+	}
+	if got, err := closed.AdmitsTicket(inWork, "q-x", "MED", "DO"); err != nil || !got {
+		t.Errorf("AdmitsTicket lets a question through crit_only: %v, %v", got, err)
+	}
+	if got, err := closed.Admits(inWork, "MED", "DO"); err != nil || got {
+		t.Errorf("Admits without a slug keeps crit_only closed: %v, %v", got, err)
+	}
+	if got, err := plain.AdmitsTicket(inWork, "q-x", "LOW", "ARCH"); err != nil || got {
+		t.Errorf("AdmitsTicket keeps a question out of a closed pair without crit_only: %v, %v", got, err)
 	}
 	s, err := closed.For(inWork)
 	if err != nil || s.CritRoot != work || s.CritOnly != "day off" {

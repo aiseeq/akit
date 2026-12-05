@@ -210,6 +210,12 @@ func (s Scope) PassesTicket(slug, prio, diff string) bool {
 // is looked up only when the answer depends on it, so a bad root costs only the
 // tickets it decides.
 func (g Gate) Admits(project, prio, diff string) (bool, error) {
+	return g.AdmitsTicket(project, "", prio, diff)
+}
+
+// AdmitsTicket is Admits for a ticket known by its slug, deciding as PassesTicket
+// and so as tk next does.
+func (g Gate) AdmitsTicket(project, slug, prio, diff string) (bool, error) {
 	if normalizePrio(prio) == "CRIT" {
 		return true, nil
 	}
@@ -224,7 +230,7 @@ func (g Gate) Admits(project, prio, diff string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return scope.Passes(prio, diff), nil
+	return scope.PassesTicket(slug, prio, diff), nil
 }
 
 func normalizePrio(prio string) string {
