@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,14 @@ type fakeCH struct {
 	refuseRaw   bool // selects of raw lines fail
 	kills       int  // KILL QUERY statements
 	maxURI      int  // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	maxQuery    int  // a query longer than this is refused as the server does (max_query_size)
+	// unknown closes at the first statement the fake does not know: the test fails then, and harness.started stops its
+	// loader, which would send it again and again
+	unknown      chan struct{}
+	unknownOnce  sync.Once
+	allowUnknown bool     // a statement it does not know is only refused
+	statements   []string // every statement as it came
+	t            testing.TB
 	// hold: inserts into these tables are kept unapplied and refused, to be sent again later (late)
 	hold map[string]int
 	late []*http.Request
@@ -66,7 +75,7 @@ type sent struct {
 
 func newFake(t *testing.T) (*fakeCH, *server) {
 	f := &fakeCH{rows: map[string][][]string{}, tokens: map[string]map[string]bool{}, fail: map[string]int{}, lose: map[string]int{},
-		pass: map[string]int{}, tried: map[string]int{}, hold: map[string]int{}}
+		pass: map[string]int{}, tried: map[string]int{}, hold: map[string]int{}, maxQuery: 262144, unknown: make(chan struct{}), t: t}
 	ts := httptest.NewServer(f)
 	t.Cleanup(ts.Close)
 	srv, err := newServer(ts.URL)
@@ -86,7 +95,7 @@ var (
 
 func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	limit := f.maxURI
+	limit, maxQuery := f.maxURI, f.maxQuery
 	f.mu.Unlock()
 	if limit > 0 && len(r.URL.RequestURI()) > limit {
 		http.Error(w, "Code: 1000. HTTP request URI invalid or too long", http.StatusBadRequest)
@@ -97,6 +106,13 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if q == "" {
 		q = string(body)
 		body = nil
+	}
+	f.mu.Lock()
+	f.statements = append(f.statements, q)
+	f.mu.Unlock()
+	if len(q) > maxQuery {
+		http.Error(w, fmt.Sprintf("Code: 62. Syntax error: Max query size exceeded (%d bytes)", len(q)), http.StatusBadRequest)
+		return
 	}
 	var pre [][]string // rows a paused insert let through when it came, the condition already read
 	early := false
@@ -145,6 +161,13 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			settings[k] = r.URL.Query().Get(k)
 		}
 		rows := tsvRows(body)
+		if table == "wait_calls" && adoptCopyRe.MatchString(q) {
+			var err error
+			if rows, err = f.adoptRows(q); err != nil {
+				http.Error(w, "fake: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		if table == "usage" && strings.Contains(q, "SELECT ") {
 			var err error
 			rows, err = f.usageFromEvents(q)
@@ -217,6 +240,34 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		fmt.Fprintln(w, n)
+	case waitGensRe.MatchString(q):
+		n := map[[2]string]int{}
+		var keys [][2]string
+		for _, row := range f.rows["wait_calls"] {
+			k := [2]string{row[1], row[len(row)-1]}
+			if n[k] == 0 {
+				keys = append(keys, k)
+			}
+			n[k]++
+		}
+		for _, k := range keys {
+			fmt.Fprintf(w, "%s\t%s\t%d\n", k[0], k[1], n[k])
+		}
+	case adoptDeleteRe.MatchString(q):
+		// the guard holds file by file, as file_id IN (SELECT ...) does on the server; without it every file goes
+		allowed, other := map[string]bool{}, f.otherGen(q)
+		if m := fenceRe.FindStringSubmatch(q); m != nil {
+			allowed = f.allowed(m[1])
+		}
+		guarded := fenceRe.MatchString(q)
+		var kept [][]string
+		for _, row := range f.rows["wait_calls"] {
+			if !other(row) || guarded && !allowed[row[1]] {
+				kept = append(kept, row)
+			}
+		}
+		f.deletes = append(f.deletes, "wait_calls:other")
+		f.rows["wait_calls"] = kept
 	case deleteRe.MatchString(q):
 		m := deleteRe.FindStringSubmatch(q)
 		if !f.genHolds(q) {
@@ -262,6 +313,14 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(w, escapeRow(row))
 		}
 	default:
+		if f.allowUnknown {
+			http.Error(w, "fake: unknown statement "+q, http.StatusBadRequest)
+			return
+		}
+		f.unknownOnce.Do(func() {
+			f.t.Errorf("fake: unknown statement %s", shorten(q, 2000))
+			close(f.unknown)
+		})
 		http.Error(w, "fake: unknown statement "+q, http.StatusBadRequest)
 	}
 }
@@ -286,6 +345,81 @@ func (f *fakeCH) held(rows [][]string, pairs string) map[string]bool {
 		}
 	}
 	return out
+}
+
+var (
+	waitGensRe    = regexp.MustCompile(`^SELECT file_id, gen, count\(\) FROM \w+\.wait_calls GROUP BY file_id, gen FORMAT TabSeparated$`)
+	adoptOtherRe  = regexp.MustCompile(`file_id IN \(([\d,]+)\) AND gen != transform\(file_id, \[[\d,]+\], \[([\d,]+)\], toUInt64\(0\)\)`)
+	adoptGenRe    = regexp.MustCompile(`, transform\(file_id, \[([\d,]+)\], \[([\d,]+)\], toUInt64\(0\)\) FROM \w+\.wait_calls WHERE`)
+	adoptDeleteRe = regexp.MustCompile(`^DELETE FROM \w+\.wait_calls WHERE ` + adoptOtherRe.String())
+	adoptCopyRe   = regexp.MustCompile(`^INSERT INTO \w+\.wait_calls \(.*\) SELECT .* FROM \w+\.wait_calls WHERE ` + adoptOtherRe.String() +
+		` AND ver = (\d+) AND line <= transform\(file_id, \[[\d,]+\], \[([\d,]+)\], toUInt64\(0\)\) AND `)
+)
+
+// otherGen — whether a wait_calls row is of a file of the condition of adoptOther and of another generation than its.
+func (f *fakeCH) otherGen(q string) func(row []string) bool {
+	m := adoptOtherRe.FindStringSubmatch(q)
+	ids, gens := strings.Split(m[1], ","), strings.Split(m[2], ",")
+	return func(row []string) bool {
+		i := slices.Index(ids, row[1])
+		return i >= 0 && row[len(row)-1] != gens[i]
+	}
+}
+
+// adoptRows — the rows the copy of adoptCopy inserts: those of other generations of the files whose generation holds, of
+// the version, up to their lines and within retention, with the generation of their file.
+func (f *fakeCH) adoptRows(q string) ([][]string, error) {
+	m := adoptCopyRe.FindStringSubmatch(q)
+	ids, lines := strings.Split(m[1], ","), strings.Split(m[4], ",")
+	// a condition the copy does not have does not hold back, as on the server
+	allowed, other := map[string]bool{}, f.otherGen(q)
+	if fence := fenceRe.FindStringSubmatch(q); fence != nil {
+		allowed = f.allowed(fence[1])
+	} else {
+		for _, id := range ids {
+			allowed[id] = true
+		}
+	}
+	// the last column selected: the generation of the row, or one by file id
+	gen := func(row []string) string { return row[len(row)-1] }
+	if g := adoptGenRe.FindStringSubmatch(q); g != nil {
+		to := map[string]string{}
+		for i, id := range strings.Split(g[1], ",") {
+			to[id] = strings.Split(g[2], ",")[i]
+		}
+		gen = func(row []string) string { return to[row[1]] }
+	} else if !strings.Contains(q, ", gen FROM ") {
+		return nil, fmt.Errorf("no generation selected")
+	}
+	var out [][]string
+	for _, row := range f.rows["wait_calls"] {
+		i := slices.Index(ids, row[1])
+		if i < 0 || !other(row) || !allowed[row[1]] || row[0] != m[3] {
+			continue
+		}
+		if n, _ := strconv.Atoi(row[2]); strconv.Itoa(n) != row[2] || n > atoi(lines[i]) {
+			continue
+		}
+		at, err := time.Parse("2006-01-02 15:04:05.000", row[5])
+		if err != nil {
+			return nil, fmt.Errorf("wait_calls time: %w", err)
+		}
+		within := !retentionComparisonRE.MatchString(q)
+		if !within {
+			if within, err = retainedByRetentionSQL(q, at, "", ""); err != nil {
+				return nil, err
+			}
+		}
+		if within {
+			out = append(out, append(slices.Clone(row[:len(row)-1]), gen(row)))
+		}
+	}
+	return out, nil
+}
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 var genSelRe = regexp.MustCompile(`^SELECT count\(\) FROM \w+\.files FINAL WHERE file_id = (\d+) AND gen = (\d+)$`)
@@ -355,6 +489,42 @@ func (f *fakeCH) latestFiles() [][]string {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
 	return out
+}
+
+// bumpGen moves a file to the next generation, as a later run that loads it again does.
+func (f *fakeCH) bumpGen(id uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.latestFiles() {
+		if row[fileCol["file_id"]] == strconv.FormatUint(id, 10) {
+			row = slices.Clone(row)
+			row[fileCol["gen"]] = strconv.FormatUint(atouint(row[fileCol["gen"]])+1, 10)
+			row[fileCol["ver"]] = strconv.FormatUint(ver(row)+1, 10)
+			f.rows["files"] = append(f.rows["files"], row)
+			return
+		}
+	}
+	panic(fmt.Sprintf("bumpGen: no file %d", id))
+}
+
+// adoptStatements — the statements of adopt.go that came: copies and deletes.
+func (f *fakeCH) adoptStatements() (copies, deletes []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, q := range f.statements {
+		switch {
+		case adoptCopyRe.MatchString(q):
+			copies = append(copies, q)
+		case adoptDeleteRe.MatchString(q):
+			deletes = append(deletes, q)
+		}
+	}
+	return copies, deletes
+}
+
+func atouint(s string) uint64 {
+	n, _ := strconv.ParseUint(s, 10, 64)
+	return n
 }
 
 func ver(row []string) uint64 {

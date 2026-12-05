@@ -26,9 +26,13 @@ type waitKey struct {
 	rec  string
 }
 
-// waitSelect — the columns verifyWaits reads; the times are in milliseconds.
+// waitSelect — the columns verifyWaits reads; the times are in milliseconds, with their nanoseconds past them last.
+// The generation is not compared: a row of another one is no problem, a reader leaves it out.
 const waitSelect = "ver, line, seq, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, " +
-	"sidechain, bg, poll, running, session, command, err_text"
+	"sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns"
+
+// waitSubMS — the place in waitSelect of ts_ns; started_ns follows it.
+const waitSubMS = 16
 
 // verifyWaits compares the wait_calls rows of one file, its lines up to evLines, with what transcript.Read makes of the
 // lines raw has of it. Rows come only with the lines loaded since the table is there, so a file without rows of this
@@ -36,25 +40,61 @@ const waitSelect = "ver, line, seq, rec, toUnixTimestamp64Milli(ts), toUnixTimes
 // end of retention are left out on both sides. A file that got a new generation meanwhile is left out: its rows were
 // being replaced.
 func (c *checker) verifyWaits(n *waitCounts, id, path string, evLines int, gen string) error {
+	now := c.waitNow()
+	found, stored, err := c.waitProblems(id, path, evLines, now)
+	if err != nil {
+		return err
+	}
+	if stored == 0 {
+		n.none++
+		return nil
+	}
+	if len(found) > 0 {
+		same, err := c.rows(fmt.Sprintf("SELECT count() FROM %s.files FINAL WHERE file_id = %s AND gen = %s", c.db, id, gen))
+		if err != nil {
+			return err
+		}
+		if len(same) == 0 || same[0][0] == "0" {
+			n.changed++
+			return nil
+		}
+	}
+	n.files++
+	n.rows += stored
+	n.bad += len(found)
+	for _, f := range found {
+		c.problem("wait_calls\t%s\t%s", path, shorten(f, 400))
+	}
+	return nil
+}
+
+// waitNow — the time retention is counted from, to the second.
+func (c *checker) waitNow() time.Time {
 	now := time.Now()
 	if c.now != nil {
 		now = c.now()
 	}
-	now = now.UTC().Truncate(time.Second)
+	return now.UTC().Truncate(time.Second)
+}
+
+// waitProblems — in order, how the wait_calls rows of one file, of every generation, its lines up to evLines and within retention
+// as of now, differ from what raw gives; stored — the rows of this version compared, none when there are none to
+// compare.
+func (c *checker) waitProblems(id, path string, evLines int, now time.Time) (found []string, stored int, err error) {
 	rows, err := c.rows(fmt.Sprintf("SELECT %s FROM %s.wait_calls WHERE file_id = %s AND line <= %d AND %s FORMAT TabSeparated",
 		waitSelect, c.db, id, evLines, eventWithinRetentionAt("ts", now, eventUsageRebuildDays)))
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	got, others := map[waitKey][]string{}, map[waitKey]bool{}
-	first, stored := evLines+1, 0
+	first := evLines + 1
 	for _, r := range rows {
 		p := &fields{row: r}
 		k := waitKey{line: p.int(1), seq: p.field(2), rec: p.field(3)}
-		w := fmt.Sprintf("%s %s %q %q %q %s %s %s %s %q %q %q", p.field(4), p.field(5), p.field(6), p.field(7), p.field(8),
-			p.field(9), p.field(10), p.field(11), p.field(12), p.field(13), p.field(14), p.field(15))
+		w := fmt.Sprintf("%s %s %q %q %q %s %s %s %s %q %q %q %s %s", p.field(4), p.field(5), p.field(6), p.field(7), p.field(8),
+			p.field(9), p.field(10), p.field(11), p.field(12), p.field(13), p.field(14), p.field(15), p.field(waitSubMS), p.field(waitSubMS+1))
 		if p.err != nil {
-			return fmt.Errorf("wait_calls: %w", p.err)
+			return nil, 0, fmt.Errorf("wait_calls: %w", p.err)
 		}
 		if r[0] != strconv.Itoa(waitrec.Version) {
 			others[k] = true
@@ -65,14 +105,12 @@ func (c *checker) verifyWaits(n *waitCounts, id, path string, evLines int, gen s
 		stored++
 	}
 	if len(got) == 0 {
-		n.none++
-		return nil
+		return nil, 0, nil
 	}
 	want, err := c.rawWaits(id, path, evLines, now)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	var found []string
 	for k, w := range want {
 		switch g := got[k]; {
 		case len(g) > 0:
@@ -90,24 +128,8 @@ func (c *checker) verifyWaits(n *waitCounts, id, path string, evLines int, gen s
 			found = append(found, fmt.Sprintf("line %d seq %s %s: a row raw does not give", k.line, k.seq, k.rec))
 		}
 	}
-	if len(found) > 0 {
-		same, err := c.rows(fmt.Sprintf("SELECT count() FROM %s.files FINAL WHERE file_id = %s AND gen = %s", c.db, id, gen))
-		if err != nil {
-			return err
-		}
-		if len(same) == 0 || same[0][0] == "0" {
-			n.changed++
-			return nil
-		}
-	}
-	n.files++
-	n.rows += stored
-	n.bad += len(found)
 	slices.Sort(found)
-	for _, f := range found {
-		c.problem("wait_calls\t%s\t%s", path, shorten(f, 400))
-	}
-	return nil
+	return found, stored, nil
 }
 
 // rawWaits — the wait_calls rows the lines of raw up to evLines give, by place in the file, within retention as of now.
@@ -118,8 +140,8 @@ func (c *checker) rawWaits(id, path string, evLines int, now time.Time) (map[wai
 	add := func(w waitrec.Record, seq int, rec string) {
 		if w.Time.Truncate(time.Second).Add(time.Duration(eventUsageRebuildDays) * 24 * time.Hour).After(now) {
 			k := waitKey{line: w.Line, seq: strconv.Itoa(min(seq, 65535)), rec: rec}
-			want[k] = append(want[k], fmt.Sprintf("%d %d %q %q %q %t %t %t %t %q %q %q", ms(w.Time), ms(w.Started), w.CallID, w.MessageID, w.Who,
-				w.Sidechain, w.BG, w.Poll, w.Running, w.Session, w.Command, w.ErrText))
+			want[k] = append(want[k], fmt.Sprintf("%d %d %q %q %q %t %t %t %t %q %q %q %d %d", ms(w.Time), ms(w.Started), w.CallID, w.MessageID, w.Who,
+				w.Sidechain, w.BG, w.Poll, w.Running, w.Session, w.Command, w.ErrText, subMS(w.Time), subMS(w.Started)))
 		}
 	}
 	line, seq := 0, 0

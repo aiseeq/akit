@@ -95,6 +95,21 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
+// stopOnUnknown — a stop channel closed when the fake gets a statement it does not know: the loader returns then
+// instead of sending it again till the test times out.
+func (h *harness) stopOnUnknown() chan struct{} {
+	stop, done := make(chan struct{}), make(chan struct{})
+	h.t.Cleanup(func() { close(done) })
+	go func() {
+		select {
+		case <-h.fake.unknown:
+			close(stop)
+		case <-done:
+		}
+	}()
+	return stop
+}
+
 // loader — a new loader over the same home and server, as after a restart; started, first pass done.
 func (h *harness) loader(stop chan struct{}) *loader {
 	h.t.Helper()
@@ -110,7 +125,7 @@ func (h *harness) started(stop chan struct{}) (*loader, []string) {
 	h.t.Helper()
 	cfg := config{home: h.home, db: "tq", tick: time.Second, idle: time.Hour, sweep: time.Second, rescan: time.Hour, batch: 32 << 20}
 	if stop == nil {
-		stop = make(chan struct{})
+		stop = h.stopOnUnknown()
 	}
 	l := newLoader(cfg, h.srv, stop, &h.log, newStatus(""))
 	l.dirs.w = noWatch{}
@@ -1233,6 +1248,7 @@ func TestLockOneLoaderPerDatabase(t *testing.T) {
 	for _, runtimeDir := range []bool{true, false} {
 		t.Run(fmt.Sprintf("runtime-dir-%t", runtimeDir), func(t *testing.T) {
 			h := newHarness(t)
+			h.fake.allowUnknown = true // --check below asks what the fake does not answer: only its lock counts
 			write(t, claudePath(h.home), sample(t, "claude.jsonl"))
 			if runtimeDir {
 				t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -1405,7 +1421,7 @@ func TestStoreFilesManyFitsURI(t *testing.T) {
 	h.fake.mu.Lock()
 	h.fake.maxURI = 32 << 10 // one batch is about 21 KiB, all three about 63 KiB
 	h.fake.mu.Unlock()
-	const n = 3 * filesBatch
+	n := 3 * filesBatch
 	fs := make([]*file, n)
 	gens := make([]uint64, n)
 	for i := range fs {

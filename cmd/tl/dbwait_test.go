@@ -134,7 +134,7 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, l := range f.raw[:f.lines] {
 				loaded += len(l) + 1
 			}
-			wr := waitFileRow{lines: f.lines, evLines: f.evLines, ingested: loaded, size: loaded, gen: 7}
+			wr := waitFileRow{lines: f.lines, evLines: f.evLines, ingested: loaded, size: loaded, gen: waitGen}
 			if s.row != nil {
 				s.row(name, n, f, &wr)
 			}
@@ -149,7 +149,7 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.commands(q, body.String(), f, row)
 		case "wait-completions":
 			s.completions(body.String(), f, row)
-		case "wait-covered", "wait-completed", "wait-records":
+		case "wait-recorded", "wait-covered", "wait-completed", "wait-records":
 		default:
 			s.t.Errorf("unknown query %s", name)
 		}
@@ -592,8 +592,8 @@ func waitFallback(t *testing.T, e env, args ...string) string {
 	return e.fallback.reason
 }
 
-// A transcript loaded in part, rewritten during the read or gone from the database sends the call to the files.
-func TestDBWaitFallsBackOnPartlyLoadedTranscripts(t *testing.T) {
+// A transcript rewritten during the read or gone from the database sends the call to the files.
+func TestDBWaitFallsBackOnChangedTranscripts(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, files)
 	only := func(path string, change func(*waitFileRow)) func(string, int, *chFile, *waitFileRow) {
@@ -608,9 +608,6 @@ func TestDBWaitFallsBackOnPartlyLoadedTranscripts(t *testing.T) {
 		want string
 		asks int
 	}{
-		"dirty":    {only(files["plain"], func(r *waitFileRow) { r.dirty, r.size = 1, 0 }), "is loaded in part (dirty=1", dbWaitAttempts},
-		"unsent":   {only(files["plain"], func(r *waitFileRow) { r.size++ }), "is loaded in part (dirty=0", dbWaitAttempts},
-		"events":   {only(files["plain"], func(r *waitFileRow) { r.evLines-- }), "ev_lines=5)", dbWaitAttempts},
 		"gone":     {only(files["plain"], func(r *waitFileRow) { r.gone = true }), "is no longer in the database", 1},
 		"rewound":  {func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["plain"], r) }, "was loaded anew during the read", 1},
 		"left out": {func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["other"], r) }, "was loaded anew during the read", 1},
@@ -630,15 +627,50 @@ func TestDBWaitFallsBackOnPartlyLoadedTranscripts(t *testing.T) {
 			t.Errorf("%s: the rows were asked %d times", name, ch.count["wait-files"])
 		}
 	}
-	// a piece being sent is waited for
-	ch.reset()
-	ch.row = func(name string, n int, _ *chFile, r *waitFileRow) {
-		if name == "wait-files" && n < 3 {
-			r.dirty, r.size = 1, 0
-		}
-	}
-	if want, got := waitAnswer(t, e, backendFiles, waitForms[0]...), waitAnswer(t, e, backendDB, waitForms[0]...); got != want || ch.count["wait-files"] != 3 {
-		t.Errorf("after the load: %v\nfiles: %s\ndb: %s", ch.count, want, got)
+}
+
+// A transcript loaded in part is read as Open gives it: a piece being sent or a last line not ended from disk, lines whose
+// events are not stored yet from raw. Neither its records nor its events speak for it, and the call does not wait.
+func TestDBWaitReadsPartlyLoadedTranscripts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*waitFileRow)
+		disk   bool
+	}{
+		"dirty":  {func(r *waitFileRow) { r.dirty, r.size = 1, 0 }, true},
+		"unsent": {func(r *waitFileRow) { r.size++ }, true},
+		"events": {func(*waitFileRow) {}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			for _, f := range ch.files {
+				if f.path != files["plain"] {
+					continue
+				}
+				// the events and records tell no call; for a read from disk, raw lacks the last call too
+				f.evLines = 0
+				f.events = nil
+				if tc.disk {
+					f.lines -= 2
+				}
+			}
+			ch.storeWaits(t)
+			ch.row = func(_ string, _ int, f *chFile, r *waitFileRow) {
+				if f.path == files["plain"] {
+					tc.change(r)
+				}
+			}
+			for _, args := range [][]string{waitForms[0], waitForms[7], {"00000011-0000", "--wait", waitProgram}} {
+				ch.reset()
+				e.fallback = &fallbackState{}
+				if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want || !strings.Contains(want, "wait event(s)") && !strings.Contains(want, "\t") {
+					t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+				}
+				if read := slices.Contains(ch.readNames(files), "plain"); read == tc.disk || ch.count["wait-files"] != 1 || e.fallback.reason != "" || e.fallback.lines != "" {
+					t.Errorf("%q: read the lines of %v, asked %v, reasons %q %q", args, ch.readNames(files), ch.count, e.fallback.reason, e.fallback.lines)
+				}
+			}
+		})
 	}
 }
 
@@ -1186,10 +1218,6 @@ func TestDBWaitPausesBetweenAttempts(t *testing.T) {
 		{"busy files", "files", waitForms[0], func() { busy("files") }},
 		{"busy commands", "wait-commands", waitForms[0], func() { busy("wait-commands") }},
 		{"busy lines", "raw", []string{"00000011-0000", "--wait", waitProgram}, func() { busy("raw") }},
-		{"being loaded", "wait-files", waitForms[0], func() {
-			ch.setAnswer(nil)
-			ch.row = func(_ string, _ int, _ *chFile, r *waitFileRow) { r.dirty, r.size = 1, 0 }
-		}},
 	} {
 		ch.reset()
 		tc.set()

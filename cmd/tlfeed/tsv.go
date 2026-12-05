@@ -122,7 +122,7 @@ const (
 		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
 		"first_ts, last_ts, bad, tail, gen, dirty, ver, cwd"
-	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text"
+	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo"
 )
@@ -211,8 +211,14 @@ func waitRow(b *bytes.Buffer, f *file, w *waitrec.Record, seq uint16, rec string
 	r.flag(w.Running)
 	r.str(w.Session)
 	r.str(w.Command)
-	r.last(w.ErrText)
+	r.str(w.ErrText)
+	r.num(subMS(w.Time))
+	r.num(subMS(w.Started))
+	r.last(strconv.FormatUint(f.gen, 10))
 }
+
+// subMS — the nanoseconds of t past its millisecond.
+func subMS(t time.Time) uint64 { return uint64(t.Nanosecond() % int(time.Millisecond)) }
 
 // fileRow — the state of a file after this pass. A dirty row is written before rows past its lines and ev_lines
 // are sent: if the loader stops before the clean row, the next start deletes them and loads them again. Its size

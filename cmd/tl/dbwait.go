@@ -29,7 +29,7 @@ const (
 	// dbWaitStreams bounds the transcripts read from the server at once: it takes few queries at a time, and other
 	// callers need them too.
 	dbWaitStreams = 4
-	// dbWaitAttempts is how often a busy server or a transcript being loaded is asked before the call reads files.
+	// dbWaitAttempts is how often a busy server is asked before the call reads files.
 	dbWaitAttempts = 5
 )
 
@@ -52,7 +52,7 @@ type waitFile struct {
 	src  source
 	row  transcriptdb.File
 	gen  uint64
-	part string // why the row does not hold the whole transcript, "" when it does
+	part string // why the row does not hold the whole transcript, "" when it does; then its lines are read as Open gives them
 	// first is the time of the earliest event, zero when none has a time.
 	first time.Time
 }
@@ -205,8 +205,8 @@ func (d *dbPath) waitSources() ([]source, error) {
 	return kept, nil
 }
 
-// waitSnapshot takes the files rows the call reads by. A row of a transcript being loaded is asked again: the loader
-// takes a moment for a piece.
+// waitSnapshot takes the files rows the call reads by. A transcript the database holds in part is read as Open gives
+// it, the part on disk from disk: a piece being sent, or a last line the writer has not ended, does not hold up the call.
 func (d *dbPath) waitSnapshot(sources []source) ([]waitFile, error) {
 	files := make([]waitFile, len(sources))
 	ids := make([]uint64, len(sources))
@@ -220,33 +220,22 @@ func (d *dbPath) waitSnapshot(sources []source) ([]waitFile, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
-	for attempt := 1; ; attempt++ {
-		rows, err := d.waitRows("wait-files", ids)
-		if err != nil {
-			return nil, err
+	rows, err := d.waitRows("wait-files", ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range files {
+		row, ok := rows[ids[i]]
+		if !ok {
+			return nil, fmt.Errorf("transcript %s is no longer in the database", files[i].src.Path)
 		}
-		var part error
-		for i := range files {
-			row, ok := rows[ids[i]]
-			if !ok {
-				return nil, fmt.Errorf("transcript %s is no longer in the database", files[i].src.Path)
-			}
-			row.src, row.row.Path = files[i].src, files[i].src.Path
-			files[i] = row
-			if row.part != "" && part == nil {
-				part = fmt.Errorf("transcript %s is loaded in part (%s)", row.src.Path, row.part)
-			}
-		}
-		if part == nil {
-			return files, nil
-		}
-		if attempt == dbWaitAttempts {
-			return nil, part
-		}
-		if err := waitPause(d.ctx, attempt); err != nil {
-			return nil, errors.Join(part, err)
+		row.src, row.row.Path = files[i].src, files[i].src.Path
+		files[i] = row
+		if row.part != "" {
+			d.waitTellRaw(row.src.Path, "loaded in part ("+row.part+")")
 		}
 	}
+	return files, nil
 }
 
 // waitRows are the newest files rows of the ids.
@@ -371,6 +360,8 @@ func (d *dbPath) waitSelect(files []waitFile) (selected []waitFile, scanned int6
 	var ask []waitFile
 	for i := range files {
 		switch known, runs := given.tells(files[i], d.opts); {
+		case files[i].part != "": // its events may lack commands
+			matched[files[i].row.ID] = true
 		case !known:
 			ask = append(ask, files[i])
 		case runs:
@@ -637,7 +628,11 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 		defer cancel(nil)
 		stall := time.AfterFunc(dbWaitStall, func() { cancel(errWaitStalled) })
 		defer stall.Stop()
-		lines, err := d.c.OpenLoaded(ctx, f.row)
+		open := d.c.OpenLoaded
+		if f.part != "" {
+			open = d.c.Open
+		}
+		lines, err := open(ctx, f.row)
 		if err == nil {
 			defer lines.Close()
 			head := &headLines{}

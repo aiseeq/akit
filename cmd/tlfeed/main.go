@@ -50,6 +50,10 @@ whatever --state and --home; a second loader exits at once with code 2 and the p
 the state file untouched. The state file is written once the lock is taken (the server answered).
 --verify and --check take no lock.
 
+At start the rows of wait_calls of another generation than their file (written by a loader that knew no
+gen, or kept after a stop mid-batch) are compared with raw, files for about 0.5s a pass (--once: all of them):
+those that agree take the generation of their file, the rest go, and tl reads the lines of such a file.
+
 Flags:
   --url URL        ClickHouse HTTP interface (default http://127.0.0.1:18123)
   --db NAME        database (default tr); the tables are created if missing

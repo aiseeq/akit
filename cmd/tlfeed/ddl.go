@@ -182,6 +182,10 @@ SETTINGS non_replicated_deduplication_window = 10000;
 -- for each cmd and out row of events, with the same file_id, line, seq and ts. Earlier lines get none, and neither do
 -- lines a loader without the table sent: a reader compares the rows with events before it counts on them. So nothing
 -- merges rows of one key: a row stored twice, or left by a loader that did not know the table, shows in that comparison.
+-- A loader without the table that loads a file anew deletes its events, not its rows: their lines may say other things
+-- now with the same times. Such a loader moves the file to a new generation, so a reader takes only the rows of the
+-- generation of the file; rows written before gen was a column have none. The loader compares rows of another generation
+-- with raw at its start and takes those that agree into the generation of their file (adopt.go).
 CREATE TABLE IF NOT EXISTS {db}.wait_calls
 (
     ver UInt16,                           -- waitrec.Version of the code that wrote the row
@@ -201,6 +205,9 @@ CREATE TABLE IF NOT EXISTS {db}.wait_calls
     session String CODEC(ZSTD(1)),        -- of a poll or of an output that still runs
     command String CODEC(ZSTD(3)),        -- cmd, done
     err_text String CODEC(ZSTD(3)),       -- out: the raw record of an error
+    ts_ns UInt32 DEFAULT 0,               -- nanoseconds of ts past its millisecond
+    started_ns UInt32 DEFAULT 0,          -- the same of started
+    gen UInt64 DEFAULT 18446744073709551615, -- files.gen the row was written under; the default: by a loader that did not write it
     INDEX ts_mm ts TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
@@ -208,6 +215,10 @@ PARTITION BY (ver, toYYYYMM(ts))
 ORDER BY (file_id, line, seq, rec)
 TTL {wait_ttl}
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000, merge_with_ttl_timeout = 604800;
+
+ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS ts_ns UInt32 DEFAULT 0 AFTER err_text;
+ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS started_ns UInt32 DEFAULT 0 AFTER ts_ns;
+ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS gen UInt64 DEFAULT 18446744073709551615 AFTER started_ns;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.replies_mv TO {db}.replies AS
 SELECT ts, file_id, session, project, line, role, text, lowerUTF8(text) AS hay
