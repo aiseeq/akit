@@ -55,6 +55,9 @@ type waitFile struct {
 	part string // why the row does not hold the whole transcript, "" when it does; then its lines are read as Open gives them
 	// first is the time of the earliest event, zero when none has a time.
 	first time.Time
+	// from is the line from which all its commands and outputs are read besides those from waitFrom, 0 when only
+	// those are: --wait-all reads from the earliest call before waitFrom that the tracker would match to them.
+	from uint64
 }
 
 // runWaitDB answers --wait and --wait-all; queued — the answer came from tl run under the machine queue. An error

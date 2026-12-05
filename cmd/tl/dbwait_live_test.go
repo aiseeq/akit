@@ -82,10 +82,11 @@ func shiftHome(t *testing.T, home string, from, to time.Time) {
 
 // Against a live server (AKIT_CLICKHOUSE_TEST=1, as the tests of tlfeed, which fills the database here): the queries of
 // --wait and --wait-all run on the server over what the loader wrote and answer as the files do; rows of other
-// generations change nothing, and a call before the window that shares an id with one in it sends its transcript to
-// its lines; so does, for --wait-all, a command line without records, as if loaded before the table, that shares a call
-// id of Claude or of Codex or a message with the records, and one that does not leaves its transcript to the records. The corpus is moved to yesterday, so
-// that the loader keeps its rows within retention.
+// generations change nothing. For --wait-all a call before the window that shares an id with one in it, or with such a
+// call, or a poll answered in it, is read from the records with it; a command line without records, as if loaded before
+// the table, that shares a call id of Claude or of Codex or a message with the records sends its transcript to its
+// lines, and one that does not leaves its transcript to the records. The corpus is moved to yesterday, so that the
+// loader keeps its rows within retention.
 func TestLiveDBWaitAsFiles(t *testing.T) {
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
 		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
@@ -96,6 +97,17 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 		earlyUse("08:00:00", "m1", "k1"), earlyUse("10:20:00", "m2", "k1"), earlyOut("10:20:10", "k1"))
 	files["early-answered"] = writeReviewClaude(t, e, "-home-x-proj", "00000043-0000-4000-8000-000000000001",
 		earlyUse("08:00:00", "m1", "k1"), earlyOut("08:00:10", "k1"), earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2"))
+	files["early-chain"] = writeReviewClaude(t, e, "-home-x-proj", "00000049-0000-4000-8000-000000000001",
+		earlyUse("07:00:00", "m0", "k1"), earlyUse("08:59:00", "m1", "k1"), earlyUse("10:20:00", "m1", "k2"), earlyOut("10:20:05", "k1"), earlyOut("10:20:10", "k2"))
+	files["early-poll"] = filepath.Join(e.home, ".local", "state", "worker", "t48", "codex", "sessions", "2026", "10", "25",
+		"rollout-2026-10-25T08-50-00-00000048-0000-7000-8000-000000000001.jsonl")
+	codexLong := func(at, id string) string { return codexExecRow(at, id, fmt.Sprintf(codexStart, "long")) }
+	codexRunning := func(at, id string) string {
+		return codexExecOutput(t, at, id, `{"wall_time_seconds":30.0,"session_id":68634,"output":""}`)
+	}
+	writeWorkFile(t, files["early-poll"], []string{`{"timestamp":"2026-10-25T08:50:00Z","type":"session_meta","payload":{"id":"cp"}}`,
+		codexLong("08:58:00", "p1"), codexRunning("08:58:30", "p1"), codexExecRow("08:59:30", "p2", fmt.Sprintf(codexPoll, 68634)), codexExecOutput(t, "09:03:00", "p2", "done\n"),
+		codexLong("10:20:00", "w1"), codexRunning("10:20:30", "w1"), codexExecRow("10:20:31", "w2", fmt.Sprintf(codexPoll, 68634)), codexExecOutput(t, "10:21:00", "w2", "done\n")})
 	// the records of these begin at their third line
 	files["before-table"] = writeReviewClaude(t, e, "-home-x-proj", "00000044-0000-4000-8000-000000000001",
 		earlyUse("06:00:00", "m0", "k0"), earlyOut("06:00:10", "k0"), earlyUse("08:00:00", "m1", "k1"), earlyOut("08:00:10", "k1"), earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2"))
@@ -103,6 +115,12 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 		earlyUse("06:00:00", "m0", "k2"), earlyUse("07:00:00", "m1", "k0"), earlyUse("08:00:00", "m1", "k1"), earlyOut("08:00:10", "k1"), earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2"))
 	files["before-table-message"] = writeReviewClaude(t, e, "-home-x-proj", "00000046-0000-4000-8000-000000000001",
 		earlyUse("06:00:00", "m2", "k8"), earlyOut("06:00:10", "k8"), earlyUse("08:00:00", "m1", "k1"), earlyOut("08:00:10", "k1"), earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2"))
+	// its third line is taken for its message, and its first shares the id of that call
+	files["before-table-taken"] = writeReviewClaude(t, e, "-home-x-proj", "00000050-0000-4000-8000-000000000001",
+		earlyUse("06:00:00", "m0", "k1"), earlyOut("06:00:10", "k1"), earlyUse("08:59:00", "m1", "k1"), earlyUse("10:20:00", "m1", "k2"), earlyOut("10:20:10", "k2"))
+	// its third line is taken for its id, and its first shares the message of that call
+	files["before-table-taken-message"] = writeReviewClaude(t, e, "-home-x-proj", "00000051-0000-4000-8000-000000000001",
+		earlyUse("06:00:00", "m5", "k0"), earlyOut("06:00:10", "k0"), earlyUse("08:00:00", "m5", "k2"), earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2"))
 	files["before-table-codex"] = filepath.Join(e.home, ".local", "state", "worker", "t47", "codex", "sessions", "2026", "10", "25",
 		"rollout-2026-10-25T10-00-00-00000047-0000-7000-8000-000000000001.jsonl")
 	codexRun := func(at, id string) string {
@@ -134,7 +152,7 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 	if out, err := feed.CombinedOutput(); err != nil {
 		t.Fatalf("tlfeed --once: %v\n%s", err, out)
 	}
-	liveQuery(t, base, fmt.Sprintf("DELETE FROM %[1]s.wait_calls WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL WHERE match(path, '0000004[4-7]-0000-')) AND line < 3", db))
+	liveQuery(t, base, fmt.Sprintf("DELETE FROM %[1]s.wait_calls WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL WHERE match(path, '0000004[4-7]-0000-|0000005[01]-0000-')) AND line < 3", db))
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", db)
 	dbWaitPause = time.Millisecond
@@ -176,8 +194,8 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 		if !slices.Contains(args, "--wait-all") || !slices.Contains(args, day.Format("2006-01-02")+"T10:00:00Z") {
 			continue
 		}
-		if !strings.Contains(before[i], "early-repeated") || strings.Contains(before[i], "early-answered") ||
-			!strings.Contains(before[i], "before-table-shared") || !strings.Contains(before[i], "before-table-message") ||
+		if strings.Contains(before[i], "early-") ||
+			!strings.Contains(before[i], "before-table-shared") || !strings.Contains(before[i], "before-table-message") || !strings.Contains(before[i], "before-table-taken ") || !strings.Contains(before[i], "before-table-taken-message") ||
 			strings.Contains(before[i], "before-table ") || strings.Contains(before[i], "before-table]") ||
 			strings.Contains(before[i], "before-table-codex") != slices.Contains(args, "--codex") {
 			t.Errorf("the lines of the early calls: %s", before[i])
