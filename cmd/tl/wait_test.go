@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1228,5 +1229,45 @@ func TestWaitStartAfterEditAndSameLine(t *testing.T) {
 	tr.eventCall(cachedWaitEvent{Record: waitrec.Record{Role: transcript.Out, CallID: "c1", Time: at.Add(19 * time.Second), Line: 9}})
 	if len(tr.waits) != 1 || tr.waits[0] != 15*time.Second {
 		t.Errorf("waits %v, want [15s]: Edit of the same message and line comes first", tr.waits)
+	}
+}
+
+// A tracker given unparsed events parses a command only for a call that needs it, the command its completion ran, and
+// finds what it finds in the events parsed at once.
+func TestWaitParsesCommandsOfTheCallsThatNeedThem(t *testing.T) {
+	at := func(sec int) time.Time { return time.Date(2026, 10, 25, 10, 0, sec, 0, time.UTC) }
+	cmd := func(id, command string, sec int, bg bool) waitrec.Record {
+		return waitrec.Record{Role: transcript.Cmd, CallID: id, Line: sec, Time: at(sec), Who: "exec_command", Command: command, BG: bg}
+	}
+	out := func(id string, sec int) waitrec.Record {
+		return waitrec.Record{Role: transcript.Out, CallID: id, Line: sec, Time: at(sec)}
+	}
+	records := []waitrec.Record{
+		cmd("a", "alpha build", 1, false), out("a", 3),
+		cmd("b", "beta run", 4, true), out("b", 6), // background: no wait
+		cmd("c", "gamma x", 7, false),             // no output yet
+		cmd("d", "delta", 8, false), out("d", 12), // its completion ran more
+		cmd("e", "alpha build", 13, false), out("e", 14),
+	}
+	results := []transcript.CodexCommandResult{{Line: 11, Started: at(8), Completed: at(11), Command: "delta run --x"}}
+	track := func(events []cachedWaitEvent, parse func(string) ([]cachedShellCall, bool)) []waitSample {
+		tracker := newWaitTracker(options{waitAll: true})
+		tracker.parse = parse
+		for _, event := range events {
+			tracker.cachedEvent(event)
+		}
+		return tracker.waitRows
+	}
+	var parsed []string
+	got := track(waitEventsOf(records, results, nil), func(command string) ([]cachedShellCall, bool) {
+		parsed = append(parsed, command)
+		return parseWaitCalls(command)
+	})
+	if want := []string{"alpha build", "delta run --x", "alpha build"}; !slices.Equal(parsed, want) {
+		t.Errorf("parsed %q, want %q", parsed, want)
+	}
+	want := track(waitEventsOf(records, results, parseWaitCalls), nil)
+	if fmt.Sprint(got) != fmt.Sprint(want) || len(got) != 3 || got[1].Program != "delta" || got[1].Sub != "run" {
+		t.Errorf("waits %+v, parsed at once %+v", got, want)
 	}
 }

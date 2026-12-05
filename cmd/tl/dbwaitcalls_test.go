@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1122,5 +1124,40 @@ func TestDBWaitCompletionsAsFiles(t *testing.T) {
 		if got != want || len(ch.read) > 0 {
 			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
 		}
+	}
+}
+
+// A command is parsed once however many calls and trackers ask for it, and each is given what the parser gives.
+func TestDBWaitParsesACommandOnce(t *testing.T) {
+	var mu sync.Mutex
+	parsed := map[string]int{}
+	parse := parsedOnce(func(command string) ([]cachedShellCall, bool) {
+		mu.Lock()
+		parsed[command]++
+		mu.Unlock()
+		return []cachedShellCall{{Name: command}}, command == "bad"
+	})
+	ask := func(command string) {
+		if calls, invalid := parse(command); len(calls) != 1 || calls[0].Name != command || invalid != (command == "bad") {
+			t.Errorf("%q: %v %v", command, calls, invalid)
+		}
+	}
+	for _, command := range []string{"a", "b", "a", "bad", "a", "b", "bad"} {
+		ask(command)
+	}
+	if want := map[string]int{"a": 1, "b": 1, "bad": 1}; !maps.Equal(parsed, want) {
+		t.Errorf("parsed %v, want %v", parsed, want)
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for _, command := range []string{"a", "c", fmt.Sprint(i), "c"} {
+				ask(command)
+			}
+		})
+	}
+	wg.Wait()
+	if parsed["a"] != 1 || parsed["7"] != 1 || len(parsed) != 3+1+8 {
+		t.Errorf("parsed %v", parsed)
 	}
 }

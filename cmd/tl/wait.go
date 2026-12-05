@@ -36,6 +36,7 @@ type waitCall struct {
 	calls     []cachedShellCall
 	invalid   bool
 	parsed    bool
+	text      string // what to parse for the calls when it is not the command: the command its completion ran
 	poll      bool
 	codex     bool // вызов codex: только его вывод называет запущенную сессию
 	session   string
@@ -59,6 +60,7 @@ type waitTracker struct {
 	waitAll   bool
 	waitRows  []waitSample
 	sessions  map[string]*waitCall
+	parse     func(string) ([]cachedShellCall, bool) // parseWaitCalls when nil
 }
 
 func newWaitTracker(opts options) *waitTracker {
@@ -149,15 +151,12 @@ func (t *waitTracker) trackResult(event cachedWaitEvent) {
 }
 
 func (t *waitTracker) matches(call *waitCall) bool {
-	if call.matches(t.prog, t.sub) {
+	calls, invalid := t.callsOf(call)
+	if matchedWaitCallData(calls, invalid, t.prog, t.sub) {
 		return true
 	}
 	if !t.waitAll {
 		return false
-	}
-	calls, invalid := call.calls, call.invalid
-	if !call.parsed {
-		calls, invalid = parseWaitCalls(call.command)
 	}
 	if invalid || len(calls) == 0 {
 		return false
@@ -174,7 +173,8 @@ func (t *waitTracker) addWait(call *waitCall, end time.Time) {
 	start := call.start(t.messages[call.message], end)
 	if duration := end.Sub(start); duration >= 0 {
 		if t.waitAll {
-			program, sub, ok := waitCallIdentity(call)
+			calls, invalid := t.callsOf(call)
+			program, sub, ok := waitCallDataIdentity(calls, invalid, "", "")
 			if !ok {
 				program, sub = "-", "-"
 			}
@@ -185,11 +185,20 @@ func (t *waitTracker) addWait(call *waitCall, end time.Time) {
 	}
 }
 
-func (call *waitCall) matches(prog, sub string) bool {
-	if call.parsed {
-		return matchedWaitCallData(call.calls, call.invalid, prog, sub)
+// callsOf are the calls of the command of call, parsed once: when the call needs them, not when it comes.
+func (t *waitTracker) callsOf(call *waitCall) ([]cachedShellCall, bool) {
+	if !call.parsed {
+		parse, text := t.parse, call.text
+		if parse == nil {
+			parse = parseWaitCalls
+		}
+		if text == "" {
+			text = call.command
+		}
+		call.calls, call.invalid = parse(text)
+		call.parsed = true
 	}
-	return matchedWaitCommand(call.command, prog, sub)
+	return call.calls, call.invalid
 }
 
 func (call *waitCall) start(priorCalls []*waitCall, result time.Time) time.Time {
@@ -210,7 +219,11 @@ func (t *waitTracker) cachedEvent(event cachedWaitEvent) {
 	first := event.Role == transcript.Cmd && (call == nil || call.count == 0)
 	t.eventCall(event)
 	if call := t.calls[event.CallID]; first && call != nil && event.Command != "" {
-		call.calls, call.invalid, call.parsed = event.Calls, event.Invalid, true
+		if event.unparsed != "" {
+			call.text = event.unparsed
+		} else {
+			call.calls, call.invalid, call.parsed = event.Calls, event.Invalid, true
+		}
 	}
 }
 
@@ -299,16 +312,6 @@ func reportWaitAll(res result, stdout io.Writer) int {
 func matchedWaitCommand(command, prog, sub string) bool {
 	calls, invalid := parseWaitCalls(command)
 	return matchedWaitCallData(calls, invalid, prog, sub)
-}
-
-func waitCallIdentity(call *waitCall) (string, string, bool) {
-	if call.parsed {
-		name, sub, ok := waitCallDataIdentity(call.calls, call.invalid, "", "")
-		return name, sub, ok
-	}
-	calls, invalid := parseWaitCalls(call.command)
-	name, sub, ok := waitCallDataIdentity(calls, invalid, "", "")
-	return name, sub, ok
 }
 
 func parseWaitCalls(command string) ([]cachedShellCall, bool) {

@@ -36,6 +36,9 @@ type cachedWaitEvent struct {
 	waitrec.Record
 	Calls   []cachedShellCall
 	Invalid bool
+	// unparsed is the command the tracker parses for Calls when the call needs them; a reader that parses all
+	// commands at once, as for the cache, leaves it empty.
+	unparsed string
 }
 
 type cachedShellCall struct {
@@ -253,7 +256,8 @@ func readWaitEventsFrom(path string, r io.Reader) ([]cachedWaitEvent, error) {
 }
 
 // waitEventsOf are the wait events of one transcript: its kept records in the order of its lines, with its Codex
-// command completions, none for other transcripts. parse gives the calls of a command.
+// command completions, none for other transcripts. parse gives the calls of a command; without it the tracker parses
+// a command only when its call needs the calls.
 func waitEventsOf(records []waitrec.Record, results []transcript.CodexCommandResult, parse func(string) ([]cachedShellCall, bool)) []cachedWaitEvent {
 	events := make([]cachedWaitEvent, len(records))
 	for i := range records {
@@ -265,7 +269,9 @@ func waitEventsOf(records []waitrec.Record, results []transcript.CodexCommandRes
 	}
 	for i := range events {
 		event := &events[i]
-		if command := matcher.applyCached(event); command != "" {
+		if command := matcher.applyCached(event); command != "" && parse == nil {
+			event.unparsed = command
+		} else if command != "" {
 			event.Calls, event.Invalid = parse(command)
 		}
 	}

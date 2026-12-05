@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
@@ -344,66 +345,113 @@ func (d *dbPath) waitTellRaw(path, why string) {
 }
 
 // waitStored is what the trackers find in the records of the transcripts, and the transcripts whose records came not as
-// they were counted.
+// they were counted. Parsing the commands costs more than their queries, so the trackers do not hold the streams of the
+// server: a stream hands the transcripts of its answer to them and asks for the next batch.
 func (d *dbPath) waitStored(files []storedWaits) (res result, rest []waitFile, err error) {
-	var batches [][]storedWaits
+	var batches [][2]int // the transcripts files[lo:hi] of each query
 	rows, bytes := 0, int64(0)
 	for i := range files {
 		if len(batches) == 0 || rows+files[i].rows > waitBatchRows || bytes+files[i].bytes > waitBatchBytes {
-			batches = append(batches, nil)
+			batches = append(batches, [2]int{i, i})
 			rows, bytes = 0, 0
 		}
-		last := &batches[len(batches)-1]
-		*last = append(*last, files[i])
+		batches[len(batches)-1][1] = i + 1
 		rows += files[i].rows
 		bytes += files[i].bytes
 	}
-	results, differ := make([]result, len(batches)), make([][]waitFile, len(batches))
+	type tracked struct {
+		waits  []time.Duration
+		rows   []waitSample
+		differ bool
+	}
+	found := make([]tracked, len(files))
+	type job struct {
+		i int
+		r *fileWaits
+	}
+	jobs := make(chan job)
+	parse := d.waitParser()
+	var trackers sync.WaitGroup
+	for range scanWorkerCount() {
+		trackers.Go(func() {
+			for j := range jobs {
+				tracker := newWaitTracker(d.opts)
+				tracker.parse = parse
+				found[j.i].waits, found[j.i].rows = d.f.trackWaits(waitEventsOf(j.r.kept, j.r.results, nil), tracker)
+			}
+		})
+	}
 	ctx, cancel := context.WithCancelCause(d.ctx)
 	defer cancel(nil)
-	parallel(len(batches), min(dbWaitStreams, scanWorkerCount()), func(i int) {
+	parallel(len(batches), min(dbWaitStreams, scanWorkerCount()), func(b int) {
 		if ctx.Err() != nil {
 			return
 		}
-		records, err := d.waitRecords(ctx, batches[i])
+		lo, hi := batches[b][0], batches[b][1]
+		records, err := d.waitRecords(ctx, files[lo:hi])
 		if err != nil {
 			cancel(err)
 			return
 		}
-		for k := range batches[i] {
-			f := &batches[i][k]
-			r := records[f.row.ID]
-			if r.rows != f.rows {
-				d.waitTellRaw(f.src.Path, fmt.Sprintf("%d records of %d came", r.rows, f.rows))
-				differ[i] = append(differ[i], f.waitFile)
+		for i := lo; i < hi; i++ {
+			r := records[files[i].row.ID]
+			if r.rows != files[i].rows {
+				d.waitTellRaw(files[i].src.Path, fmt.Sprintf("%d records of %d came", r.rows, files[i].rows))
+				found[i].differ = true
 				continue
 			}
-			waits, rows := d.f.trackWaits(waitEventsOf(r.kept, r.results, d.waitParser()), newWaitTracker(d.opts))
-			results[i].waits = append(results[i].waits, waits...)
-			results[i].waitRows = append(results[i].waitRows, rows...)
+			jobs <- job{i, r}
 		}
 	})
+	close(jobs)
+	trackers.Wait()
 	if ctx.Err() != nil {
 		return result{}, nil, context.Cause(ctx)
 	}
-	for i := range results {
-		rest = append(rest, differ[i]...)
-		res.waits = append(res.waits, results[i].waits...)
-		res.waitRows = append(res.waitRows, results[i].waitRows...)
+	for i := range found {
+		if found[i].differ {
+			rest = append(rest, files[i].waitFile)
+			continue
+		}
+		res.waits = append(res.waits, found[i].waits...)
+		res.waitRows = append(res.waitRows, found[i].rows...)
 	}
 	return res, rest, nil
 }
 
-// waitParser is parseWaitCalls; for --wait it gives up at once a command that cannot run the program.
+// waitParser is parseWaitCalls once a command; for --wait it gives up at once a command that cannot run the program.
 func (d *dbPath) waitParser() func(string) ([]cachedShellCall, bool) {
 	if d.opts.waitAll {
-		return parseWaitCalls
+		return parsedOnce(parseWaitCalls)
 	}
-	return func(command string) ([]cachedShellCall, bool) {
+	return parsedOnce(func(command string) ([]cachedShellCall, bool) {
 		if !mayRunProgram(command, d.opts.waitProg) {
 			return nil, true
 		}
 		return parseWaitCalls(command)
+	})
+}
+
+// parsedOnce is parse that parses a command once and gives its calls again to the next call of it: many calls repeat a
+// command, and its calls depend on nothing else. The calls given are shared, not to be changed.
+func parsedOnce(parse func(string) ([]cachedShellCall, bool)) func(string) ([]cachedShellCall, bool) {
+	type parsed struct {
+		calls   []cachedShellCall
+		invalid bool
+	}
+	var mu sync.Mutex
+	seen := map[string]parsed{}
+	return func(command string) ([]cachedShellCall, bool) {
+		mu.Lock()
+		p, ok := seen[command]
+		mu.Unlock()
+		if !ok {
+			p.calls, p.invalid = parse(command)
+			mu.Lock()
+			seen[command] = p
+			mu.Unlock()
+		}
+		return p.calls, p.invalid
 	}
 }
 
