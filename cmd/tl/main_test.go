@@ -70,8 +70,7 @@ func freshnessIn(s string) string {
 }
 
 func TestFallbackChildEnvEmptyIsFalseAndInvalidIsRejected(t *testing.T) {
-	previousHide := hide
-	t.Cleanup(func() { hide = previousHide })
+	keepMask(t)
 	t.Setenv("TL_FALLBACK_CHILD", "")
 	var stdout, stderr bytes.Buffer
 	if code := start([]string{"--version"}, time.Now(), &stdout, &stderr); code != 0 || stdout.Len() == 0 {

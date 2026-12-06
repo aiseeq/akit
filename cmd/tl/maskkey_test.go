@@ -41,7 +41,7 @@ func TestMaskKeyCreatedOnceAndKept(t *testing.T) {
 func TestRawMaskedNameComparable(t *testing.T) {
 	e := fakeHome(t)
 	keyPath := filepath.Join(t.TempDir(), "mask-key")
-	t.Cleanup(func() { hide = secretmask.Mask })
+	keepMask(t)
 	if err := useMaskKey(keyPath); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestMaskKeyUnavailable(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { hide = secretmask.Mask })
+	keepMask(t)
 	err := useMaskKey(filepath.Join(file, "akit", "mask-key"))
 	if err == nil || !strings.Contains(err.Error(), "without length and tag") {
 		t.Fatalf("error %v", err)

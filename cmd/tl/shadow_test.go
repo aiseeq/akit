@@ -100,6 +100,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 
 func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) shadowRecord {
 	t.Helper()
+	keepMask(t)
 	stateHome := t.TempDir()
 	statePath := filepath.Join(stateHome, "akit", "tlfeed", "state.json")
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
@@ -588,6 +589,7 @@ func TestDBUnselectedDoesNotCollectOrQueryShadowFiles(t *testing.T) {
 }
 
 func TestDatabaseAnswerStartsCappedReverseShadow(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	gate := make(chan struct{})
@@ -665,6 +667,7 @@ func TestDatabaseAnswerStartsCappedReverseShadow(t *testing.T) {
 }
 
 func TestFallbackJournalFromStartAtZeroRate(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	ch.fail = map[string]bool{"events": true}
@@ -692,6 +695,7 @@ func TestFallbackJournalFromStartAtZeroRate(t *testing.T) {
 }
 
 func TestFallbackChildDoesNotDuplicateJournalOrWarning(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	ch.fail = map[string]bool{"events": true}
@@ -718,6 +722,7 @@ func TestFallbackChildDoesNotDuplicateJournalOrWarning(t *testing.T) {
 }
 
 func TestSeenFormsLockWaitsWithoutStderrNoise(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	srv := httptest.NewServer(ch)
@@ -826,6 +831,7 @@ func TestSeenFormsLockTimeoutSkipsSilently(t *testing.T) {
 }
 
 func TestRunShadowChildUsesLauncherHeldSlots(t *testing.T) {
+	keepMask(t)
 	dir := t.TempDir()
 	spec := shadowSpec{Args: []string{"--unknown-shadow-test-flag"}, Primary: backendDB,
 		Journal: filepath.Join(dir, "journal.jsonl"), Slots: filepath.Join(dir, "slots")}
@@ -861,6 +867,7 @@ func TestRunShadowChildUsesLauncherHeldSlots(t *testing.T) {
 }
 
 func TestAdmissionFallbackWritesOneJournalRowAndWarning(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	ch.fail = map[string]bool{"events": true}
@@ -927,6 +934,7 @@ func TestAdmissionFallbackWritesOneJournalRowAndWarning(t *testing.T) {
 }
 
 func TestAdmissionFilesParentKeepsDirectShadow(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	srv := httptest.NewServer(ch)
@@ -983,6 +991,7 @@ func TestAdmissionFilesParentKeepsDirectShadow(t *testing.T) {
 }
 
 func TestNoLoaderDoesNotWriteFallbackJournal(t *testing.T) {
+	keepMask(t)
 	e, _, _ := dbCorpus(t)
 	state := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
 	if err := os.Remove(state); err != nil {
@@ -1001,6 +1010,7 @@ func TestNoLoaderDoesNotWriteFallbackJournal(t *testing.T) {
 }
 
 func TestShadowRepeatUsesCallTimeForFileKeys(t *testing.T) {
+	keepMask(t)
 	previousSpawner := shadowSpawner
 	shadowSpawner = func(specPath, _, _ string) error {
 		go func() { _ = runShadowChild(specPath) }()
@@ -1073,6 +1083,7 @@ func TestShadowRepeatUsesCallTimeForFileKeys(t *testing.T) {
 // for it, the repeat writes one journal line with no differences, and no more repeats of one form run at once
 // than shadowPerForm — the call does not even start another.
 func TestShadowRepeatsThroughDB(t *testing.T) {
+	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	gate := make(chan struct{})

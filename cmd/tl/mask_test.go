@@ -14,9 +14,54 @@ import (
 	"github.com/aiseeq/akit/secretmask"
 )
 
+// keepMask gives back, when the test ends, the mask the test started with: start sets the mask for the
+// whole process, and the next test in the same process would otherwise see it.
+func keepMask(t *testing.T) {
+	t.Helper()
+	previous := hide
+	t.Cleanup(func() { hide = previous })
+}
+
+// plainMask sets the mask without length and tag, the one a process has before start loads the key, so
+// the test sees the same mask whatever ran before it.
+func plainMask(t *testing.T) {
+	t.Helper()
+	keepMask(t)
+	hide = secretmask.Mask
+}
+
+// A test that loads the key (start does) gives the mask back when it ends; and a mask with length and
+// tag left in the process, as by a second run of the package, does not fail the tests that expect the
+// mask without them.
+func TestMaskTestsPassAfterKeyedMask(t *testing.T) {
+	plainMask(t)
+	keyPath := filepath.Join(t.TempDir(), "mask-key")
+	t.Run("keyed test", func(t *testing.T) {
+		keepMask(t)
+		if err := useMaskKey(keyPath); err != nil {
+			t.Fatal(err)
+		}
+	})
+	value := "sk" + "-proj-" + strings.Repeat("x9Y8", 6)
+	if got, _ := hide(value); got != "[скрыто:sk]" {
+		t.Errorf("the mask of the keyed test outlived it: %q", got)
+	}
+	if err := useMaskKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]func(*testing.T){
+		"output":          TestOutputMasksSecrets,
+		"argument error":  TestArgumentErrorMasksSecrets,
+		"db masked start": TestDBMaskedStartReadsWholeText,
+	} {
+		t.Run(name, test)
+	}
+}
+
 // A key pasted into a transcript never comes out of tl: not in a conversation, a whole event, a grep or
 // raw jsonl lines. The fake key is built at run time and failures never print the output that held it.
 func TestOutputMasksSecrets(t *testing.T) {
+	plainMask(t)
 	e := fakeHome(t)
 	key := "sk" + "-proj-" + strings.Repeat("x9Y8", 6)
 	line := `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-10-25T10:00:00.000Z","message":{"role":"user","content":"ключ ` + key + ` для шлюза"}}` + "\n"
@@ -182,9 +227,7 @@ func TestWriteMaskedKeepsFollowingEventLines(t *testing.T) {
 }
 
 func TestMaskEventPrivateKeyBlocksPreserveLines(t *testing.T) {
-	originalHide := hide
-	hide = secretmask.Mask
-	t.Cleanup(func() { hide = originalHide })
+	plainMask(t)
 
 	body := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\r\n", 40)
 	rsaBegin, rsaEnd := "-----BEGIN RSA "+"PRIVATE KEY-----", "-----END RSA "+"PRIVATE KEY-----"
@@ -213,9 +256,7 @@ func TestMaskEventPrivateKeyBlocksPreserveLines(t *testing.T) {
 }
 
 func TestMaskEventUnterminatedPrivateKeyBlock(t *testing.T) {
-	originalHide := hide
-	hide = secretmask.Mask
-	t.Cleanup(func() { hide = originalHide })
+	plainMask(t)
 
 	input := "event 1 -----BEGIN RSA " + "PRIVATE KEY-----\n" + strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n", 40)
 	got := maskEventText(input)
@@ -229,6 +270,7 @@ func TestMaskEventUnterminatedPrivateKeyBlock(t *testing.T) {
 
 // An argument error quotes the value; a key passed by mistake as a value stays masked there too.
 func TestArgumentErrorMasksSecrets(t *testing.T) {
+	plainMask(t)
 	key := "sk" + "-proj-" + strings.Repeat("x9Y8", 6)
 	for _, args := range [][]string{{"--since", key}, {"--q", key}, {"--role", key}} {
 		var out, errOut strings.Builder

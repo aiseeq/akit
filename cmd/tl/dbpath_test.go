@@ -1497,6 +1497,7 @@ func TestDBStartOfTextAtTheWidth(t *testing.T) {
 // A text whose start loses the cut to masking, a secret at the end of the first window, comes whole by a second
 // query and is cut as the files cut it, though its row has flat_len and it came as its start.
 func TestDBMaskedStartReadsWholeText(t *testing.T) {
+	plainMask(t) // the label length below is that of the mask without length and tag
 	e, paths, unloaded := dbCorpus(t)
 	marker := "masked-edge-fixture "
 	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0)
