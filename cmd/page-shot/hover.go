@@ -37,22 +37,39 @@ type hoverBubble struct {
 	Height   float64 `json:"height"`
 	BG       string  `json:"bg"`
 	PageBG   string  `json:"pageBg"`
+	Menu     bool    `json:"menu"`
 }
 type hoverWarning struct {
 	Bubble hoverBubble
 	Theme  string
 	Frame  string
 	Kind   string
+	// More lists the frame numbers of further bubbles with the same selector
+	// and kind, reported in this line instead of a line each.
+	More []string
 }
 
 func (w hoverWarning) report() string {
-	return fmt.Sprintf("page-shot: предупреждение: hover-пузырь (%s), селектор %s, тема %s: «%s», %d строк, высота %.0f px, кадр %s\n", w.Kind, w.Bubble.Selector, w.Theme, w.Bubble.Text, w.Bubble.Lines, w.Bubble.Height, w.Frame)
+	more := ""
+	if len(w.More) > 0 {
+		more = fmt.Sprintf("; ещё %d с тем же селектором, кадры %s", len(w.More), strings.Join(w.More, ", "))
+	}
+	return fmt.Sprintf("page-shot: предупреждение: hover-пузырь (%s), селектор %s, тема %s: «%s», %d строк, высота %.0f px, кадр %s%s\n", w.Kind, w.Bubble.Selector, w.Theme, w.Bubble.Text, w.Bubble.Lines, w.Bubble.Height, w.Frame, more)
 }
 
+// hoverPrepareJS wraps setTimeout once per page, so the waits below see the
+// short timers a scroll or a hover started, whichever function scheduled them.
+// Of the descendants of a container that delegates pointer events it hovers
+// first one of each tag and class set among those with data-* or aria-*
+// attributes or their own pointer cursor, then one of each set among the
+// others, then a sample of the rest.
 const hoverPrepareJS = `(() => {
+  const timers=window.__pageShotTimers||(()=>{const t={pending:new Map(),current:null,set:window.setTimeout,clear:window.clearTimeout};
+   window.setTimeout=function(fn,ms,...args){if(typeof fn!=='function')return t.set.call(window,fn,ms,...args);const now=performance.now(),entry={origin:t.current?t.current.origin:now};let id;id=t.set.call(window,function(){t.pending.delete(id);const previous=t.current;t.current=entry;try{return fn.apply(this,arguments)}finally{t.current=previous}},ms,...args);if(!(Number(ms)>__MAX_WAIT_MS__))t.pending.set(id,entry);return id};
+   window.clearTimeout=function(id){t.pending.delete(id);return t.clear.call(window,id)};return window.__pageShotTimers=t})();
   const visible=el=>{if(!(el instanceof Element)||!el.isConnected)return false;try{return el.checkVisibility({opacityProperty:true,visibilityProperty:true})}catch(_){const s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden'}};
-  const eventTypes=/^(mouse|pointer)/,groups=[[],[],[],[]],rank=new Map(),waitByNode=new WeakMap();
-  const add=(el,p,wait=__QUICK_WAIT_MS__)=>{if(!(el instanceof Element)||!el.isConnected)return;const old=rank.get(el);if(old!==undefined){waitByNode.set(el,Math.max(waitByNode.get(el)||0,wait));if(p<old){groups[old]=groups[old].filter(x=>x!==el);groups[p].push(el);rank.set(el,p)}return}if(!visible(el))return;const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return;rank.set(el,p);waitByNode.set(el,wait);groups[p].push(el)};
+  const eventTypes=/^(mouse|pointer)/,groups=[[],[],[],[],[],[],[],[]],rank=new Map(),waitByNode=new WeakMap();
+  const add=(el,p,wait=__QUICK_WAIT_MS__)=>{if(!(el instanceof Element)||!el.isConnected)return false;const old=rank.get(el);if(old!==undefined){waitByNode.set(el,Math.max(waitByNode.get(el)||0,wait));if(p<old){groups[old]=groups[old].filter(x=>x!==el);groups[p].push(el);rank.set(el,p)}return true}if(!visible(el))return false;const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;rank.set(el,p);waitByNode.set(el,wait);groups[p].push(el);return true};
   const roots=[document],all=[];for(let i=0;i<roots.length;i++)for(const el of roots[i].querySelectorAll('*')){all.push(el);if(el.shadowRoot)roots.push(el.shadowRoot)}
   const pointerListeners=el=>{try{return Object.entries(getEventListeners(el)).filter(([type,list])=>eventTypes.test(type)&&list.length).flatMap(([,list])=>list)}catch(_){return []}};
   const marker='[data-gz-tip],[data-tip],[data-tooltip],[aria-describedby]',marked=el=>{try{return el.matches(marker)}catch(_){return false}};
@@ -63,24 +80,32 @@ const hoverPrepareJS = `(() => {
   const delegated=[];for(const el of all){const listeners=pointerListeners(el);if(listeners.length){const delayed=delayedFor(el)||listeners.some(item=>delayedHandler(Function.prototype.toString.call(item.listener)));add(el,0,delayed?__MAX_WAIT_MS__:__QUICK_WAIT_MS__);if(listeners.some(item=>/\b(target|closest|composedPath)\b/.test(Function.prototype.toString.call(item.listener))))delegated.push(el)}}
   const rootListeners=[document,window,document.documentElement,document.body,...roots.slice(1)].flatMap(pointerListeners),rootDelayed=rootListeners.some(item=>delayedSource(Function.prototype.toString.call(item.listener)));
   for(const el of all)if(marked(el))add(el,1,rootDelayed||delayedFor(el)?__MAX_WAIT_MS__:__QUICK_WAIT_MS__);
-  for(const el of delegated)if(el!==document.body&&el!==document.documentElement)for(const child of all)if(child!==el&&within(el,child))add(child,1);
+  const cursor=e=>{try{return getComputedStyle(e).cursor}catch(_){return ''}},flagged=e=>[...e.attributes].some(a=>/^(data|aria)-/.test(a.name))||cursor(e)==='pointer'&&!(parent(e)&&cursor(parent(e))==='pointer'),signatures=new Set();
+  for(const el of delegated)if(el!==document.body&&el!==document.documentElement)for(const child of all)if(child!==el&&within(el,child)){const mark=flagged(child),signature=(mark?'+':'')+child.tagName+'.'+[...child.classList].sort().join('.');if(!signatures.has(signature)&&add(child,mark?2:3))signatures.add(signature);else add(child,mark?4:5)}
   const selectors=[];
   const scan=rules=>{for(const rule of rules){if(rule.selectorText&&/:hover\b/.test(rule.selectorText))for(const branch of rule.selectorText.split(',')){const at=branch.indexOf(':hover');if(at>=0){const selector=branch.slice(0,at+6).replace(/:hover\b/g,'').replace(/[>+~]\s*$/,'').trim();if(selector)selectors.push(selector)}}if(rule.cssRules)scan(rule.cssRules)}};
   for(const sheet of document.styleSheets)try{scan(sheet.cssRules||[])}catch(_){}
   for(const root of roots.slice(1))for(const style of root.querySelectorAll('style'))try{scan(style.sheet?.cssRules||[])}catch(_){}
-  for(const selector of selectors)for(const root of roots)try{for(const el of root.querySelectorAll(selector))add(el,2,__QUICK_WAIT_MS__)}catch(_){}
-  for(const root of roots)for(const el of root.querySelectorAll('a[href]'))add(el,3,__QUICK_WAIT_MS__);
+  for(const selector of selectors)for(const root of roots)try{for(const el of root.querySelectorAll(selector))add(el,6,__QUICK_WAIT_MS__)}catch(_){}
+  for(const root of roots)for(const el of root.querySelectorAll('a[href]'))add(el,7,__QUICK_WAIT_MS__);
   const unique=[];for(let p=0;p<groups.length;p++){const group=groups[p],slots=__MAX_HOVER_CANDIDATES__-unique.length;if(slots<=0)break;if(group.length<=slots)unique.push(...group);else for(let i=0;i<slots;i++)unique.push(group[Math.floor(i*group.length/slots)])}
-  window.__pageShotHover={nodes:unique,roots,ids:new WeakMap(),nextID:0,before:new Set(),x:0,y:0};return unique.map((el,index)=>({index,priority:rank.get(el),waitMs:waitByNode.get(el)}));
+  window.__pageShotHover={nodes:unique,roots,ids:new WeakMap(),nextID:0,before:new Set(),x:0,y:0,later:(fn,ms)=>timers.set.call(window,fn,ms),anims:new WeakSet(),scrollAt:0,hoverAt:0,busy:since=>{for(const entry of timers.pending.values())if(entry.origin>=since)return true;return document.getAnimations().some(a=>{if(window.__pageShotHover.anims.has(a)||!(a.pending||a.playState==='running'))return false;try{const t=a.effect.getComputedTiming();return t.endTime!==Infinity&&(a.pending||t.localTime===null||t.localTime<t.delay)}catch(_){return false}})}};return unique.map((el,index)=>({index,priority:rank.get(el),waitMs:waitByNode.get(el)}));
 })()`
 
-const hoverScrollJS = `new Promise(resolve=>{const el=window.__pageShotHover.nodes[__CANDIDATE_INDEX__];if(!el||!el.isConnected){resolve(false);return}el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))})`
+// hoverScrollJS waits after the scroll for short timers and delayed
+// transitions the scroll itself started (a reveal on intersection), so what
+// they show is already on the page before the hover.
+const hoverScrollJS = `new Promise(resolve=>{const s=window.__pageShotHover,el=s.nodes[__CANDIDATE_INDEX__];if(!el||!el.isConnected){resolve(false);return}s.scrollAt=performance.now();s.anims=new WeakSet(document.getAnimations());el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const settle=()=>{if(!s.busy(s.scrollAt)||performance.now()-s.scrollAt>=__MAX_WAIT_MS__)resolve(true);else s.later(settle,25)};requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(settle)))})`
+
+// hoverSnapshotBeforeJS aims at the largest line box of an inline element
+// wrapped over several lines: the centre of its bounding box may fall between
+// the lines, outside the element.
 const hoverSnapshotBeforeJS = `(() => {
  const s=window.__pageShotHover,el=s.nodes[__CANDIDATE_INDEX__];if(!el||!el.isConnected)return null;
  const all=[],roots=[document];for(let i=0;i<roots.length;i++)for(const e of roots[i].querySelectorAll('*')){all.push(e);if(e.shadowRoot)roots.push(e.shadowRoot)}s.roots=roots;
  const visible=e=>{if(!(e instanceof Element)||!e.isConnected)return false;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0||r.right<=0||r.bottom<=0||r.left>=innerWidth||r.top>=innerHeight)return false;try{return e.checkVisibility({opacityProperty:true,visibilityProperty:true})}catch(_){const c=getComputedStyle(e);return c.display!=='none'&&c.visibility!=='hidden'}};
  const id=e=>{let n=s.ids.get(e);if(n===undefined){n=s.nextID++;s.ids.set(e,n)}return n};s.before=new Set(all.filter(visible).map(id));
- const r=el.getBoundingClientRect();s.x=r.left+r.width/2;s.y=r.top+r.height/2;return {x:s.x,y:s.y};
+ const rects=[...el.getClientRects()],r=rects.length>1?rects.reduce((a,b)=>b.width*b.height>a.width*a.height?b:a):el.getBoundingClientRect();s.x=r.left+r.width/2;s.y=r.top+r.height/2;s.anims=new WeakSet(document.getAnimations());s.hoverAt=performance.now();return {x:s.x,y:s.y};
 })()`
 
 const hoverCollectJS = `(() => {
@@ -90,7 +115,7 @@ const hoverCollectJS = `(() => {
  const near=e=>{const r=e.getBoundingClientRect(),dx=Math.max(r.left-s.x,0,s.x-r.right),dy=Math.max(r.top-s.y,0,s.y-r.bottom);return Math.hypot(dx,dy)<=Math.max(300,innerHeight)};
  const fresh=all.filter(e=>visible(e)&&!s.before.has(id(e))&&near(e)),freshSet=new Set(fresh),parent=e=>e.parentElement||(e.getRootNode&&e.getRootNode().host);
  const roots=fresh.filter(e=>{for(let p=parent(e);p;p=parent(p))if(freshSet.has(p))return false;return true});
- const describe=e=>{if(e.id)return e.tagName.toLowerCase()+'#'+e.id;const c=(e.getAttribute('class')||'').trim().split(/\\s+/).filter(Boolean).slice(0,2);return e.tagName.toLowerCase()+(c.length?'.'+c.join('.'): '')};
+ const describe=e=>{if(e.id)return e.tagName.toLowerCase()+'#'+e.id;const c=(e.getAttribute('class')||'').trim().split(/\s+/).filter(Boolean).slice(0,2);return e.tagName.toLowerCase()+(c.length?'.'+c.join('.'): '')};
  const color=e=>{for(let p=e;p;p=parent(p)){const c=getComputedStyle(p).backgroundColor;if(c!=='rgba(0, 0, 0, 0)'&&c!=='transparent')return c}const c=getComputedStyle(document.documentElement).backgroundColor;return c==='rgba(0, 0, 0, 0)'||c==='transparent'?'rgb(255, 255, 255)':c};
  const pageBG=color(document.body||document.documentElement);
  const visualText=el=>{
@@ -99,13 +124,16 @@ const hoverCollectJS = `(() => {
   const rects=[];for(const textNode of nodes){const r=textNode.ownerDocument.createRange();r.selectNodeContents(textNode);for(const x of r.getClientRects())if(x.height>0)rects.push({top:x.top,bottom:x.bottom})}
   rects.sort((a,b)=>a.top-b.top);const rows=[];for(const r of rects){const row=rows[rows.length-1];if(row&&r.top<row.bottom&&r.bottom>row.top){row.top=Math.min(row.top,r.top);row.bottom=Math.max(row.bottom,r.bottom)}else rows.push({top:r.top,bottom:r.bottom})}
   const firstRow=rows[0]||{top:0,bottom:0};let first='';for(const textNode of nodes){const text=textNode.nodeValue;for(let i=0;i<text.length;i++){const r=textNode.ownerDocument.createRange();r.setStart(textNode,i);r.setEnd(textNode,i+1);const x=r.getBoundingClientRect();if(x.height>0&&x.top<firstRow.bottom&&x.bottom>firstRow.top)first+=text[i]}}
-  return {lines:Math.max(1,rows.length),first:first.replace(/\\s+/g,' ').trim()};
+  return {lines:Math.max(1,rows.length),first:first.replace(/\s+/g,' ').trim()};
  };
  const surface=root=>{const subtree=[root,...root.querySelectorAll('*')];for(const el of subtree.slice())if(el.shadowRoot)subtree.push(...el.shadowRoot.querySelectorAll('*'));const colored=subtree.filter(visible).map(el=>({el,style:getComputedStyle(el),r:el.getBoundingClientRect()})).filter(x=>x.style.backgroundColor!=='rgba(0, 0, 0, 0)'&&x.style.backgroundColor!=='transparent');colored.sort((a,b)=>{const depth=e=>{let n=0;for(;e&&e!==root;e=parent(e))n++;return n};return depth(b.el)-depth(a.el)||b.r.width*b.r.height-a.r.width*a.r.height});return colored[0]?.style.backgroundColor||color(root)};
- return roots.map(el=>{const r=el.getBoundingClientRect(),text=visualText(el);return {nodeID:id(el),selector:describe(el),text:text.first.slice(0,100),lines:text.lines,height:r.height,bg:surface(el),pageBg:pageBG}}).filter(x=>x.text);
+ const menuLike=el=>{try{if(el.matches('[role=menu],[role=menubar],[role=listbox]'))return true}catch(_){}const found=[...el.querySelectorAll('a[href],[role=menuitem],[role=option]')],items=found.filter(x=>!found.some(y=>y!==x&&y.contains(x)));if(items.length<3)return false;const size=x=>{const walker=x.ownerDocument.createTreeWalker(x,NodeFilter.SHOW_TEXT);let n=0,node;while((node=walker.nextNode()))if(visible(node.parentElement))n+=node.nodeValue.replace(/\s+/g,'').length;return n},total=size(el);return total>0&&items.reduce((n,x)=>n+size(x),0)>=total*0.8};
+ return roots.map(el=>{const r=el.getBoundingClientRect(),text=visualText(el);return {nodeID:id(el),selector:describe(el),text:text.first.slice(0,100),lines:text.lines,height:r.height,bg:surface(el),pageBg:pageBG,menu:menuLike(el)}}).filter(x=>x.text);
 })()`
 
-const hoverAwaitJS = `new Promise(resolve=>{const start=performance.now(),collect=()=> ( __COLLECT_JS__ ),poll=()=>{const bubbles=collect();if(bubbles.length||performance.now()-start>=__WAIT_MS__)resolve(bubbles);else setTimeout(poll,25)};if(__WAIT_MS__<=75)setTimeout(()=>resolve(collect()),__WAIT_MS__);else poll()})`
+// hoverAwaitJS keeps polling past the candidate's own wait while timers the
+// hover started or transitions still in their delay are pending.
+const hoverAwaitJS = `new Promise(resolve=>{const s=window.__pageShotHover,later=s.later,start=performance.now(),collect=()=> ( __COLLECT_JS__ ),settled=()=>performance.now()-start>=__MAX_WAIT_MS__||!s.busy(s.hoverAt),poll=()=>{const bubbles=collect();if(bubbles.length||performance.now()-start>=__WAIT_MS__&&settled())resolve(bubbles);else later(poll,25)};if(__WAIT_MS__<=75)later(()=>{const bubbles=collect();if(bubbles.length||settled())resolve(bubbles);else later(poll,25)},__WAIT_MS__);else poll()})`
 
 func setColorScheme(ctx context.Context, scheme string) error {
 	return chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
@@ -128,21 +156,67 @@ func checkHoverBubbles(ctx context.Context, theme string, viewport float64, fram
 	return scanHoverCandidates(ctx, theme, viewport, frame, prepare)
 }
 
-func scanHoverCandidates(ctx context.Context, theme string, viewport float64, frame string, prepare []hoverCandidate) ([]hoverWarning, error) {
-	// A page may reuse one tooltip element for every trigger, so a node is
-	// checked on each show and only a finding already reported is skipped.
-	type finding struct {
-		node int
-		kind string
+// hoverFindings folds the bubbles of one theme and window into warnings.
+// A page may reuse one tooltip element for every trigger, so a node is
+// checked on each show and only a finding already reported is skipped; a page
+// may also create a new element on every hover, so further nodes with the same
+// selector and kind add only their frame number to the first warning.
+type hoverFindings struct {
+	warnings []hoverWarning
+	nodes    map[hoverNodeKind]bool
+	first    map[hoverSelectorKind]int
+}
+
+type hoverNodeKind struct {
+	node int
+	kind string
+}
+
+type hoverSelectorKind struct {
+	selector string
+	kind     string
+}
+
+// add records a finding and reports whether it is new for this node and kind.
+func (f *hoverFindings) add(w hoverWarning, frameNumber string) bool {
+	node := hoverNodeKind{w.Bubble.NodeID, w.Kind}
+	if f.nodes[node] {
+		return false
 	}
-	warnings, reported := make([]hoverWarning, 0), make(map[finding]bool)
+	f.nodes[node] = true
+	key := hoverSelectorKind{w.Bubble.Selector, w.Kind}
+	if i, ok := f.first[key]; ok {
+		f.warnings[i].More = append(f.warnings[i].More, frameNumber)
+		return true
+	}
+	f.first[key] = len(f.warnings)
+	f.warnings = append(f.warnings, w)
+	return true
+}
+
+func hoverKinds(bubble hoverBubble, viewport float64) []string {
+	kinds := make([]string, 0, 2)
+	if isLightBubbleOnDarkPage(bubble.BG, bubble.PageBG) {
+		kinds = append(kinds, "фон")
+	}
+	// A dropdown menu is navigation the user asked for, not a tooltip to keep short.
+	if !bubble.Menu && (bubble.Lines > 12 || bubble.Height > viewport/3) {
+		kinds = append(kinds, "объём")
+	}
+	return kinds
+}
+
+func scanHoverCandidates(ctx context.Context, theme string, viewport float64, frame string, prepare []hoverCandidate) ([]hoverWarning, error) {
+	findings := hoverFindings{warnings: make([]hoverWarning, 0), nodes: make(map[hoverNodeKind]bool), first: make(map[hoverSelectorKind]int)}
+	maxWait := strconv.FormatInt(hoverWaitLimit.Milliseconds(), 10)
 	for _, candidate := range prepare {
 		index := strconv.Itoa(candidate.Index)
+		scrollJS := strings.ReplaceAll(strings.ReplaceAll(hoverScrollJS, "__CANDIDATE_INDEX__", index), "__MAX_WAIT_MS__", maxWait)
 		if _, err := chromedp.Run(ctx, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
 			if _, err := chromedp.MouseEvent(chromedp.MouseMoved, 0, 0)(ctx, target); err != nil {
 				return err
 			}
-			_, err := chromedp.Evaluate[bool](strings.ReplaceAll(hoverScrollJS, "__CANDIDATE_INDEX__", index), chromedp.EvalAwaitPromise)(ctx, target)
+			_, err := chromedp.Evaluate[bool](scrollJS, chromedp.EvalAwaitPromise)(ctx, target)
 			return err
 		})); err != nil {
 			return nil, fmt.Errorf("прокрутка к кандидату: %w", err)
@@ -160,27 +234,16 @@ func scanHoverCandidates(ctx context.Context, theme string, viewport float64, fr
 		}
 		waitJS := strings.ReplaceAll(hoverAwaitJS, "__COLLECT_JS__", hoverCollectJS)
 		waitJS = strings.ReplaceAll(waitJS, "__WAIT_MS__", strconv.Itoa(candidate.WaitMS))
+		waitJS = strings.ReplaceAll(waitJS, "__MAX_WAIT_MS__", maxWait)
 		bubbles, err := chromedp.Run(ctx, chromedp.Evaluate[[]hoverBubble](waitJS, chromedp.EvalAwaitPromise))
 		if err != nil {
 			return nil, fmt.Errorf("ожидание пузыря: %w", err)
 		}
 		framePath, captured := hoverFramePath(frame, candidate.Index+1), false
+		frameNumber := fmt.Sprintf("%02d", candidate.Index+1)
 		for _, bubble := range bubbles {
-			kinds := make([]string, 0, 2)
-			if isLightBubbleOnDarkPage(bubble.BG, bubble.PageBG) {
-				kinds = append(kinds, "фон")
-			}
-			if bubble.Lines > 12 || bubble.Height > viewport/3 {
-				kinds = append(kinds, "объём")
-			}
-			for _, kind := range kinds {
-				key := finding{bubble.NodeID, kind}
-				if reported[key] {
-					continue
-				}
-				reported[key] = true
-				warnings = append(warnings, hoverWarning{Bubble: bubble, Theme: theme, Frame: framePath, Kind: kind})
-				if captured {
+			for _, kind := range hoverKinds(bubble, viewport) {
+				if !findings.add(hoverWarning{Bubble: bubble, Theme: theme, Frame: framePath, Kind: kind}, frameNumber) || captured {
 					continue
 				}
 				buf, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
@@ -194,7 +257,7 @@ func scanHoverCandidates(ctx context.Context, theme string, viewport float64, fr
 			}
 		}
 	}
-	return warnings, nil
+	return findings.warnings, nil
 }
 
 type mousePoint struct {
