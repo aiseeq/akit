@@ -5455,19 +5455,39 @@ func (w *callWalker) emitCall(c cmd, call *syntax.CallExpr, args []string) error
 	return err
 }
 
+// visitAssignments records a command made only of assignments; in a subshell of the same shell the names are
+// saved first, since its assignments end with it.
+func (w *callWalker) visitAssignments(call *syntax.CallExpr) {
+	if w.scopes > 0 && !w.budget.inNewShell() {
+		for _, assign := range call.Assigns {
+			if assign.Name != nil && assign.Value != nil {
+				w.save(assign.Name.Value)
+			}
+		}
+	}
+	collectAssignments(call, w.src, w.vars)
+}
+
+// expandEvalArgs gives each non-literal argument of eval the script its expanded text makes.
+func (w *callWalker) expandEvalArgs(call *syntax.CallExpr, words []word, literals []bool) error {
+	for i := 1; i < len(call.Args); i++ {
+		if literals[i] {
+			continue
+		}
+		var text mapped
+		if err := text.expandParts(call.Args[i].Parts, w.src, w.vars, partUnquoted); err != nil {
+			return err
+		}
+		words[i].script, words[i].pos, words[i].subst = text.String(), text.pos, text.subst
+	}
+	return nil
+}
+
 // visitCall records the calls of a simple command and gives the names it may write, for visit to forget once its
 // words are expanded.
 func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, writesAll bool) {
 	if len(call.Args) == 0 {
-		if w.scopes > 0 && !w.budget.inNewShell() {
-			// The assignments of a subshell end with it.
-			for _, assign := range call.Assigns {
-				if assign.Name != nil && assign.Value != nil {
-					w.save(assign.Name.Value)
-				}
-			}
-		}
-		collectAssignments(call, w.src, w.vars)
+		w.visitAssignments(call)
 		return
 	}
 
@@ -5497,15 +5517,9 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 		return
 	}
 	if commandName(args[0]) == "eval" {
-		for i := 1; i < len(call.Args); i++ {
-			if !literals[i] {
-				var text mapped
-				if err := text.expandParts(call.Args[i].Parts, w.src, w.vars, partUnquoted); err != nil {
-					w.parseErr = err
-					return
-				}
-				words[i].script, words[i].pos, words[i].subst = text.String(), text.pos, text.subst
-			}
+		if err := w.expandEvalArgs(call, words, literals); err != nil {
+			w.parseErr = err
+			return
 		}
 	}
 	ws, tildeArgs := markedCallWords(call, words, split, w.src, w.info, w.budget.initialPosix)
