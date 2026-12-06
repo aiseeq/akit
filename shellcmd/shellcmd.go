@@ -4588,6 +4588,9 @@ type callWalker struct {
 	// walked.
 	functions *scriptFunctions
 	script    walkedScript
+	// operands are the parameter expansions whose operand may hold process substitutions bash runs, on first
+	// need.
+	operands map[*syntax.ParamExp]operandContext
 }
 
 // savedValue is what restore puts back: a value, the absence of one, or the readonly mark before a declaration.
@@ -4668,6 +4671,9 @@ func (w *callWalker) visit(node syntax.Node) bool {
 
 // visitScope walks the children of a node that changes values once they are done, or reports that Walk may.
 func (w *callWalker) visitScope(node syntax.Node) bool {
+	if param, ok := node.(*syntax.ParamExp); ok {
+		return !w.visitParamOperand(param)
+	}
 	if decl, ok := node.(*syntax.DeclClause); ok {
 		w.walkChildren(decl)
 		w.declare(decl)
@@ -5529,10 +5535,16 @@ func (w *callWalker) forgetAll() {
 
 // outerSubstitution reports whether this node was already run by the outer shell.
 func (w *callWalker) outerSubstitution(node syntax.Node) bool {
+	return w.outerSubstitutionAt(int(node.Pos().Offset()))
+}
+
+// outerSubstitutionAt reports whether the substitution starting at offset of
+// this script is one the outer shell runs while expanding it.
+func (w *callWalker) outerSubstitutionAt(start int) bool {
 	if w.subst == nil {
 		return false
 	}
-	offset := outerOffset(int(node.Pos().Offset()), w.subst.pos)
+	offset := outerOffset(start, w.subst.pos)
 	i := sort.Search(len(w.subst.subst), func(i int) bool {
 		if w.budget.trackWork {
 			w.budget.substSteps++
@@ -12013,9 +12025,9 @@ func (m *mapped) expandParts(parts []syntax.WordPart, src string, vars map[strin
 				}
 				continue
 			}
-			m.keepExpansion(part, start, end, src)
+			m.keepExpansion(part, start, end, src, context)
 		default:
-			m.keepExpansion(part, start, end, src)
+			m.keepExpansion(part, start, end, src, context)
 		}
 	}
 	return nil
@@ -12027,7 +12039,14 @@ func (m *mapped) expandParts(parts []syntax.WordPart, src string, vars map[strin
 // outermost one is reported by the outer walk with all it contains. In a
 // heredoc body and in double quotes the parser leaves <(…) as literal text,
 // so only an unquoted here-string word holds process substitutions.
-func (m *mapped) keepExpansion(part syntax.WordPart, start, end int, src string) {
+func (m *mapped) keepExpansion(part syntax.WordPart, start, end int, src string, context partContext) {
+	if context == partUnquoted && (strings.Contains(src[start:end], "<(") || strings.Contains(src[start:end], ">(")) {
+		// The parser keeps <(…) in the operand of an unquoted ${X:-word}
+		// as text; the outer shell runs it all the same.
+		m.recordSubst(part, src)
+		m.keepSource(part, start, end, src)
+		return
+	}
 	syntax.Walk(part, func(node syntax.Node) bool {
 		switch node.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
