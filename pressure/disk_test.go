@@ -12,18 +12,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func socket(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ios")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "io-state.sock")
+	path := filepath.Join(shortRunDir(t, "ios"), "io-state.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -190,12 +186,7 @@ func TestFreshSwapWindowDependsOnMemoryAndDiskSource(t *testing.T) {
 					_, _ = fmt.Fprint(conn, response(at, 0))
 				})
 			} else {
-				dir, err := os.MkdirTemp("", "io")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.RemoveAll(dir) })
-				m.disk = filepath.Join(dir, "missing.sock")
+				m.disk = filepath.Join(shortRunDir(t, "io"), "missing.sock")
 			}
 			v, err := m.Check(context.Background(), Limits{Runnable: 100, MaxIOFull: 100}, "", !tc.stale)
 			if err != nil {
@@ -339,7 +330,7 @@ func TestMeterMissingSourceSentinelAndFallback(t *testing.T) {
 		"stat": stat, "pressure/io": "full avg10=0 avg60=0 avg300=0 total=1\n",
 		"pressure/memory": "some avg10=0 avg60=0 avg300=0 total=1\n",
 	})
-	m.disk = filepath.Join(t.TempDir(), "missing.sock")
+	m.disk = filepath.Join(shortRunDir(t, "missing"), "missing.sock")
 	for i := range 2 {
 		v, err := m.Check(context.Background(), Limits{Runnable: 100, MaxIOFull: 9.6}, "", true)
 		if err != nil {
@@ -510,4 +501,24 @@ func TestMeterDiskCapped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runDirTests holds the tests already moved into their own working directory.
+var runDirTests sync.Map
+
+// shortRunDir returns a new directory relative to the test's own temporary
+// working directory, so a unix socket address in it stays under the path
+// limit whatever the length of TMPDIR. The path is valid only in the test
+// that got it: a subtest that calls shortRunDir moves to its own directory.
+func shortRunDir(t *testing.T, prefix string) string {
+	t.Helper()
+	if _, moved := runDirTests.LoadOrStore(t, struct{}{}); !moved {
+		t.Chdir(t.TempDir())
+		t.Cleanup(func() { runDirTests.Delete(t) })
+	}
+	dir, err := os.MkdirTemp(".", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

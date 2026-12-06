@@ -153,7 +153,7 @@ func TestParseDirty(t *testing.T) {
 // fakeProc — /proc в папке, часы и сон без ожидания.
 func fakeProc(t *testing.T, files map[string]string) (*Meter, *time.Time) {
 	t.Helper()
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRunDir(t, "run"))
 	root := t.TempDir()
 	for name, body := range files {
 		writeProc(t, root, name, body)
