@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -43,7 +42,10 @@ func TestFrames(t *testing.T) {
 }
 
 func TestSend(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "s.sock")
+	// Socket paths relative to the test's own directory stay under the unix
+	// address limit whatever the length of TMPDIR.
+	t.Chdir(t.TempDir())
+	sock := "s.sock"
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +69,7 @@ func TestSend(t *testing.T) {
 	if err := json.Unmarshal([]byte(<-got), &f); err != nil || !strings.Contains(f.Message.Content, "привет") {
 		t.Errorf("сервер получил %+v (%v)", f, err)
 	}
-	if err := Send("watcher", filepath.Join(t.TempDir(), "нет.sock"), "", "x"); err == nil {
+	if err := Send("watcher", "нет.sock", "", "x"); err == nil {
 		t.Error("ждали ошибку на несуществующий сокет")
 	}
 }

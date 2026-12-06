@@ -15,7 +15,10 @@ func TestSocketReportReturnsOpenError(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	dir := t.TempDir()
 	path := filepath.Join(dir, "socket.md")
-	sock, err := net.Listen("unix", path)
+	// Binding by a name relative to dir keeps the socket address under the
+	// unix path limit whatever the length of TMPDIR.
+	t.Chdir(dir)
+	sock, err := net.Listen("unix", filepath.Base(path))
 	if err != nil {
 		t.Fatal(err)
 	}
