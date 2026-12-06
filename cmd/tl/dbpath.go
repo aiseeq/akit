@@ -1345,7 +1345,9 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 		}
 		s, ok := byID[id]
 		if !ok || line > s.file.evLines {
-			continue // rows beyond evLines are absent from the event table until the loader indexes them
+			// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its
+			// files row writes it; the listing ends where the files row says, and nothing is read from disk
+			continue
 		}
 		h := sortedHit{hit: hit{src: s.src, ev: dbEvent(line, ms, row[4], row[5], row[7])}, seq: seq, rank: roleRank[transcript.Role(row[4])], part: row[9],
 			off: off, fileID: id}

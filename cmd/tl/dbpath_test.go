@@ -168,7 +168,7 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 			if ev.Line <= n {
 				seq := seqByLine[ev.Line]
 				seqByLine[ev.Line]++
-				f.events = append(f.events, chEvent{ev: ev, seq: seq, off: uint64(len(f.events)), flatLen: len([]rune(transcript.Short(ev.Shown(), 0)))})
+				f.events = append(f.events, chEvent{ev: ev, seq: seq, flatLen: len([]rune(transcript.Short(ev.Shown(), 0)))})
 				if f.first.IsZero() || ev.Time.Before(f.first) {
 					f.first = ev.Time
 				}
@@ -176,6 +176,11 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// A table keeps no order of the file: here _part_offset runs against the order of the events, so the
+		// events of one line sorted by part and offset come out reversed and only seq puts them in file order.
+		for i := range f.events {
+			f.events[i].off = uint64(len(f.events) - 1 - i)
 		}
 		if src, err := transcript.SourceAt(path); err == nil {
 			f.desc = src.Description
@@ -1369,7 +1374,7 @@ var dbForms = [][]string{
 }
 
 // The database path prints what the file path prints for the same loaded corpus: listings, filters, cut and masked
-// texts, --usage, sessions with subagents and single events.
+// texts, --usage, sessions with subagents and single events; the events of one line in the order of seq.
 func TestDBPrintsAsFiles(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	seven := writeReviewClaude(t, e, "-home-x-proj", "7f7f7f7f-0000-4000-8000-00000000000a",
@@ -1382,8 +1387,14 @@ func TestDBPrintsAsFiles(t *testing.T) {
 		userRecord("2026-10-25T10:20:06.000Z", "u6"),
 		agentRecord("2026-10-25T10:20:07.000Z", "a7"),
 		userRecord("2026-10-25T10:20:08.000Z", "NEEDLE last ёжик"),
+		// line 10: two calls and then the text, against the role order and against the part offsets of the fake
+		`{"parentUuid":"x","type":"assistant","timestamp":"2026-10-25T10:20:09.000Z","message":{"role":"assistant","content":[`+
+			`{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls first"}},`+
+			`{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls second"}},{"type":"text","text":"after the calls"}]}}`,
 	)
 	paths = append(paths, seven)
+	forms := append(slices.Clone(dbForms), []string{"7f7f7f7f:10"}, []string{"7f7f7f7f", "--role", "all", "--max", "0"},
+		[]string{"--all", "--grep", "ls first|after the calls", "--role", "all", "-C", "1", "--max", "0"})
 	ch := newFakeCH(t, paths, map[string]int{})
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
@@ -1407,7 +1418,7 @@ func TestDBPrintsAsFiles(t *testing.T) {
 		ch.noFlatLen = noFlatLen
 		for _, whole := range []int{wholeText, 0} {
 			wholeText = whole
-			for _, args := range dbForms {
+			for _, args := range forms {
 				e.backend = backendFiles
 				codeF, outF, _ := runTL(t, e, args...)
 				e.backend = backendDB

@@ -155,8 +155,8 @@ TTL {event_ttl}
 -- 128 KiB granules: a search over two days reads half as many bytes of text as with 1 MiB granules
 SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, merge_with_ttl_timeout = 604800;
 
-ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS cache_write_5m UInt64 DEFAULT 0 AFTER cache_write;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS seq UInt16 DEFAULT 0 AFTER line;
+ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS cache_write_5m UInt64 DEFAULT 0 AFTER cache_write;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS cache_write_1h UInt64 DEFAULT 0 AFTER cache_write_5m;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS fast Bool DEFAULT false AFTER cache_write_1h;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS geo LowCardinality(String) DEFAULT '' AFTER fast;

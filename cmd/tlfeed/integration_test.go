@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -354,5 +355,67 @@ func TestLiveCheckFindsDuplicateRaw(t *testing.T) {
 	ok, err := (&checker{srv: srv, db: db, home: h.home, out: &out}).check()
 	if err != nil || ok || !strings.Contains(out.String(), "a line is there twice") {
 		t.Fatalf("check with a raw line twice: ok %t, %v, %s", ok, err, out.String())
+	}
+}
+
+// Against a live server: tables made before the columns their ADD COLUMN migrations add get, from the schema, the
+// columns of a fresh database in the same order and with the same types — so each migration finds the column it
+// goes after, whatever the order of the migrations.
+func TestLiveMigrationsGiveTheFreshLayout(t *testing.T) {
+	srv, fresh := liveServer(t)
+	_, old := liveServer(t)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := srv.query(context.Background(), q, time.Minute); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	added := map[string][]string{} // table: the columns its migrations add
+	for _, s := range statements(old) {
+		if rest, ok := strings.CutPrefix(s, "ALTER TABLE "+old+"."); ok {
+			table, def, _ := strings.Cut(rest, " ADD COLUMN IF NOT EXISTS ")
+			if def != "" {
+				added[table] = append(added[table], strings.Fields(def)[0])
+			}
+		}
+	}
+	if len(added["events"]) == 0 {
+		t.Fatal("no ADD COLUMN migration of events in the schema")
+	}
+	exec(statements(old)[0])
+	for _, s := range statements(old) {
+		head, _, _ := strings.Cut(s, "\n")
+		table, ok := strings.CutPrefix(head, "CREATE TABLE IF NOT EXISTS "+old+".")
+		if !ok || len(added[table]) == 0 {
+			continue
+		}
+		// the table as it was before its migrations: without their columns
+		var kept []string
+		dropped := 0
+		for l := range strings.SplitSeq(s, "\n") {
+			if f := strings.Fields(l); len(f) > 0 && slices.Contains(added[table], f[0]) {
+				dropped++
+				continue
+			}
+			if strings.TrimSpace(l) == ")" {
+				kept[len(kept)-1] = strings.TrimSuffix(kept[len(kept)-1], ",")
+			}
+			kept = append(kept, l)
+		}
+		if dropped != len(added[table]) {
+			t.Fatalf("%s: %d of the columns %v in its CREATE", table, dropped, added[table])
+		}
+		exec(strings.Join(kept, "\n"))
+	}
+	for _, db := range []string{old, fresh} {
+		for _, s := range statements(db) {
+			exec(s)
+		}
+	}
+	layout := func(db string) string {
+		return scalar(t, srv, "SELECT table, name, type FROM system.columns WHERE database = '"+db+"' ORDER BY table, position FORMAT TabSeparated")
+	}
+	if a, b := layout(old), layout(fresh); a != b {
+		t.Fatalf("migrated columns differ from fresh ones\nmigrated:\n%s\nfresh:\n%s", a, b)
 	}
 }

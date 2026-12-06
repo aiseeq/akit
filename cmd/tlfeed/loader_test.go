@@ -236,17 +236,50 @@ func TestEventSequenceResetsForEachLine(t *testing.T) {
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(
-		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m1","content":[{"type":"text","text":"answer"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"true"}}]}}`+"\n"+
+		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m1","content":[{"type":"text","text":"answer"},`+
+			`{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"true"}},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"false"}}]}}`+"\n"+
 			`{"type":"assistant","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m2","content":[{"type":"text","text":"next"}]}}`+"\n"))
 	h.loader(nil)
+	if seqs := eventSeqs(h); !slices.Equal(seqs, []string{"0", "1", "2", "0"}) {
+		t.Fatalf("event sequences = %v, want [0 1 2 0]", seqs)
+	}
+}
+
+// eventSeqs — the seq column of every events row sent, in the order sent.
+func eventSeqs(h *harness) []string {
 	var seqs []string
 	for _, insert := range h.fake.sentTo("events") {
 		for _, row := range insert.rows {
 			seqs = append(seqs, row[6])
 		}
 	}
-	if !slices.Equal(seqs, []string{"0", "1", "0"}) {
-		t.Fatalf("event sequences = %v, want [0 1 0]", seqs)
+	return seqs
+}
+
+// seq is UInt16: the events of a line past the 65536th keep its last value rather than start again from 0.
+func TestEventSequenceStopsAtItsCeiling(t *testing.T) {
+	h := newHarness(t)
+	path := claudePath(h.home)
+	const n = 65538
+	var line strings.Builder
+	line.WriteString(`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m1","content":[`)
+	for i := range n {
+		if i > 0 {
+			line.WriteByte(',')
+		}
+		line.WriteString(`{"type":"text","text":"x"}`)
+	}
+	line.WriteString("]}}\n")
+	write(t, path, []byte(line.String()))
+	h.loader(nil)
+	seqs := eventSeqs(h)
+	if len(seqs) != n {
+		t.Fatalf("%d events rows, want %d", len(seqs), n)
+	}
+	for i, seq := range seqs {
+		if want := strconv.Itoa(min(i, 65535)); seq != want {
+			t.Fatalf("event %d: seq %s, want %s", i, seq, want)
+		}
 	}
 }
 
@@ -902,8 +935,12 @@ func TestStatements(t *testing.T) {
 			t.Errorf("schema lacks idempotent %s migration", column)
 		}
 	}
-	if !strings.Contains(joined, "seq UInt16 DEFAULT 0") || !strings.Contains(joined, "ADD COLUMN IF NOT EXISTS seq UInt16 DEFAULT 0 AFTER line") {
-		t.Fatal("events schema lacks the sequence column or migration")
+	// the column in the CREATE of events, where the migration puts it, and the migration: each on its own
+	if create := statementStarting(got, "CREATE TABLE IF NOT EXISTS tq.events\n"); !strings.Contains(create, "\n    line UInt32 CODEC(Delta, ZSTD(1)),\n    seq UInt16 DEFAULT 0,\n") {
+		t.Errorf("events CREATE lacks seq after line: %s", create)
+	}
+	if !slices.Contains(got, "ALTER TABLE tq.events ADD COLUMN IF NOT EXISTS seq UInt16 DEFAULT 0 AFTER line") {
+		t.Error("events schema lacks the sequence migration")
 	}
 	if !strings.Contains(eventColumns, "project, line, seq, role") {
 		t.Fatalf("event insert columns omit seq: %s", eventColumns)
@@ -928,6 +965,16 @@ func TestStatements(t *testing.T) {
 			t.Fatalf("statement %q", s)
 		}
 	}
+}
+
+// statementStarting — the one of statements that starts with prefix; "" when none does.
+func statementStarting(statements []string, prefix string) string {
+	for _, s := range statements {
+		if strings.HasPrefix(s, prefix) {
+			return s
+		}
+	}
+	return ""
 }
 
 func TestEscape(t *testing.T) {
