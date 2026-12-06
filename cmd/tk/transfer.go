@@ -24,6 +24,7 @@ type transferRecord struct {
 	Key    string   `json:"key"`
 	URL    string   `json:"url"`
 	Blocks []string `json:"blocks,omitempty"`
+	By     string   `json:"by"` // who transferred; empty in records written before the field
 }
 
 type transferResult struct {
@@ -85,7 +86,7 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if err != nil {
 		return transferError(errout, commandPath, err.Error())
 	}
-	row := transferRecord{At: time.Now().Format(time.RFC3339), Slug: t.slug, Stem: stem, Back: headerValue(t.body, "Заказчик: "), Key: result.Key, URL: result.URL, Blocks: headerLinks(t.body, blockedPrefix)}
+	row := transferRecord{At: time.Now().Format(time.RFC3339), Slug: t.slug, Stem: stem, Back: headerValue(t.body, "Заказчик: "), Key: result.Key, URL: result.URL, Blocks: headerLinks(t.body, blockedPrefix), By: o.by}
 	if err := appendTransferRecord(dir, row); err != nil {
 		fmt.Fprintf(out, "%s %s\n", result.Key, result.URL)
 		return transferError(errout, filepath.Join(dir, ".transferred.jsonl"), err.Error())
@@ -211,8 +212,8 @@ func appendTransferRecord(dir string, row transferRecord) error {
 	if err != nil {
 		return err
 	}
-	for _, old := range rows {
-		if old.Stem == row.Stem {
+	for i := range rows {
+		if rows[i].Stem == row.Stem {
 			return nil
 		}
 	}

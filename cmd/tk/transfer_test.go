@@ -164,3 +164,61 @@ func TestParseTransferResult(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferRecordsAuthor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "git", "sample")
+	dir := filepath.Join(project, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"EXT-9\",\"url\":\"https://example.test/EXT-9\"}'\n"
+	if err := os.WriteFile(filepath.Join(home, "git", ".tk-transfer"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ledgerPath := filepath.Join(dir, ".transferred.jsonl")
+	old := `{"at":"2026-01-02T03:04:05Z","slug":"old","stem":"20260102-0304-LOW-old","back":"","key":"EXT-1","url":"https://example.test/EXT-1"}` + "\n"
+	if err := os.WriteFile(ledgerPath, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := "# Task\n\nСтатус: в работе\nИсполнитель: worker-a\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n"
+	if err := os.WriteFile(filepath.Join(dir, "20261104-1200-MED-DO-task.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := options{cmd: "transfer", id: "task", baseRoot: project, mainRoot: project, by: "session-x"}
+	var out, errOut bytes.Buffer
+	if code := runLockedCommand(project, dir, o, &out, &errOut); code != 0 {
+		t.Fatalf("transfer exit %d; stdout %q stderr %q", code, out.String(), errOut.String())
+	}
+	ledger, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(ledger), "\n"), "\n")
+	if len(lines) != 2 || lines[0]+"\n" != old {
+		t.Fatalf("ledger = %q", ledger)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &raw); err != nil || raw["by"] != "session-x" {
+		t.Fatalf("new ledger line = %s; %v", lines[1], err)
+	}
+	rows, err := readTransferLedger(dir)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("ledger rows = %#v, %v", rows, err)
+	}
+	if rows[0].Key != "EXT-1" || rows[0].By != "" {
+		t.Fatalf("old row = %#v, want EXT-1 with empty by", rows[0])
+	}
+	if rows[1].Key != "EXT-9" || rows[1].By != "session-x" {
+		t.Fatalf("new row = %#v, want EXT-9 by session-x", rows[1])
+	}
+	repeat := rows[1]
+	repeat.By = "session-y"
+	if err := appendTransferRecord(dir, repeat); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := os.ReadFile(ledgerPath); err != nil || !bytes.Equal(again, ledger) {
+		t.Fatalf("a second record of the same stem changed the ledger: %q, %v", again, err)
+	}
+}
