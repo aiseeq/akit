@@ -428,14 +428,14 @@ func TestLive(t *testing.T) {
 	}
 	home := os.Getenv("ONESHOT_CODEX_HOME")
 	for m := range strings.SplitSeq(models, ",") {
-		res, err := Ask(context.Background(), Request{Model: m, Effort: "low", System: "Отвечай одним словом.",
+		res, err := Ask(context.Background(), Request{Model: m, Effort: "high", System: "Отвечай одним словом.",
 			Input: "Столица Франции?", Timeout: 3 * time.Minute, CodexHome: home})
 		if err != nil {
 			t.Fatalf("%s: %v", m, err)
 		}
 		cost, _ := price.Cost(res.ID, res.Usage)
 		t.Logf("%s %s: %q %+v $%.4f", m, res.ID, res.Text, res.Usage, cost)
-		res, err = Ask(context.Background(), Request{Model: m, Effort: "low", Input: "Столица Франции?",
+		res, err = Ask(context.Background(), Request{Model: m, Effort: "high", Input: "Столица Франции?",
 			Schema: `{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],` +
 				`"additionalProperties":false}`, Timeout: 3 * time.Minute, CodexHome: home})
 		if err != nil || !strings.Contains(res.Text, `"city"`) {
