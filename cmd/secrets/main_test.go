@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const testHeader = "# Registry\n\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | Alpha API token | team | sha256 abcd | — | действует |\n| `~/secrets/other/missing.txt` | old alpha | team | sha256 dead | — | действует |\n\n## Beta\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| — | Beta webhook secret | — | — | — | инвентаризация |\n"
+const testHeader = "# Registry\n\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | Alpha API token | team | sha256 abcd | — | рабочий |\n| `~/secrets/other/missing.txt` | old alpha | team | sha256 dead | — | рабочий |\n\n## Beta\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| — | Beta webhook secret | — | — | — | инвентаризация |\n"
 
 func setup(t *testing.T) string {
 	t.Helper()
@@ -95,7 +95,7 @@ func TestAddCreatesPrivateFileAndSectionRowWithoutValue(t *testing.T) {
 	if err := os.WriteFile(path, []byte(value), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, err := invokeTest(root, time.Now(), "add", path, "--section", "Gamma", "--what", "Gamma token", "--from", "test source", "--where", "—")
+	code, out, err := invokeTest(root, time.Now(), "add", path, "--section", "Beta", "--what", "Gamma token", "--from", "test source", "--where", "—")
 	if code != 0 || err != "" {
 		t.Fatalf("add: code=%d out=%q err=%q", code, out, err)
 	}
@@ -118,13 +118,13 @@ func TestAddCreatesPrivateFileAndSectionRowWithoutValue(t *testing.T) {
 	}
 	b := readTestFile(t, filepath.Join(root, "LEDGER.md"))
 	sum := sha256Bytes([]byte(value))
-	if !strings.Contains(string(b), "## Gamma") || !strings.Contains(string(b), "svc/token.txt") || !strings.Contains(string(b), sum[:12]) || strings.Contains(string(b), value) {
+	if strings.Index(string(b), "svc/token.txt") < strings.Index(string(b), "## Beta") || !strings.Contains(string(b), "svc/token.txt") || !strings.Contains(string(b), sum[:12]) || strings.Contains(string(b), value) {
 		t.Fatalf("unexpected registry: %s", b)
 	}
 	if !strings.Contains(out, sum[:12]) || !strings.Contains(out, "длина") {
 		t.Fatalf("output omitted safe metadata: %q", out)
 	}
-	code, _, duplicateErr := invokeTest(root, time.Now(), "add", path, "--section", "Gamma", "--what", "again", "--from", "x", "--where", "—")
+	code, _, duplicateErr := invokeTest(root, time.Now(), "add", path, "--section", "Beta", "--what", "again", "--from", "x", "--where", "—")
 	if code == 0 {
 		t.Fatalf("duplicate add succeeded: %s", duplicateErr)
 	}
@@ -174,7 +174,7 @@ func TestAddPEMCertificateKeyPairAndMismatchAreAtomic(t *testing.T) {
 	aCert, aKey, _ := makePEMPair(t, filepath.Join(root, "tls"), "a", time.Now().Add(400*24*time.Hour))
 	_, bKey, _ := makePEMPair(t, filepath.Join(root, "tls"), "b", time.Now().Add(10*24*time.Hour))
 	cCert, _, _ := makePEMPair(t, filepath.Join(root, "tls"), "c", time.Now().Add(400*24*time.Hour))
-	code, out, err := invokeTest(root, time.Now(), "add", aCert, aKey, "--section", "Gamma", "--what", "mTLS", "--from", "test", "--where", "—")
+	code, out, err := invokeTest(root, time.Now(), "add", aCert, aKey, "--section", "Beta", "--what", "mTLS", "--from", "test", "--where", "—")
 	if code != 0 || err != "" || strings.Contains(out, "BEGIN") {
 		t.Fatalf("pair add: code=%d out=%q err=%q", code, out, err)
 	}
@@ -183,7 +183,7 @@ func TestAddPEMCertificateKeyPairAndMismatchAreAtomic(t *testing.T) {
 		t.Fatalf("missing certificate/key checks: %s", b)
 	}
 	before := string(b)
-	code, _, err = invokeTest(root, time.Now(), "add", cCert, bKey, "--section", "Gamma", "--what", "wrong", "--from", "test", "--where", "—")
+	code, _, err = invokeTest(root, time.Now(), "add", cCert, bKey, "--section", "Beta", "--what", "wrong", "--from", "test", "--where", "—")
 	if code == 0 || !strings.Contains(err, "не пара") {
 		t.Fatalf("mismatch accepted: code=%d err=%q", code, err)
 	}
@@ -290,7 +290,7 @@ func TestAddBundleVerifiesInlineKeyAndWritesItsHash(t *testing.T) {
 	}
 	h := sha256.Sum256(der)
 	wantHash := hex.EncodeToString(h[:])[:12]
-	code, _, errText := invokeTest(root, time.Now(), "add", bundle, "--section", "Bundle", "--what", "pair", "--from", "test", "--where", "—")
+	code, _, errText := invokeTest(root, time.Now(), "add", bundle, "--section", "Beta", "--what", "pair", "--from", "test", "--where", "—")
 	if code != 0 || errText != "" {
 		t.Fatalf("matching bundle: code=%d err=%q", code, errText)
 	}
@@ -301,7 +301,7 @@ func TestAddBundleVerifiesInlineKeyAndWritesItsHash(t *testing.T) {
 	bad := filepath.Join(root, "tls", "bad-bundle.pem")
 	writeTestFile(t, bad, append(readTestFile(t, cert), readTestFile(t, foreign)...), 0o600)
 	before := readTestFile(t, filepath.Join(root, "LEDGER.md"))
-	code, _, errText = invokeTest(root, time.Now(), "add", bad, "--section", "Bundle", "--what", "bad", "--from", "test", "--where", "—")
+	code, _, errText = invokeTest(root, time.Now(), "add", bad, "--section", "Beta", "--what", "bad", "--from", "test", "--where", "—")
 	if code == 0 || !strings.Contains(errText, "не пара") {
 		t.Fatalf("foreign inline key accepted: code=%d err=%q", code, errText)
 	}
@@ -312,7 +312,7 @@ func TestAddBundleVerifiesInlineKeyAndWritesItsHash(t *testing.T) {
 	wrongLocalBundle := filepath.Join(root, "tls", "wrong-local.pem")
 	writeTestFile(t, wrongLocalBundle, append(readTestFile(t, cert), readTestFile(t, ecKey)...), 0o600)
 	before = readTestFile(t, filepath.Join(root, "LEDGER.md"))
-	code, _, errText = invokeTest(root, time.Now(), "add", wrongLocalBundle, ecCert, "--section", "Bundle", "--what", "bad local pair", "--from", "test", "--where", "—")
+	code, _, errText = invokeTest(root, time.Now(), "add", wrongLocalBundle, ecCert, "--section", "Beta", "--what", "bad local pair", "--from", "test", "--where", "—")
 	if code == 0 || !strings.Contains(errText, "не пара") {
 		t.Fatalf("bundle key matched a certificate from a different file: code=%d err=%q", code, errText)
 	}
@@ -333,7 +333,7 @@ func TestAddBundleVerifiesInlineKeyAndWritesItsHash(t *testing.T) {
 		}
 		writeTestFile(t, path, bundleBytes, 0o600)
 		before = readTestFile(t, filepath.Join(root, "LEDGER.md"))
-		code, _, errText = invokeTest(root, time.Now(), "add", path, "--section", "Bundle", "--what", "two keys", "--from", "test", "--where", "—")
+		code, _, errText = invokeTest(root, time.Now(), "add", path, "--section", "Beta", "--what", "two keys", "--from", "test", "--where", "—")
 		if code == 0 || !strings.Contains(errText, "не пара") {
 			t.Errorf("bundle with a foreign key %s accepted: code=%d err=%q", name, code, errText)
 		}
@@ -488,7 +488,7 @@ func TestCertificateSerialUsesOpenSSLHexWidthAndCRLFInsertion(t *testing.T) {
 		t.Fatalf("serial format: %q err=%v", check, err)
 	}
 	content := []byte("## Alpha\r\n\r\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\r\n|---|---|---|---|---|---|\r\n")
-	updated, err := insertRows(content, "Alpha", "| place | what | from | check | where | действует |\n")
+	updated, err := insertRows(content, "Alpha", "| place | what | from | check | where | рабочий |\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,7 @@ func TestInsertRowsPreservesMixedLineEndingsOutsideInsertion(t *testing.T) {
 	header := "| Место | Что | Откуда | Проверка | Где ещё | Статус |\n"
 	separator := "| --- | --- | --- | --- | --- | --- |\n"
 	registry := []byte("# Notes\n\nfree text line\r\n## Alpha\n\n" + header + separator + "| — | inventory | — | — | — | инвентаризация |\n")
-	rowText := "| place | what | from | sha256 abcdef | where | действует |\n"
+	rowText := "| place | what | from | sha256 abcdef | where | рабочий |\n"
 	updated, err := insertRows(registry, "Alpha", rowText)
 	if err != nil {
 		t.Fatal(err)
@@ -523,7 +523,7 @@ func TestInsertRowsPreservesMixedLineEndingsOutsideInsertion(t *testing.T) {
 
 func TestInsertRowsAddsSeparatorEOLAtTerminalTableSeparator(t *testing.T) {
 	content := []byte("## Alpha\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|")
-	row := "| place | what | from | check | where | действует |\n"
+	row := "| place | what | from | check | where | рабочий |\n"
 	updated, err := insertRows(content, "Alpha", row)
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +537,7 @@ func TestInsertRowsAddsSeparatorEOLAtTerminalTableSeparator(t *testing.T) {
 func TestRegistryBOMFindAddAndCheckPreserveBytes(t *testing.T) {
 	root := setup(t)
 	regPath := filepath.Join(root, "LEDGER.md")
-	original := []byte("\uFEFF## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | item | source | sha256 abcdef123456 | — | действует |\n")
+	original := []byte("\uFEFF## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | item | source | sha256 abcdef123456 | — | рабочий |\n")
 	writeTestFile(t, regPath, original, 0o600)
 	code, out, errText := invokeTest(root, time.Now(), "find", "present")
 	if code != 0 || errText != "" || !strings.Contains(out, "## Alpha\n") {
@@ -576,7 +576,7 @@ func TestRegistryBOMFindAddAndCheckPreserveBytes(t *testing.T) {
 func TestCROnlyRegistryIsRejectedWithoutChanges(t *testing.T) {
 	root := setup(t)
 	regPath := filepath.Join(root, "LEDGER.md")
-	crOnly := []byte("# Registry\n\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\r|---|---|---|---|---|---|\r| `~/secrets/other/present.txt` | item | source | sha256 abcdef123456 | — | действует |\r")
+	crOnly := []byte("# Registry\n\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\r|---|---|---|---|---|---|\r| `~/secrets/other/present.txt` | item | source | sha256 abcdef123456 | — | рабочий |\r")
 	writeTestFile(t, regPath, crOnly, 0o600)
 	for _, args := range [][]string{{"find", "item"}, {"check"}} {
 		code, _, errText := invokeTest(root, time.Now(), args...)
@@ -619,7 +619,7 @@ func TestCheckDanglingSymlinkInRegistryIsMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	regPath := filepath.Join(root, "LEDGER.md")
-	registry := strings.Replace(testHeader, "\n\n## Beta", "\n| `~/secrets/other/link` | link | synthetic | — | — | действует |\n\n## Beta", 1)
+	registry := strings.Replace(testHeader, "\n\n## Beta", "\n| `~/secrets/other/link` | link | synthetic | — | — | рабочий |\n\n## Beta", 1)
 	writeTestFile(t, regPath, []byte(registry), 0o600)
 	code, out, errText := invokeTest(root, time.Now(), "check")
 	want := "строка без файла: `~/secrets/other/link`"
@@ -629,18 +629,18 @@ func TestCheckDanglingSymlinkInRegistryIsMissingFile(t *testing.T) {
 }
 
 func TestInsertRowsUsesRequiredEOLChoices(t *testing.T) {
-	row := "| place | what | from | check | where | действует |\n"
-	t.Run("new section CRLF majority", func(t *testing.T) {
+	row := "| place | what | from | check | where | рабочий |\n"
+	t.Run("unknown section is an error", func(t *testing.T) {
 		content := []byte("# A\n## Old\r\n| a |\r\n| b |\r\n| c |\r\n")
 		got, err := insertRows(content, "New", row)
-		if err != nil || !bytes.Contains(got, []byte("## New\r\n\r\n")) {
-			t.Fatalf("new section EOL: got=%q err=%v", got, err)
+		if err == nil || got != nil || !strings.Contains(err.Error(), `ближайшие: "Old"`) {
+			t.Fatalf("unknown section: got=%q err=%v", got, err)
 		}
 	})
 	t.Run("separator EOL beats majority", func(t *testing.T) {
 		content := []byte("# A\r\n## B\r\n| filler |\r\n| filler |\r\n| filler |\r\n| filler |\r\n| filler |\r\n| filler |\r\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n")
 		got, err := insertRows(content, "Alpha", row)
-		if err != nil || !bytes.Contains(got, []byte("|---|---|---|---|---|---|\n| place | what | from | check | where | действует |\n")) {
+		if err != nil || !bytes.Contains(got, []byte("|---|---|---|---|---|---|\n| place | what | from | check | where | рабочий |\n")) {
 			t.Fatalf("separator EOL did not win: got=%q err=%v", got, err)
 		}
 	})
@@ -659,15 +659,8 @@ func TestInsertRowsUsesRequiredEOLChoices(t *testing.T) {
 	t.Run("previous line when separator is terminal", func(t *testing.T) {
 		content := []byte("# A\n\n## Old\n| a |\n| b |\n## C\r\n\r\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\r\n|---|---|---|---|---|---|")
 		got, err := insertRows(content, "C", row)
-		if err != nil || !bytes.Contains(got, []byte("|---|---|---|---|---|---|\r\n| place | what | from | check | where | действует |\r\n")) {
+		if err != nil || !bytes.Contains(got, []byte("|---|---|---|---|---|---|\r\n| place | what | from | check | where | рабочий |\r\n")) {
 			t.Fatalf("previous-line EOL was not used: got=%q err=%v", got, err)
-		}
-	})
-	t.Run("CRLF blank suffix", func(t *testing.T) {
-		content := []byte("## A\r\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\r\n|---|---|---|---|---|---|\r\n\r\n")
-		got, err := insertRows(content, "B", row)
-		if err != nil || bytes.Contains(got, []byte("\r\n\r\n\r\n## B")) || !bytes.Contains(got, []byte("\r\n\r\n## B")) {
-			t.Fatalf("blank CRLF suffix not preserved cleanly: got=%q err=%v", got, err)
 		}
 	})
 }
@@ -694,7 +687,7 @@ func TestAddDoesNotDuplicateSectionWithExtraHeadingSpace(t *testing.T) {
 func TestAddPublicKeyHashHasExactlyTwelveHexDigits(t *testing.T) {
 	root := setup(t)
 	_, keyPath, _ := makePEMPair(t, filepath.Join(root, "tls"), "hash-width", time.Now().Add(400*24*time.Hour))
-	code, _, errText := invokeTest(root, time.Now(), "add", keyPath, "--section", "Hash", "--what", "key", "--from", "synthetic", "--where", "—")
+	code, _, errText := invokeTest(root, time.Now(), "add", keyPath, "--section", "Beta", "--what", "key", "--from", "synthetic", "--where", "—")
 	if code != 0 || errText != "" {
 		t.Fatalf("add key: code=%d err=%q", code, errText)
 	}
@@ -724,13 +717,13 @@ func TestAddPublicKeyHashHasExactlyTwelveHexDigits(t *testing.T) {
 func TestAddECParametersPairAndAllowsUnpairedCACertificate(t *testing.T) {
 	root := setup(t)
 	certPath, keyPath, wantHash := makeECPEMPair(t, filepath.Join(root, "tls"), "ec")
-	code, out, err := invokeTest(root, time.Now(), "add", certPath, keyPath, "--section", "EC", "--what", "ec tls", "--from", "synthetic", "--where", "—")
+	code, out, err := invokeTest(root, time.Now(), "add", certPath, keyPath, "--section", "Beta", "--what", "ec tls", "--from", "synthetic", "--where", "—")
 	if code != 0 || err != "" || !strings.Contains(out, wantHash) {
 		t.Fatalf("EC PARAMETERS pair: code=%d out=%q err=%q", code, out, err)
 	}
 	caCert, _, _ := makePEMPair(t, filepath.Join(root, "tls"), "ca", time.Now().Add(400*24*time.Hour))
 	clientCert, clientKey, _ := makePEMPair(t, filepath.Join(root, "tls"), "client", time.Now().Add(400*24*time.Hour))
-	code, _, err = invokeTest(root, time.Now(), "add", caCert, clientKey, clientCert, "--section", "Chain", "--what", "CA plus client pair", "--from", "synthetic", "--where", "—")
+	code, _, err = invokeTest(root, time.Now(), "add", caCert, clientKey, clientCert, "--section", "Beta", "--what", "CA plus client pair", "--from", "synthetic", "--where", "—")
 	if code != 0 || err != "" {
 		t.Fatalf("unpaired CA alongside matching client pair rejected: code=%d err=%q", code, err)
 	}
@@ -754,7 +747,7 @@ func TestPKCS8PrivateKeyGetsPublicKeyHash(t *testing.T) {
 	}
 	h := sha256.Sum256(publicDER)
 	want := hex.EncodeToString(h[:])[:12]
-	code, out, errText := invokeTest(root, time.Now(), "add", path, "--section", "PKCS8", "--what", "key", "--from", "synthetic", "--where", "—")
+	code, out, errText := invokeTest(root, time.Now(), "add", path, "--section", "Beta", "--what", "key", "--from", "synthetic", "--where", "—")
 	if code != 0 || errText != "" || !strings.Contains(out, want) {
 		t.Fatalf("PKCS#8 key hash: code=%d out=%q err=%q want=%s", code, out, errText, want)
 	}
@@ -794,7 +787,7 @@ func TestEncryptedKeysAreMarkedAndCannotBePaired(t *testing.T) {
 	enc8 := filepath.Join(root, "tls", "enc8.pem")
 	enc8PEM := pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte{1, 2, 3}})
 	writeTestFile(t, enc8, enc8PEM, 0o600)
-	code, out, err := invokeTest(root, time.Now(), "add", enc8, "--section", "Encrypted", "--what", "key", "--from", "synthetic", "--where", "—")
+	code, out, err := invokeTest(root, time.Now(), "add", enc8, "--section", "Beta", "--what", "key", "--from", "synthetic", "--where", "—")
 	fileHash := sha256Bytes(enc8PEM)[:12]
 	registry := string(readTestFile(t, filepath.Join(root, "LEDGER.md")))
 	rowStart := strings.Index(registry, "enc8.pem")
@@ -803,7 +796,7 @@ func TestEncryptedKeysAreMarkedAndCannotBePaired(t *testing.T) {
 	}
 	enc1 := filepath.Join(root, "tls", "enc1.pem")
 	writeTestFile(t, enc1, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-256-CBC,0011223344556677"}, Bytes: []byte{1, 2, 3}}), 0o600)
-	code, out, err = invokeTest(root, time.Now(), "add", enc1, "--section", "Encrypted", "--what", "legacy key", "--from", "synthetic", "--where", "—")
+	code, out, err = invokeTest(root, time.Now(), "add", enc1, "--section", "Beta", "--what", "legacy key", "--from", "synthetic", "--where", "—")
 	if code != 0 || err != "" || !strings.Contains(out, "ключ зашифрован") {
 		t.Fatalf("encrypted PKCS#1: code=%d out=%q err=%q", code, out, err)
 	}
@@ -821,7 +814,7 @@ func TestEncryptedKeysAreMarkedAndCannotBePaired(t *testing.T) {
 	}
 	ecPath := filepath.Join(root, "tls", "enc-ec.pem")
 	writeTestFile(t, ecPath, pem.EncodeToMemory(ecEncrypted), 0o600)
-	code, out, err = invokeTest(root, time.Now(), "add", ecPath, "--section", "Encrypted", "--what", "legacy EC key", "--from", "synthetic", "--where", "—")
+	code, out, err = invokeTest(root, time.Now(), "add", ecPath, "--section", "Beta", "--what", "legacy EC key", "--from", "synthetic", "--where", "—")
 	if code != 0 || err != "" || !strings.Contains(out, "ключ зашифрован") {
 		t.Fatalf("encrypted EC PEM: code=%d out=%q err=%q", code, out, err)
 	}
@@ -829,7 +822,7 @@ func TestEncryptedKeysAreMarkedAndCannotBePaired(t *testing.T) {
 	before := readTestFile(t, filepath.Join(root, "LEDGER.md"))
 	enc8Pair := filepath.Join(root, "tls", "enc8-pair.pem")
 	writeTestFile(t, enc8Pair, enc8PEM, 0o600)
-	code, _, err = invokeTest(root, time.Now(), "add", cert, enc8Pair, "--section", "Encrypted", "--what", "unverifiable", "--from", "synthetic", "--where", "—")
+	code, _, err = invokeTest(root, time.Now(), "add", cert, enc8Pair, "--section", "Beta", "--what", "unverifiable", "--from", "synthetic", "--where", "—")
 	if code == 0 || !strings.Contains(err, "зашифрован") {
 		t.Fatalf("encrypted key with cert accepted without cause: code=%d err=%q", code, err)
 	}
@@ -879,7 +872,7 @@ func TestAddRelativePathUsesWorkingDirectoryAndRejectsDirectory(t *testing.T) {
 	path := filepath.Join(root, "other", "relative.txt")
 	writeTestFile(t, path, []byte("synthetic"), 0o600)
 	t.Chdir(filepath.Dir(path))
-	code, out, errText := invokeTest(root, time.Now(), "add", "./relative.txt", "--section", "Relative", "--what", "cwd", "--from", "synthetic", "--where", "—")
+	code, out, errText := invokeTest(root, time.Now(), "add", "./relative.txt", "--section", "Beta", "--what", "cwd", "--from", "synthetic", "--where", "—")
 	if code != 0 || errText != "" || !strings.Contains(out, "relative.txt") {
 		t.Fatalf("cwd-relative add: code=%d out=%q err=%q", code, out, errText)
 	}
@@ -887,7 +880,7 @@ func TestAddRelativePathUsesWorkingDirectoryAndRejectsDirectory(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errText = invokeTest(root, time.Now(), "add", dir, "--section", "Relative", "--what", "dir", "--from", "x", "--where", "—")
+	code, _, errText = invokeTest(root, time.Now(), "add", dir, "--section", "Beta", "--what", "dir", "--from", "x", "--where", "—")
 	if code == 0 || !strings.Contains(errText, "не обычный файл") {
 		t.Fatalf("directory add accepted: code=%d err=%q", code, errText)
 	}
@@ -1026,22 +1019,6 @@ func TestAddStaysInExistingNonFinalSection(t *testing.T) {
 	}
 }
 
-func TestNewSectionIsSeparatedAfterRegistryWithoutFinalNewline(t *testing.T) {
-	root := setup(t)
-	registryPath := filepath.Join(root, "LEDGER.md")
-	writeTestFile(t, registryPath, []byte("# Registry\n\nTail"), 0o600)
-	path := filepath.Join(root, "other", "new-section.txt")
-	writeTestFile(t, path, []byte("synthetic"), 0o600)
-	code, _, err := invokeTest(root, time.Now(), "add", path, "--section", "New", "--what", "text", "--from", "synthetic", "--where", "—")
-	if code != 0 || err != "" {
-		t.Fatalf("add new section: code=%d err=%q", code, err)
-	}
-	got := string(readTestFile(t, registryPath))
-	if !strings.Contains(got, "Tail\n\n## New") {
-		t.Fatalf("new heading lacks separating blank line: %q", got)
-	}
-}
-
 func TestAddRefusesTargetSectionWithoutTableInsteadOfUsingNextSectionsTable(t *testing.T) {
 	root := setup(t)
 	registryPath := filepath.Join(root, "LEDGER.md")
@@ -1159,5 +1136,147 @@ func TestRootFlagAfterSubcommandAndHelp(t *testing.T) {
 	out.Reset()
 	if code := execute([]string{"-h"}, &out, &err, time.Now()); code != 0 || !strings.Contains(out.String(), "find") || !strings.Contains(out.String(), "sha256") {
 		t.Fatalf("help: %d %q", code, out.String())
+	}
+}
+
+// ledgerLikeRegistry mirrors the shape of a real registry: several sections,
+// one with markup in its heading, rows whose status is "рабочий".
+const ledgerLikeRegistry = "# Registry\n\n## A\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | token | team | sha256 abcd | — | рабочий |\n\n## Beta\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| — | webhook | — | — | — | ждёт передачи |\n\n## Проекты `~/work` без мастера (x, y)\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| — | old | — | — | — | отозван |\n"
+
+func setupLedgerLike(t *testing.T) string {
+	t.Helper()
+	root := setup(t)
+	writeTestFile(t, filepath.Join(root, "LEDGER.md"), []byte(ledgerLikeRegistry), 0o600)
+	return root
+}
+
+func registryRowFor(t *testing.T, root, name string) []string {
+	t.Helper()
+	for line := range strings.SplitSeq(string(readTestFile(t, filepath.Join(root, "LEDGER.md"))), "\n") {
+		if strings.Contains(line, name) {
+			return splitRow(line)
+		}
+	}
+	t.Fatalf("no row for %s", name)
+	return nil
+}
+
+func TestAddWritesWorkingStatusByDefaultAndStatusFlagValue(t *testing.T) {
+	root := setupLedgerLike(t)
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default.txt", nil, "рабочий"},
+		{"revoked.txt", []string{"--status", "отозван"}, "отозван"},
+		{"waiting.txt", []string{"--status=ждёт сертификата | замены"}, `ждёт сертификата \| замены`},
+		{"help-value.txt", []string{"--status", "-h"}, "-h"},
+		{"spaced.txt", []string{"--status", "  отозван  "}, "отозван"},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(root, "other", tc.name)
+		writeTestFile(t, path, []byte("synthetic "+tc.name), 0o600)
+		args := append([]string{"add", path, "--section", "A", "--what", "w", "--from", "f", "--where", "—"}, tc.args...)
+		code, out, errText := invokeTest(root, time.Now(), args...)
+		if code != 0 || errText != "" || strings.Contains(out, "Использование:") {
+			t.Fatalf("%s: code=%d out=%q err=%q", tc.name, code, out, errText)
+		}
+		cells := registryRowFor(t, root, tc.name)
+		if len(cells) != 6 || cells[5] != tc.want {
+			t.Fatalf("%s: status cell=%q, want %q (row %q)", tc.name, cells, tc.want, cells)
+		}
+	}
+	before := readTestFile(t, filepath.Join(root, "LEDGER.md"))
+	path := filepath.Join(root, "other", "blank-status.txt")
+	writeTestFile(t, path, []byte("synthetic"), 0o600)
+	for _, status := range [][]string{{"--status", " "}, {"--status", "a\nb"}, {"--status", "x", "--status", "y"}, {"--status="}} {
+		args := append([]string{"add", path, "--section", "A", "--what", "w", "--from", "f", "--where", "—"}, status...)
+		code, _, errText := invokeTest(root, time.Now(), args...)
+		if code == 0 || !strings.Contains(errText, "статус") && !strings.Contains(errText, "--status") {
+			t.Fatalf("bad status %q accepted: code=%d err=%q", status, code, errText)
+		}
+	}
+	if !bytes.Equal(before, readTestFile(t, filepath.Join(root, "LEDGER.md"))) {
+		t.Fatal("rejected status changed registry")
+	}
+}
+
+func TestAddUnknownSectionFailsWithNearestNamesAndKeepsRegistry(t *testing.T) {
+	root := setupLedgerLike(t)
+	regPath := filepath.Join(root, "LEDGER.md")
+	path := filepath.Join(root, "other", "unknown-section.txt")
+	writeTestFile(t, path, []byte("synthetic"), 0o644)
+	cases := []struct {
+		section, first string
+		absent         []string
+	}{
+		{"a", `"A"`, nil},
+		{"Bta", `"Beta"`, nil},
+		{"проекты", "\"Проекты `~/work` без мастера (x, y)\"", nil},
+		{"Zzzzzzzzzz", "", nil},
+	}
+	for _, tc := range cases {
+		code, out, errText := invokeTest(root, time.Now(), "add", path, "--section", tc.section, "--what", "w", "--from", "f", "--where", "—")
+		if code == 0 || out != "" || !strings.Contains(errText, "нет раздела") || !strings.Contains(errText, tc.section) {
+			t.Fatalf("%s: code=%d out=%q err=%q", tc.section, code, out, errText)
+		}
+		if tc.first != "" && !strings.Contains(errText, "ближайшие: "+tc.first) {
+			t.Fatalf("%s: nearest section %s not first in %q", tc.section, tc.first, errText)
+		}
+		for _, name := range []string{`"A"`, `"Beta"`} {
+			if !strings.Contains(errText, name) {
+				t.Fatalf("%s: short list omits %s: %q", tc.section, name, errText)
+			}
+		}
+		if !bytes.Equal(readTestFile(t, regPath), []byte(ledgerLikeRegistry)) {
+			t.Fatalf("%s: unknown section changed registry", tc.section)
+		}
+		st, err := os.Stat(path)
+		if err != nil || st.Mode().Perm() != 0o644 {
+			t.Fatalf("%s: failed add changed file mode: %v %v", tc.section, st, err)
+		}
+	}
+	writeTestFile(t, regPath, []byte("# Registry\n\nTail"), 0o600)
+	code, _, errText := invokeTest(root, time.Now(), "add", path, "--section", "New", "--what", "w", "--from", "f", "--where", "—")
+	if code == 0 || !strings.Contains(errText, "нет раздела") || strings.Contains(errText, "ближайшие") {
+		t.Fatalf("registry without sections: code=%d err=%q", code, errText)
+	}
+	if got := string(readTestFile(t, regPath)); got != "# Registry\n\nTail" {
+		t.Fatalf("registry without sections changed: %q", got)
+	}
+}
+
+func TestNearestSectionsOrderAndLimit(t *testing.T) {
+	sections := []string{"Gamma", "alpha beta", "Alpha", "Delta", "Alphabet", "Omega"}
+	got := nearestSections("ALPHA", sections)
+	want := []string{"Alpha", "Alphabet", "alpha beta"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("nearest=%q, want %q", got, want)
+	}
+	got = nearestSections("Gama", sections)
+	if len(got) != 3 || got[0] != "Gamma" {
+		t.Fatalf("edit-distance order=%q", got)
+	}
+	if got := nearestSections("x", nil); len(got) != 0 {
+		t.Fatalf("no sections gave %q", got)
+	}
+	if got := nearestSections("Alpha", []string{"Beta", "Alpha"}); len(got) != 2 || got[0] != "Alpha" {
+		t.Fatalf("short list=%q", got)
+	}
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{{"kitten", "sitting", 3}, {"", "abc", 3}, {"abc", "", 3}, {"ab", "ba", 2}, {"abc", "ac", 1}, {"проект", "проекты", 1}, {"same", "same", 0}} {
+		if got := editDistance(tc.a, tc.b); got != tc.want {
+			t.Fatalf("editDistance(%q, %q)=%d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestAddHelpDescribesStatusAndUnknownSection(t *testing.T) {
+	code, out, _ := invokeTest(t.TempDir(), time.Now(), "add", "-h")
+	if code != 0 || !strings.Contains(out, "--status") || !strings.Contains(out, "рабочий") || !strings.Contains(out, "нет раздела") {
+		t.Fatalf("help: code=%d out=%q", code, out)
 	}
 }

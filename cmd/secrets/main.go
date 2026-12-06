@@ -12,6 +12,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,7 +25,7 @@ var usage = fmt.Sprintf(`%s — поиск и сверка реестра сек
 
 Использование:
   %s find <слово> [--root DIR]
-  %s add <файл>… --section <раздел> --what <описание> --from <источник> --where <где ещё> [--root DIR]
+  %s add <файл>… --section <раздел> --what <описание> --from <источник> --where <где ещё> [--status <статус>] [--root DIR]
   %s check [--root DIR]
 
 Реестр: <root>/LEDGER.md; root по умолчанию — $HOME/secrets.
@@ -31,9 +33,17 @@ var usage = fmt.Sprintf(`%s — поиск и сверка реестра сек
 add сам считает sha256[:12], данные сертификата (serial и срок) и
 sha256[:12] открытого ключа; проверяет пару сертификата с ключом,
 устанавливает файлу права 600 и папке 700. Значения секретов не печатает.
+Статус строки — «рабочий», если не задан --status (например «отозван»,
+«ждёт сертификата»). --section — точное имя существующего раздела ("## …");
+если раздела нет, add ничего не пишет: код 1, «нет раздела» и ближайшие
+имена. Новый раздел заводят в LEDGER.md: заголовок "## <раздел>" и шапка
+таблицы, затем add.
 check находит расхождения файлов и строк, широкие права и истекающие
 в ближайшие 30 дней сертификаты.
 `, commandName, commandName, commandName, commandName)
+
+// defaultStatus is the status column value of a row in working use.
+const defaultStatus = "рабочий"
 
 type config struct{ root string }
 
@@ -110,7 +120,7 @@ func subcommandHelp(command string, args []string) bool {
 		if arg != "-h" && arg != "--help" {
 			continue
 		}
-		if i > 0 && (args[i-1] == "--section" || args[i-1] == "--what" || args[i-1] == "--from" || args[i-1] == "--where") {
+		if i > 0 && (args[i-1] == "--section" || args[i-1] == "--what" || args[i-1] == "--from" || args[i-1] == "--where" || args[i-1] == "--status") {
 			continue
 		}
 		if command == "find" || command == "check" || command == "add" {
@@ -273,12 +283,11 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 	if err != nil {
 		return addError(errOut, err)
 	}
-	if strings.ContainsAny(values["--section"], "\r\n") {
-		return addError(errOut, errors.New("имя раздела не должно содержать перевод строки"))
+	if err := trimLineValue(values, "--section", "имя раздела не должно"); err != nil {
+		return addError(errOut, err)
 	}
-	values["--section"] = strings.TrimSpace(values["--section"])
-	if values["--section"] == "" {
-		return addError(errOut, errors.New("имя раздела не должно быть пустым"))
+	if err := trimLineValue(values, "--status", "статус не должен"); err != nil {
+		return addError(errOut, err)
 	}
 	regPath := filepath.Join(cfg.root, "LEDGER.md")
 	content, rows, err := readRegistry(cfg.root)
@@ -341,6 +350,19 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// trimLineValue trims a value that becomes one line of the registry and
+// rejects it when it spans lines or is blank.
+func trimLineValue(values map[string]string, key, subject string) error {
+	if strings.ContainsAny(values[key], "\r\n") {
+		return errors.New(subject + " содержать перевод строки")
+	}
+	values[key] = strings.TrimSpace(values[key])
+	if values[key] == "" {
+		return errors.New(subject + " быть пустым")
+	}
+	return nil
+}
+
 func parseAddArgs(args []string) ([]string, map[string]string, error) {
 	files := []string{}
 	values := map[string]string{}
@@ -356,7 +378,7 @@ func parseAddArgs(args []string) ([]string, map[string]string, error) {
 				val = args[i]
 			}
 			switch key {
-			case "--section", "--what", "--from", "--where":
+			case "--section", "--what", "--from", "--where", "--status":
 				if val == "" || values[key] != "" {
 					return nil, nil, fmt.Errorf("%s требуется один раз с непустым значением", key)
 				}
@@ -376,13 +398,16 @@ func parseAddArgs(args []string) ([]string, map[string]string, error) {
 	if len(files) == 0 {
 		return nil, nil, errors.New("нужен хотя бы один файл")
 	}
+	if _, ok := values["--status"]; !ok {
+		values["--status"] = defaultStatus
+	}
 	return files, values, nil
 }
 
 func rowsForAdd(infos []*secretInfo, values map[string]string) string {
 	var b strings.Builder
 	for _, info := range infos {
-		b.WriteString(fmt.Sprintf("| `~/secrets/%s` | %s | %s | %s | %s | действует |\n", md(filepath.ToSlash(info.rel)), md(values["--what"]), md(values["--from"]), md(info.verification), md(values["--where"])))
+		b.WriteString(fmt.Sprintf("| `~/secrets/%s` | %s | %s | %s | %s | %s |\n", md(filepath.ToSlash(info.rel)), md(values["--what"]), md(values["--from"]), md(info.verification), md(values["--where"]), md(values["--status"])))
 	}
 	return b.String()
 }
@@ -609,13 +634,16 @@ func insertRows(content []byte, section, rows string) ([]byte, error) {
 	}
 	sectionName := strings.TrimSpace(section)
 	sectionAt, separatorAt := -1, -1
+	var sections []string
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line.body)
 		if after, ok := strings.CutPrefix(trimmed, "## "); ok {
 			if sectionAt >= 0 {
 				break
 			}
-			if strings.TrimSpace(after) == sectionName {
+			name := strings.TrimSpace(after)
+			sections = append(sections, name)
+			if name == sectionName {
 				sectionAt = i
 			}
 			continue
@@ -625,18 +653,7 @@ func insertRows(content []byte, section, rows string) ([]byte, error) {
 		}
 	}
 	if sectionAt < 0 {
-		eol := majorityEOL(lines)
-		prefix := text
-		if prefix != "" {
-			if !strings.HasSuffix(prefix, "\n") {
-				prefix += eol
-			}
-			if !endsWithBlankLine(prefix) {
-				prefix += eol
-			}
-		}
-		addition := strings.Join([]string{"## " + sectionName, "", "| Место | Что | Откуда | Проверка | Где ещё | Статус |", "|---|---|---|---|---|---|"}, eol)
-		return []byte(prefix + addition + eol + rowsWithEOL(rows, eol)), nil
+		return nil, unknownSectionError(sectionName, sections)
 	}
 	if separatorAt < 0 {
 		return nil, errors.New("в разделе нет таблицы")
@@ -653,6 +670,72 @@ func insertRows(content []byte, section, rows string) ([]byte, error) {
 	}
 	inserted := prefix + rowsWithEOL(rows, eol)
 	return []byte(text[:insertAt] + inserted + text[insertAt:]), nil
+}
+
+// A mistyped name must not start a new section silently, so the error lists
+// the closest existing headings instead.
+func unknownSectionError(name string, sections []string) error {
+	hint := `новый раздел заводят в LEDGER.md: заголовок "## <раздел>" и шапка таблицы`
+	nearest := nearestSections(name, sections)
+	if len(nearest) == 0 {
+		return fmt.Errorf("нет раздела %q: в реестре нет разделов; %s", name, hint)
+	}
+	quoted := make([]string, len(nearest))
+	for i, section := range nearest {
+		quoted[i] = strconv.Quote(section)
+	}
+	return fmt.Errorf("нет раздела %q; ближайшие: %s; %s", name, strings.Join(quoted, ", "), hint)
+}
+
+// nearestSections puts headings that contain the name, ignoring case, before
+// the rest, each group ordered by edit distance; it returns the top three.
+func nearestSections(name string, sections []string) []string {
+	type candidate struct {
+		name         string
+		rank, length int
+	}
+	folded := strings.ToLower(name)
+	candidates := make([]candidate, 0, len(sections))
+	for _, section := range sections {
+		other := strings.ToLower(section)
+		rank := 1
+		if strings.Contains(other, folded) {
+			rank = 0
+		}
+		candidates = append(candidates, candidate{name: section, rank: rank, length: editDistance(folded, other)})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].rank != candidates[j].rank {
+			return candidates[i].rank < candidates[j].rank
+		}
+		return candidates[i].length < candidates[j].length
+	})
+	nearest := make([]string, 0, 3)
+	for _, c := range candidates[:min(3, len(candidates))] {
+		nearest = append(nearest, c.name)
+	}
+	return nearest
+}
+
+func editDistance(a, b string) int {
+	left, right := []rune(a), []rune(b)
+	previous := make([]int, len(right)+1)
+	for j := range previous {
+		previous[j] = j
+	}
+	for i, l := range left {
+		current := make([]int, len(right)+1)
+		current[0] = i + 1
+		for j, r := range right {
+			cost := 1
+			if l == r {
+				cost = 0
+			}
+			current[j+1] = min(previous[j+1]+1, current[j]+1, previous[j]+cost)
+		}
+		previous = current
+	}
+	return previous[len(right)]
 }
 
 type registryLine struct {
@@ -713,15 +796,6 @@ func neighboringEOL(lines []registryLine, index int) string {
 func rowsWithEOL(rows, eol string) string {
 	rows = strings.TrimSuffix(rows, "\n")
 	return strings.ReplaceAll(rows, "\n", eol) + eol
-}
-
-func endsWithBlankLine(text string) bool {
-	if !strings.HasSuffix(text, "\n") {
-		return false
-	}
-	text = strings.TrimSuffix(text, "\n")
-	text = strings.TrimSuffix(text, "\r")
-	return strings.HasSuffix(text, "\n")
 }
 
 func check(cfg config, out, errOut io.Writer, now time.Time) int {
