@@ -1161,3 +1161,26 @@ func TestDBWaitParsesACommandOnce(t *testing.T) {
 		t.Errorf("parsed %v", parsed)
 	}
 }
+
+// The answer waits for the trackers: a transcript whose command is long to parse is still tracked when the last query
+// ends, and its waits are in the answer as in the files.
+func TestDBWaitAnswersAfterTheTrackers(t *testing.T) {
+	e := fakeHome(t)
+	// thousands of calls in one command: tens of milliseconds to parse, without the race detector
+	slow := waitProgram + " run" + strings.Repeat(" | cat", 4000)
+	path := writeReviewClaude(t, e, "-home-x-proj", "00000035-0000-4000-8000-000000000001", waitRowsOf(1, 5, "slow", slow)...)
+	ch := waitServer(t, map[string]string{"slow": path, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
+	ch.storeWaits(t)
+	for _, tc := range []struct {
+		args  []string
+		waits string // the waits of the slow transcript in the answer
+	}{
+		{[]string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, "\t" + waitProgram + "\trun\t3\t"},
+		{[]string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}, "tl: 3 wait event(s)"},
+	} {
+		want, got := waitAnswer(t, e, backendFiles, tc.args...), waitAnswer(t, e, backendDB, tc.args...)
+		if got != want || !strings.Contains(want, tc.waits) || len(ch.read) > 0 || ch.count["wait-records"] == 0 {
+			t.Errorf("%q: read %v, asked %v\nfiles: %s\ndb: %s", tc.args, ch.read, ch.count, want, got)
+		}
+	}
+}

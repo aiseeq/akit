@@ -1271,3 +1271,61 @@ func TestWaitParsesCommandsOfTheCallsThatNeedThem(t *testing.T) {
 		t.Errorf("waits %+v, parsed at once %+v", got, want)
 	}
 }
+
+// A command its parser marks invalid is no wait, whatever calls come with the mark: as the calls of the events or
+// parsed when the call needs them, for --wait-all and for --wait. A command the shell parser cannot read gives
+// no wait either way.
+func TestWaitInvalidCommandIsNoWait(t *testing.T) {
+	at := func(sec int) time.Time { return time.Date(2026, 10, 25, 10, 0, sec, 0, time.UTC) }
+	records := func(command string) []waitrec.Record {
+		return []waitrec.Record{
+			{Role: transcript.Cmd, CallID: "a", Line: 1, Time: at(1), Who: "exec_command", Command: command},
+			{Role: transcript.Out, CallID: "a", Line: 2, Time: at(4)},
+		}
+	}
+	waits := func(opts options, command string, parse func(string) ([]cachedShellCall, bool), lazy bool) int {
+		tracker := newWaitTracker(opts)
+		events := waitEventsOf(records(command), nil, parse)
+		if lazy {
+			tracker.parse, events = parse, waitEventsOf(records(command), nil, nil)
+		}
+		for _, event := range events {
+			tracker.cachedEvent(event)
+		}
+		return len(tracker.waits) + len(tracker.waitRows)
+	}
+	program := []cachedShellCall{{Name: "alpha", Arg0: "run", HasArg: true}}
+	wrappers := []cachedShellCall{{Name: "echo", Arg0: "x", HasArg: true}, {Name: "cat"}}
+	for _, tc := range []struct {
+		name  string
+		opts  options
+		calls []cachedShellCall
+	}{
+		{"all, program", options{waitAll: true}, program},
+		{"all, wrappers", options{waitAll: true}, wrappers},
+		{"program", options{waitProg: "alpha"}, program},
+		{"program and sub", options{waitProg: "alpha", waitSub: "run"}, program},
+	} {
+		for _, invalid := range []bool{false, true} {
+			parse := func(string) ([]cachedShellCall, bool) { return tc.calls, invalid }
+			want := 1
+			if invalid {
+				want = 0
+			}
+			for _, lazy := range []bool{false, true} {
+				if got := waits(tc.opts, "alpha run", parse, lazy); got != want {
+					t.Errorf("%s, invalid %v, parsed when needed %v: %d waits, want %d", tc.name, invalid, lazy, got, want)
+				}
+			}
+		}
+	}
+	for command, want := range map[string]int{"alpha run": 1, `alpha run "unclosed`: 0} {
+		for _, opts := range []options{{waitAll: true}, {waitProg: "alpha"}} {
+			for _, lazy := range []bool{false, true} {
+				if got := waits(opts, command, parseWaitCalls, lazy); got != want {
+					t.Errorf("%q, %+v, parsed when needed %v: %d waits, want %d", command, opts, lazy, got, want)
+				}
+			}
+		}
+	}
+}
