@@ -60,15 +60,18 @@ func (w hoverWarning) report() string {
 // hoverPrepareJS wraps setTimeout once per page, so the waits below see the
 // short timers a scroll or a hover started, whichever function scheduled them.
 // Of the descendants of a container that delegates pointer events it hovers
-// first one of each tag and class set among those with data-* or aria-*
-// attributes or their own pointer cursor, then one of each set among the
+// first one of each tag and class set among those whose class, id or
+// attribute name is quoted in the container's handler and names at most three
+// of its descendants (a cell the handler picks by its own class; a quoted
+// class many cells share marks the group, not a cell), then among those with
+// data-* or aria-* attributes or their own pointer cursor, then among the
 // others, then a sample of the rest.
 const hoverPrepareJS = `(() => {
   const timers=window.__pageShotTimers||(()=>{const t={pending:new Map(),current:null,set:window.setTimeout,clear:window.clearTimeout};
    window.setTimeout=function(fn,ms,...args){if(typeof fn!=='function')return t.set.call(window,fn,ms,...args);const now=performance.now(),entry={origin:t.current?t.current.origin:now};let id;id=t.set.call(window,function(){t.pending.delete(id);const previous=t.current;t.current=entry;try{return fn.apply(this,arguments)}finally{t.current=previous}},ms,...args);if(!(Number(ms)>__MAX_WAIT_MS__))t.pending.set(id,entry);return id};
    window.clearTimeout=function(id){t.pending.delete(id);return t.clear.call(window,id)};return window.__pageShotTimers=t})();
   const visible=el=>{if(!(el instanceof Element)||!el.isConnected)return false;try{return el.checkVisibility({opacityProperty:true,visibilityProperty:true})}catch(_){const s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden'}};
-  const eventTypes=/^(mouse|pointer)/,groups=[[],[],[],[],[],[],[],[]],rank=new Map(),waitByNode=new WeakMap();
+  const eventTypes=/^(mouse|pointer)/,groups=[[],[],[],[],[],[],[],[],[]],rank=new Map(),waitByNode=new WeakMap();
   const add=(el,p,wait=__QUICK_WAIT_MS__)=>{if(!(el instanceof Element)||!el.isConnected)return false;const old=rank.get(el);if(old!==undefined){waitByNode.set(el,Math.max(waitByNode.get(el)||0,wait));if(p<old){groups[old]=groups[old].filter(x=>x!==el);groups[p].push(el);rank.set(el,p)}return true}if(!visible(el))return false;const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;rank.set(el,p);waitByNode.set(el,wait);groups[p].push(el);return true};
   const roots=[document],all=[];for(let i=0;i<roots.length;i++)for(const el of roots[i].querySelectorAll('*')){all.push(el);if(el.shadowRoot)roots.push(el.shadowRoot)}
   const pointerListeners=el=>{try{return Object.entries(getEventListeners(el)).filter(([type,list])=>eventTypes.test(type)&&list.length).flatMap(([,list])=>list)}catch(_){return []}};
@@ -77,17 +80,21 @@ const hoverPrepareJS = `(() => {
   const delayedSource=source=>/\b(setTimeout|requestAnimationFrame|requestIdleCallback)\b/.test(source),delayedFor=el=>getComputedStyle(el).transitionDelay.split(',').some(value=>parseFloat(value)>0),hasDelay=style=>style.transitionDelay.split(',').some(value=>parseFloat(value)>0)||style.transition.split(',').some(part=>{const times=part.match(/-?\d*\.?\d+m?s/g)||[];return times.length>1&&parseFloat(times[1])>0});
   const delayedTokens=new Set(),inspectRules=rules=>{for(const rule of rules){if(rule.selectorText&&rule.style&&hasDelay(rule.style)){for(const token of rule.selectorText.match(/[#.][\w-]+/g)||[])delayedTokens.add(token.slice(1))}if(rule.cssRules)inspectRules(rule.cssRules)}};for(const sheet of document.styleSheets)try{inspectRules(sheet.cssRules||[])}catch(_){}for(const root of roots.slice(1))for(const style of root.querySelectorAll('style'))try{inspectRules(style.sheet?.cssRules||[])}catch(_){}
   const delayedHandler=source=>delayedSource(source)||[...delayedTokens].some(token=>source.split(/[^\w-]+/).includes(token));
-  const delegated=[];for(const el of all){const listeners=pointerListeners(el);if(listeners.length){const delayed=delayedFor(el)||listeners.some(item=>delayedHandler(Function.prototype.toString.call(item.listener)));add(el,0,delayed?__MAX_WAIT_MS__:__QUICK_WAIT_MS__);if(listeners.some(item=>/\b(target|closest|composedPath)\b/.test(Function.prototype.toString.call(item.listener))))delegated.push(el)}}
+  const quoted=new Map(),quotedWords=sources=>{const words=new Set();for(const source of sources)for(const literal of source.matchAll(/(['"` + "`" + `])((?:\\.|(?!\1)[^\\])*)\1/g))for(const word of literal[2].match(/[\w-]+/g)||[])words.add(word);return words};
+  const delegated=[];for(const el of all){const listeners=pointerListeners(el);if(listeners.length){const sources=listeners.map(item=>Function.prototype.toString.call(item.listener)),delayed=delayedFor(el)||sources.some(delayedHandler);add(el,0,delayed?__MAX_WAIT_MS__:__QUICK_WAIT_MS__);if(sources.some(source=>/\b(target|closest|composedPath)\b/.test(source))){delegated.push(el);quoted.set(el,quotedWords(sources))}}}
   const rootListeners=[document,window,document.documentElement,document.body,...roots.slice(1)].flatMap(pointerListeners),rootDelayed=rootListeners.some(item=>delayedSource(Function.prototype.toString.call(item.listener)));
   for(const el of all)if(marked(el))add(el,1,rootDelayed||delayedFor(el)?__MAX_WAIT_MS__:__QUICK_WAIT_MS__);
   const cursor=e=>{try{return getComputedStyle(e).cursor}catch(_){return ''}},flagged=e=>[...e.attributes].some(a=>/^(data|aria)-/.test(a.name))||cursor(e)==='pointer'&&!(parent(e)&&cursor(parent(e))==='pointer'),signatures=new Set();
-  for(const el of delegated)if(el!==document.body&&el!==document.documentElement)for(const child of all)if(child!==el&&within(el,child)){const mark=flagged(child),signature=(mark?'+':'')+child.tagName+'.'+[...child.classList].sort().join('.');if(!signatures.has(signature)&&add(child,mark?2:3))signatures.add(signature);else add(child,mark?4:5)}
+  const names=e=>new Set([e.id,...e.classList,...[...e.attributes].map(a=>a.name).filter(n=>n!=='id'&&n!=='class'&&n!=='style')].filter(Boolean));
+  const selective=(el,words)=>{const count=new Map();if(words.size)for(const child of all)if(child!==el&&within(el,child))for(const n of names(child))if(words.has(n))count.set(n,(count.get(n)||0)+1);return new Set([...count].filter(([,n])=>n<=3).map(([word])=>word))};
+  const named=(words,e)=>words.size>0&&[...names(e)].some(n=>words.has(n));
+  for(const el of delegated)if(el!==document.body&&el!==document.documentElement){const words=selective(el,quoted.get(el));for(const child of all)if(child!==el&&within(el,child)){const mark=flagged(child),picked=named(words,child),signature=(picked?'!':mark?'+':'')+child.tagName+'.'+[...child.classList].sort().join('.');if(!signatures.has(signature)&&add(child,picked?2:mark?3:4))signatures.add(signature);else add(child,mark?5:6)}}
   const selectors=[];
   const scan=rules=>{for(const rule of rules){if(rule.selectorText&&/:hover\b/.test(rule.selectorText))for(const branch of rule.selectorText.split(',')){const at=branch.indexOf(':hover');if(at>=0){const selector=branch.slice(0,at+6).replace(/:hover\b/g,'').replace(/[>+~]\s*$/,'').trim();if(selector)selectors.push(selector)}}if(rule.cssRules)scan(rule.cssRules)}};
   for(const sheet of document.styleSheets)try{scan(sheet.cssRules||[])}catch(_){}
   for(const root of roots.slice(1))for(const style of root.querySelectorAll('style'))try{scan(style.sheet?.cssRules||[])}catch(_){}
-  for(const selector of selectors)for(const root of roots)try{for(const el of root.querySelectorAll(selector))add(el,6,__QUICK_WAIT_MS__)}catch(_){}
-  for(const root of roots)for(const el of root.querySelectorAll('a[href]'))add(el,7,__QUICK_WAIT_MS__);
+  for(const selector of selectors)for(const root of roots)try{for(const el of root.querySelectorAll(selector))add(el,7,__QUICK_WAIT_MS__)}catch(_){}
+  for(const root of roots)for(const el of root.querySelectorAll('a[href]'))add(el,8,__QUICK_WAIT_MS__);
   const unique=[];for(let p=0;p<groups.length;p++){const group=groups[p],slots=__MAX_HOVER_CANDIDATES__-unique.length;if(slots<=0)break;if(group.length<=slots)unique.push(...group);else for(let i=0;i<slots;i++)unique.push(group[Math.floor(i*group.length/slots)])}
   window.__pageShotHover={nodes:unique,roots,ids:new WeakMap(),nextID:0,before:new Set(),x:0,y:0,later:(fn,ms)=>timers.set.call(window,fn,ms),anims:new WeakSet(),scrollAt:0,hoverAt:0,busy:since=>{for(const entry of timers.pending.values())if(entry.origin>=since)return true;return document.getAnimations().some(a=>{if(window.__pageShotHover.anims.has(a)||!(a.pending||a.playState==='running'))return false;try{const t=a.effect.getComputedTiming();return t.endTime!==Infinity&&(a.pending||t.localTime===null||t.localTime<t.delay)}catch(_){return false}})}};return unique.map((el,index)=>({index,priority:rank.get(el),waitMs:waitByNode.get(el)}));
 })()`
@@ -108,6 +115,13 @@ const hoverSnapshotBeforeJS = `(() => {
  const rects=[...el.getClientRects()],r=rects.length>1?rects.reduce((a,b)=>b.width*b.height>a.width*a.height?b:a):el.getBoundingClientRect();s.x=r.left+r.width/2;s.y=r.top+r.height/2;s.anims=new WeakSet(document.getAnimations());s.hoverAt=performance.now();return {x:s.x,y:s.y};
 })()`
 
+// hoverCollectJS takes a bubble for a menu when the rows of its items hold
+// most of its visible text. A row is an item with the description after it,
+// up to the largest ancestor that holds no other item, starts with the item's
+// text and takes no more lines than the item: a link that opens or sits in a
+// wrapped paragraph is no row. Items are links and menu items; in a bubble
+// with a menu role also buttons and list items, and one item is enough there,
+// three elsewhere.
 const hoverCollectJS = `(() => {
  const s=window.__pageShotHover,all=[],rootList=[document];for(let i=0;i<rootList.length;i++)for(const e of rootList[i].querySelectorAll('*')){all.push(e);if(e.shadowRoot)rootList.push(e.shadowRoot)}s.roots=rootList;
  const visible=e=>{if(!(e instanceof Element)||!e.isConnected)return false;const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0||r.right<=0||r.bottom<=0||r.left>=innerWidth||r.top>=innerHeight)return false;try{return e.checkVisibility({opacityProperty:true,visibilityProperty:true})}catch(_){const c=getComputedStyle(e);return c.display!=='none'&&c.visibility!=='hidden'}};
@@ -127,7 +141,7 @@ const hoverCollectJS = `(() => {
   return {lines:Math.max(1,rows.length),first:first.replace(/\s+/g,' ').trim()};
  };
  const surface=root=>{const subtree=[root,...root.querySelectorAll('*')];for(const el of subtree.slice())if(el.shadowRoot)subtree.push(...el.shadowRoot.querySelectorAll('*'));const colored=subtree.filter(visible).map(el=>({el,style:getComputedStyle(el),r:el.getBoundingClientRect()})).filter(x=>x.style.backgroundColor!=='rgba(0, 0, 0, 0)'&&x.style.backgroundColor!=='transparent');colored.sort((a,b)=>{const depth=e=>{let n=0;for(;e&&e!==root;e=parent(e))n++;return n};return depth(b.el)-depth(a.el)||b.r.width*b.r.height-a.r.width*a.r.height});return colored[0]?.style.backgroundColor||color(root)};
- const menuLike=el=>{try{if(el.matches('[role=menu],[role=menubar],[role=listbox]'))return true}catch(_){}const found=[...el.querySelectorAll('a[href],[role=menuitem],[role=option]')],items=found.filter(x=>!found.some(y=>y!==x&&y.contains(x)));if(items.length<3)return false;const size=x=>{const walker=x.ownerDocument.createTreeWalker(x,NodeFilter.SHOW_TEXT);let n=0,node;while((node=walker.nextNode()))if(visible(node.parentElement))n+=node.nodeValue.replace(/\s+/g,'').length;return n},total=size(el);return total>0&&items.reduce((n,x)=>n+size(x),0)>=total*0.8};
+ const menuLike=el=>{let declared=false;try{declared=el.matches('[role=menu],[role=menubar],[role=listbox]')}catch(_){}const found=[...el.querySelectorAll('a[href],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option]'+(declared?',button,li':''))].filter(visible),items=found.filter(x=>!found.some(y=>y!==x&&y.contains(x)));if(items.length<(declared?1:3))return false;const size=x=>{const walker=x.ownerDocument.createTreeWalker(x,NodeFilter.SHOW_TEXT);let n=0,node;while((node=walker.nextNode()))if(visible(node.parentElement))n+=node.nodeValue.replace(/\s+/g,'').length;return n},total=size(el);const row=x=>{let r=x;for(let p=x.parentElement;p&&p!==el&&!items.some(y=>y!==x&&p.contains(y));p=p.parentElement)r=p;return r},lines=e=>{const walker=e.ownerDocument.createTreeWalker(e,NodeFilter.SHOW_TEXT),rects=[];let node;while((node=walker.nextNode()))if(node.nodeValue.trim()){const range=e.ownerDocument.createRange();range.selectNodeContents(node);for(const x of range.getClientRects())if(x.height>0)rects.push(x)}rects.sort((a,b)=>a.top-b.top);let count=0,bottom=-Infinity;for(const x of rects)if((x.top+x.bottom)/2>bottom){count++;bottom=x.bottom}else bottom=Math.max(bottom,x.bottom);return count},isRow=(r,x)=>r===x||lines(r)<=lines(x)&&r.textContent.trim().startsWith(x.textContent.trim()),rows=new Set(items.map(x=>{const r=row(x);return isRow(r,x)?r:x}));return total>0&&[...rows].reduce((n,x)=>n+size(x),0)>=total*0.8};
  return roots.map(el=>{const r=el.getBoundingClientRect(),text=visualText(el);return {nodeID:id(el),selector:describe(el),text:text.first.slice(0,100),lines:text.lines,height:r.height,bg:surface(el),pageBg:pageBG,menu:menuLike(el)}}).filter(x=>x.text);
 })()`
 
@@ -250,7 +264,7 @@ func scanHoverCandidates(ctx context.Context, theme string, viewport float64, fr
 				if err != nil {
 					return nil, fmt.Errorf("кадр при наведении: %w", err)
 				}
-				if err := save(framePath, buf); err != nil {
+				if err := save(ctx, framePath, buf); err != nil {
 					return nil, err
 				}
 				captured = true

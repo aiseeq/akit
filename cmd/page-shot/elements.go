@@ -112,7 +112,7 @@ func shootElements(allocCtx context.Context, target, dir, selector string, momen
 		if err != nil {
 			return fmt.Errorf("снимок %s: %w", name, err)
 		}
-		if err := save(filepath.Join(dir, name), buf); err != nil {
+		if err := save(tabCtx, filepath.Join(dir, name), buf); err != nil {
 			return err
 		}
 		shot++

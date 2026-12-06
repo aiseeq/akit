@@ -6,17 +6,27 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -54,6 +64,8 @@ var viewports = []viewport{
 const (
 	exitError  = 1
 	exitLayout = 2
+	// signalExitBase plus the signal number is the code of a process a signal ended.
+	signalExitBase = 128
 )
 
 var (
@@ -208,19 +220,61 @@ func removeChromeTmp(dir string) {
 	}
 }
 
-// shootViewports снимает страницу на всех окнах и собирает находки раскладки в одну ошибку.
+// windowShot is what one window gave: its findings, its error and the lines it printed.
+type windowShot struct {
+	lay layout
+	err error
+	log *shotLog
+}
+
+// shootViewports shoots the page on every window and joins the layout findings
+// into one error. Windows are shot at the same time, each in its own tab of one
+// Chrome; what a window printed is replayed in the order of viewports, as a run
+// one window after another would print it.
 func shootViewports(allocCtx context.Context, target, dir string, moments []time.Duration) error {
-	var overflowed, overlapped, misaligned, badFonts []string
-	gazetteMissing := false
+	browserCtx, cancelBrowser := chromedp.NewContext(withScriptChecks(allocCtx))
+	defer cancelBrowser()
+	if err := chromedp.Do(browserCtx); err != nil {
+		return fmt.Errorf("запустить Chrome: %w", err)
+	}
+	shots := make([]windowShot, len(viewports))
+	logs := make([]*shotLog, len(viewports))
+	for i := range logs {
+		logs[i] = &shotLog{}
+	}
+	stopFlush := flushOnSignal(logs)
+	var wg sync.WaitGroup
 	for i, vp := range viewports {
-		lay, err := shoot(allocCtx, target, dir, vp, moments)
+		wg.Go(func() { //nolint:unbounded-goroutine-fanout // one tab per window of the fixed viewports table, four at most
+			lay, err := shoot(withShotLog(browserCtx, logs[i]), target, dir, vp, moments)
+			shots[i] = windowShot{lay: lay, err: err, log: logs[i]}
+		})
+	}
+	wg.Wait()
+	stopFlush()
+	return reportWindows(shots)
+}
+
+// reportWindows prints what each window printed and its layout findings, in
+// the order of viewports, and joins the findings into one error.
+func reportWindows(shots []windowShot) error {
+	var overflowed, overlapped, misaligned, badFonts []string
+	var failed []error
+	gazetteMissing, titlesReported := false, false
+	for i, vp := range viewports {
+		// A window that failed still lists the frames it saved, and the other
+		// windows ran to the end, so their frames and findings are reported too.
+		shots[i].log.replay(os.Stdout, os.Stderr)
+		lay, err := shots[i].lay, shots[i].err
 		if err != nil {
-			return fmt.Errorf("%s: %w", vp.name(), err)
+			failed = append(failed, fmt.Errorf("%s: %w", vp.name(), err))
+			continue
 		}
 		// Tooltips do not depend on the window: one warning is enough.
-		if i == 0 && lay.titles != nil {
+		if !titlesReported && lay.titles != nil {
 			fmt.Fprint(os.Stderr, lay.titles.report())
 		}
+		titlesReported = true
 		for _, theme := range lay.themes {
 			window := vp.name()
 			if theme.theme == "dark" {
@@ -244,6 +298,9 @@ func shootViewports(allocCtx context.Context, target, dir string, moments []time
 			}
 		}
 		gazetteMissing = gazetteMissing || lay.gazetteMissing
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...)
 	}
 	var errs []error
 	if len(overflowed) > 0 {
@@ -281,10 +338,14 @@ type layout struct {
 	gazetteMissing bool
 }
 
-// shoot открывает страницу заново на каждом окне: анимация и раскладка идут с нуля.
-// Возвращает находки раскладки в последний момент съёмки.
-func shoot(allocCtx context.Context, target, dir string, vp viewport, moments []time.Duration) (layout, error) {
-	tabCtx, cancel := chromedp.NewContext(allocCtx)
+// shoot opens the page anew on each window, so animation and layout start from
+// zero, and returns the layout findings at the last moment of the shot.
+// browserCtx is a context of a running Chrome: the window opens as a new tab of it.
+func shoot(browserCtx context.Context, target, dir string, vp viewport, moments []time.Duration) (layout, error) {
+	tabCtx, cancel, err := openTab(browserCtx)
+	if err != nil {
+		return layout{}, err
+	}
 	defer cancel()
 	emulate := chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))
 	if err := chromedp.Do(tabCtx, emulate, chromedp.Navigate(target)); err != nil {
@@ -310,12 +371,45 @@ func shoot(allocCtx context.Context, target, dir string, vp viewport, moments []
 		}
 		return combined, nil
 	}
-	dark, err := shootDarkTheme(allocCtx, target, dir, vp, moments)
+	dark, err := shootDarkTheme(browserCtx, target, dir, vp, moments)
 	if err != nil {
 		return layout{}, err
 	}
 	combined.themes = append(combined.themes, dark)
 	return combined, nil
+}
+
+// openTab opens a tab of the running Chrome in the state a fresh Chrome gives
+// its first tab: a browser context of its own, so the tab does not see the
+// storage and cookies of other tabs, and a window without focus, so
+// document.hasFocus() is false and an autofocus field draws no focus ring.
+func openTab(browserCtx context.Context) (context.Context, context.CancelFunc, error) {
+	browser := chromedp.FromContext(browserCtx).Browser
+	profile, err := cdp.Call(browserCtx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("контекст браузера для вкладки: %w", err)
+	}
+	dispose := func() {
+		params := target.DisposeBrowserContextParams{BrowserContextID: profile.BrowserContextID}
+		// After the run's deadline Chrome goes away with all its contexts.
+		if _, err := cdp.Call(browserCtx, browser, target.DisposeBrowserContext, params); err != nil && browserCtx.Err() == nil {
+			// The tab is closed already; the context goes away with Chrome.
+			printErr(browserCtx, fmt.Sprintf("page-shot: контекст браузера %s не закрыт: %v\n", profile.BrowserContextID, err))
+		}
+	}
+	newWindow, focus := true, false
+	tab, err := cdp.Call(browserCtx, browser, target.CreateTarget, target.CreateTargetParams{
+		URL:              "about:blank",
+		BrowserContextID: profile.BrowserContextID,
+		NewWindow:        &newWindow,
+		Focus:            &focus,
+	})
+	if err != nil {
+		dispose()
+		return nil, nil, fmt.Errorf("открыть вкладку: %w", err)
+	}
+	tabCtx, cancelTab := chromedp.NewContext(browserCtx, chromedp.WithTargetID(tab.TargetID))
+	return tabCtx, func() { cancelTab(); dispose() }, nil
 }
 
 func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []time.Duration, theme string) error {
@@ -329,15 +423,18 @@ func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []
 		if err != nil {
 			return fmt.Errorf("кадр %s: %w", m, err)
 		}
-		if err := save(filepath.Join(dir, frameName(vp, moments, i, theme)), frame); err != nil {
+		if err := save(ctx, filepath.Join(dir, frameName(vp, moments, i, theme)), frame); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func shootDarkTheme(allocCtx context.Context, target, dir string, vp viewport, moments []time.Duration) (themeLayout, error) {
-	darkCtx, cancelDark := chromedp.NewContext(allocCtx)
+func shootDarkTheme(browserCtx context.Context, target, dir string, vp viewport, moments []time.Duration) (themeLayout, error) {
+	darkCtx, cancelDark, err := openTab(browserCtx)
+	if err != nil {
+		return themeLayout{}, err
+	}
 	defer cancelDark()
 	emulate := chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))
 	if err := chromedp.Do(darkCtx, emulate); err != nil {
@@ -362,20 +459,122 @@ func shootDarkTheme(allocCtx context.Context, target, dir string, vp viewport, m
 	return dark, nil
 }
 
-func hasDarkTheme(ctx context.Context) (bool, error) {
-	detected, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+// darkThemeJS looks for a dark theme in the styles, the color-scheme of the
+// page and inline scripts. A color-scheme without dark (light, only light)
+// keeps the page light under a dark system scheme, so it is no sign.
+const darkThemeJS = `(() => {
   const media=/prefers-color-scheme\s*:\s*(dark|light)/i;
   const rules=rules=>{for(const rule of rules){if(rule.conditionText&&media.test(rule.conditionText))return true;try{if(rule.cssRules&&rules(rule.cssRules))return true;}catch(_){}}return false;};
   for(const sheet of document.styleSheets){try{if(rules(sheet.cssRules||[]))return true;}catch(_){}}
-  const scheme=getComputedStyle(document.documentElement).colorScheme;
-  const meta=[...document.querySelectorAll('meta[name="color-scheme" i]')].some(m=>/\b(dark|light)\b/i.test(m.content));
+  const scheme=/\bdark\b/i.test(getComputedStyle(document.documentElement).colorScheme);
+  const meta=[...document.querySelectorAll('meta[name="color-scheme" i]')].some(m=>/\bdark\b/i.test(m.content));
   const script=[...document.scripts].map(s=>s.textContent).join('\n');
-  return scheme!=='normal'||meta||/matchMedia\s*\([^)]*prefers-color-scheme|prefers-color-scheme[^\n]{0,80}dark/i.test(script);
-})()`))
+  return scheme||meta||/matchMedia\s*\([^)]*prefers-color-scheme|prefers-color-scheme[^\n]{0,80}dark/i.test(script);
+})()`
+
+func hasDarkTheme(ctx context.Context) (bool, error) {
+	detected, err := chromedp.Run(ctx, chromedp.Evaluate[bool](darkThemeJS))
 	if err != nil {
 		return false, fmt.Errorf("проверка признаков тёмной темы: %w", err)
 	}
-	return detected, nil
+	if detected {
+		return true, nil
+	}
+	return externalScriptPicksTheme(ctx)
+}
+
+// A script file picks a theme when it names prefers-color-scheme anywhere,
+// asks matchMedia (the query may sit in a variable) and writes to the page.
+// A file is often a library that only names the media query or reports its
+// value, so the query alone is no sign, unlike in an inline script.
+var (
+	mediaCall = regexp.MustCompile(`matchMedia\s*\(`)
+	pageWrite = regexp.MustCompile(`classList\s*\.\s*(?:add|toggle|replace)\s*\(|className\s*=[^=]|setAttribute\s*\(|dataset\s*\.\s*\w+\s*=[^=]|\.style\s*\.\s*\w+\s*=[^=]|setProperty\s*\(`)
+)
+
+// picksTheme tells whether the text of a script file picks a theme.
+func picksTheme(script []byte) bool {
+	// The plain search skips most of a big file faster than the patterns.
+	return bytes.Contains(script, []byte("prefers-color-scheme")) && mediaCall.Match(script) && pageWrite.Match(script)
+}
+
+// scriptChecks keeps the checks of script files for all windows of one run:
+// the windows load the same files, and a big file is fetched and read once.
+type scriptChecks struct {
+	mu    sync.Mutex
+	byURL map[string]*scriptCheck
+}
+
+type scriptCheck struct {
+	once  sync.Once
+	picks bool
+	err   error
+}
+
+type scriptChecksKey struct{}
+
+// withScriptChecks gives the windows under ctx one store of script checks.
+func withScriptChecks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scriptChecksKey{}, &scriptChecks{byURL: map[string]*scriptCheck{}})
+}
+
+// checkScript runs fetch for src once per store of ctx; without a store, every time.
+func checkScript(ctx context.Context, src string, fetch func() ([]byte, error)) (bool, error) {
+	run := func(c *scriptCheck) {
+		text, err := fetch()
+		c.picks, c.err = err == nil && picksTheme(text), err
+	}
+	checks, ok := ctx.Value(scriptChecksKey{}).(*scriptChecks)
+	if !ok {
+		c := &scriptCheck{}
+		run(c)
+		return c.picks, c.err
+	}
+	checks.mu.Lock()
+	c, ok := checks.byURL[src]
+	if !ok {
+		c = &scriptCheck{}
+		checks.byURL[src] = c
+	}
+	checks.mu.Unlock()
+	c.once.Do(func() { run(c) })
+	return c.picks, c.err
+}
+
+// externalScriptPicksTheme looks for a theme pick in the scripts the page
+// loaded from files, which document.scripts gives without their text.
+func externalScriptPicksTheme(ctx context.Context) (bool, error) {
+	logCtx := ctx
+	return chromedp.Run(ctx, chromedp.Action[bool](func(ctx context.Context, target *chromedp.Target) (bool, error) {
+		tree, err := cdp.Call(ctx, target, page.GetResourceTree, cdp.Empty{})
+		if err != nil {
+			return false, fmt.Errorf("ресурсы страницы: %w", err)
+		}
+		if tree.FrameTree == nil || tree.FrameTree.Frame == nil {
+			return false, nil
+		}
+		for _, res := range tree.FrameTree.Resources {
+			if res.Type != network.ResourceTypeScript || res.Failed || res.Canceled {
+				continue
+			}
+			picks, err := checkScript(logCtx, res.URL, func() ([]byte, error) {
+				content, err := cdp.Call(ctx, target, page.GetResourceContent, page.GetResourceContentParams{FrameID: tree.FrameTree.Frame.ID, URL: res.URL})
+				if err != nil {
+					return nil, err
+				}
+				return content.Content, nil
+			})
+			if err != nil {
+				// The shot does not depend on one script: say what was not checked and go on.
+				printErr(logCtx, fmt.Sprintf("page-shot: текст скрипта %s недоступен, выбор тёмной темы в нём не проверен: %v\n", res.URL, err))
+				continue
+			}
+			if picks {
+				return true, nil
+			}
+		}
+		return false, nil
+	}))
 }
 
 func frameName(vp viewport, moments []time.Duration, index int, theme string) string {
@@ -414,7 +613,7 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string) (th
 	}
 	lay.fonts = fonts
 	if theme == "light" {
-		if err := save(filepath.Join(dir, vp.name()+"-full.png"), fullFrame); err != nil {
+		if err := save(ctx, filepath.Join(dir, vp.name()+"-full.png"), fullFrame); err != nil {
 			return themeLayout{}, nil, err
 		}
 	}
@@ -460,7 +659,7 @@ func reportHoverWarnings(ctx context.Context, dir string, vp viewport, theme str
 		return err
 	}
 	for i := range warnings {
-		fmt.Fprint(os.Stderr, warnings[i].report())
+		printErr(ctx, warnings[i].report())
 	}
 	return nil
 }
@@ -473,12 +672,107 @@ func checkGazette(ctx context.Context) (bool, error) {
 	return missing, nil
 }
 
-func save(path string, buf []byte) error {
+func save(ctx context.Context, path string, buf []byte) error {
 	if err := os.WriteFile(path, buf, 0o644); err != nil {
 		return fmt.Errorf("запись кадра: %w", err)
 	}
-	fmt.Println(path)
+	printOut(ctx, path+"\n")
 	return nil
+}
+
+// shotLog keeps the lines a window prints while windows are shot at the same
+// time, so that they can be printed in a fixed order afterwards.
+type shotLog struct {
+	mu    sync.Mutex
+	lines []shotLine
+}
+
+type shotLine struct {
+	stderr bool
+	text   string
+}
+
+type shotLogKey struct{}
+
+// withShotLog makes printOut and printErr under ctx write to log.
+func withShotLog(ctx context.Context, log *shotLog) context.Context {
+	return context.WithValue(ctx, shotLogKey{}, log)
+}
+
+// printOut writes text to the log of ctx or, without one, to stdout.
+func printOut(ctx context.Context, text string) { emit(ctx, false, text) }
+
+// printErr writes text to the log of ctx or, without one, to stderr.
+func printErr(ctx context.Context, text string) { emit(ctx, true, text) }
+
+func emit(ctx context.Context, stderr bool, text string) {
+	if log, ok := ctx.Value(shotLogKey{}).(*shotLog); ok {
+		log.mu.Lock()
+		log.lines = append(log.lines, shotLine{stderr: stderr, text: text})
+		log.mu.Unlock()
+		return
+	}
+	if stderr {
+		fmt.Fprint(os.Stderr, text)
+	} else {
+		fmt.Fprint(os.Stdout, text)
+	}
+}
+
+// flushOnSignal makes a TERM or INT that comes while the windows are shot
+// print what each window has printed so far, in the order of windows, and
+// then end the process by the same signal. A run that shoots one window after
+// another has printed those lines by then. The returned func turns this off
+// before the windows are reported.
+func flushOnSignal(logs []*shotLog) func() {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	done := make(chan struct{})
+	var mu sync.Mutex
+	stopped := false
+	go func() {
+		select {
+		case sig := <-sigs:
+			mu.Lock()
+			if !stopped {
+				for _, log := range logs {
+					log.replay(os.Stdout, os.Stderr)
+				}
+			}
+			signal.Reset(sig)
+			s, ok := sig.(syscall.Signal)
+			if !ok {
+				os.Exit(exitError)
+			}
+			if err := syscall.Kill(os.Getpid(), s); err != nil {
+				fmt.Fprintf(os.Stderr, "page-shot: остановка по сигналу %v: %v\n", s, err)
+				os.Exit(signalExitBase + int(s))
+			}
+			// The signal ends the process; the lock keeps the windows from being reported.
+			select {}
+		case <-done:
+		}
+	}()
+	return func() {
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+		signal.Stop(sigs)
+		close(done)
+	}
+}
+
+// replay writes the kept lines in the order they were printed.
+func (l *shotLog) replay(stdout, stderr io.Writer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range l.lines {
+		if line.stderr {
+			fmt.Fprint(stderr, line.text)
+		} else {
+			fmt.Fprint(stdout, line.text)
+		}
+	}
 }
 
 func parseMoments(s string) ([]time.Duration, error) {

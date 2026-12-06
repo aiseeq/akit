@@ -30,11 +30,11 @@ func TestGazetteDocumentPointeroverTooltipWaitsForDisplay(t *testing.T) {
 }
 
 func TestDarkThemeLoadsCaptureStableDarkFrames(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>*{transition:background-color .4s,color .4s}:root{background:#fff;color:#111}@media(prefers-color-scheme:dark){:root{background:#111;color:#eee}}.low{height:1000px}@media(prefers-color-scheme:dark){.low{width:3000px}}</style><div class="low">below</div>`
 	path := writeLayoutTestPage(t, "theme-transition", page)
 	out := t.TempDir()
-	got, err := shoot(alloc, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0})
+	got, err := shoot(browser, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +63,69 @@ func TestDarkThemeLoadsCaptureStableDarkFrames(t *testing.T) {
 }
 
 func TestDarkThemeSelectedByInlineScriptIsNotSkipped(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>.dark .wide{width:3000px}</style><body><div class="wide">wide</div><script>if(matchMedia('(prefers-color-scheme: dark)').matches)document.body.className='dark'</script>`
 	path := writeLayoutTestPage(t, "js-dark", page)
-	got, err := shoot(alloc, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
+	got, err := shoot(browser, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.themes) != 2 || got.themes[1].overflow == nil {
 		t.Fatalf("JS-selected dark layout skipped: %#v", got.themes)
+	}
+}
+
+func TestDarkThemeSelectedByExternalScriptIsNotSkipped(t *testing.T) {
+	t.Parallel()
+	browser := newLayoutTestBrowser(t)
+	scripts := map[string]string{
+		"query in the call":     `if(matchMedia('(prefers-color-scheme: dark)').matches)document.body.className='dark'`,
+		"query in a variable":   `var q="(prefers-color-scheme: dark)";if(window.matchMedia(q).matches)document.body.className="dark"`,
+		"theme in an attribute": `document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(document.documentElement.dataset.theme==='dark')document.body.classList.add('dark')`,
+	}
+	for name, script := range scripts {
+		t.Run(name, func(t *testing.T) {
+			path := writeLayoutTestPage(t, "js-dark-external", `<!doctype html><style>.dark .wide{width:3000px}</style><body><div class="wide">wide</div><script src="theme.js"></script>`)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "theme.js"), []byte(script), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := shoot(browser, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.themes) != 2 || got.themes[1].overflow == nil {
+				t.Fatalf("dark layout chosen by an external script skipped: %#v", got.themes)
+			}
+		})
+	}
+}
+
+func TestLightOnlyColorSchemeHasNoDarkPass(t *testing.T) {
+	t.Parallel()
+	browser := newLayoutTestBrowser(t)
+	cases := []struct {
+		name, head string
+		dark       bool
+	}{
+		{"meta light", `<meta name="color-scheme" content="light">`, false},
+		{"css light", `<style>:root{color-scheme:light}</style>`, false},
+		{"css only light", `<style>:root{color-scheme:only light}</style>`, false},
+		{"meta and css light", `<meta name="color-scheme" content="light"><style>:root{color-scheme:light}</style>`, false},
+		{"meta light dark", `<meta name="color-scheme" content="light dark">`, true},
+		{"css light dark", `<style>:root{color-scheme:light dark}</style>`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeLayoutTestPage(t, "scheme", `<!doctype html><meta charset="utf-8">`+tc.head+`<p>page</p>`)
+			out := t.TempDir()
+			got, err := shoot(browser, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dark := len(got.themes) == 2; dark != tc.dark {
+				t.Fatalf("dark pass %t, want %t: %#v", dark, tc.dark, got.themes)
+			}
+		})
 	}
 }
 
@@ -151,11 +205,11 @@ func TestSharedTooltipNodeIsCheckedOnEveryShow(t *testing.T) {
 }
 
 func TestShootChecksHoversInOnlyTheSelectedTheme(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>:root{background:#fff;color:#111}@media(prefers-color-scheme:dark){:root{background:#111;color:#eee}}</style><button id=b>show</button><div id=p style="position:fixed;left:100px;top:10px;opacity:0;background:#fff;color:#111"></div><script>b.onmouseenter=()=>{p.innerHTML=Array.from({length:13},()=>'<br>row').join('');p.style.opacity=1}</script>`
 	path := writeLayoutTestPage(t, "single-hover-theme", page)
 	out := t.TempDir()
-	if _, err := shoot(alloc, "file://"+path, out, viewport{1440, 900, 1}, []time.Duration{0}); err != nil {
+	if _, err := shoot(browser, "file://"+path, out, viewport{1440, 900, 1}, []time.Duration{0}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "1440x900-dark-hover-01.png")); err != nil {
@@ -167,11 +221,11 @@ func TestShootChecksHoversInOnlyTheSelectedTheme(t *testing.T) {
 }
 
 func TestLongAnimationStillCapturesFrames(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>@keyframes grow{from{width:10px}to{width:300px}}.bar{height:20px;background:#69c;animation:grow 5s ease-out forwards}</style><div class=bar></div>`
 	path := writeLayoutTestPage(t, "anim-long", page)
 	out := t.TempDir()
-	if _, err := shoot(alloc, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0}); err != nil {
+	if _, err := shoot(browser, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0}); err != nil {
 		t.Fatalf("long animation must not block requested capture: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "390x844.png")); err != nil {
@@ -180,11 +234,11 @@ func TestLongAnimationStillCapturesFrames(t *testing.T) {
 }
 
 func TestIteratingAnimationStillCapturesFrames(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>@keyframes pulse{50%{opacity:.4}}.dot{width:20px;height:20px;background:#c63;animation:pulse 1s 10}</style><div class=dot></div>`
 	path := writeLayoutTestPage(t, "anim-iter", page)
 	out := t.TempDir()
-	if _, err := shoot(alloc, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0}); err != nil {
+	if _, err := shoot(browser, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{0}); err != nil {
 		t.Fatalf("iterating animation must not block requested capture: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "390x844.png")); err != nil {
@@ -193,11 +247,11 @@ func TestIteratingAnimationStillCapturesFrames(t *testing.T) {
 }
 
 func TestAtFramesCaptureDifferentAnimationMoments(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><style>@keyframes grow{from{width:10px}to{width:600px}}.bar{height:40px;background:#69c;animation:grow 2.5s linear forwards}</style><div class=bar></div>`
 	path := writeLayoutTestPage(t, "anim-at", page)
 	out := t.TempDir()
-	if _, err := shoot(alloc, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}); err != nil {
+	if _, err := shoot(browser, "file://"+path, out, viewport{390, 844, 1}, []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := os.ReadFile(filepath.Join(out, "390x844-500ms.png"))
@@ -360,7 +414,7 @@ func TestHoverCandidateScanIgnoresClosedDetailsAndTimedRerender(t *testing.T) {
 }
 
 func TestDarkThemeFrameAndLayoutFindingsArePerTheme(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><meta charset="utf-8"><style>
 html{font:16px sans-serif}.wrap{position:relative;height:120px;width:100%}
 .c{position:absolute;left:0;top:70px}.d{position:absolute;left:30px;top:74px}
@@ -368,7 +422,7 @@ html{font:16px sans-serif}.wrap{position:relative;height:120px;width:100%}
 </style><div class="wrap"><span class="c">Light only gamma</span><span class="d">Light only delta</span></div>`
 	path := writeLayoutTestPage(t, "per-theme-layout", page)
 	out := t.TempDir()
-	result, err := shoot(alloc, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
+	result, err := shoot(browser, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,10 +446,10 @@ html{font:16px sans-serif}.wrap{position:relative;height:120px;width:100%}
 }
 
 func TestDarkThemePassIsSkippedWhenNoThemeSignals(t *testing.T) {
-	alloc := newTestAllocator(t)
+	browser := newLayoutTestBrowser(t)
 	path := writeLayoutTestPage(t, "no-dark-media", `<!doctype html><p>plain page</p>`)
 	out := t.TempDir()
-	result, err := shoot(alloc, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
+	result, err := shoot(browser, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
 	if err != nil {
 		t.Fatal(err)
 	}

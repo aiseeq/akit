@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,6 +61,64 @@ func TestDropdownMenuIsNotVolume(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// When every cell has its own class, the handler picks the cell with the
+// tooltip by its class, and that cell must be hovered.
+func TestCellPickedByItsOwnClassIsHovered(t *testing.T) {
+	t.Parallel()
+	// Forty cells are twice the candidates a page gets, enough to leave the last cell out of an even sample.
+	for name, marked := range map[string]bool{"own class": false, "own class and a data attribute": true} {
+		var cells strings.Builder
+		for i := 1; i <= 41; i++ {
+			attr, text := "", "cell"
+			if marked {
+				attr = fmt.Sprintf(` data-row="%d"`, i)
+			}
+			if i == 41 {
+				text = "needs tip"
+			}
+			fmt.Fprintf(&cells, `<span class=c-%d%s>%s</span> `, i, attr, text)
+		}
+		t.Run(name, func(t *testing.T) {
+			page := `<!doctype html>` + themedHoverStyle + `<div id=root>` + cells.String() + `</div><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>root.addEventListener('pointerover',e=>{if(e.target.matches('.c-41')){p.textContent='delegated light tip';p.style.opacity=1}else p.style.opacity=0})</script>`
+			warnings := checkHoverPage(t, "own-class", page, "dark")
+			if warningWithText(warnings, "delegated light tip") == nil {
+				t.Fatalf("the cell the handler picks by its own class must be among the hovered candidates: %#v", warnings)
+			}
+		})
+	}
+}
+
+func TestRoleMenuBubbleWithLongTextIsVolume(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat(`Line of explanation text that keeps going on. `, 40)
+	page := `<!doctype html>` + themedHoverStyle + `<style>.m{position:relative;display:inline-block}.m [role=menu]{display:none;position:absolute;left:0;top:20px;width:220px;background:#fff;padding:4px}@media(prefers-color-scheme:dark){.m [role=menu]{background:#111}}.m:hover [role=menu]{display:block}</style><div class=m><button>Actions</button><div role=menu><p>` + text + `</p><div role=menuitem>Edit</div><div role=menuitem>Share</div><div role=menuitem>Delete</div></div></div>`
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			warnings := checkHoverPage(t, "rolemenu-long", page, theme)
+			if warningOfKind(warnings, "объём") == nil {
+				t.Fatalf("a role=menu bubble that is mostly a long text keeps the volume finding: %#v", warnings)
+			}
+		})
+	}
+}
+
+func TestMenuItemsWithVisibleDescriptionsAreNotVolume(t *testing.T) {
+	t.Parallel()
+	var items strings.Builder
+	for i := 1; i <= 14; i++ {
+		fmt.Fprintf(&items, `<li><a href="#">Item %d</a> <small>visible description of item %d</small></li>`, i, i)
+	}
+	page := `<!doctype html>` + themedHoverStyle + `<style>nav li{list-style:none;position:relative}nav li ul{display:none;position:absolute;left:0;top:20px;background:#fff;border:1px solid #888;margin:0;padding:4px;width:360px}@media(prefers-color-scheme:dark){nav li ul{background:#111}}nav li:hover>ul{display:block}</style><nav><ul><li><a href="#">Menu</a><ul>` + items.String() + `</ul></li></ul></nav>`
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			warnings := checkHoverPage(t, "menu-desc", page, theme)
+			if w := warningOfKind(warnings, "объём"); w != nil {
+				t.Fatalf("a menu whose items carry a short visible description is not a tooltip: %#v", warnings)
+			}
+		})
 	}
 }
 
