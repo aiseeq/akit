@@ -744,8 +744,11 @@ func usageSelected(sql string, c chUsage, who string) bool {
 func (s *fakeCH) match(q url.Values, sql string, f *chFile, e chEvent) bool {
 	param := func(name string) string { return q.Get("param_" + name) }
 	ev := e.ev
-	if !slices.Contains(chArray(param("files")), strconv.FormatUint(f.id, 10)) || !slices.Contains(chArray(param("kinds")), f.kind) ||
-		!slices.Contains(chArray(param("roles")), string(ev.Role)) {
+	if !slices.Contains(chArray(param("files")), strconv.FormatUint(f.id, 10)) || !slices.Contains(chArray(param("kinds")), f.kind) {
+		return false
+	}
+	// the roles parameter filters only where the query has its condition
+	if strings.Contains(sql, "role IN {roles:Array(String)}") && !slices.Contains(chArray(param("roles")), string(ev.Role)) {
 		return false
 	}
 	ts := time.UnixMilli(ms(ev.Time))
@@ -1410,6 +1413,13 @@ func TestDBPrintsAsFiles(t *testing.T) {
 			t.Error("usage queried raw for price details")
 		}
 	}()
+	printsAsFiles(t, e, ch, forms, nil)
+}
+
+// printsAsFiles holds that the database path prints for each form what the file path prints, with and without
+// flat_len and whole texts; check, when set, gets the files output of each form.
+func printsAsFiles(t *testing.T, e env, ch *fakeCH, forms [][]string, check func(args []string, out string)) {
+	t.Helper()
 	// rows with flat_len come as their start past the cut; rows without it (loaded before the column) as before
 	// it: texts up to wholeText whole and cut here, and with 0 every long one as its start and the server's count
 	// of its flattened length
@@ -1431,6 +1441,9 @@ func TestDBPrintsAsFiles(t *testing.T) {
 				}
 				if outD == "" {
 					t.Errorf("database %q: empty answer", args)
+				}
+				if check != nil {
+					check(args, outF)
 				}
 			}
 		}
