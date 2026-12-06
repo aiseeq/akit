@@ -6409,6 +6409,19 @@ func TestFindStdinResolutionGrowsLinearly(t *testing.T) {
 		{"redefined function", func(n int) string {
 			return strings.Repeat("f() { cat; }; f </dev/null; ", n)
 		}, "cat"},
+		{"exec chain", func(n int) string {
+			return "{ " + strings.Repeat("exec 0</dev/null; cat; ", n) + "bash; } <<'EOF'\nkill 1\nEOF\n"
+		}, "cat"},
+		{"exec in nested groups", func(n int) string {
+			return strings.Repeat("{ exec 0</dev/null; ", n) + "cat; " + strings.Repeat("}; cat; ", n) + "\n"
+		}, "cat"},
+		{"nested definitions of one name", func(n int) string {
+			body := "cat"
+			for range n {
+				body = "f() { " + body + "; }; f"
+			}
+			return body + " <<'EOF'\nkill 1\nEOF\n"
+		}, "cat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := func(n int) int {

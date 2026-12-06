@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	mathbits "math/bits"
 	"path"
 	"slices"
 	"sort"
@@ -258,7 +259,8 @@ type cmd struct {
 	currentShell bool
 	inFunction   bool
 
-	stdinInput      *syntax.Redirect
+	// stdinInput are the sources of the call's stdin that a shell can read as a script.
+	stdinInput      stdinInputs
 	stdinConsumed   bool
 	staticFunctions []string
 }
@@ -1629,6 +1631,14 @@ type heredocShellInput struct {
 	via   []string
 }
 
+// shellInputKey names a here-string read by the shell of a statement, as
+// reader names in walkInfo.shellReaders.
+type shellInputKey struct {
+	redir  *syntax.Redirect
+	stmt   *syntax.Stmt
+	reader int
+}
+
 type pendingProcessSubstitutionCall struct {
 	call *syntax.CallExpr
 }
@@ -1642,18 +1652,24 @@ type walkInfo struct {
 	unknownBrace  map[*syntax.CallExpr]bool
 	redirs        map[*syntax.CallExpr][]Redir
 
-	stdinInputs map[*syntax.CallExpr]*syntax.Redirect
+	stdinInputs map[*syntax.CallExpr]stdinInputs
 	coprocCalls map[*syntax.CallExpr]bool
 
 	loopCalls       map[*syntax.CallExpr]bool
 	backgroundCalls map[*syntax.CallExpr]bool
 	shellInputs     []heredocShellInput
+	// shellReaders numbers each shell, with its arguments and where it runs,
+	// that reads a body as its script; shellBodies holds, by that number, the
+	// ids of the here-documents it reads already, and shellStrings the
+	// here-strings, whose calls take their line from the statement.
+	shellReaders    map[string]int
+	shellBodies     [][]uint64
+	shellStrings    map[shellInputKey]bool
 	shellHdocs      map[*syntax.Redirect]bool
 	localSubstHdocs map[*syntax.Redirect]bool
 
 	errors               []error
 	scriptInputs         map[*syntax.CallExpr]bool
-	knownShellInputs     map[*syntax.CallExpr]*syntax.Redirect
 	pipedHeredocs        []pipedHeredoc
 	workNodes            int
 	processSubstitutions *processSubstitutionIndex
@@ -1699,15 +1715,14 @@ func collectWalkInfo(file *syntax.File, src string, vars map[string]string, budg
 		timedCalls:                 make(map[*syntax.CallExpr]bool),
 		redirs:                     make(map[*syntax.CallExpr][]Redir),
 
-		stdinInputs: make(map[*syntax.CallExpr]*syntax.Redirect),
+		stdinInputs: make(map[*syntax.CallExpr]stdinInputs),
 
 		loopCalls:       make(map[*syntax.CallExpr]bool),
 		backgroundCalls: make(map[*syntax.CallExpr]bool),
 		shellHdocs:      make(map[*syntax.Redirect]bool),
 		localSubstHdocs: make(map[*syntax.Redirect]bool),
 
-		scriptInputs:     make(map[*syntax.CallExpr]bool),
-		knownShellInputs: make(map[*syntax.CallExpr]*syntax.Redirect),
+		scriptInputs: make(map[*syntax.CallExpr]bool),
 	}
 	knownPipes := make(map[*syntax.BinaryCmd]bool)
 	visit := func(node syntax.Node) {
@@ -3506,35 +3521,108 @@ func collectCallWalkInfo(call *syntax.CallExpr, source bool, src string, vars ma
 	}
 }
 
+// stdinWalk records what one call reads from each source of its stdin. What
+// does not depend on the source is worked out once for the call.
+type stdinWalk struct {
+	stmt   *syntax.Stmt
+	call   *syntax.CallExpr
+	file   *syntax.File
+	src    string
+	vars   map[string]string
+	info   *walkInfo
+	offset int
+
+	redirs                     []*syntax.Redirect
+	redirsDone, formDone, form bool
+	coprocDone, coprocReads    bool
+	otherFDDone, otherFD       bool
+	known                      [2]knownScriptInput
+	input, sourceInput         stdinShellName
+	argsDone                   bool
+	args                       string
+}
+
+type knownScriptInput struct {
+	done, known bool
+	source      *syntax.Redirect
+}
+
+type stdinShellName struct {
+	done, input, failed bool
+	name                string
+	via                 []string
+	reader              int
+}
+
+// anyStdinBody stands for whichever body a call's stdin is: the judgment of
+// a script descriptor differs between bodies only in which body it names.
+var anyStdinBody = &syntax.Redirect{Op: syntax.Hdoc, Word: &syntax.Word{}}
+
+func (w *stdinWalk) scriptRedirs() []*syntax.Redirect {
+	if !w.redirsDone {
+		w.redirs, w.redirsDone = w.stmt.Redirs, true
+		if w.info.stdinIndex != nil {
+			w.redirs = w.info.stdinIndex.redirsAt(w.offset)
+		}
+	}
+	return w.redirs
+}
+
+// knownState is knownShellScriptInputState for the call with stdin.
+func (w *stdinWalk) knownState(stdin *syntax.Redirect) (bool, *syntax.Redirect) {
+	redirs := w.scriptRedirs()
+	slot, probe := 0, (*syntax.Redirect)(nil)
+	if stdin != nil && !slices.Contains(redirs, stdin) {
+		slot, probe = 1, anyStdinBody
+	}
+	known := &w.known[slot]
+	if !known.done {
+		known.known, known.source = knownShellScriptInputState(w.file, w.stmt, w.call, w.src, w.vars, probe, redirs)
+		known.done = true
+	}
+	if known.source == anyStdinBody {
+		return known.known, stdin
+	}
+	return known.known, known.source
+}
+
 // collectScriptInput marks a shell call that runs a script shellcmd has not
-// read: from stdin, a descriptor, or as a coprocess.
-func collectScriptInput(stmt *syntax.Stmt, call *syntax.CallExpr, file *syntax.File, src string, vars map[string]string, info *walkInfo, stdin *syntax.Redirect, offset int) {
+// read: from stdin, a descriptor, or as a coprocess. It returns the body its
+// script descriptor is known to hold, if any.
+func (w *stdinWalk) collectScriptInput(stdin *syntax.Redirect) *syntax.Redirect {
+	info, call := w.info, w.call
 	coproc := info.coprocCalls[call]
 	if !info.shellScriptInputCandidates && !coproc {
-		return
+		return nil
 	}
-	redirs := stmt.Redirs
-	if info.stdinIndex != nil {
-		redirs = info.stdinIndex.redirsAt(offset)
+	if !w.formDone {
+		w.form = info.shellScriptInputCandidates && shellScriptInputForm(call, w.src, w.vars, w.scriptRedirs()) && !knownPipedScriptInput(w.stmt, call, w.src, w.vars, info)
+		w.formDone = true
 	}
-	if info.shellScriptInputCandidates && shellScriptInputForm(call, src, vars, redirs) && !knownPipedScriptInput(stmt, call, src, vars, info) {
-		known, source := knownShellScriptInputState(file, stmt, call, src, vars, stdin, redirs)
+	var script *syntax.Redirect
+	if w.form {
+		known, source := w.knownState(stdin)
 		if known {
-			if source != nil {
-				info.knownShellInputs[call] = source
-			}
+			script = source
 		} else {
 			info.scriptInputs[call] = true
 		}
 	}
 	if coproc {
-		readsCommand, err := coprocCommandReadsStdin(call, src, vars)
-		if err != nil {
-			info.errors = append(info.errors, err)
-		} else if (readsCommand || shellInputTargetWithIndex(call, src, vars, info.processSubstitutions)) && !knownShellScriptInput(file, stmt, call, src, vars, stdin, redirs) {
+		if !w.coprocDone {
+			w.coprocDone = true
+			readsCommand, err := coprocCommandReadsStdin(call, w.src, w.vars)
+			if err != nil {
+				info.errors = append(info.errors, err)
+			} else {
+				w.coprocReads = readsCommand || shellInputTargetWithIndex(call, w.src, w.vars, info.processSubstitutions)
+			}
+		}
+		if known, _ := w.knownState(stdin); w.coprocReads && !known {
 			info.scriptInputs[call] = true
 		}
 	}
+	return script
 }
 
 func knownPipedScriptInput(stmt *syntax.Stmt, call *syntax.CallExpr, src string, vars map[string]string, info *walkInfo) bool {
@@ -3570,44 +3658,151 @@ func collectStmtWalkInfo(stmt *syntax.Stmt, file *syntax.File, src string, vars 
 		return
 	}
 	offset := int(call.Args[0].Pos().Offset())
-	var stdin stdinValue
-	if info.hasInputRedir {
-		if info.stdinIndex == nil {
-			info.stdinIndex = newStdinIndex(file)
+	w := stdinWalk{stmt: stmt, call: call, file: file, src: src, vars: vars, info: info, offset: offset}
+	if !info.hasInputRedir {
+		w.collect(nil)
+		return
+	}
+	if info.stdinIndex == nil {
+		info.stdinIndex = newStdinIndex(file, stdinValue{})
+	}
+	// A call in a function body has the stdin of each call of the function.
+	index := info.stdinIndex
+	stdin := index.stdinAt(offset)
+	if stdin.contains(index.id(stdinValue{})) {
+		w.collect(nil)
+	}
+	first := true
+	for id := range stdin.all {
+		body := index.values[id].redir
+		if body == nil {
+			continue
 		}
-		stdin = resolveStdinAt(info.stdinIndex, offset, stdinValue{})
+		if first {
+			first = false
+			info.stdinInputs[call] = stdinInputs{set: stdin, index: index}
+			w.collect(body)
+			// A call that reads no stdin body as a script, such as most
+			// commands, does the same with every other one.
+			if !w.form && !info.coprocCalls[call] && !w.input.input && !w.sourceInput.input {
+				return
+			}
+			continue
+		}
+		w.collect(body)
 	}
-	if stdin.redir != nil {
-		info.stdinInputs[call] = stdin.redir
-	}
-	collectScriptInput(stmt, call, file, src, vars, info, stdin.redir, offset)
+}
+
+// collect records what the call reads from one source of its stdin.
+func (w *stdinWalk) collect(stdin *syntax.Redirect) {
+	info := w.info
 	// The body the shell runs: the source of its script descriptor when the
 	// descriptor state names one, else its stdin unless the script is read
 	// from another descriptor.
-	script := stdin.redir
-	if redir := info.knownShellInputs[call]; redir != nil {
-		script = redir
-	} else if script != nil && shellScriptFromOtherFD(call, src, vars) {
-		script = nil
-	}
-	name, shellVia, input, err := shellInputNameFrom(stmt, src, vars, script, false)
-	if err != nil {
-		info.errors = append(info.errors, err)
-	} else if input {
-		info.addShellInput(stmt, script, name, shellVia)
-	} else if info.knownShellInputs[call] != nil {
-		// The script is a known body that is not parsed as a nested script
-		// here: its calls stay unseen.
-		info.scriptInputs[call] = true
-	}
-	if stdin.redir != nil && script != stdin.redir {
-		name, shellVia, input, err := shellInputNameFrom(stmt, src, vars, stdin.redir, true)
-		if err != nil {
-			info.errors = append(info.errors, err)
-		} else if input {
-			info.addShellInput(stmt, stdin.redir, name, shellVia)
+	known := w.collectScriptInput(stdin)
+	script := stdin
+	if known != nil {
+		script = known
+	} else if script != nil {
+		if !w.otherFDDone {
+			w.otherFD, w.otherFDDone = shellScriptFromOtherFD(w.call, w.src, w.vars), true
+		}
+		if w.otherFD {
+			script = nil
 		}
 	}
+	var input bool
+	var err error
+	if script != nil {
+		input, err = w.inputName(&w.input, script, false)
+	}
+	switch {
+	case err != nil:
+		info.errors = append(info.errors, err)
+	case input:
+		w.addShellInput(script, &w.input)
+	case script != nil && w.input.failed:
+	case known != nil:
+		// The script is a known body that is not parsed as a nested script
+		// here: its calls stay unseen.
+		info.scriptInputs[w.call] = true
+	}
+	if stdin == nil || script == stdin {
+		return
+	}
+	if input, err := w.inputName(&w.sourceInput, stdin, true); err != nil {
+		info.errors = append(info.errors, err)
+	} else if input {
+		w.addShellInput(stdin, &w.sourceInput)
+	}
+}
+
+// inputName fills name, once for the call, with the shell that reads body
+// as its script, and reports whether there is one. The error of finding it
+// comes back the first time only: the call has it once.
+func (w *stdinWalk) inputName(name *stdinShellName, body *syntax.Redirect, sourceArgs bool) (bool, error) {
+	if !name.done {
+		name.done = true
+		target, via, input, err := shellInputNameFrom(w.stmt, w.src, w.vars, body, sourceArgs)
+		if err != nil {
+			name.failed = true
+			return false, err
+		}
+		name.name, name.via, name.input = target, via, input
+		if input {
+			name.reader = w.reader(name)
+		}
+	}
+	return name.input, nil
+}
+
+// reader numbers the shell of name with the call's arguments and where it
+// runs: shells that match give the same calls for a body.
+func (w *stdinWalk) reader(name *stdinShellName) int {
+	if !w.argsDone {
+		w.args, w.argsDone = strings.Join(shellStmtArgs(w.call, w.src, w.vars), "\x00"), true
+	}
+	info := w.info
+	// The walk marks a loop or a background command before the statements in it.
+	where := fmt.Sprint(info.loopCalls[w.call], info.backgroundCalls[w.call] || w.stmt.Background)
+	key := strings.Join([]string{name.name, strings.Join(name.via, "\x00"), w.args, where}, "\x01")
+	if reader, ok := info.shellReaders[key]; ok {
+		return reader
+	}
+	if info.shellReaders == nil {
+		info.shellReaders = make(map[string]int)
+	}
+	info.shellReaders[key] = len(info.shellBodies)
+	info.shellBodies = append(info.shellBodies, nil)
+	return len(info.shellBodies) - 1
+}
+
+// addShellInput records body as a script of the shell the call runs, once
+// for each such shell and body.
+func (w *stdinWalk) addShellInput(body *syntax.Redirect, name *stdinShellName) {
+	info := w.info
+	if body.Hdoc != nil && info.stdinIndex != nil {
+		id := info.stdinIndex.id(stdinValue{redir: body})
+		bodies := info.shellBodies[name.reader]
+		for len(bodies) <= id/bitsetWord {
+			bodies = append(bodies, 0)
+		}
+		info.shellBodies[name.reader] = bodies
+		if bitsetHas(bodies, id) {
+			return
+		}
+		bitsetAdd(bodies, id)
+	} else {
+		key := shellInputKey{redir: body, stmt: w.stmt, reader: name.reader}
+		if info.shellStrings[key] {
+			return
+		}
+		if info.shellStrings == nil {
+			info.shellStrings = make(map[shellInputKey]bool)
+		}
+		info.shellStrings[key] = true
+	}
+	info.addShellInput(w.stmt, body, name.name, name.via)
 }
 
 // addShellInput records redir as the script of the shell that stmt runs.
@@ -4195,11 +4390,6 @@ func hasUnknownStdinRedir(redirs []*syntax.Redirect) bool {
 func redirectTarget(redir *syntax.Redirect) (string, bool) {
 	target, literal := wordValue(redir.Word)
 	return target, literal && !strings.ContainsAny(target, "*?[") && !strings.HasPrefix(target, "~")
-}
-
-func knownShellScriptInput(file *syntax.File, stmt *syntax.Stmt, call *syntax.CallExpr, src string, vars map[string]string, stdin *syntax.Redirect, redirs []*syntax.Redirect) bool {
-	known, _ := knownShellScriptInputState(file, stmt, call, src, vars, stdin, redirs)
-	return known
 }
 
 func knownShellScriptInputState(file *syntax.File, stmt *syntax.Stmt, call *syntax.CallExpr, src string, vars map[string]string, stdin *syntax.Redirect, redirs []*syntax.Redirect) (bool, *syntax.Redirect) {
@@ -6857,9 +7047,56 @@ func parseHeredocStmts(inputs []heredocShellInput, src string, lineBase int, inh
 		}
 		restoreShell()
 		restoreMode()
+		anchor := int(stmt.Pos().Offset())
+		if redir != nil && redir.Hdoc != nil {
+			anchor = int(redir.Hdoc.Pos().Offset())
+		}
+		relocateBodyLines(*calls, first, body, src, anchor, line)
 		preserveMappedRaw(*calls, first, body, src)
 	}
 	return errors.Join(nestedErrs...)
+}
+
+// relocateBodyLines gives the calls found in a stdin body, from first on, the
+// lines their offsets have in src when the body does not keep the newlines of
+// its source: a backslash-newline of an unquoted here-document is removed
+// before the shell reads the body, and an expanded value can add newlines.
+// anchor is an offset of src on line line+1.
+func relocateBodyLines(calls []Call, first int, body mapped, src string, anchor, line int) {
+	if first >= len(calls) || anchor < 0 || anchor > len(src) {
+		return
+	}
+	end, mappedNewlines := anchor, 0
+	for i, b := range body.text {
+		if i >= len(body.pos) {
+			return
+		}
+		position := body.pos[i]
+		if b == '\n' && position < 0 {
+			end = -1
+			break
+		}
+		if position >= end && position < len(src) {
+			end = position + 1
+		}
+		if b == '\n' {
+			mappedNewlines++
+		}
+	}
+	if end < 0 {
+		end = len(src)
+	} else if strings.Count(src[anchor:end], "\n") == mappedNewlines {
+		return
+	}
+	newlines := newlineOffsets(src[anchor:end])
+	for i := first; i < len(calls); i++ {
+		offset := calls[i].Offset - anchor
+		if offset < 0 || offset >= end-anchor {
+			continue
+		}
+		before, _ := slices.BinarySearch(newlines, offset)
+		calls[i].Line = line + 1 + before
+	}
 }
 
 func preserveMappedRaw(calls []Call, first int, body mapped, src string) {
@@ -8621,7 +8858,7 @@ func (c cmd) sub(i int, via []string) cmd {
 	staticDirect := staticSubRoute(c, i, via)
 	return cmd{call: Call{Name: commandWordName(c.call.Args[i-1], c.words[i]), Args: c.call.Args[i:], Raw: c.call.Raw, Line: c.call.Line,
 		Via: via, Offset: c.words[i].offset, Redirs: c.call.Redirs, tildeArgs: tildeArgTail(c.call.tildeArgs, i), staticDirect: staticDirect, staticName: c.words[i].static, staticState: c.call.staticState, Loop: c.call.Loop, Background: c.call.Background, ScriptInput: c.call.ScriptInput}, mode: c.mode, words: c.words[i:], budget: c.budget, source: c.source,
-		stdinInput: c.stdinInput, stdinConsumed: c.stdinConsumed || c.call.Name == "xargs", expansionDepth: c.expansionDepth + 1, posixEnv: posixEnv, argv0: argv0, staticFunctions: c.staticFunctions}
+		stdinInput: c.stdinInput, stdinConsumed: c.stdinConsumed || c.call.Name == "xargs" && !xargsChildInheritsStdin(c.call.Args[:i-1]), expansionDepth: c.expansionDepth + 1, posixEnv: posixEnv, argv0: argv0, staticFunctions: c.staticFunctions}
 }
 
 func staticViaTransparent(via []string) bool {
@@ -10241,7 +10478,7 @@ func expandFishShell(c cmd, args []string, vars map[string]string, calls *[]Call
 		}
 		relocateNestedLines(c, first, calls)
 	}
-	if c.call.ScriptInput && c.stdinInput == nil {
+	if c.call.ScriptInput && len(c.stdinInput.redirects()) == 0 {
 		if body, ok, err := fishEchoPipeInput(c); err != nil {
 			nestedErrs = append(nestedErrs, &NestedError{Script: c.call.Raw, Err: fmt.Errorf("shellcmd: parse fish pipe input: %w", err)})
 		} else if ok {
@@ -10417,12 +10654,14 @@ func expandSSH(c cmd, lineBase int, vars map[string]string, calls *[]Call) error
 	}
 	stdinDisabled := sshExecutionDisablesStdin(args, host, start)
 	if !ok {
-		if !c.stdinConsumed && !stdinDisabled {
-			if input := c.stdinInput; input != nil {
-				return expandSSHStdin(c, nil, input, lineBase, vars, calls)
-			}
+		if c.stdinConsumed || stdinDisabled {
+			return nil
 		}
-		return nil
+		var errs []error
+		for _, input := range c.stdinInput.redirects() {
+			errs = append(errs, expandSSHStdin(c, nil, input, lineBase, vars, calls))
+		}
+		return errors.Join(errs...)
 	}
 	var remote mapped
 	for i := start + 1; i < len(c.words); i++ {
@@ -10449,12 +10688,18 @@ func expandSSH(c cmd, lineBase int, vars map[string]string, calls *[]Call) error
 	if c.stdinConsumed || stdinDisabled {
 		return nil
 	}
-	if input := c.stdinInput; input != nil {
-		if candidate, ok := remoteStdinReader(c, file, remoteText, remote.pos, (*calls)[first:]); ok {
-			return expandSSHStdin(c, &candidate, input, lineBase, vars, calls)
-		}
+	if len(c.stdinInput.redirects()) == 0 {
+		return nil
 	}
-	return nil
+	candidate, ok := remoteStdinReader(c, file, remoteText, remote.pos, (*calls)[first:])
+	if !ok {
+		return nil
+	}
+	var errs []error
+	for _, input := range c.stdinInput.redirects() {
+		errs = append(errs, expandSSHStdin(c, &candidate, input, lineBase, vars, calls))
+	}
+	return errors.Join(errs...)
 }
 
 // remoteStdinReader returns the first shell call of a remote script that reads
@@ -10525,7 +10770,7 @@ func newRemoteStdin(file *syntax.File, src string, pos []int) *remoteStdin {
 		return true
 	})
 	if !remote.plain {
-		remote.index = newStdinIndex(file)
+		remote.index = newStdinIndex(file, stdinValue{inherited: true})
 	}
 	return remote
 }
@@ -10549,9 +10794,27 @@ func (remote *remoteStdin) addXargs(stmt *syntax.Stmt) {
 	if !ok || len(call.Args) == 0 {
 		return
 	}
-	if name, literal := wordValue(call.Args[0]); literal && commandName(name) == "xargs" {
+	name, literal := wordValue(call.Args[0])
+	if !literal || commandName(name) != "xargs" {
+		return
+	}
+	// A word with an expansion reads as empty: an option value, or the end of the options.
+	options := make([]string, 0, len(call.Args)-1)
+	for _, word := range call.Args[1:] {
+		value, _ := wordValue(word)
+		options = append(options, value)
+	}
+	if !xargsChildInheritsStdin(options) {
 		remote.xargs.add(int(stmt.Cmd.Pos().Offset()), int(stmt.Cmd.End().Offset()), 0)
 	}
+}
+
+// xargsChildInheritsStdin reports whether the command xargs runs, after the
+// options in args, gets the stdin of xargs: with -a or --arg-file xargs reads
+// its arguments from the file and leaves stdin alone, unless -o gives the
+// command the terminal.
+func xargsChildInheritsStdin(args []string) bool {
+	return hasOption("xargs", args, "-a", "--arg-file") && !hasOption("xargs", args, "-o", "--open-tty")
 }
 
 // reads reports whether the shell call at outer offset reads the ssh stdin:
@@ -10562,10 +10825,10 @@ func (remote *remoteStdin) reads(offset int) bool {
 	if !ok || len(remote.pipes.containing(offset)) > 0 || len(remote.xargs.containing(inner)) > 0 {
 		return false
 	}
-	if remote.plain {
+	if remote.plain || remote.index == nil {
 		return true
 	}
-	return resolveStdinAt(remote.index, inner, stdinValue{inherited: true}).inherited
+	return remote.index.stdinAt(inner).contains(remote.index.id(stdinValue{inherited: true}))
 }
 
 // indexOffsets fills the lookup from outer offsets to bytes of src: sorted
@@ -10632,8 +10895,17 @@ type rangeIndex struct {
 	items  []rangeItem
 	built  bool
 	nested bool
+	// segments holds, for nested ranges, the offsets where the innermost
+	// range holding an offset changes and that range, as an index into items
+	// or -1; item maps an id to its index into items.
+	segments []rangeSegment
+	item     map[int]int
 	// steps counts ranges visited, for work-growth tests.
 	steps int
+}
+
+type rangeSegment struct {
+	start, item int
 }
 
 type rangeItem struct {
@@ -10645,7 +10917,89 @@ type rangeItem struct {
 
 func (ranges *rangeIndex) add(start, end, id int) {
 	ranges.items = append(ranges.items, rangeItem{start: start, end: end, id: id, parent: -1})
-	ranges.built = false
+	ranges.built, ranges.segments, ranges.item = false, nil, nil
+}
+
+// innermost returns the id of the shortest range holding offset, -1 for none.
+func (ranges *rangeIndex) innermost(offset int) int {
+	if !ranges.built {
+		ranges.build()
+	}
+	if !ranges.nested {
+		best := -1
+		for i, item := range ranges.items {
+			ranges.steps++
+			if item.start <= offset && offset < item.end && (best < 0 || item.end-item.start < ranges.items[best].end-ranges.items[best].start) {
+				best = i
+			}
+		}
+		if best < 0 {
+			return -1
+		}
+		return ranges.items[best].id
+	}
+	if ranges.segments == nil {
+		ranges.buildSegments()
+	}
+	ranges.steps++
+	i, found := slices.BinarySearchFunc(ranges.segments, offset, func(segment rangeSegment, target int) int { return segment.start - target })
+	if !found {
+		i--
+	}
+	if i < 0 || ranges.segments[i].item < 0 {
+		return -1
+	}
+	return ranges.items[ranges.segments[i].item].id
+}
+
+// buildSegments sweeps the nested ranges in order of their start, keeping the
+// ranges open at each point on a stack whose top is the innermost one.
+func (ranges *rangeIndex) buildSegments() {
+	ranges.segments = make([]rangeSegment, 0, 2*len(ranges.items)+1)
+	mark := func(start, item int) {
+		if n := len(ranges.segments); n > 0 && ranges.segments[n-1].start == start {
+			ranges.segments[n-1].item = item
+			return
+		}
+		ranges.segments = append(ranges.segments, rangeSegment{start, item})
+	}
+	var open []int
+	closeUntil := func(offset int) {
+		for len(open) > 0 && ranges.items[open[len(open)-1]].end <= offset {
+			end := ranges.items[open[len(open)-1]].end
+			open = open[:len(open)-1]
+			top := -1
+			if len(open) > 0 {
+				top = open[len(open)-1]
+			}
+			mark(end, top)
+		}
+	}
+	for i, item := range ranges.items {
+		closeUntil(item.start)
+		open = append(open, i)
+		mark(item.start, i)
+	}
+	closeUntil(math.MaxInt)
+	ranges.steps += len(ranges.items)
+}
+
+// parent returns the id of the nearest range holding the range id, -1 for none.
+func (ranges *rangeIndex) parent(id int) int {
+	if !ranges.built {
+		ranges.build()
+	}
+	if ranges.item == nil {
+		ranges.item = make(map[int]int, len(ranges.items))
+		for i, item := range ranges.items {
+			ranges.item[item.id] = i
+		}
+	}
+	parent := ranges.items[ranges.item[id]].parent
+	if parent < 0 {
+		return -1
+	}
+	return ranges.items[parent].id
 }
 
 func (ranges *rangeIndex) build() {
@@ -10708,37 +11062,205 @@ func (ranges *rangeIndex) containing(offset int) []int {
 // stdinIndex holds what resolving a call's stdin needs from one parsed file,
 // gathered in a single walk so that each call is resolved without walking the
 // file again.
+//
+// The sources a descriptor may have at a point are worked out within the body
+// that holds the point, the script or a function body, as fdSources: a value,
+// a closed descriptor, or the descriptor as the body starts with it. A
+// function body starts with the descriptors of the calls of its name.
 type stdinIndex struct {
-	funcs  []stdinFunc
-	fnSpan rangeIndex
-	redirs [][]*syntax.Redirect
+	// initial is the stdin the script starts with.
+	initial stdinValue
+	funcs   []stdinFunc
+	fnSpan  rangeIndex
+	// stmts holds the statements with redirections, by id into redirs.
 	stmts  rangeIndex
+	redirs [][]*syntax.Redirect
+	// contexts are what sets the descriptors of the commands in a range, by
+	// id into scopes.
+	contexts []stdinContext
+	scopes   rangeIndex
 	// calls maps a literal command name to the offsets of its calls, in walk order.
-	calls map[string][]int
-	// entry caches the stdin a function body starts with, by definition and initial value.
-	entry     map[stdinEntryKey]stdinEntry
+	calls       map[string][]int
+	callsSorted bool
+	// nodes are the descriptors function bodies start with, by key into node.
+	nodes   []stdinNode
+	node    map[stdinNodeKey]int
+	order   int
+	stack   []int
+	entries [10][]fdSource
+	// values are the stdin values met, by id, and singles the sets of one.
+	values  []stdinValue
+	valueID map[stdinValue]int
+	singles []*stdinSet
+	// unstarted holds the stdin of the calls in a function no call outside
+	// it starts, by function.
+	unstarted map[int]*stdinSet
 	walk      int
-	callSteps int
+	work      int
 }
 
 type stdinFunc struct {
-	name       string
-	start, end int
+	name string
+	// decl is the offset of the definition, start and end those of the body.
+	decl, start, end int
 }
 
-// stdinEntryKey names one function definition: two definitions may share a name.
-type stdinEntryKey struct {
-	start     int
-	inherited bool
+type stdinContextKind uint8
+
+const (
+	// stmtContext holds the redirections of a statement, for its command.
+	stmtContext stdinContextKind = iota
+	// execContext holds those of an exec without a command, for the commands
+	// after it in its list: it redirects the shell's own descriptors.
+	execContext
+	// maybeContext follows a command holding lists with such an exec, which
+	// may not have run: its descriptors may have either source after it.
+	maybeContext
+	// listContext follows a group with such an exec, which has run.
+	listContext
+)
+
+type stdinContext struct {
+	kind stdinContextKind
+	// start and end bound the range; before is the start of the statement
+	// an exec or list context follows.
+	start, end, before int
+	redirs             []*syntax.Redirect
+	// lists are, for a maybeContext, the last contexts of the lists in the
+	// command, and fds the descriptors their execs set.
+	lists []int
+	fds   []int
+	// home is the function whose body holds start, -1 for the script; state
+	// the sources of the descriptors in the range, once worked out.
+	homeFn     int
+	homeKnown  bool
+	state      fdState
+	stateKnown bool
 }
 
-type stdinEntry struct {
-	invoked bool
-	input   stdinValue
+type fdSourceKind uint8
+
+const (
+	valueSource fdSourceKind = iota
+	closedSource
+	// entrySource is the descriptor fd as the body starts with it.
+	entrySource
+)
+
+type fdSource struct {
+	kind  fdSourceKind
+	fd    int
+	value stdinValue
 }
 
-func newStdinIndex(file *syntax.File) *stdinIndex {
-	index := &stdinIndex{calls: make(map[string][]int), entry: make(map[stdinEntryKey]stdinEntry)}
+// fdState maps a descriptor to its possible sources; one it does not hold has
+// the source the body starts with. Slices in it are never changed in place.
+type fdState map[int][]fdSource
+
+// stdinSet is a set of stdin values by their ids in an index: a sorted list
+// while small, a bitset beyond. It is shared: callers do not change it.
+type stdinSet struct {
+	ids  []int32
+	bits []uint64
+	// redirs are the redirections among the values, once listed.
+	redirs   []*syntax.Redirect
+	redirsOK bool
+}
+
+const stdinSetSmall = 64
+
+// bitsetWord is the number of ids a word of a bitset holds.
+const bitsetWord = 64
+
+func bitsetHas(bits []uint64, id int) bool {
+	word := id / bitsetWord
+	return word < len(bits) && bits[word]&(1<<(id%bitsetWord)) != 0
+}
+
+// bitsetAdd adds id to bits, which holds its word.
+func bitsetAdd(bits []uint64, id int) {
+	bits[id/bitsetWord] |= 1 << (id % bitsetWord)
+}
+
+func (set *stdinSet) contains(id int) bool {
+	if id < 0 {
+		return false
+	}
+	if set.bits != nil {
+		return bitsetHas(set.bits, id)
+	}
+	_, found := slices.BinarySearch(set.ids, int32(id))
+	return found
+}
+
+// all yields the ids of the set in ascending order.
+func (set *stdinSet) all(yield func(int) bool) {
+	if set.bits == nil {
+		for _, id := range set.ids {
+			if !yield(int(id)) {
+				return
+			}
+		}
+		return
+	}
+	for word, bits := range set.bits {
+		for bits != 0 {
+			bit := bits & -bits
+			if !yield(word*bitsetWord + mathbits.TrailingZeros64(bits)) {
+				return
+			}
+			bits ^= bit
+		}
+	}
+}
+
+// stdinInputs are the redirections a call's stdin may come from, listed when
+// asked for.
+type stdinInputs struct {
+	set   *stdinSet
+	index *stdinIndex
+}
+
+func (inputs stdinInputs) redirects() []*syntax.Redirect {
+	if inputs.set == nil {
+		return nil
+	}
+	set := inputs.set
+	if !set.redirsOK {
+		for id := range set.all {
+			if redir := inputs.index.values[id].redir; redir != nil {
+				set.redirs = append(set.redirs, redir)
+			}
+		}
+		set.redirsOK = true
+	}
+	return set.redirs
+}
+
+// stdinNodeKey names the descriptor fd a function body starts with: that of
+// the calls of name, or, for a function no call outside its body starts, the
+// one at its definition, def.
+type stdinNodeKey struct {
+	name string
+	def  int
+	fd   int
+}
+
+type stdinNode struct {
+	key stdinNodeKey
+	set *stdinSet
+	// Tarjan's walk of the nodes a node takes sources from.
+	index, low int
+	onStack    bool
+	seeds      []int
+	deps       []int
+}
+
+func newStdinIndex(file *syntax.File, initial stdinValue) *stdinIndex {
+	index := &stdinIndex{initial: initial, calls: make(map[string][]int)}
+	for fd := range index.entries {
+		index.entries[fd] = []fdSource{{kind: entrySource, fd: fd}}
+	}
 	syntax.Walk(file, func(node syntax.Node) bool {
 		index.walk++
 		switch node := node.(type) {
@@ -10746,14 +11268,175 @@ func newStdinIndex(file *syntax.File) *stdinIndex {
 			if node.Name != nil && node.Body != nil {
 				start, end := int(node.Body.Pos().Offset()), int(node.Body.End().Offset())
 				index.fnSpan.add(start, end, len(index.funcs))
-				index.funcs = append(index.funcs, stdinFunc{node.Name.Value, start, end})
+				index.funcs = append(index.funcs, stdinFunc{node.Name.Value, int(node.Pos().Offset()), start, end})
+				index.execLists(node.Body.Cmd)
 			}
 		case *syntax.Stmt:
 			index.addStmt(node)
+			if node.Background || node.Coprocess {
+				index.execLists(node.Cmd)
+			}
+		case *syntax.File:
+			index.execList(node.Stmts, math.MaxInt)
+		case *syntax.Subshell:
+			index.execList(node.Stmts, int(node.End().Offset()))
+		case *syntax.CmdSubst:
+			index.execList(node.Stmts, int(node.End().Offset()))
+		case *syntax.ProcSubst:
+			index.execList(node.Stmts, int(node.End().Offset()))
+		case *syntax.BinaryCmd:
+			// Each side of a pipeline runs in a subshell.
+			if op := node.Op.String(); op == "|" || op == "|&" {
+				index.execLists(node.X.Cmd)
+				index.execLists(node.Y.Cmd)
+			}
 		}
 		return true
 	})
 	return index
+}
+
+// execList records each exec without a command in stmts, a list run by one
+// shell that ends at end, as a context of the commands after it, and so for a
+// command holding lists with such an exec. It returns the last context it
+// records and the descriptors those set.
+func (index *stdinIndex) execList(stmts []*syntax.Stmt, end int) (int, []int) {
+	last, fds := -1, []int(nil)
+	for _, stmt := range stmts {
+		if stmt.Background || stmt.Coprocess {
+			continue
+		}
+		start := int(stmt.End().Offset())
+		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) == 1 {
+			if name, literal := wordValue(call.Args[0]); literal && name == "exec" {
+				if execFDs := redirectedFDs(stmt.Redirs); len(execFDs) > 0 {
+					last = index.addContext(stdinContext{kind: execContext, start: start, before: int(stmt.Pos().Offset()), redirs: stmt.Redirs}, end)
+					fds = unionFDs(fds, execFDs)
+				}
+				continue
+			}
+		}
+		lists, listFDs := index.execLists(stmt.Cmd)
+		// The shell restores a descriptor the command redirects when it ends.
+		listFDs = slices.DeleteFunc(listFDs, func(fd int) bool { return slices.Contains(redirectedFDs(stmt.Redirs), fd) })
+		if len(listFDs) > 0 {
+			kind := maybeContext
+			if _, group := stmt.Cmd.(*syntax.Block); group {
+				kind = listContext
+			}
+			last = index.addContext(stdinContext{kind: kind, start: start, before: int(stmt.Pos().Offset()), lists: lists, fds: listFDs}, end)
+			fds = unionFDs(fds, listFDs)
+		}
+	}
+	return last, fds
+}
+
+// execLists records the execs of the lists in cmd that the shell running cmd
+// runs itself, and returns the last context of each such list and the
+// descriptors they set.
+func (index *stdinIndex) execLists(cmd syntax.Command) ([]int, []int) {
+	var lasts, fds []int
+	add := func(stmts []*syntax.Stmt, end int) {
+		if last, listFDs := index.execList(stmts, end); last >= 0 {
+			lasts = append(lasts, last)
+			fds = unionFDs(fds, listFDs)
+		}
+	}
+	switch cmd := cmd.(type) {
+	case *syntax.Block:
+		add(cmd.Stmts, int(cmd.End().Offset()))
+	case *syntax.IfClause:
+		end := int(cmd.End().Offset())
+		for clause := cmd; clause != nil; clause = clause.Else {
+			add(clause.Cond, end)
+			add(clause.Then, end)
+		}
+	case *syntax.WhileClause:
+		end := int(cmd.End().Offset())
+		add(cmd.Cond, end)
+		add(cmd.Do, end)
+	case *syntax.ForClause:
+		add(cmd.Do, int(cmd.End().Offset()))
+	case *syntax.CaseClause:
+		for _, item := range cmd.Items {
+			end := int(cmd.End().Offset())
+			if item.OpPos.IsValid() {
+				end = int(item.OpPos.Offset())
+			}
+			add(item.Stmts, end)
+		}
+	case *syntax.BinaryCmd:
+		if op := cmd.Op.String(); op == "&&" || op == "||" {
+			add([]*syntax.Stmt{cmd.X, cmd.Y}, int(cmd.End().Offset()))
+		}
+	case *syntax.TimeClause:
+		if cmd.Stmt != nil {
+			add([]*syntax.Stmt{cmd.Stmt}, int(cmd.End().Offset()))
+		}
+	}
+	return lasts, fds
+}
+
+// redirectedFDs returns the descriptors redirs set, for reading or writing.
+func redirectedFDs(redirs []*syntax.Redirect) []int {
+	var fds []int
+	for _, redir := range redirs {
+		fds = unionFDs(fds, redirectFDs(redir))
+	}
+	return fds
+}
+
+// redirectFDs returns the descriptors redir sets: `&>file` and `>&file`
+// set both standard output and standard error.
+func redirectFDs(redir *syntax.Redirect) []int {
+	fd, ok := inputRedirFD(redir)
+	if !ok {
+		return nil
+	}
+	op := redir.Op.String()
+	if redir.N == nil && (op == "&>" || op == "&>>" || op == ">&" && !redirectCopiesFD(redir)) {
+		return []int{1, 2}
+	}
+	return []int{fd}
+}
+
+// redirectCopiesFD reports a `<&` or `>&` whose target is a descriptor
+// number, `-` or not literal, not a file name.
+func redirectCopiesFD(redir *syntax.Redirect) bool {
+	target, literal := redirectTarget(redir)
+	_, number := shellFDNumber(target)
+	return !literal || number || target == "-"
+}
+
+func unionFDs(fds, more []int) []int {
+	for _, fd := range more {
+		if !slices.Contains(fds, fd) {
+			fds = append(fds, fd)
+		}
+	}
+	return fds
+}
+
+// addContext records context for the range from its start to end and returns
+// its id. A context that holds no command is kept for the state at its start.
+func (index *stdinIndex) addContext(context stdinContext, end int) int {
+	id := len(index.contexts)
+	context.end = max(end, context.start)
+	index.scopes.add(context.start, context.end, id)
+	index.contexts = append(index.contexts, context)
+	return id
+}
+
+// parent returns the context whose state context id starts from, -1 for
+// none. One that ends where it starts, after the last statement of a list,
+// starts from the context before that statement: a range starting there
+// follows the list and holds it in its own lists.
+func (index *stdinIndex) parent(id int) int {
+	context := index.contexts[id]
+	if context.start == context.end && context.kind != stmtContext && context.before > 0 {
+		return index.scopes.innermost(context.before - 1)
+	}
+	return index.scopes.parent(id)
 }
 
 func (index *stdinIndex) addStmt(stmt *syntax.Stmt) {
@@ -10761,8 +11444,10 @@ func (index *stdinIndex) addStmt(stmt *syntax.Stmt) {
 		return
 	}
 	if len(stmt.Redirs) > 0 {
-		index.stmts.add(int(stmt.Cmd.Pos().Offset()), int(stmt.Cmd.End().Offset()), len(index.redirs))
+		start, end := int(stmt.Cmd.Pos().Offset()), int(stmt.Cmd.End().Offset())
+		index.stmts.add(start, end, len(index.redirs))
 		index.redirs = append(index.redirs, stmt.Redirs)
+		index.addContext(stdinContext{kind: stmtContext, start: start, redirs: stmt.Redirs}, end)
 	}
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Args) == 0 {
@@ -10775,93 +11460,446 @@ func (index *stdinIndex) addStmt(stmt *syntax.Stmt) {
 }
 
 func (index *stdinIndex) steps() int {
-	return index.walk + index.fnSpan.steps + index.stmts.steps + index.callSteps
+	return index.walk + index.fnSpan.steps + index.stmts.steps + index.scopes.steps + index.work
 }
 
-func resolveStdinAt(index *stdinIndex, offset int, initial stdinValue) stdinValue {
-	if fn, ok := index.enclosingFunction(offset); ok {
-		entry := index.functionEntry(fn, initial)
-		if !entry.invoked {
-			return stdinValue{}
-		}
-		initial = entry.input
+// stdinAt returns the distinct stdin sources the call at offset can have. A
+// call in a function body has those of every call of the function; one in a
+// function no call outside its body starts has those at its definition.
+func (index *stdinIndex) stdinAt(offset int) *stdinSet {
+	home := index.functionAt(offset)
+	set := index.expand(index.sourcesAt(offset, home, 0), home)
+	if set.bits != nil || len(set.ids) > 0 {
+		return set
 	}
-	return index.resolveContexts(offset, initial)
+	if home < 0 {
+		return index.valueSet(stdinValue{})
+	}
+	// The function is called only from functions no call outside them
+	// starts, such as each other: a name from an expansion may start one,
+	// with the stdin at its definition.
+	if known, ok := index.unstarted[home]; ok {
+		return known
+	}
+	if index.unstarted == nil {
+		index.unstarted = make(map[int]*stdinSet)
+	}
+	set = index.stdinAt(index.funcs[home].decl)
+	index.unstarted[home] = set
+	return set
 }
 
 // redirsAt returns the redirections of every statement holding offset,
 // outermost first, so later ones override earlier ones for the same descriptor.
 func (index *stdinIndex) redirsAt(offset int) []*syntax.Redirect {
-	ids := index.stmts.containing(offset)
-	if len(ids) == 1 {
-		return index.redirs[ids[0]]
-	}
 	var redirs []*syntax.Redirect
-	for _, id := range ids {
-		redirs = append(redirs, index.redirs[id]...)
+	for _, id := range index.stmts.containing(offset) {
+		if redirs == nil {
+			redirs = index.redirs[id]
+		} else {
+			redirs = append(slices.Clip(redirs), index.redirs[id]...)
+		}
 	}
 	return redirs
 }
 
-// functionEntry is the stdin a function body starts with: that of its last
-// call outside its own body. Every call in the body shares it, so it is
-// resolved once per function.
-func (index *stdinIndex) functionEntry(fn stdinFunc, initial stdinValue) stdinEntry {
-	key := stdinEntryKey{fn.start, initial.inherited}
-	if entry, ok := index.entry[key]; ok && initial.redir == nil {
-		return entry
+// functionAt returns the index of the innermost function whose body holds
+// offset, -1 for none.
+func (index *stdinIndex) functionAt(offset int) int {
+	return index.fnSpan.innermost(offset)
+}
+
+// sourcesAt returns the sources descriptor fd can have at offset, a point in
+// the body of function home.
+func (index *stdinIndex) sourcesAt(offset, home, fd int) []fdSource {
+	id := index.scopes.innermost(offset)
+	if id < 0 || index.contextHome(id) != home {
+		return index.entry(fd)
 	}
-	// The last call in walk order outside the body wins; scanning back from
-	// the end stops at it, so disjoint definitions sharing a name each look
-	// only past the calls inside their own body.
-	var entry stdinEntry
-	calls := index.calls[fn.name]
-	for i := len(calls) - 1; i >= 0; i-- {
-		index.callSteps++
-		if start := calls[i]; start < fn.start || start >= fn.end {
-			entry = stdinEntry{invoked: true, input: index.resolveContexts(start, initial)}
+	return index.get(index.state(id), fd)
+}
+
+func (index *stdinIndex) entry(fd int) []fdSource {
+	if fd >= 0 && fd < len(index.entries) {
+		return index.entries[fd]
+	}
+	return []fdSource{{kind: entrySource, fd: fd}}
+}
+
+func (index *stdinIndex) get(state fdState, fd int) []fdSource {
+	if sources, ok := state[fd]; ok {
+		return sources
+	}
+	return index.entry(fd)
+}
+
+func (index *stdinIndex) contextHome(id int) int {
+	context := &index.contexts[id]
+	if !context.homeKnown {
+		context.homeFn, context.homeKnown = index.functionAt(context.start), true
+	}
+	return context.homeFn
+}
+
+// state returns the sources of the descriptors in the range of context id:
+// those of the nearest context holding it in the same body, changed by its
+// own redirections.
+func (index *stdinIndex) state(id int) fdState {
+	if index.contexts[id].stateKnown {
+		return index.contexts[id].state
+	}
+	home := index.contextHome(id)
+	chain := []int{id}
+	var state fdState
+	for parent := index.parent(id); parent >= 0 && index.contextHome(parent) == home; parent = index.parent(parent) {
+		if index.contexts[parent].stateKnown {
+			state = index.contexts[parent].state
 			break
 		}
+		chain = append(chain, parent)
 	}
-	if initial.redir == nil {
-		index.entry[key] = entry
+	for i := len(chain) - 1; i >= 0; i-- {
+		state = index.apply(chain[i], state)
+		index.contexts[chain[i]].state, index.contexts[chain[i]].stateKnown = state, true
 	}
-	return entry
+	return state
 }
 
-// enclosingFunction returns the innermost function whose body holds offset.
-func (index *stdinIndex) enclosingFunction(offset int) (stdinFunc, bool) {
-	ids := index.fnSpan.containing(offset)
-	if len(ids) == 0 {
-		return stdinFunc{}, false
-	}
-	return index.funcs[ids[len(ids)-1]], true
-}
-
-func (index *stdinIndex) resolveContexts(offset int, initial stdinValue) stdinValue {
-	fds := map[string]stdinValue{"0": initial}
-	for _, id := range index.stmts.containing(offset) {
-		for _, redir := range index.redirs[id] {
-			fd := "0"
-			if redir.N != nil && redir.N.Value != "" {
-				fd = redir.N.Value
+// apply returns state changed by context id. A statement runs only if its
+// redirections succeed. An exec that fails leaves the descriptor as it was and
+// the shell goes on: only a here-document, a here-string, /dev/null, closing,
+// and a copy of a descriptor known to be open surely replace the source.
+func (index *stdinIndex) apply(id int, state fdState) fdState {
+	context := index.contexts[id]
+	index.work++
+	next := make(fdState, len(state)+1)
+	maps.Copy(next, state)
+	if context.kind == maybeContext || context.kind == listContext {
+		for _, fd := range context.fds {
+			var sources []fdSource
+			if context.kind == maybeContext {
+				sources = index.get(state, fd)
 			}
-			switch redir.Op.String() {
-			case "<<", "<<-", "<<<":
-				fds[fd] = stdinValue{redir: redir}
-			case "<", "<>":
-				fds[fd] = stdinValue{}
-			case "<&":
-				target, ok := wordValue(redir.Word)
-				if !ok || target == "-" {
-					fds[fd] = stdinValue{}
-				} else {
-					fds[fd] = fds[target]
+			for _, list := range context.lists {
+				sources = unionSources(sources, index.get(index.state(list), fd))
+			}
+			next[fd] = sources
+		}
+		return next
+	}
+	// The shell applies the redirections of an exec only when all of them
+	// succeed: one that may fail leaves every descriptor as it was, or not.
+	sure := true
+	opened := next
+	if context.kind == execContext {
+		opened = maps.Clone(next)
+	}
+	for _, redir := range context.redirs {
+		sources, ok := index.redirect(opened, redir)
+		sure = sure && ok
+		if len(sources) == 0 && context.kind != execContext {
+			// The statement fails: its command does not run.
+			sources = []fdSource{{}}
+		}
+		for _, fd := range redirectFDs(redir) {
+			opened[fd] = sources
+		}
+	}
+	if context.kind != execContext || sure {
+		return opened
+	}
+	for _, fd := range redirectedFDs(context.redirs) {
+		next[fd] = unionSources(index.get(next, fd), opened[fd])
+	}
+	return next
+}
+
+// redirect returns the sources redir gives its descriptor if it succeeds,
+// with the descriptors in state, and whether it surely succeeds whatever the
+// environment: only /dev/null, a here-document or here-string, a close, or a
+// copy of a descriptor the script surely opened. A copy of a descriptor that
+// may be closed gives its open sources only.
+func (index *stdinIndex) redirect(state fdState, redir *syntax.Redirect) ([]fdSource, bool) {
+	target, literal := redirectTarget(redir)
+	devNull := literal && target == "/dev/null"
+	switch op := redir.Op.String(); op {
+	case "<<", "<<-", "<<<":
+		return []fdSource{{value: stdinValue{redir: redir}}}, true
+	case "<", "<>":
+		return []fdSource{{}}, devNull
+	case "<&", ">&":
+		if literal && target == "-" {
+			return []fdSource{{kind: closedSource}}, true
+		}
+		source, number := shellFDNumber(target)
+		switch {
+		case !literal:
+			return []fdSource{{}}, false
+		case !number:
+			// `>&file` writes to a file, as `&>file` does.
+			return []fdSource{{}}, op == ">&" && devNull
+		}
+		from := index.get(state, source)
+		open := slices.DeleteFunc(slices.Clone(from), func(s fdSource) bool { return s.kind == closedSource })
+		sure := len(open) > 0 && len(open) == len(from) && !slices.ContainsFunc(open, func(s fdSource) bool { return s.kind == entrySource })
+		return open, sure
+	}
+	// Any other redirection writes to a file, which may fail to open.
+	return []fdSource{{}}, devNull
+}
+
+func unionSources(sources, more []fdSource) []fdSource {
+	union := sources
+	for _, source := range more {
+		if !slices.Contains(union, source) {
+			union = append(slices.Clip(union), source)
+		}
+	}
+	return union
+}
+
+// expand returns the values sources stand for in the body of function home.
+func (index *stdinIndex) expand(sources []fdSource, home int) *stdinSet {
+	if len(sources) == 1 {
+		return index.expandOne(sources[0], home)
+	}
+	var builder stdinSetBuilder
+	for _, source := range sources {
+		builder.add(index.expandOne(source, home))
+	}
+	return builder.set()
+}
+
+func (index *stdinIndex) expandOne(source fdSource, home int) *stdinSet {
+	switch {
+	case source.kind == closedSource:
+		return index.valueSet(stdinValue{})
+	case source.kind == valueSource:
+		return index.valueSet(source.value)
+	case home >= 0:
+		return index.solve(index.nodeFor(home, source.fd))
+	case source.fd == 0:
+		return index.valueSet(index.initial)
+	}
+	return index.valueSet(stdinValue{})
+}
+
+// id returns the id of value, giving it one when it has none.
+func (index *stdinIndex) id(value stdinValue) int {
+	if id, ok := index.valueID[value]; ok {
+		return id
+	}
+	if index.valueID == nil {
+		index.valueID = make(map[stdinValue]int)
+	}
+	id := len(index.values)
+	index.valueID[value] = id
+	index.values = append(index.values, value)
+	index.singles = append(index.singles, &stdinSet{ids: []int32{int32(id)}})
+	return id
+}
+
+func (index *stdinIndex) valueSet(value stdinValue) *stdinSet {
+	return index.singles[index.id(value)]
+}
+
+// stdinSetBuilder makes the union of sets.
+type stdinSetBuilder struct {
+	only  *stdinSet
+	count int
+	ids   []int32
+	bits  []uint64
+}
+
+func (builder *stdinSetBuilder) add(set *stdinSet) {
+	if set == nil || set.bits == nil && len(set.ids) == 0 {
+		return
+	}
+	builder.count++
+	if builder.count == 1 {
+		builder.only = set
+		return
+	}
+	if only := builder.only; only != nil {
+		builder.only = nil
+		builder.merge(only)
+	}
+	builder.merge(set)
+}
+
+func (builder *stdinSetBuilder) merge(set *stdinSet) {
+	if builder.bits == nil && set.bits == nil && len(builder.ids)+len(set.ids) <= stdinSetSmall {
+		merged := make([]int32, 0, len(builder.ids)+len(set.ids))
+		i, j := 0, 0
+		for i < len(builder.ids) || j < len(set.ids) {
+			switch {
+			case j == len(set.ids) || i < len(builder.ids) && builder.ids[i] < set.ids[j]:
+				merged = append(merged, builder.ids[i])
+				i++
+			case i == len(builder.ids) || set.ids[j] < builder.ids[i]:
+				merged = append(merged, set.ids[j])
+				j++
+			default:
+				merged = append(merged, builder.ids[i])
+				i, j = i+1, j+1
+			}
+		}
+		builder.ids = merged
+		return
+	}
+	if builder.bits == nil {
+		for _, id := range builder.ids {
+			builder.setBit(int(id))
+		}
+		builder.ids = nil
+	}
+	if set.bits != nil {
+		for len(builder.bits) < len(set.bits) {
+			builder.bits = append(builder.bits, 0)
+		}
+		for word, bits := range set.bits {
+			builder.bits[word] |= bits
+		}
+		return
+	}
+	for _, id := range set.ids {
+		builder.setBit(int(id))
+	}
+}
+
+func (builder *stdinSetBuilder) setBit(id int) {
+	for len(builder.bits) <= id/bitsetWord {
+		builder.bits = append(builder.bits, 0)
+	}
+	bitsetAdd(builder.bits, id)
+}
+
+func (builder *stdinSetBuilder) set() *stdinSet {
+	switch {
+	case builder.only != nil:
+		return builder.only
+	case builder.bits != nil:
+		return &stdinSet{bits: builder.bits}
+	}
+	return &stdinSet{ids: builder.ids}
+}
+
+// nodeFor returns the node of descriptor fd as the body of function fn
+// starts with it: that of the calls of its name, or that at its definition
+// when no call outside its body starts it.
+func (index *stdinIndex) nodeFor(fn, fd int) int {
+	function := index.funcs[fn]
+	key := stdinNodeKey{name: function.name, def: -1, fd: fd}
+	if !index.invoked(function) {
+		key = stdinNodeKey{def: fn, fd: fd}
+	}
+	if id, ok := index.node[key]; ok {
+		return id
+	}
+	if index.node == nil {
+		index.node = make(map[stdinNodeKey]int)
+	}
+	index.node[key] = len(index.nodes)
+	index.nodes = append(index.nodes, stdinNode{key: key})
+	return len(index.nodes) - 1
+}
+
+// invoked reports whether a call outside the body of fn starts it. Calls in
+// the body run only once the function does, but then they run it again with
+// their own stdin.
+func (index *stdinIndex) invoked(fn stdinFunc) bool {
+	if !index.callsSorted {
+		for _, offsets := range index.calls {
+			slices.Sort(offsets)
+		}
+		index.callsSorted = true
+	}
+	offsets := index.calls[fn.name]
+	lo, _ := slices.BinarySearch(offsets, fn.start)
+	hi, _ := slices.BinarySearch(offsets, fn.end)
+	return hi-lo < len(offsets)
+}
+
+// solve returns the values of node id. Nodes that take sources from each
+// other, as recursive functions do, have the same values: those of all of
+// them together, found with Tarjan's strongly connected components.
+func (index *stdinIndex) solve(id int) *stdinSet {
+	if set := index.nodes[id].set; set != nil {
+		return set
+	}
+	index.visit(id)
+	return index.nodes[id].set
+}
+
+func (index *stdinIndex) visit(id int) {
+	index.order++
+	index.nodes[id].index, index.nodes[id].low = index.order, index.order
+	index.stack = append(index.stack, id)
+	index.nodes[id].onStack = true
+	index.gather(id)
+	for _, dep := range index.nodes[id].deps {
+		switch {
+		case index.nodes[dep].set != nil:
+		case index.nodes[dep].index == 0:
+			index.visit(dep)
+			index.nodes[id].low = min(index.nodes[id].low, index.nodes[dep].low)
+		case index.nodes[dep].onStack:
+			index.nodes[id].low = min(index.nodes[id].low, index.nodes[dep].index)
+		}
+	}
+	if index.nodes[id].low != index.nodes[id].index {
+		return
+	}
+	split := slices.Index(index.stack, id)
+	members := index.stack[split:]
+	var builder stdinSetBuilder
+	for _, member := range members {
+		index.nodes[member].onStack = false
+		for _, seed := range index.nodes[member].seeds {
+			builder.add(index.singles[seed])
+		}
+		for _, dep := range index.nodes[member].deps {
+			builder.add(index.nodes[dep].set)
+		}
+	}
+	set := builder.set()
+	for _, member := range members {
+		index.nodes[member].set = set
+		index.nodes[member].seeds, index.nodes[member].deps = nil, nil
+	}
+	index.stack = index.stack[:split]
+}
+
+// gather fills the seeds and dependencies of node id from the sources its
+// descriptor has at each call of the function, or at its definition.
+func (index *stdinIndex) gather(id int) {
+	key := index.nodes[id].key
+	sites := index.calls[key.name]
+	if key.def >= 0 {
+		sites = []int{index.funcs[key.def].decl}
+	}
+	var seeds, deps []int
+	seen := make(map[int]bool)
+	for _, site := range sites {
+		index.work++
+		home := index.functionAt(site)
+		for _, source := range index.sourcesAt(site, home, key.fd) {
+			switch {
+			case source.kind == entrySource && home >= 0:
+				if dep := index.nodeFor(home, source.fd); !seen[dep] {
+					seen[dep] = true
+					deps = append(deps, dep)
 				}
+			case source.kind == entrySource && source.fd == 0:
+				seeds = append(seeds, index.id(index.initial))
+			case source.kind == valueSource:
+				seeds = append(seeds, index.id(source.value))
+			default:
+				seeds = append(seeds, index.id(stdinValue{}))
 			}
 		}
 	}
-	return fds["0"]
+	index.nodes[id].seeds, index.nodes[id].deps = seeds, deps
 }
 
 func expandSSHStdin(c cmd, candidate *Call, input *syntax.Redirect, lineBase int, vars map[string]string, calls *[]Call) error {
@@ -10882,6 +11920,11 @@ func expandSSHStdin(c cmd, candidate *Call, input *syntax.Redirect, lineBase int
 	first := len(*calls)
 	if err := parseNestedMapped(body, bodyLine, via, c.call.Loop, c.call.Background, vars, calls, c.budget); err != nil {
 		return err
+	}
+	if input.Hdoc != nil {
+		relocateBodyLines(*calls, first, body, c.source, int(input.Hdoc.Pos().Offset()), bodyLine)
+	} else if input.Word != nil {
+		relocateBodyLines(*calls, first, body, c.source, int(input.Word.Pos().Offset()), bodyLine)
 	}
 	preserveMappedRaw(*calls, first, body, c.source)
 	return nil
