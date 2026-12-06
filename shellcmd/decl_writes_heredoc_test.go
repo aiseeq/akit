@@ -174,7 +174,7 @@ func TestTopLevelDeclarationSetsValue(t *testing.T) {
 // the first one and a failed redirection Bash still runs zr.
 func TestScopedDeclarationSetsNoValue(t *testing.T) {
 	for _, write := range []string{
-		"false && export D=zk",
+		"[ -z x ] && export D=zk",
 		"f() { declare -g D=zk; }; f",
 		"export D+=k",
 		"declare -i D=1",
@@ -207,10 +207,7 @@ func targetName(calls []Call, arg string) string {
 // may not run, never for a name that may be readonly or a word Bash expands further, and a value Bash keeps is
 // kept.
 func TestDeclaredValuesMatchBash(t *testing.T) {
-	for _, tc := range []struct {
-		src, arg, want string
-		exact          bool
-	}{
+	checkBashTargets(t, []bashTarget{
 		{"D=zr; export D=zk; $D x", "x", "zk", true},
 		{"D=zr; declare D=zk; $D x", "x", "zk", true},
 		{"D=zr; read D <<< zk; $D x", "x", "zk", false},
@@ -289,7 +286,7 @@ func TestDeclaredValuesMatchBash(t *testing.T) {
 		{"D=zr; bash -c 'export D=zk'; $D x", "x", "zr", true},
 		{"D=zr; sh -c 'read D'; $D x", "x", "zr", true},
 		{"D=zr; eval 'export D=zk'; $D x", "x", "zk", true},
-		{"D=zr; eval 'export D=zk' >/nonexistent/f; $D x", "x", "zr", true},
+		{"D=zr; eval 'export D=zk' >/nonexistent/f; $D x", "x", "zr", false},
 		{"D=zr; eval 'D=zk' & wait; $D x", "x", "zr", true},
 		{"D=zr; (eval 'D=zk'); $D x", "x", "zr", true},
 		{"D=zr; source /dev/null; $D x", "x", "zr", false},
@@ -441,15 +438,102 @@ func TestDeclaredValuesMatchBash(t *testing.T) {
 		{"zsh -c 'D=zr; echo | export D=zk; $D x'", "x", "zk", false},
 		{"D1=zr; ((D1=1)); $D1 x", "x", "1", false},
 		{"D=zr; export D=z{k; $D x", "x", "z{k", true},
-	} {
-		calls, err := Calls(tc.src)
-		if err != nil {
-			t.Errorf("Calls(%q): %v", tc.src, err)
-			continue
-		}
-		got := targetName(calls, tc.arg)
-		if got != tc.want && (tc.exact || !strings.HasPrefix(got, "$")) {
-			t.Errorf("Calls(%q): %s runs as %q, Bash runs %q", tc.src, tc.arg, got, tc.want)
-		}
-	}
+		// An eval that may not run makes unknown what its script forgets.
+		{"D=zr; if true; then eval 'export D=zk'; fi; $D x", "x", "zk", false},
+		{"D=zr; for i in 1; do eval 'export D=zk'; done; $D x", "x", "zk", false},
+		{"D=zr; f() { eval 'export D=zk'; }; f; $D x", "x", "zk", false},
+		{"D=zr; while true; do eval 'export D=zk'; break; done; $D x", "x", "zk", false},
+		{"D=zr; true && eval 'export D=zk'; $D x", "x", "zk", false},
+		{"D=zr; f() { eval 'read D'; }; f <<< zk; $D x", "x", "zk", false},
+		{"D=zr; if true; then eval 'readonly D'; fi; export D=zk; $D x", "x", "zr", false},
+		{"D=zr; f() { eval 'local D=zk'; }; f; $D x", "x", "zr", true},
+		{"D=zr; if false; then eval 'export D=zk'; fi; $D x", "x", "zr", true},
+		// A readonly declaration that does not act on this shell leaves later writes alone.
+		{"D=zr; (readonly D); export D=zk; $D x", "x", "zk", true},
+		{"D=zr; (readonly D); read D <<< zk; $D x", "x", "zk", false},
+		{"D=zr; f() { readonly D; }; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; false && readonly D; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; readonly D | cat; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; x=$(readonly D); export D=zk; $D x", "x", "zk", true},
+		{"D=zr; bash -c \"readonly D\"; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { local -r D=yy; }; f; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { declare -r D=yy; }; f; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { local -r D=yy; $D y; }; f; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { local -r D=yy; $D y; }; f; export D=zk; $D x", "y", "yy", false},
+		{"D=zr; readonly D & wait; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; (readonly D); D=zk; $D x", "x", "zk", true},
+		{"D=zr; cat <(readonly D); export D=zk; $D x", "x", "zk", true},
+		{"D=zr; eval 'readonly D' | cat; export D=zk; $D x", "x", "zk", true},
+		{"D=zr; (eval 'readonly D'); export D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { readonly D; }; f; read D <<< zk; $D x", "x", "zr", true},
+		{"D=zr; true && readonly D; export D=zk; $D x", "x", "zr", false},
+		{"D=zr; if true; then readonly D; fi; export D=zk; $D x", "x", "zr", false},
+		{"D=zr; { readonly D; }; export D=zk; $D x", "x", "zr", true},
+		// A positional parameter may name a builtin; a function sees the locals of the functions that call it.
+		{"D=zr; set -- read; $1 D <<< zk; $D x", "x", "zk", false},
+		{"D=zr; set -- read; \"$1\" D <<< zk; $D x", "x", "zk", false},
+		{"D=zr; set -- read; ${1} D <<< zk; $D x", "x", "zk", false},
+		{"D=zr; set -- read; $@ D <<< zk; $D x", "x", "zk", false},
+		{"D=zr; set -- export; $1 D=zk; $D x", "x", "zk", false},
+		{"D=zr; f() { $1 D <<< zk; }; f read; $D x", "x", "zk", false},
+		{"D=zr; f() { local D=zk; g; }; g() { $D x; }; f", "x", "zk", false},
+		{"D=zr; g() { $D x; }; f() { local D=zk; g; }; f", "x", "zk", false},
+		{"D=zr; f() { local D=zk; g; }; g() { $D x; }; g", "x", "zr", false},
+		{"D=zr; f() { local D=zk; g; }; g() { $D x; }; f; $D y", "y", "zr", true},
+		{"D=zr; f() { D=zk; g; }; g() { $D x; }; f", "x", "zk", true},
+		{"D=zr; f() { local D=zk; g; }; g() { h; }; h() { $D x; }; f", "x", "zk", false},
+		{"D=zr; f() { local D=zk; g; }; g() { ${D} x; }; f; $D y", "y", "zr", true},
+		{"D=zr; f() { local D=zk; g; }; g() { D=yy; }; g; $D x", "x", "yy", true},
+		{"D=zr; (f() { local D=zk; g; }; g() { D=yy; }; f); $D x", "x", "zr", true},
+		{"D=zr; f() { readonly D; g; }; g() { $D x; }; f", "x", "zr", true},
+		{"D=zr; f() { export D; g; }; g() { $D x; }; f", "x", "zr", true},
+		{"D=zr; f() { eval 'local D=zk; time -Z echo'; }; f; $D x", "x", "zr", true},
+		{"D=zr; nice -Z bash < <(echo 'readonly D'); export D=zk; $D x", "x", "zk", true},
+
+		// Plain assignments in a subshell, a part the shell never runs or a function it never calls stay there.
+		{"D=zr; (D=zk); $D x", "x", "zr", true},
+		{"D=zr; ( D=zk; $D x ); $D y", "x", "zk", true},
+		{"D=zr; ( D=zk; $D x ); $D y", "y", "zr", true},
+		{"D=zr; { D=zk; } | cat; $D x", "x", "zr", true},
+		{"D=zr; echo $(D=zk); $D x", "x", "zr", true},
+		{"D=zr; x=$(D=zk; $D y); $D x", "y", "zk", true},
+		{"D=zr; x=$(D=zk; $D y); $D x", "x", "zr", true},
+		{"D=zr; if false; then D=zk; fi; $D x", "x", "zr", true},
+		{"D=zr; if ! true; then D=zk; else D=yy; fi; $D x", "x", "yy", true},
+		{"D=zr; while false; do D=zk; done; $D x", "x", "zr", true},
+		{"D=zr; until true; do D=zk; done; $D x", "x", "zr", true},
+		{"D=zr; false && D=zk; $D x", "x", "zr", true},
+		{"D=zr; : || D=zk; $D x", "x", "zr", true},
+		{"D=zr; f() { D=zk; }; $D x", "x", "zr", true},
+		{"D=zr; coproc { D=zk; }; $D x", "x", "zr", true},
+		{"D=zr; export D=zk; (D=yy); $D x", "x", "zk", true},
+		{"(D=zk); $D yy x", "x", "yy", false},
+		{"D=zr; D=zk | cat; $D x", "x", "zr", true},
+		{"D=zr; cat <(D=zk); $D x", "x", "zr", true},
+		{"D=zr; D=zk & wait; $D x", "x", "zr", true},
+		{"D=zr; (D=zk; (D=yy)); $D x", "x", "zr", true},
+		{"(eval 'E=zk'); $E yy x", "x", "yy", false},
+		{"D=zr; f() (D=zk); f; $D x", "x", "zr", true},
+		{"D=zr; f() { D=zk; }; f; $D x", "x", "zk", true},
+		{"D=zr; if true; then D=zk; fi; $D x", "x", "zk", true},
+		{"D=zr; while true; do D=zk; break; done; $D x", "x", "zk", true},
+		{"D=zr; true && D=zk; $D x", "x", "zk", true},
+		{"D=zr; false || D=zk; $D x", "x", "zk", true},
+		{"D=zr; f() { local D=zk; D=yy; }; f; $D x", "x", "zr", true},
+		{"D=zr; f() { local D; D=yy; }; f; $D x", "x", "zr", true},
+		{"D=zr; { D=zk; }; $D x", "x", "zk", true},
+		{"D=zr; shopt -s lastpipe; echo | D=zk; $D x", "x", "zk", false},
+		{"D=zr; f() { D=zk; }; g() { f; }; g; $D x", "x", "zk", true},
+		{"D=zr; false() { :; }; false && D=zk; $D x", "x", "zk", true},
+		{"D=zr; eval 'f() { D=zk; }'; f; $D x", "x", "zk", true},
+		{"(read D <<< zk); $D yy x", "x", "yy", false},
+		{"D=zr; true >/nonexistent/f || D=zk; $D x", "x", "zk", true},
+		{"D=zr; if false & then D=zk; fi; $D x", "x", "zk", true},
+		{"D=zr; E=y && D=zk; $D x", "x", "zk", true},
+		{"D=zr; E=y false && D=zk; $D x", "x", "zr", true},
+		{"D=zr; false y && D=zk; $D x", "x", "zr", true},
+		{"D=zr; false y && D=zk; $D x", "y", "false", true},
+		{"D=zr; ! true && D=zk; $D x", "x", "zr", true},
+		{"D=zr; if ! false; then D=zk; fi; $D x", "x", "zk", true},
+	})
 }

@@ -538,11 +538,13 @@ func declarationOperand(assign *syntax.Assign, src string) string {
 // declarationWrites marks what a declaration with these words writes: what Assigns marks for its options and
 // assignments, a bare name in local, declare or typeset in a function body, which there is a new unset variable,
 // and a word with an expansion, which may expand to an assignment. Outside a function local fails and a bare name
-// keeps its value; -f and -F name functions, and declare -p only prints.
+// keeps its value, as it does under a -g option before the names, which names the global variable; -f and -F name
+// functions, and declare -p only prints.
 func (s *suspiciousAssignScan) declarationWrites(name string, args []string, inFunction bool) {
 	if name == "local" && !inFunction {
 		return
 	}
+	global := globalDeclaration(args)
 	kept := []string{name}
 	for _, arg := range args[1:] {
 		switch {
@@ -555,11 +557,24 @@ func (s *suspiciousAssignScan) declarationWrites(name string, args []string, inF
 			kept = append(kept, arg)
 		case !shellVarName.MatchString(arg):
 			s.all = true
-		case inFunction && (name == "local" || name == "declare" || name == "typeset"):
+		case inFunction && !global && (name == "local" || name == "declare" || name == "typeset"):
 			s.markWriteName(arg)
 		}
 	}
 	s.wrappedDeclaration(name, kept)
+}
+
+// globalDeclaration reports whether a declaration has -g among the options before its names.
+func globalDeclaration(args []string) bool {
+	for _, arg := range args[1:] {
+		if arg == "--" || !strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "+") {
+			return false
+		}
+		if strings.HasPrefix(arg, "-") && strings.Contains(arg, "g") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *suspiciousAssignScan) alias(args []string) {
