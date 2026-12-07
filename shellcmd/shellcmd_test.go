@@ -288,7 +288,7 @@ func TestArgLiteralContract(t *testing.T) {
 		{"glob question", `kill ?`, "kill", 0, false},
 		{"glob bracket", `kill [a]`, "kill", 0, false},
 		{"brace list", `kill {a,b}`, "kill", 0, false},
-		{"ansi quote", `kill $'\t'`, "kill", 0, false},
+		{"ansi quote", `kill $'\t'`, "kill", 0, true},
 		{"locale quote", `kill $"x"`, "kill", 0, false},
 		{"literal number", `kill 1`, "kill", 0, true},
 		{"literal single quoted spaces", `echo 'a b'`, "echo", 0, true},
@@ -986,7 +986,7 @@ func TestArgStaticDirectLiteralArguments(t *testing.T) {
 		{`echo '{a,b}'`, "echo", []bool{true}},
 		{`echo "{a,b}"`, "echo", []bool{true}},
 		{`echo ~`, "echo", []bool{false}},
-		{`echo $'q'`, "echo", []bool{false}},
+		{`echo $'q'`, "echo", []bool{true}},
 		{`echo $"q"`, "echo", []bool{false}},
 		{`echo "a\$b"`, "echo", []bool{true}},
 		{`shopt -s extglob; echo @(a|b)`, "echo", []bool{false}},
@@ -5968,6 +5968,75 @@ func TestANSIEscapesBecomeShellSyntax(t *testing.T) {
 				t.Fatalf("Find(%q) = %#v, %v; want kill call", src, calls, err)
 			}
 		})
+	}
+}
+
+func TestCallArgsDecodeANSICQuotedWords(t *testing.T) {
+	tests := []struct {
+		name      string
+		src, want string
+		literal   bool
+	}{
+		{"hex escape", `echo $'\x6bill'`, "kill", true},
+		{"octal escape", `echo $'\153ill'`, "kill", true},
+		{"tab escape", `parallel ::: $'a\tb'`, "a\tb", true},
+		{"locale unicode escape", `echo $'\u006b'`, `$'\u006b'`, false},
+		{"locale long unicode escape", `echo $'\U0000006b'`, `$'\U0000006b'`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, err := Calls(tt.src)
+			if err != nil || len(calls) != 1 {
+				t.Fatalf("Calls(%q) = %#v, %v; want one call", tt.src, calls, err)
+			}
+			if len(calls[0].Args) == 0 || calls[0].Args[len(calls[0].Args)-1] != tt.want {
+				t.Fatalf("Args = %q, want final argument %q", calls[0].Args, tt.want)
+			}
+			if got := calls[0].ArgLiteral(len(calls[0].Args) - 1); got != tt.literal {
+				t.Errorf("ArgLiteral = %v, want %v", got, tt.literal)
+			}
+		})
+	}
+}
+
+func TestANSICQuotedEscapedQuoteEndsBeforeGlobAndExpansion(t *testing.T) {
+	tests := []struct {
+		src     string
+		args    []string
+		literal []bool
+	}{
+		{`echo $'a\'b'*`, []string{"a'b*"}, []bool{false}},
+		{`echo $'it\'s' $x`, []string{"it's", "$x"}, []bool{false, false}},
+	}
+	for _, tt := range tests {
+		calls, err := Calls(tt.src)
+		if err != nil || len(calls) != 1 {
+			t.Fatalf("Calls(%q) = %#v, %v; want one call", tt.src, calls, err)
+		}
+		if len(calls[0].Args) != len(tt.args) {
+			t.Fatalf("Args = %q, want %q", calls[0].Args, tt.args)
+		}
+		for i, want := range tt.args {
+			if calls[0].Args[i] != want {
+				t.Errorf("Args[%d] = %q, want %q", i, calls[0].Args[i], want)
+			}
+			if got := calls[0].ArgLiteral(i); got != tt.literal[i] {
+				t.Errorf("ArgLiteral(%d) = %v, want %v", i, got, tt.literal[i])
+			}
+		}
+	}
+}
+
+func TestANSICUnicodeCommandNameRemainsOperationalName(t *testing.T) {
+	calls, err := Calls(`$'\u006bill' 1`)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("Calls = %#v, %v; want one call", calls, err)
+	}
+	if calls[0].Name != "kill" {
+		t.Fatalf("Name = %q, want kill (the command name Bash produces in UTF-8)", calls[0].Name)
+	}
+	if calls[0].ArgLiteral(0) {
+		t.Fatalf("ArgLiteral(0) = true, want false because the command word uses locale-dependent Unicode")
 	}
 }
 

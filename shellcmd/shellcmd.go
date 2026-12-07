@@ -137,6 +137,8 @@ func literalWordSet(words string) map[string]struct{} {
 type Call struct {
 	// Name — имя программы без каталога; "" — в слове имени есть `$(` или обратная кавычка.
 	Name string
+	// Args contains argument words after quote removal and literal decoding, including ANSI-C escapes.
+	// Words with expansions retain their source text.
 	Args []string
 	Raw  string
 	Line int
@@ -6915,7 +6917,11 @@ func literalWordPart(part syntax.WordPart, src string, allowDoubleBackslash bool
 	case *syntax.Lit:
 		return true
 	case *syntax.SglQuoted:
-		return !p.Dollar
+		if p.Dollar {
+			_, err := decodeANSIQuoted(p)
+			return err == nil
+		}
+		return true
 	case *syntax.DblQuoted:
 		if p.Dollar {
 			return false
@@ -6939,14 +6945,26 @@ func literalDoublePart(lit *syntax.Lit, src string) bool {
 
 func hasUnquotedExpansion(text string) bool {
 	var quote byte
+	ansiQuote := false
 	for i := 0; i < len(text); i++ {
 		ch := text[i]
+		if quote == 0 && ch == '$' && i+1 < len(text) && text[i+1] == '\'' {
+			i++
+			quote = '\''
+			ansiQuote = true
+			continue
+		}
 		if quote == 0 && (ch == '"' || ch == '\'') {
 			quote = ch
 			continue
 		}
+		if quote == '\'' && ansiQuote && ch == '\\' {
+			i++
+			continue
+		}
 		if quote == ch {
 			quote = 0
+			ansiQuote = false
 			continue
 		}
 		if quote != 0 {
@@ -8851,7 +8869,16 @@ func wordValue(w *syntax.Word) (string, bool) {
 		case *syntax.Lit:
 			value.WriteString(unescapeBare(p.Value))
 		case *syntax.SglQuoted:
-			value.WriteString(p.Value)
+			if p.Dollar {
+				decoded, err := decodeANSIQuoted(p)
+				if err != nil {
+					// error-masked-as-false-bool: safe — undecodable ANSI-C words remain source text and non-literal.
+					return "", false
+				}
+				value.WriteString(decoded)
+			} else {
+				value.WriteString(p.Value)
+			}
 		case *syntax.DblQuoted:
 			for _, inner := range p.Parts {
 				lit, ok := inner.(*syntax.Lit)
@@ -8865,6 +8892,17 @@ func wordValue(w *syntax.Word) (string, bool) {
 		}
 	}
 	return value.String(), true
+}
+
+func decodeANSIQuoted(quoted *syntax.SglQuoted) (string, error) {
+	if strings.Contains(quoted.Value, `\u`) || strings.Contains(quoted.Value, `\U`) {
+		return "", fmt.Errorf("locale-dependent ANSI-C escape")
+	}
+	var decoded mapped
+	if err := decoded.unescapeANSI(quoted.Value, -1); err != nil {
+		return "", err
+	}
+	return decoded.String(), nil
 }
 
 // sub — вызов программы из слова i командной строки c (i ≥ 1): под обёрткой, после `--`, после ssh.
