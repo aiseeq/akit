@@ -328,7 +328,7 @@ func TestSignalSearchParsesLoneNegation(t *testing.T) {
 	}
 	src := "! # c\\\necho src | xargs --zzz v kill"
 	c = cmd{call: Call{Name: "xargs", Offset: strings.Index(src, "xargs")}, source: src}
-	if possible, err := xargsMayReceiveSignalTarget(c, nil); err != nil || possible {
+	if possible, err := xargsMayReceiveSignalTarget(c, nil, false); err != nil || possible {
 		t.Errorf("xargs input: %t, %v", possible, err)
 	}
 }

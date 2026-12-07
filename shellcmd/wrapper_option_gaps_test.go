@@ -1,6 +1,7 @@
 package shellcmd
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -114,7 +115,8 @@ E`,
 	} {
 		t.Run(src, func(t *testing.T) {
 			calls, err := Calls(src)
-			if err != nil {
+			// kill(1) behind env's unknown options may take doas as a process name.
+			if err != nil && !errors.Is(err, errUnknownWrapperSignal) {
 				t.Fatal(err)
 			}
 			if !containsCallName(calls, "kill") && !containsCallName(calls, "pkill") {

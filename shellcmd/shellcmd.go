@@ -9183,7 +9183,7 @@ func uncertainCallsSignal(c cmd, calls []Call, vars map[string]string) (bool, er
 	for i := range calls {
 		call := &calls[i]
 		if call.Name == "kill" && (slices.Contains(call.Via, "xargs") || slices.Contains(call.Via, "parallel")) && !signalCall(call) {
-			possible, err := xargsMayReceiveSignalTarget(c, vars)
+			possible, err := xargsMayReceiveSignalTarget(c, vars, killRunsProgram(call))
 			if err != nil {
 				return false, err
 			}
@@ -9200,8 +9200,9 @@ func uncertainCallsSignal(c cmd, calls []Call, vars map[string]string) (bool, er
 }
 
 // A literal pipe into xargs supplies arguments to an otherwise bare kill.
-// Unknown input must remain conservative; known non-target data cannot signal.
-func xargsMayReceiveSignalTarget(c cmd, vars map[string]string) (bool, error) {
+// Unknown input must remain conservative; known data that is neither a pid nor,
+// when names is set, a process name cannot signal.
+func xargsMayReceiveSignalTarget(c cmd, vars map[string]string, names bool) (bool, error) {
 	file, err := parseBash(c.source, false)
 	if err != nil {
 		return false, fmt.Errorf("shellcmd: parse xargs pipe: %w", err)
@@ -9214,7 +9215,7 @@ func xargsMayReceiveSignalTarget(c cmd, vars map[string]string) (bool, error) {
 			return true
 		}
 		var literal, target bool
-		literal, target, inputErr = xargsLiteralPipeTarget(pipe.X, c.source, vars)
+		literal, target, inputErr = xargsLiteralPipeTarget(pipe.X, c.source, vars, names)
 		known = known || literal
 		possible = possible || target
 		return inputErr == nil
@@ -9225,7 +9226,7 @@ func xargsMayReceiveSignalTarget(c cmd, vars map[string]string) (bool, error) {
 	return !known || possible, nil
 }
 
-func xargsLiteralPipeTarget(stmt *syntax.Stmt, src string, vars map[string]string) (bool, bool, error) {
+func xargsLiteralPipeTarget(stmt *syntax.Stmt, src string, vars map[string]string, names bool) (bool, bool, error) {
 	body, ok, err := literalProducerBody(stmt, src, vars)
 	if err != nil {
 		return false, false, fmt.Errorf("shellcmd: read xargs pipe: %w", err)
@@ -9234,7 +9235,7 @@ func xargsLiteralPipeTarget(stmt *syntax.Stmt, src string, vars map[string]strin
 		return false, false, nil
 	}
 	for target := range strings.FieldsSeq(body.String()) {
-		if signalTargetWord(target) {
+		if names && processNameWord(target) || signalTargetWord(target) {
 			return true, true, nil
 		}
 	}
@@ -9616,6 +9617,8 @@ func uncertainPositionalValid(name, value string) bool {
 		return true
 	}
 	if name == "timeout" {
+		// GNU timeout reads the duration with strtod, which skips leading white space.
+		value = strings.TrimLeft(value, " \t\n\v\f\r")
 		value = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(value, "s"), "m"), "h"), "d")
 		_, err := strconv.ParseFloat(value, 64)
 		return err == nil || validHexDuration(value)
@@ -9695,8 +9698,10 @@ func anySignalCall(calls []Call) bool {
 	return false
 }
 
-// signalCall recognises numeric and dynamic kill targets, excluding listing
-// modes; pkill and killall are always considered signal calls.
+// signalCall reports whether a call may send a signal: pkill and killall
+// always; kill unless it lists signals, when a target is a number or a dynamic
+// word, or, when kill runs the util-linux program (killRunsProgram), a process
+// name (processNameWord), because kill(1) signals the processes of that name.
 func signalCall(call *Call) bool {
 	if call.Name == "pkill" || call.Name == "killall" {
 		return true
@@ -9707,15 +9712,71 @@ func signalCall(call *Call) bool {
 	if len(call.Args) > 0 && (call.Args[0] == "-l" || call.Args[0] == "-L" || call.Args[0] == "--list" || call.Args[0] == "--table") {
 		return false
 	}
-	var state signalScan
+	state := signalScan{names: killRunsProgram(call)}
 	for i := 0; i < len(call.Args); i++ {
 		i = state.step(call.Args, i)
 	}
 	return state.target
 }
 
+// killRunsProgram reports whether kill may run the kill(1) program rather than
+// a shell builtin. The kill builtins of bash, sh, zsh, ksh and mksh reject
+// process names; a wrapper that executes its command, fish (which has no kill
+// builtin), zsh's command and a path to the program reach kill(1). A runner
+// whose shell is unknown (ssh, su, parallel, watch -x, external time) counts
+// as the program.
+func killRunsProgram(call *Call) bool {
+	if pathKillWord(call.Raw) {
+		return true
+	}
+	// shell is the shell that runs runner: "" for the top-level Bash and after a wrapper.
+	var shell, runner string
+	for _, name := range call.Via {
+		switch {
+		case isShell(name):
+			shell, runner = name, name
+		case strings.HasPrefix(name, "-"):
+			// A shell option such as -c, or find's -exec after find itself.
+		case !isShell(runner) && !shellRunner(runner):
+			// The previous runner (none at the start) executed this word as a program.
+			shell, runner = "", name
+		default:
+			runner = name
+		}
+	}
+	switch {
+	case runner == "builtin":
+		return false
+	case isShell(runner):
+		return runner == "fish"
+	case shell == "fish":
+		return true
+	case runner == "command":
+		return shell == "zsh"
+	case runner == "exec":
+		return shell != "zsh"
+	}
+	return runner != "" && runner != "eval" && runner != "noglob" && runner != "nocorrect"
+}
+
+// shellRunner names the shell built-ins and precommand modifiers that run
+// their command in the same shell.
+func shellRunner(name string) bool {
+	return name == "command" || name == "builtin" || name == "exec" || name == "eval" || name == "noglob" || name == "nocorrect" || name == "time"
+}
+
+// pathKillWord reports a word of the command text that names kill by path.
+func pathKillWord(raw string) bool {
+	for word := range strings.FieldsSeq(raw) {
+		if strings.HasSuffix(strings.Trim(word, `'"`), "/kill") {
+			return true
+		}
+	}
+	return false
+}
+
 type signalScan struct {
-	target, signalOptionSeen, otherOption, afterDash bool
+	target, signalOptionSeen, otherOption, afterDash, names bool
 }
 
 func (s *signalScan) step(args []string, i int) int {
@@ -9725,7 +9786,7 @@ func (s *signalScan) step(args []string, i int) int {
 		return i
 	}
 	if s.afterDash {
-		s.target = s.target || signalTargetWord(arg)
+		s.target = s.target || s.targetWord(arg)
 		return i
 	}
 	switch arg {
@@ -9748,8 +9809,19 @@ func (s *signalScan) step(args []string, i int) int {
 		}
 		return next - 1
 	}
-	s.target = s.target || signalTargetWord(arg)
+	s.target = s.target || s.targetWord(arg)
 	return i
+}
+
+func (s *signalScan) targetWord(arg string) bool {
+	return s.names && processNameWord(arg) || signalTargetWord(arg)
+}
+
+// processNameWord reports a word kill(1) may match as a process name. It
+// compares the name with the command name of the process, the base name of the
+// executed file, so an empty word or a path matches nothing.
+func processNameWord(arg string) bool {
+	return arg != "" && !strings.Contains(arg, "/")
 }
 
 func signalTargetWord(arg string) bool {

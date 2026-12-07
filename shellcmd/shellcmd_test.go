@@ -4674,8 +4674,8 @@ func TestUnknownWrapperOptionOrdinaryCommands(t *testing.T) {
 		`echo 'kill -9 -1' | su --zzz -c 'echo probe' operator`,
 		`strace --zzz value bash < <(echo 'grep kill file')`,
 		`strace --zzz value bash < <(cat file)`,
-		`echo src | xargs --zzz grep -r kill`,
-		`printf %s src | xargs --zzz grep -r kill`,
+		`echo src/a | xargs --zzz grep -r kill`,
+		`printf %s src/a | xargs --zzz grep -r kill`,
 		`time --zzz grep kill /var/log/syslog`,
 		`time --zzz value git log --grep kill`,
 		`time`,
@@ -4937,7 +4937,7 @@ func TestUncertainWrapperOptionSearchGrowth(t *testing.T) {
 }
 
 func TestUncertainXargsInput(t *testing.T) {
-	if _, err := xargsMayReceiveSignalTarget(cmd{source: "if"}, nil); err == nil {
+	if _, err := xargsMayReceiveSignalTarget(cmd{source: "if"}, nil, false); err == nil {
 		t.Fatal("invalid source did not return a parse error")
 	}
 	c := cmd{call: Call{Name: "xargs", Offset: len("echo src | ")}, source: "echo src | xargs --zzz grep -r kill"}
@@ -4964,7 +4964,7 @@ func TestUncertainXargsInput(t *testing.T) {
 		{"echo src | xargs --zzz v kill; echo -1 | cat", false},
 	} {
 		c := cmd{call: Call{Name: "xargs", Offset: strings.Index(tc.src, "xargs")}, source: tc.src}
-		got, err := xargsMayReceiveSignalTarget(c, nil)
+		got, err := xargsMayReceiveSignalTarget(c, nil, false)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: got %t, %v; want %t", tc.src, got, err, tc.want)
 		}
