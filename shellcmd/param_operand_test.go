@@ -2,6 +2,8 @@ package shellcmd
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +15,7 @@ import (
 
 // paramOperandCases are commands with <(…) or >(…) in the operand of a
 // parameter expansion. X and Y are unset; mark is the command whose runs are
-// counted. Where a substitution writes before it runs mark, cat reads it:
-// echo would leave the pipe unread, and the write could end the subshell.
+// counted.
 var paramOperandCases = []string{
 	"echo ${X:-<(mark 101)}",
 	"echo ${X-<(mark 101)}",
@@ -169,7 +170,10 @@ func compareMarkRunsWithBash(t *testing.T, cases []string) {
 }
 
 // bashMarkRuns runs each case in bash with a mark command that only logs its
-// arguments, and returns the sorted arguments of the runs of each case.
+// arguments, and returns the sorted arguments of the runs of each case. mark
+// logs to a file of its own: on stderr its line could be split by the partial
+// writes of a command that runs at the same time, such as cat beside a process
+// substitution.
 func bashMarkRuns(t *testing.T, cases []string) [][]string {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
@@ -177,16 +181,28 @@ func bashMarkRuns(t *testing.T, cases []string) [][]string {
 		t.Skip("no bash")
 	}
 	dir := t.TempDir()
-	stub := "#!/bin/sh\necho \"MARK $*\" >&2\n"
+	marks := filepath.Join(dir, "marks")
+	if strings.Contains(marks, "'") {
+		t.Skipf("temporary directory %q has a quote", dir)
+	}
+	stub := "#!/bin/sh\necho \"MARK $*\" >> '" + marks + "'\n"
 	if err := os.WriteFile(filepath.Join(dir, "mark"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runs := make([][]string, len(cases))
 	for i, src := range cases {
+		if err := os.Remove(marks); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", "-c", src)
+		// With SIGPIPE ignored a substitution whose pipe nobody reads goes on
+		// to mark after its write fails, rather than ending when bash closes
+		// the read end first: the runs do not depend on the timing.
+		cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", "-c", "trap '' PIPE; "+src)
 		cmd.Env = []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + dir}
 		cmd.Dir = dir
+		// Wait returns once every process that holds stderr, a process
+		// substitution too, has ended.
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		_ = cmd.Run()
@@ -195,8 +211,12 @@ func bashMarkRuns(t *testing.T, cases []string) [][]string {
 		if timedOut {
 			t.Fatalf("%q: bash did not finish", src)
 		}
+		logged, err := os.ReadFile(marks)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
 		ran := []string{}
-		for line := range strings.SplitSeq(stderr.String(), "\n") {
+		for line := range strings.SplitSeq(string(logged), "\n") {
 			if args, ok := strings.CutPrefix(line, "MARK "); ok {
 				ran = append(ran, args)
 			}
@@ -205,6 +225,18 @@ func bashMarkRuns(t *testing.T, cases []string) [][]string {
 		runs[i] = ran
 	}
 	return runs
+}
+
+// TestBashMarkRunsDoNotDependOnTiming checks runs of mark that a race could
+// hide, with the losing order made certain. A substitution whose pipe nobody
+// reads still runs mark after it writes: it waits on a fifo until bash has
+// closed the read end, so the write always fails. A run of mark after a
+// partial line on stderr is still counted.
+func TestBashMarkRunsDoNotDependOnTiming(t *testing.T) {
+	compareMarkRunsWithBash(t, []string{
+		"mkfifo f; X=abc; cat ${X/<(read -r _ < f; echo a/b; mark 101)/y}; echo go > f",
+		"printf x >&2; mark 101",
+	})
 }
 
 func TestFindParamOperandProcessSubstitutionContext(t *testing.T) {
