@@ -2652,7 +2652,7 @@ func TestGuessedTimeNoteSucceedsWithMarkerAndHint(t *testing.T) {
 func TestMarkedJournalFieldsAndUnmarkedHeaders(t *testing.T) {
 	now := time.Date(2026, 11, 11, 23, 0, 0, 0, time.Local)
 	o := options{by: "tester", cmd: "done", check: "06:4x check", timeNow: now}
-	if got := transitionJournal(o, "готово", 0); !strings.Contains(got, "06:4x check [время требует проверки]") {
+	if got := transitionJournal(o, "готово", doneChecks{}); !strings.Contains(got, "06:4x check [время требует проверки]") {
 		t.Fatalf("done check has no marker: %s", got)
 	}
 	donePath := filepath.Join(t.TempDir(), "20200101-1200-MED-done.md")
@@ -2669,11 +2669,11 @@ func TestMarkedJournalFieldsAndUnmarkedHeaders(t *testing.T) {
 		t.Fatalf("done command journal: %s, %v", doneUpdated, err)
 	}
 	o.cmd, o.why = "reject", "06:4x reason"
-	if got := transitionJournal(o, "отклонён", 0); !strings.Contains(got, "06:4x reason [время требует проверки]") {
+	if got := transitionJournal(o, "отклонён", doneChecks{}); !strings.Contains(got, "06:4x reason [время требует проверки]") {
 		t.Fatalf("transition reason has no marker: %s", got)
 	}
 	o.cmd, o.until = "wait", "2000-01-01 06:4x"
-	journalLine := transitionJournal(o, "ждёт", 0)
+	journalLine := transitionJournal(o, "ждёт", doneChecks{})
 	if !strings.Contains(journalLine, "06:4x [время требует проверки]") {
 		t.Fatalf("wait journal text has no marker: %s", journalLine)
 	}

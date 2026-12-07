@@ -55,7 +55,7 @@ Usage:
   tk transfer ID [--parent KEY] [--by NAME]
   tk wait ID --until TEXT [--by NAME]
   tk review ID [--by NAME] [--note TEXT]
-  tk done ID --check TEXT [--by NAME] [--doer NAME] [--glint-debt SLUG] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
+  tk done ID --check TEXT [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
   tk reject ID --why TEXT [--by NAME]
   tk release ID --why TEXT [--by NAME]
   tk show ID [--json] [--section NAME ... | --tail N | --head]
@@ -90,6 +90,13 @@ Flags:
   --check TEXT   done: describe independent verification (required)
   --doer NAME    done: specify the executor of an older ticket
   --glint-debt S done: link findings to an open ticket when glint reports them
+                 done runs the plan, then graft gate (GRAFT_MODULES_HOLD=1, go.mod stays as is) when the
+                 project has .graft.yaml, then glint -s low. A red gate keeps the ticket open: stderr names
+                 the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
+                 "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate runs on
+                 every done in such a project; the done line gets "graft gate: ok" and its time.
+  --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
+                 TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release: reason (required); skip: why item skipped (required)
   --take         start: take a ticket assigned to another session
   --reopen       start: explicitly reopen a closed ticket
@@ -98,7 +105,7 @@ Flags:
   --repin TEXT   plan: replace a required command from another session; current and previous executors and pin authors are refused; the session and old/new commands are journaled
   --until TEXT   wait: time or condition to wait for (required)
   --older D      archive: closed tickets older than D (default 14d; supports Go durations and d)
-  --timeout D    check, done: warn when each plan command has run this long (default 8m); keep waiting
+  --timeout D    check, done: warn when each plan command has run this long, done: also graft gate (default 8m); keep waiting
                  Ctrl+C stops the current command and tk check/done.
 
 show wraps lines longer than 150 characters at spaces (continuation indented
@@ -159,6 +166,9 @@ type options struct {
 	tail                                                                                                                                                       int
 	sections, blocks, unblocks                                                                                                                                 []string
 	hintFacts                                                                                                                                                  *timeHintFacts
+	// noGate is the reason of tk done --no-gate; noGateSet tells an empty reason from an absent flag.
+	noGate    string
+	noGateSet bool
 }
 
 // planLimit — предел пункта плана: --timeout или умолчание.
@@ -302,6 +312,9 @@ func parseArgs(a []string) (options, error) {
 	if o.required && (o.cmd != "plan" || o.repin != "") {
 		return o, errors.New("--required is a flag of tk plan --add")
 	}
+	if o.noGateSet && (strings.TrimSpace(o.noGate) == "" || o.cmd != "done") {
+		return o, errors.New(noGateUsage)
+	}
 	if err := validateCommand(&o, pos); err != nil {
 		return o, err
 	}
@@ -313,7 +326,7 @@ func parseArgs(a []string) (options, error) {
 
 // validateOneLine — текст для строки журнала или заголовка должен быть однострочным.
 func validateOneLine(o options) error {
-	for _, f := range []struct{ flag, value string }{{"note", o.note}, {"--title", o.title}, {"--check", o.check}, {"--why", o.why}, {"--back", o.back}, {"--until", o.until}, {"--add", o.add}, {"--repin", o.repin}} {
+	for _, f := range []struct{ flag, value string }{{"note", o.note}, {"--title", o.title}, {"--check", o.check}, {"--no-gate", o.noGate}, {"--why", o.why}, {"--back", o.back}, {"--until", o.until}, {"--add", o.add}, {"--repin", o.repin}} {
 		if strings.ContainsFunc(f.value, notInLine) {
 			return fmt.Errorf("%s must be one line", f.flag)
 		}
@@ -513,6 +526,19 @@ func parseTailOption(args []string, i *int, o *options) error {
 	return nil
 }
 
+// parseNoGateOption reads --no-gate TEXT; an empty TEXT is caught after parsing, with the command known.
+func parseNoGateOption(args []string, i *int, o *options) error {
+	if o.noGateSet || *i+1 == len(args) || strings.HasPrefix(args[*i+1], "--") {
+		return errors.New(noGateUsage)
+	}
+	(*i)++
+	o.noGate, o.noGateSet = args[*i], true
+	return nil
+}
+
+// ownParsers — options with their own value rules.
+var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption}
+
 func parseOptions(args []string, o *options) ([]string, error) {
 	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent}
 	flags := map[string]func(){"--all": func() { o.all = true }, "--due": func() { o.due = true }, "--json": func() { o.json = true }, "--required": func() { o.required = true }, "--take": func() { o.take = true }, "--reopen": func() { o.reopen = true }, "--journal": func() { o.journal = true }, "--head": func() { o.head = true }}
@@ -530,6 +556,12 @@ func parseOptions(args []string, o *options) ([]string, error) {
 			set()
 			continue
 		}
+		if parse, ok := ownParsers[v]; ok {
+			if err := parse(args, &i, o); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if p, ok := values[v]; ok {
 			if seen[v] || i+1 == len(args) || strings.HasPrefix(args[i+1], "--") {
 				return nil, fmt.Errorf("%s needs one value", v)
@@ -537,12 +569,6 @@ func parseOptions(args []string, o *options) ([]string, error) {
 			seen[v] = true
 			i++
 			*p = args[i]
-			continue
-		}
-		if v == "--tail" {
-			if err := parseTailOption(args, &i, o); err != nil {
-				return nil, err
-			}
 			continue
 		}
 		if v == "--older" || v == "--timeout" {
@@ -894,6 +920,7 @@ func validateActionIdentity(o *options) error {
 	if o.glintDebt != "" && (!slugRE.MatchString(o.glintDebt) || o.cmd != "done") {
 		return errors.New("--glint-debt needs a ticket slug and is only valid for done")
 	}
+
 	if o.cmd == "wait" && o.until == "" {
 		return errors.New("wait requires --until")
 	}
@@ -1040,6 +1067,15 @@ const guideText = `Зависимости
   tk check и tk done ждут выполнения пунктов плана без верхнего предела.
   --timeout задаёт срок предупреждения в stderr; команда продолжает работу. Если команда зависла,
   нажмите Ctrl+C: tk остановит её группу процессов и завершит текущий check/done.
+  tk done в проекте с .graft.yaml после плана запускает graft gate (GRAFT_MODULES_HOLD=1: go.mod
+  не меняется), затем glint. Очередь машины — не ошибка: tk done ждёт гейт так же без предела
+  и коротко повторяет в stderr строку graft о том, чего тот ждёт, когда меняется суть ожидания.
+  Ctrl+C или SIGTERM останавливает всю группу процессов гейта. Красный гейт оставляет тикет
+  открытым: в stderr итог и файл с выводом гейта $XDG_STATE_HOME/tk/gate/ПРОЕКТ-ХЕШ-SLUG.log,
+  в журнале — запись «graft gate: fail». Гейт идёт при каждом tk done в таком проекте; строка
+  «готово» получает «graft gate: ok» и время гейта. Пропустить гейт можно только явно и только
+  у тикета без правки кода (вопрос, разбор): tk done ID --no-gate TEXT, причина обязательна,
+  в журнал пишется «гейт пропущен: TEXT».
   tk wait ID --until "ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём" переводит задачу в «ждёт».
   Другие формы даты: ДД.ММ[ ЧЧ:ММ[:СС]] и ГГГГ-ММ-ДД[ ЧЧ:ММ[:СС]];
   прошедший день в ДД.ММ переносится на следующий год. ISO с T принимается
@@ -3820,10 +3856,10 @@ func openDebtTicket(dir, slug string) (bool, error) {
 	}
 }
 
-func prepareDone(t *task, o options, errout io.Writer) (int, int) {
+func prepareDone(t *task, o options, errout io.Writer) int {
 	if noCheck(t.body) {
 		fmt.Fprintln(errout, "tk: empty Приёмка: fill it before done")
-		return 0, exitNone
+		return exitNone
 	}
 	doer := executor(t.body)
 	if o.doer != "" {
@@ -3831,11 +3867,11 @@ func prepareDone(t *task, o options, errout io.Writer) (int, int) {
 	}
 	if doer == "" || !nameRE.MatchString(doer) {
 		fmt.Fprintln(errout, "tk: executor unknown or invalid; pass --doer NAME")
-		return 0, exitNone
+		return exitNone
 	}
 	if strings.EqualFold(doer, o.by) {
 		fmt.Fprintln(errout, "tk: reviewer must differ from executor")
-		return 0, exitNone
+		return exitNone
 	}
 	// Не отказ: свежий суб-агент исполнителя — независимый проверяющий, а сессия у него родительская.
 	if s := session(); s != "" && strings.EqualFold(s, doer) {
@@ -3844,29 +3880,36 @@ func prepareDone(t *task, o options, errout io.Writer) (int, int) {
 	if o.glintDebt != "" {
 		valid, err := openDebtTicket(filepath.Dir(t.path), o.glintDebt)
 		if err != nil {
-			return 0, fail(errout, err)
+			return fail(errout, err)
 		}
 		if !valid {
 			fmt.Fprintf(errout, "tk: glint debt ticket %q not found or not open\n", o.glintDebt)
-			return 0, exitNone
-		}
-	}
-	findings := 0
-	if o.baseRoot != "" {
-		report, err := checkGlint(o.baseRoot)
-		if err != nil {
-			return 0, fail(errout, err)
-		}
-		if report.Summary != nil {
-			findings = *report.Summary.Total
-		}
-		if findings > 0 && o.glintDebt == "" {
-			reportGlintFindings(errout, findings, *report.Issues)
-			return 0, exitNone
+			return exitNone
 		}
 	}
 	if o.doer != "" {
 		t.body = setExecutor(t.body, o.doer)
+	}
+	return 0
+}
+
+// glintStep — шаг glint в done: находки любого уровня закрытие держат, пока их не связали с тикетом долга.
+// Идёт после graft gate: тот уже прогрел кэш glint.
+func glintStep(o options, errout io.Writer) (int, int) {
+	if o.baseRoot == "" {
+		return 0, 0
+	}
+	report, err := checkGlint(o.baseRoot)
+	if err != nil {
+		return 0, fail(errout, err)
+	}
+	findings := 0
+	if report.Summary != nil {
+		findings = *report.Summary.Total
+	}
+	if findings > 0 && o.glintDebt == "" {
+		reportGlintFindings(errout, findings, *report.Issues)
+		return 0, exitNone
 	}
 	return findings, 0
 }
@@ -3887,34 +3930,42 @@ func reportGlintFindings(w io.Writer, findings int, issues []struct {
 	}
 }
 
-// checkDone — всё, что done проверяет до записи: прежние условия, план и то, что тикет не изменился за время
-// проверок (они идут до минуты на пункт: новый пункт или пропуск иначе затёрся бы записью или прошёл мимо).
-// Проверки идут без блокировки папки, чтобы заметки других не ждали их; сверка и запись — под ней: при коде 0
-// вызывающий держит её до записи и снимает release.
-func checkDone(t *task, o options, errout io.Writer) (int, func(), int) {
+// checkDone — всё, что done проверяет до записи: прежние условия, план, graft gate, glint и то, что тикет не
+// изменился за время проверок (они идут минутами: новый пункт или пропуск иначе затёрся бы записью или прошёл
+// мимо). Проверки идут без блокировки папки, чтобы заметки других не ждали их; сверка и запись — под ней: при
+// коде 0 вызывающий держит её до записи и снимает release.
+func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
+	var checks doneChecks
 	loaded := t.body
-	findings, code := prepareDone(t, o, errout)
-	if code != 0 {
-		return findings, nil, code
+	if code := prepareDone(t, o, errout); code != 0 {
+		return checks, nil, code
 	}
-	if code = executePlan(o.baseRoot, t, o.planLimit(), errout); code != 0 {
-		return findings, nil, code
+	if code := executePlan(o.baseRoot, t, o.planLimit(), errout); code != 0 {
+		return checks, nil, code
+	}
+	gate, code := graftGate(o.baseRoot, t, o, errout)
+	if code != 0 {
+		return checks, nil, code
+	}
+	checks.gate = gate
+	if checks.glintFindings, code = glintStep(o, errout); code != 0 {
+		return checks, nil, code
 	}
 	release, err := lockTasks(filepath.Dir(t.path))
 	if err != nil {
-		return findings, nil, fail(errout, err)
+		return checks, nil, fail(errout, err)
 	}
 	current, err := os.ReadFile(t.path)
 	if err != nil {
 		release()
-		return findings, nil, fail(errout, err)
+		return checks, nil, fail(errout, err)
 	}
 	if string(current) != loaded {
 		release()
 		fmt.Fprintf(errout, "tk: %s changed while plan checks ran; run done again\n", t.slug)
-		return findings, nil, exitNone
+		return checks, nil, exitNone
 	}
-	return findings, release, 0
+	return checks, release, 0
 }
 
 func transition(t task, o options, out, errout io.Writer) int {
@@ -3960,7 +4011,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 			return exitNone
 		}
 	}
-	glintFindings, release, code := prepareTransition(t, o, errout)
+	checks, release, code := prepareTransition(t, o, errout)
 	if code != 0 {
 		return code
 	}
@@ -3977,7 +4028,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 	if o.cmd == "start" && !hadStatus {
 		body = moveMetadataAfterStatus(body)
 	}
-	return commitTransition(t, o, next, body, glintFindings, out, errout)
+	return commitTransition(t, o, next, body, checks, out, errout)
 }
 
 var leadingISODateRE = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})`)
@@ -4045,9 +4096,9 @@ func lastClosingJournalLine(body string) string {
 	return ""
 }
 
-func commitTransition(t task, o options, next, body string, glintFindings int, out, errout io.Writer) int {
+func commitTransition(t task, o options, next, body string, checks doneChecks, out, errout io.Writer) int {
 	o.reopen = o.reopen && taskstate.ClosedStatus(t.status)
-	entry := transitionJournal(o, next, glintFindings)
+	entry := transitionJournal(o, next, checks)
 	_, acceptanceFilled := checkSections(t.body)
 	missingAcceptance := o.cmd == "start" && !isJournal(t) && !acceptanceFilled
 	missingWhy := o.cmd == "start" && o.prio != "" && requiresWhyForPromotion(t.prio, o.prio) && strings.TrimSpace(o.why) == "" && lineValue(t.body, "Причина: ") == ""
@@ -4101,12 +4152,11 @@ func guardStart(t task, o options, out, errout io.Writer) (int, bool) {
 	return 0, false
 }
 
-func prepareTransition(t task, o options, errout io.Writer) (int, func(), int) {
+func prepareTransition(t task, o options, errout io.Writer) (doneChecks, func(), int) {
 	if o.cmd != "done" {
-		return 0, nil, 0
+		return doneChecks{}, nil, 0
 	}
-	findings, release, code := checkDone(&t, o, errout)
-	return findings, release, code
+	return checkDone(&t, o, errout)
 }
 
 func refuseFrozenStart(o options, errout io.Writer) int {
@@ -4274,7 +4324,7 @@ func ownTaskReferenceExists(dir, id string) (bool, error) {
 	return false, fmt.Errorf("check own wait reference %q: %w", id, err)
 }
 
-func transitionJournal(o options, next string, glintFindings int) string {
+func transitionJournal(o options, next string, checks doneChecks) string {
 	line := fmt.Sprintf("- %s %s — %s", time.Now().Format("2006-01-02 15:04"), next, o.by)
 	if o.cmd == "start" && o.reopen {
 		line += ": переоткрыт"
@@ -4285,8 +4335,11 @@ func transitionJournal(o options, next string, glintFindings int) string {
 			line = fmt.Sprintf("- %s %s — %s (session %s)", time.Now().Format("2006-01-02 15:04"), next, o.by, checkSession)
 		}
 		line += ": " + markedJournalTextFor(o, "--check", o.check)
-		if glintFindings > 0 && o.glintDebt != "" {
-			line += fmt.Sprintf("; glint: %d findings, debt %s", glintFindings, o.glintDebt)
+		if checks.gate != "" {
+			line += "; " + checks.gate
+		}
+		if checks.glintFindings > 0 && o.glintDebt != "" {
+			line += fmt.Sprintf("; glint: %d findings, debt %s", checks.glintFindings, o.glintDebt)
 		}
 	}
 	if o.cmd == "reject" || o.cmd == "release" {
