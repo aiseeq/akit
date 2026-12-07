@@ -5592,10 +5592,13 @@ func (w *callWalker) visitRedirect(redirect *syntax.Redirect) {
 		return
 	}
 	syntax.Walk(redirect.Hdoc, func(node syntax.Node) bool {
-		switch node.(type) {
+		switch node := node.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			syntax.Walk(node, w.visit)
 			return false
+		case *syntax.ParamExp:
+			// A pattern or a replacement string runs its <(…) in the body too.
+			return !w.visitParamOperand(node)
 		}
 		return true
 	})
@@ -8447,7 +8450,7 @@ func wordScript(w *syntax.Word, src string, literal bool) (string, []int, error)
 		return "", nil, nil
 	}
 	quoted, ok := w.Parts[0].(*syntax.DblQuoted)
-	if !ok || !slices.ContainsFunc(quoted.Parts, func(p syntax.WordPart) bool { _, lit := p.(*syntax.Lit); return lit }) {
+	if !ok || !slices.ContainsFunc(quoted.Parts, func(p syntax.WordPart) bool { _, lit := p.(*syntax.Lit); return lit || valueProcSubstText(p) }) {
 		return "", nil, nil
 	}
 	start, end := int(quoted.Pos().Offset()), int(quoted.End().Offset())
@@ -12025,6 +12028,14 @@ func (m *mapped) expandParts(parts []syntax.WordPart, src string, vars map[strin
 				}
 				continue
 			}
+			if context == partUnquoted && valueQuotesProcSubst(p, src) {
+				// The value of the expansion is unknown, the text of its word
+				// is not: the shell that reads it runs the <(…) quotes held.
+				if err := m.expandValueWord(p, src, vars); err != nil {
+					return err
+				}
+				continue
+			}
 			m.keepExpansion(part, start, end, src, context)
 		default:
 			m.keepExpansion(part, start, end, src, context)
@@ -12036,25 +12047,13 @@ func (m *mapped) expandParts(parts []syntax.WordPart, src string, vars map[strin
 // keepExpansion keeps the source text of an expansion and records every
 // command or process substitution the outer shell runs inside it, at any
 // depth of ${…} or $((…)), but not those nested in another substitution: the
-// outermost one is reported by the outer walk with all it contains. In a
-// heredoc body and in double quotes the parser leaves <(…) as literal text,
-// so only an unquoted here-string word holds process substitutions.
+// outermost one is reported by the outer walk with all it contains. The
+// process substitutions in the operand of a parameter expansion, which the
+// parser keeps as text, are recorded where bash runs them: in a pattern or a
+// replacement string anywhere, in the word of ${X:-word} outside double quotes
+// and a heredoc body.
 func (m *mapped) keepExpansion(part syntax.WordPart, start, end int, src string, context partContext) {
-	if context == partUnquoted && (strings.Contains(src[start:end], "<(") || strings.Contains(src[start:end], ">(")) {
-		// The parser keeps <(…) in the operand of an unquoted ${X:-word}
-		// as text; the outer shell runs it all the same.
-		m.recordSubst(part, src)
-		m.keepSource(part, start, end, src)
-		return
-	}
-	syntax.Walk(part, func(node syntax.Node) bool {
-		switch node.(type) {
-		case *syntax.CmdSubst, *syntax.ProcSubst:
-			m.subst = append(m.subst, [2]int{int(node.Pos().Offset()), int(node.End().Offset())})
-			return false
-		}
-		return true
-	})
+	m.recordSubst(part, src, expansionState{quoted: context != partUnquoted})
 	m.keepSource(part, start, end, src)
 }
 

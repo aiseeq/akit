@@ -115,7 +115,14 @@ func TestFindParamOperandProcessSubstitution(t *testing.T) {
 		"echo ${X:-a<(mark 101)b$(mark 102)c>(mark 103)}":            {"101", "102", "103"},
 		"bash <<< ${X-<(true $(mark 101); mark 102)}":                {"101", "102"},
 	}
-	for _, src := range paramOperandCases {
+	checkMarkCalls(t, paramOperandCases, want)
+}
+
+// checkMarkCalls checks the arguments of the mark calls Find reports in each
+// case: those want gives, or 101 alone.
+func checkMarkCalls(t *testing.T, cases []string, want map[string][]string) {
+	t.Helper()
+	for _, src := range cases {
 		calls, err := Find(src, "mark")
 		if err != nil {
 			t.Errorf("%q: %v", src, err)
@@ -140,9 +147,31 @@ func markArgs(calls []Call) []string {
 	return args
 }
 
-// TestFindParamOperandProcessSubstitutionMatchesBash runs each case in bash
-// and compares the runs of mark with the calls Find reports.
 func TestFindParamOperandProcessSubstitutionMatchesBash(t *testing.T) {
+	compareMarkRunsWithBash(t, paramOperandCases)
+}
+
+// compareMarkRunsWithBash runs each case in bash and compares the runs of
+// mark with the calls Find reports.
+func compareMarkRunsWithBash(t *testing.T, cases []string) {
+	t.Helper()
+	runs := bashMarkRuns(t, cases)
+	for i, src := range cases {
+		calls, err := Find(src, "mark")
+		if err != nil {
+			t.Errorf("%q: %v", src, err)
+			continue
+		}
+		if got := markArgs(calls); !slices.Equal(got, runs[i]) {
+			t.Errorf("%q: Find reports mark %v, bash ran %v", src, got, runs[i])
+		}
+	}
+}
+
+// bashMarkRuns runs each case in bash with a mark command that only logs its
+// arguments, and returns the sorted arguments of the runs of each case.
+func bashMarkRuns(t *testing.T, cases []string) [][]string {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("no bash")
@@ -152,7 +181,8 @@ func TestFindParamOperandProcessSubstitutionMatchesBash(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mark"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, src := range paramOperandCases {
+	runs := make([][]string, len(cases))
+	for i, src := range cases {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", "-c", src)
 		cmd.Env = []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + dir}
@@ -172,25 +202,13 @@ func TestFindParamOperandProcessSubstitutionMatchesBash(t *testing.T) {
 			}
 		}
 		slices.Sort(ran)
-		calls, err := Find(src, "mark")
-		if err != nil {
-			t.Errorf("%q: %v", src, err)
-			continue
-		}
-		if got := markArgs(calls); !slices.Equal(got, ran) {
-			t.Errorf("%q: Find reports mark %v, bash ran %v", src, got, ran)
-		}
+		runs[i] = ran
 	}
+	return runs
 }
 
 func TestFindParamOperandProcessSubstitutionContext(t *testing.T) {
-	for _, tc := range []struct {
-		src              string
-		via              []string
-		loop, background bool
-		line             int
-		raw              string
-	}{
+	checkOperandCalls(t, "kill", []operandCall{
 		{src: "while :; do echo ${X:-<(kill 101)}; done", loop: true, line: 1, raw: "kill 101"},
 		{src: "for i in 1; do\n  echo ${X:-<(echo; kill 101)}\ndone", loop: true, line: 2, raw: "kill 101"},
 		{src: "echo ${X:-<(kill 101)} &", background: true, line: 1, raw: "kill 101"},
@@ -207,20 +225,38 @@ func TestFindParamOperandProcessSubstitutionContext(t *testing.T) {
 		{src: "bash <<< ${X:-<(kill 101)}", line: 1, raw: "kill 101"},
 		{src: "bash <<< \"${X:-<(kill 101)}\"", via: []string{"bash"}, line: 1, raw: "kill 101"},
 		{src: "while :; do bash <<EOF\necho ${X:-<(kill 101)}\nEOF\ndone", via: []string{"bash"}, loop: true, line: 2, raw: "kill 101"},
-	} {
-		calls, err := Find(tc.src, "kill")
+	})
+}
+
+// operandCall is the one call of a command a context test expects.
+type operandCall struct {
+	src              string
+	via              []string
+	loop, background bool
+	line             int
+	raw              string
+	// noOffset allows a call whose offset in src is unknown.
+	noOffset bool
+}
+
+// checkOperandCalls checks that Find reports one call of name in each case,
+// as the case expects.
+func checkOperandCalls(t *testing.T, name string, cases []operandCall) {
+	t.Helper()
+	for _, tc := range cases {
+		calls, err := Find(tc.src, name)
 		if err != nil {
 			t.Fatalf("%q: %v", tc.src, err)
 		}
 		if len(calls) != 1 {
-			t.Fatalf("%q: kill calls = %+v, want one", tc.src, calls)
+			t.Fatalf("%q: %s calls = %+v, want one", tc.src, name, calls)
 		}
 		call := calls[0]
 		if !slices.Equal(call.Via, tc.via) && len(call.Via)+len(tc.via) > 0 || call.Loop != tc.loop || call.Background != tc.background || call.Line != tc.line || call.Raw != tc.raw {
-			t.Fatalf("%q: kill call = %+v, want via %v, loop %v, background %v, line %d, raw %q", tc.src, call, tc.via, tc.loop, tc.background, tc.line, tc.raw)
+			t.Fatalf("%q: %s call = %+v, want via %v, loop %v, background %v, line %d, raw %q", tc.src, name, call, tc.via, tc.loop, tc.background, tc.line, tc.raw)
 		}
-		if call.Offset < 0 || !strings.HasPrefix(tc.src[call.Offset:], tc.raw) {
-			t.Fatalf("%q: kill offset %d does not point at %q", tc.src, call.Offset, tc.raw)
+		if (call.Offset >= 0 || !tc.noOffset) && (call.Offset < 0 || !strings.HasPrefix(tc.src[call.Offset:], tc.raw)) {
+			t.Fatalf("%q: %s offset %d does not point at %q", tc.src, name, call.Offset, tc.raw)
 		}
 	}
 }
@@ -234,7 +270,7 @@ func TestFindParamOperandProcessSubstitutionErrors(t *testing.T) {
 		{"true\necho ${X-<(}\n", "2:10:", "not closed"},
 		{"echo ${X-a\n<(}\n", "2:1:", "not closed"},
 		{"echo ${X-<(case a in a) ;; }\n", "1:10:", "not closed"},
-		{open, "1:10:", "more than 64 candidate ends"},
+		{open, "1:10:", "not closed"},
 		// An error of a script nested in the substitution.
 		{"echo ${X-<(bash -c 'if')}\n", "", "`if` must be followed"},
 	} {
