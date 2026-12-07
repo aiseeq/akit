@@ -1368,6 +1368,7 @@ func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage
 	}
+	e.collect.pin(ref, e.home, path)
 	if _, err := transcript.SourceAt(path); err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage

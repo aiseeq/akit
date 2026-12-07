@@ -139,7 +139,10 @@ calls use the share. The files repeat runs in the heavy queue and is limited to
 the database's captured line counts. A database
 fallback is always journaled, independent of the share; expected retention
 fallbacks are marked. A --wait call the wait records of the loader do not answer is
-journaled too, with the reason in "lines". Each result appends one JSON line with its primary path to
+journaled too, with the reason in "lines". A repeat looks a session argument up by the session id it
+named for the answer; one it could not pin (an id prefix of another id than the transcript the answer
+read, an unreadable live-session registry) is looked up anew, with the reason in "unpinned". Each
+result appends one JSON line with its primary path to
 TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
 repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the

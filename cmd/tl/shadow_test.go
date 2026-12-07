@@ -98,9 +98,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) shadowRecord {
+// shadowCallEnv sets up the environment of a call that answers through backend and repeats every answer: a fresh
+// database state of its own and the database at serverURL.
+func shadowCallEnv(t *testing.T, e env, serverURL, backend string) {
 	t.Helper()
-	keepMask(t)
 	stateHome := t.TempDir()
 	statePath := filepath.Join(stateHome, "akit", "tlfeed", "state.json")
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
@@ -116,8 +117,14 @@ func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	t.Setenv("HOME", e.home)
 	t.Setenv("TL_CLICKHOUSE_URL", serverURL)
-	t.Setenv("TL_BACKEND", backendDB)
+	t.Setenv("TL_BACKEND", backend)
 	t.Setenv("TL_SHADOW_RATE", "1")
+}
+
+func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) shadowRecord {
+	t.Helper()
+	keepMask(t)
+	shadowCallEnv(t, e, serverURL, backendDB)
 	var rec shadowRecord
 	runs := 0
 	old := shadowSpawner

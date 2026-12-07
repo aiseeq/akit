@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/session"
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
@@ -51,6 +52,94 @@ type answer struct {
 	refs   []hit
 	filled bool
 	limits map[string]int
+	// sessions are the session ids the session arguments named when the answer was given: each argument as given
+	// (a REF by its id, the current session by "") to its sessionInput.
+	sessions map[string]string
+	// unpinned is why some session arguments have no id in sessions: the repeat looks them up anew.
+	unpinned []string
+}
+
+// pin keeps the session id arg named for the answer, which found path for it: the repeat looks up the same id.
+func (a *answer) pin(arg, home, path string) {
+	if a == nil {
+		return
+	}
+	id, err := sessionInput(arg, home, path)
+	if err != nil {
+		a.unpinned = append(a.unpinned, hideSafe(err.Error()))
+		return
+	}
+	if id == "" {
+		return
+	}
+	if a.sessions == nil {
+		a.sessions = map[string]string{}
+	}
+	a.sessions[arg] = id
+}
+
+// pinCurrent keeps the id of the current session, as the environment of the answer gives it.
+func (a *answer) pinCurrent(id string) {
+	if a == nil {
+		return
+	}
+	if a.sessions == nil {
+		a.sessions = map[string]string{}
+	}
+	a.sessions[""] = id
+}
+
+// sessionInput is what a session argument named for the answer, which found path for it, apart from how a backend
+// looks it up: the session id of a live session by that name, a full id itself, for an id prefix the id of path
+// when it starts with the prefix. A path names its transcript by itself: "". Each backend of a repeat finds the
+// transcript of the id on its own, so a backend that takes another transcript for it still differs. It lists no
+// transcripts: the answer waits for it. An error — the argument is not pinned and the repeat looks it up anew.
+func sessionInput(arg, home, path string) (string, error) {
+	name := sessionArg(arg, home)
+	if strings.HasSuffix(name, ".jsonl") || strings.Contains(name, "/") {
+		return "", nil
+	}
+	alive, err := session.ForHome(home).Alive()
+	if in, ok := alive[name]; ok {
+		return in.SessionID, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: live sessions read with error: %w", arg, err)
+	}
+	if findUUID(name) == name {
+		return name, nil
+	}
+	if id := sourceFullID(source{Path: path, ID: path}); strings.HasPrefix(id, name) {
+		return id, nil
+	}
+	return "", fmt.Errorf("%s: the answer read %s, whose id does not start with it", arg, tilde(path, home))
+}
+
+// pinSessions points the session arguments of a repeat at the session ids they named for the answer: a live
+// session name, an id prefix or the current session may name another session by the time the repeat runs.
+func pinSessions(opts options, sessions map[string]string) options {
+	if len(sessions) == 0 || opts.all {
+		return opts
+	}
+	if len(opts.args) == 0 {
+		if id, ok := sessions[""]; ok {
+			opts.args = []string{id}
+		}
+		return opts
+	}
+	args := make([]string, len(opts.args))
+	for i, arg := range opts.args {
+		args[i] = arg
+		if ref, line, ok, err := parseRef(arg); ok && err == nil {
+			if id, found := sessions[ref]; found {
+				args[i] = id + ":" + strconv.Itoa(line)
+			}
+		} else if id, found := sessions[arg]; found {
+			args[i] = id
+		}
+	}
+	opts.args = args
+	return opts
 }
 
 // shadowRate is TL_SHADOW_RATE: a share from 0 to 1.
@@ -94,10 +183,14 @@ type shadowSpec struct {
 	Primary     string         `json:"primary"`
 	Limits      map[string]int `json:"limits,omitempty"`
 	Fallback    string         `json:"fallback,omitempty"`
-	Started     time.Time      `json:"started"`
-	Journal     string         `json:"journal"`
-	Slots       string         `json:"slots"`
-	ResultID    string         `json:"result_id,omitempty"`
+	// Sessions are the session ids the session arguments named for the answer; the repeat looks up the same ids.
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// Unpinned is why some session arguments have no id in Sessions.
+	Unpinned string    `json:"unpinned,omitempty"`
+	Started  time.Time `json:"started"`
+	Journal  string    `json:"journal"`
+	Slots    string    `json:"slots"`
+	ResultID string    `json:"result_id,omitempty"`
 }
 
 // shadowRecord is one line of the journal.
@@ -106,7 +199,8 @@ type shadowRecord struct {
 	Primary   string   `json:"primary"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
-	Lines     string   `json:"lines,omitempty"` // why a wait call parsed the stored lines of all its transcripts
+	Lines     string   `json:"lines,omitempty"`    // why a wait call parsed the stored lines of all its transcripts
+	Unpinned  string   `json:"unpinned,omitempty"` // why the repeat looked some session arguments up anew
 	Args      []string `json:"args"`
 	Until     string   `json:"until"`
 	FilesKeys int      `json:"files_keys"`
@@ -414,7 +508,7 @@ var shadowReadSize = func(spec shadowSpec, home string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	opts = boundShadowOptions(opts, spec.Cutoff)
+	opts = pinSessions(boundShadowOptions(opts, spec.Cutoff), spec.Sessions)
 	refs, err := splitRefs(opts.args)
 	if err != nil {
 		return 0, err
@@ -879,8 +973,9 @@ func shadowAfter(a *answer, opts options, e env, code int, elapsed time.Duration
 		}
 		cutoff := shadowCutoff(opts, e.now)
 		spec := shadowSpec{Args: opts.originalArgs, Now: e.now, Cutoff: cutoff, Keys: answerKeysWithin(a, opts, cutoff, a.limits),
-			PrimaryS: elapsed.Seconds(), PrimaryCode: code, Primary: backendDB, Limits: a.limits,
-			Journal: shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
+			PrimaryS: elapsed.Seconds(), PrimaryCode: code, Primary: backendDB, Limits: a.limits, Sessions: a.sessions,
+			Unpinned: strings.Join(a.unpinned, "; "),
+			Journal:  shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
 		if err := startShadow(spec, formSlot(opts.originalArgs)); err != nil {
 			printMasked(stderr, fmt.Sprintf("tl: shadow: %v\n", err))
 		}
@@ -898,7 +993,8 @@ func shadowAfter(a *answer, opts options, e env, code int, elapsed time.Duration
 	}
 	cutoff := shadowCutoff(opts, e.now)
 	spec := shadowSpec{Args: opts.originalArgs, Now: e.now, Cutoff: cutoff, Keys: answerKeysWithin(a, opts, cutoff, nil), PrimaryS: elapsed.Seconds(),
-		PrimaryCode: code, Primary: backendFiles, Journal: shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
+		PrimaryCode: code, Primary: backendFiles, Sessions: a.sessions, Unpinned: strings.Join(a.unpinned, "; "),
+		Journal: shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
 	if err := startShadow(spec, formSlot(opts.originalArgs)); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: shadow: %v\n", err))
 	}
@@ -976,7 +1072,7 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 	if primary == "" {
 		primary = backendFiles
 	}
-	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Args: args, Primary: primary, Fallback: spec.Fallback, Diff: -1}
+	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Args: args, Primary: primary, Fallback: spec.Fallback, Unpinned: spec.Unpinned, Diff: -1}
 	if primary == backendFiles {
 		rec.FilesKeys, rec.FilesS, rec.FilesCode = len(spec.Keys), round3(spec.PrimaryS), spec.PrimaryCode
 	} else {
@@ -990,7 +1086,7 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		rec.Error = err.Error()
 		return rec
 	}
-	opts = boundShadowOptions(opts, spec.Cutoff)
+	opts = pinSessions(boundShadowOptions(opts, spec.Cutoff), spec.Sessions)
 	refs, err := splitRefs(opts.args)
 	if err != nil {
 		rec.Error = err.Error()

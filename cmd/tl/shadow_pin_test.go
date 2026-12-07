@@ -1,0 +1,256 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/session"
+)
+
+// nameLiveSession registers name as a live session of this process that runs session id; a later call moves the name.
+func nameLiveSession(t *testing.T, home, name, id string) {
+	t.Helper()
+	stat, err := proc.ReadStat("/proc", os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(home, ".claude", "sessions")
+	if err := os.MkdirAll(registry, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(session.Info{Pid: os.Getpid(), SessionID: id, ProcStart: stat.Start, Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, fmt.Sprintf("%d.json", os.Getpid())), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// shadowAfterMove answers args through backend, lets move change what the arguments name, and then runs the repeat
+// of the answer in this process.
+func shadowAfterMove(t *testing.T, e env, serverURL, backend string, args []string, move func()) shadowRecord {
+	t.Helper()
+	keepMask(t)
+	shadowCallEnv(t, e, serverURL, backend)
+	var spec shadowSpec
+	runs := 0
+	old := shadowSpawner
+	shadowSpawner = func(specPath, _, _ string) error {
+		data, err := os.ReadFile(specPath)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &spec); err != nil {
+			return err
+		}
+		runs++
+		return removeSpec(specPath)
+	}
+	t.Cleanup(func() { shadowSpawner = old })
+	if code := start(args, e.now, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("primary %s code=%d", backend, code)
+	}
+	if runs != 1 {
+		t.Fatalf("repeats=%d, want 1", runs)
+	}
+	if len(spec.Keys) == 0 {
+		t.Fatal("the answer found nothing: the test compares nothing")
+	}
+	move()
+	return shadowRepeat(spec, e.home)
+}
+
+// A session argument that names another transcript by the time the repeat runs does not move the repeat: it reads
+// the transcript the answer read.
+func TestShadowRepeatReadsTheSessionTheAnswerRead(t *testing.T) {
+	const name = "synthetic-live"
+	prefix := dbOtherSession[:8]
+	forms := []struct {
+		name string
+		args []string
+		// before names the other session, move then names the main one
+		before, move func(t *testing.T, home string)
+	}{
+		{"live name", []string{"--role", "all", "--max", "0", name},
+			func(t *testing.T, home string) { nameLiveSession(t, home, name, dbOtherSession) },
+			func(t *testing.T, home string) { nameLiveSession(t, home, name, sessionID) }},
+		{"REF by live name", []string{name + ":2"},
+			func(t *testing.T, home string) { nameLiveSession(t, home, name, dbOtherSession) },
+			func(t *testing.T, home string) { nameLiveSession(t, home, name, sessionID) }},
+		{"id prefix", []string{"--role", "all", "--max", "0", prefix},
+			func(*testing.T, string) {},
+			func(t *testing.T, home string) { nameLiveSession(t, home, prefix, sessionID) }},
+		{"current session", []string{"--role", "all", "--max", "0"},
+			func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_SESSION_ID", dbOtherSession) },
+			func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_SESSION_ID", sessionID) }},
+	}
+	for _, form := range forms {
+		for _, backend := range []string{backendDB, backendFiles} {
+			t.Run(form.name+" through "+backend, func(t *testing.T) {
+				e, paths, unloaded := dbCorpus(t)
+				srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+				defer srv.Close()
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+				form.before(t, e.home)
+				rec := shadowAfterMove(t, e, srv.URL, backend, form.args, func() { form.move(t, e.home) })
+				if rec.Error != "" || rec.Diff != 0 || rec.FilesKeys != rec.DBKeys {
+					t.Fatalf("repeat after the argument moved: %+v", rec)
+				}
+			})
+		}
+	}
+}
+
+func TestPinSessionsLeavesOtherArguments(t *testing.T) {
+	pinned := map[string]string{"lead": "/p/a.jsonl", "id:lead": "/p/b.jsonl", "": "/p/c.jsonl"}
+	cases := []struct {
+		all        bool
+		args, want []string
+	}{
+		{false, []string{"lead"}, []string{"/p/a.jsonl"}},
+		{false, []string{"lead:7", "id:lead:8"}, []string{"/p/a.jsonl:7", "/p/b.jsonl:8"}},
+		{false, []string{"other", "lead"}, []string{"other", "/p/a.jsonl"}},
+		{false, nil, []string{"/p/c.jsonl"}},
+		{true, nil, nil},
+	}
+	for _, c := range cases {
+		got := pinSessions(options{all: c.all, args: c.args}, pinned).args
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("pinSessions(all=%v, %q) = %q, want %q", c.all, c.args, got, c.want)
+		}
+	}
+	if got := pinSessions(options{args: []string{"lead"}}, nil).args; len(got) != 1 || got[0] != "lead" {
+		t.Errorf("no pinned sessions: %q", got)
+	}
+}
+
+// A backend that takes another transcript for a session argument still differs from the other one: the repeat
+// resolves the argument on its own side and does not read the transcript the answer took.
+func TestShadowShowsABackendThatTakesAnotherTranscript(t *testing.T) {
+	prefix := dbOtherSession[:8]
+	args := []string{"--role", "all", "--max", "0", prefix}
+	t.Run("database answer", func(t *testing.T) {
+		e, paths, unloaded := dbCorpus(t)
+		// the database has no row of the other session and takes the main transcript for it
+		ch := newFakeCH(t, []string{paths[0], paths[2], paths[3]}, unloaded)
+		ch.files[0].session = dbOtherSession
+		srv := httptest.NewServer(ch)
+		defer srv.Close()
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+		rec := shadowAfterMove(t, e, srv.URL, backendDB, args, func() {})
+		if rec.Diff == 0 && rec.Error == "" {
+			t.Fatalf("the database read another transcript, the repeat shows no difference: %+v", rec)
+		}
+	})
+	t.Run("files answer", func(t *testing.T) {
+		e, paths, unloaded := dbCorpus(t)
+		// the database takes the main transcript for the other session too
+		ch := newFakeCH(t, paths, unloaded)
+		ch.files[0].session = dbOtherSession
+		srv := httptest.NewServer(ch)
+		defer srv.Close()
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+		rec := shadowAfterMove(t, e, srv.URL, backendFiles, args, func() {})
+		if rec.Diff == 0 && rec.Error == "" {
+			t.Fatalf("the database resolves the session to another transcript, the repeat shows no difference: %+v", rec)
+		}
+	})
+}
+
+// The input a session argument is pinned by: a live name by its session id, a full id by itself, an id prefix by
+// the id of the transcript the answer found for it when that id starts with the prefix, a path not at all.
+func TestSessionInput(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	nameLiveSession(t, e.home, "synthetic-live", dbOtherSession)
+	main, other := paths[0], paths[1]
+	cases := []struct{ arg, path, want string }{
+		{"synthetic-live", main, dbOtherSession},
+		{"id:synthetic-live", main, dbOtherSession},
+		{sessionID[:6], main, sessionID},
+		{"id:" + sessionID[:8], main, sessionID},
+		{sessionID, other, sessionID},
+		{paths[0], main, ""},
+	}
+	for _, c := range cases {
+		if got, err := sessionInput(c.arg, e.home, c.path); got != c.want || err != nil {
+			t.Errorf("sessionInput(%q, %q) = %q, %v; want %q", c.arg, c.path, got, err, c.want)
+		}
+	}
+	// the answer read a transcript whose id does not start with the prefix: the prefix is not pinned
+	a := &answer{}
+	a.pin(dbOtherSession[:8], e.home, main)
+	if len(a.sessions) != 0 || len(a.unpinned) != 1 || !strings.Contains(a.unpinned[0], "does not start") {
+		t.Errorf("prefix of another id: sessions=%v unpinned=%q", a.sessions, a.unpinned)
+	}
+	// a registry record being written: the live name read is still pinned, another argument may be a live name too
+	if err := os.WriteFile(filepath.Join(e.home, ".claude", "sessions", "1.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sessionInput("synthetic-live", e.home, main); got != dbOtherSession || err != nil {
+		t.Errorf("live name with a broken record: %q, %v", got, err)
+	}
+	a = &answer{}
+	a.pin(sessionID[:8], e.home, main)
+	if len(a.sessions) != 0 || len(a.unpinned) != 1 {
+		t.Errorf("prefix with a broken record: sessions=%v unpinned=%q", a.sessions, a.unpinned)
+	}
+}
+
+// Why an argument stayed unpinned goes from the answer to the journal record of its repeat.
+func TestShadowRecordsUnpinnedArguments(t *testing.T) {
+	rec := shadowRepeat(shadowSpec{Args: []string{"--bad-flag"}, Unpinned: "x: live sessions read with error"}, t.TempDir())
+	if rec.Unpinned != "x: live sessions read with error" {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+// An answer picked for the shadow lists no transcripts beyond what its own lookup does: on a large home such a
+// listing takes seconds, and the agent waits for the answer.
+func TestShadowPinListsNoTranscripts(t *testing.T) {
+	const name = "synthetic-live"
+	forms := []struct {
+		name, arg string
+		backend   string
+		listings  int64 // the answer's own: the files list the names for an id prefix and for the link ids
+	}{
+		{"id prefix through db", dbOtherSession[:8], backendDB, 0},
+		{"live name through db", name, backendDB, 0},
+		{"full id through db", dbOtherSession, backendDB, 0},
+		{"id prefix through files", dbOtherSession[:8], backendFiles, 2},
+		{"live name through files", name, backendFiles, 1},
+	}
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			e, paths, unloaded := dbCorpus(t)
+			srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+			defer srv.Close()
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			nameLiveSession(t, e.home, name, dbOtherSession)
+			var listings atomic.Int64
+			old := transcriptPaths
+			transcriptPaths = func(home string) ([]string, error) {
+				listings.Add(1)
+				return old(home)
+			}
+			t.Cleanup(func() { transcriptPaths = old })
+			var answered int64
+			rec := shadowAfterMove(t, e, srv.URL, form.backend, []string{"--role", "all", "--max", "0", form.arg},
+				func() { answered = listings.Load() })
+			if answered != form.listings {
+				t.Errorf("the answer listed the transcripts %d times, want %d", answered, form.listings)
+			}
+			if rec.Error != "" || rec.Diff != 0 {
+				t.Errorf("repeat %+v", rec)
+			}
+		})
+	}
+}

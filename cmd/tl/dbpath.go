@@ -464,7 +464,8 @@ func (d *dbPath) resolve() ([]source, error) {
 
 func (d *dbPath) resolveSessions() ([]source, error) {
 	args := d.opts.args
-	if len(args) == 0 {
+	current := len(args) == 0
+	if current {
 		if d.e.sessionID == "" {
 			return nil, errors.New("no SESSION and not inside a Claude Code session; name one or use --all")
 		}
@@ -475,6 +476,11 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 		path, err := d.find(arg)
 		if err != nil {
 			return nil, err
+		}
+		if current {
+			d.e.collect.pinCurrent(arg)
+		} else {
+			d.e.collect.pin(arg, d.e.home, path)
 		}
 		src, err := transcript.SourceAt(path)
 		if err != nil {
@@ -1568,6 +1574,7 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage, nil
 	}
+	d.e.collect.pin(ref.id, d.e.home, path)
 	f := d.files[path]
 	var found []sortedHit
 	if f == nil {

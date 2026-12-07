@@ -55,7 +55,8 @@ func resolveWith(opts options, e env, window func(since time.Time) ([]source, er
 		return window(since)
 	}
 	args := opts.args
-	if len(args) == 0 {
+	current := len(args) == 0
+	if current {
 		if e.sessionID == "" {
 			return nil, errors.New("no SESSION and not inside a Claude Code session; name one or use --all")
 		}
@@ -66,6 +67,11 @@ func resolveWith(opts options, e env, window func(since time.Time) ([]source, er
 		path, err := find(a)
 		if err != nil {
 			return nil, err
+		}
+		if current {
+			e.collect.pinCurrent(a)
+		} else {
+			e.collect.pin(a, e.home, path)
 		}
 		src, err := transcript.SourceAt(path)
 		if err != nil {
@@ -292,8 +298,10 @@ func sourceFullID(src source) string {
 	return src.ID
 }
 
-// transcriptPaths lists only transcript names in the same roots searched by find.
-func transcriptPaths(home string) ([]string, error) {
+// transcriptPaths lists only transcript names in the same roots searched by find. A test counts the listings.
+var transcriptPaths = listTranscriptPaths
+
+func listTranscriptPaths(home string) ([]string, error) {
 	var paths []string
 	for _, pattern := range transcriptPatterns(home) {
 		matches, err := filepath.Glob(pattern)
