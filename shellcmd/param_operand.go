@@ -31,6 +31,191 @@ func operandWords(param *syntax.ParamExp) (words [2]*syntax.Word, always bool) {
 	return words, false
 }
 
+// wordSubscript reports a parameter expansion whose subscript bash expands as
+// a word, not as arithmetic.
+type wordSubscript func(*syntax.ParamExp) bool
+
+// anySubscriptWord takes the subscript of an array for a word whatever the
+// array is, but in ${#a[…]}, whose subscript bash reads as arithmetic: for an
+// outer shell whose arrays are not known.
+func anySubscriptWord(param *syntax.ParamExp) bool {
+	return !param.Length
+}
+
+// operandShell is what decides, besides the state of an expansion, which
+// process substitutions its operand runs: whether zsh runs the script, which
+// runs =(…) too and reads every subscript as arithmetic or a key it does not
+// expand again, and the names the script makes indexed arrays.
+type operandShell struct {
+	zsh     bool
+	indexed map[string]bool
+}
+
+// subscriptWord reports ${a[…]} of an array the script does not make indexed,
+// which may be associative: then bash expands the subscript as a string, and
+// the operands of ${X:-word} in it run their <(…) even in double quotes.
+func (sh *operandShell) subscriptWord(param *syntax.ParamExp) bool {
+	return !sh.zsh && anySubscriptWord(param) && param.Param != nil && !sh.indexed[param.Param.Value]
+}
+
+// indexedArrays returns the names nodes, the scripts one shell runs, make
+// indexed arrays, by declare -a, local -a, typeset -a, readonly -a, a=(…),
+// a+=(…), a[i]=…, declare a[i], read -a, readarray or mapfile, and nowhere may
+// make associative: neither by declare -A and the like nor in a way the text
+// does not show, after which no name is taken for indexed. That is a
+// declaration whose words are not literal or that makes a nameref, a command
+// whose name is not literal, and source, ., eval, trap and a declaration run
+// by builtin or command.
+func indexedArrays(nodes ...syntax.Node) map[string]bool {
+	indexed := make(map[string]bool)
+	assoc := make(map[string]bool)
+	dynamic := false
+	for _, node := range nodes {
+		syntax.Walk(node, func(node syntax.Node) bool {
+			switch n := node.(type) {
+			case *syntax.DeclClause:
+				dynamic = declaredArrays(n, indexed, assoc) || dynamic
+			case *syntax.CallExpr:
+				dynamic = calledArrays(n, indexed) || dynamic
+			case *syntax.Assign:
+				if n.Name != nil && (n.Array != nil || n.Index != nil) {
+					indexed[n.Name.Value] = true
+				}
+			}
+			return true
+		})
+	}
+	if dynamic {
+		return nil
+	}
+	for name := range assoc {
+		delete(indexed, name)
+	}
+	return indexed
+}
+
+// declaredArrays marks in indexed and assoc the names that decl, a declare,
+// local, typeset or readonly, makes indexed or associative arrays, and reports
+// a word of it that is not literal or a nameref it makes, which may stand for
+// any array.
+func declaredArrays(decl *syntax.DeclClause, indexed, assoc map[string]bool) (dynamic bool) {
+	if decl.Variant == nil {
+		return false
+	}
+	switch decl.Variant.Value {
+	case "declare", "local", "typeset", "readonly":
+	default:
+		return false
+	}
+	var assocOption, indexedOption bool
+	var names []string
+	for _, arg := range decl.Args {
+		switch {
+		case arg.Name != nil:
+			names = append(names, arg.Name.Value)
+		case arg.Value != nil:
+			word, literal := wordValue(arg.Value)
+			dynamic = dynamic || !literal
+			if !strings.HasPrefix(word, "-") {
+				// A quoted name, such as "a" or "a=()", is a name all the same.
+				name, _, _ := strings.Cut(word, "=")
+				name, _, _ = strings.Cut(name, "[")
+				names = append(names, name)
+				continue
+			}
+			assocOption = assocOption || strings.Contains(word, "A")
+			indexedOption = indexedOption || strings.Contains(word, "a")
+			dynamic = dynamic || strings.Contains(word, "n")
+		}
+	}
+	marked := indexed
+	switch {
+	case assocOption:
+		marked = assoc
+	case !indexedOption:
+		return dynamic
+	}
+	for _, name := range names {
+		marked[name] = true
+	}
+	return dynamic
+}
+
+// hiddenDeclarations are the commands that, run by builtin or command, or
+// with a name the parser does not take for a declaration, such as \declare,
+// may declare a name as the text does not show.
+var hiddenDeclarations = map[string]bool{
+	"declare": true, "local": true, "typeset": true, "readonly": true,
+	"source": true, ".": true, "eval": true, "trap": true,
+}
+
+// calledArrays marks in indexed the array call fills by read -a, readarray or
+// mapfile, and reports a call that may declare a name as the text does not
+// show: a command whose name is not literal, source, ., eval, trap and a
+// declaration run by builtin or command.
+func calledArrays(call *syntax.CallExpr, indexed map[string]bool) (dynamic bool) {
+	if len(call.Args) == 0 {
+		return false
+	}
+	name, literal := wordValue(call.Args[0])
+	switch {
+	case !literal || hiddenDeclarations[name]:
+		return true
+	case name == "builtin" || name == "command":
+		for _, arg := range call.Args[1:] {
+			word, literal := wordValue(arg)
+			if !literal || hiddenDeclarations[word] {
+				return true
+			}
+		}
+	case name == "read" || name == "readarray" || name == "mapfile":
+		if array, ok := filledArray(name, call.Args[1:]); ok {
+			indexed[array] = true
+		}
+	}
+	return false
+}
+
+// filledArray returns the indexed array that read, readarray or mapfile fills
+// given args: the argument of -a for read, the first operand or MAPFILE for
+// the others. ok is false if there is none. A word that is not literal gives
+// the empty name, which names no array: as an option it ends them.
+func filledArray(command string, args []*syntax.Word) (array string, ok bool) {
+	// The options that take an argument; the one of read -a is the array.
+	withArgument := "dnOsuCc"
+	if command == "read" {
+		withArgument = "adinNptu"
+	}
+	for i := 0; i < len(args); i++ {
+		// -- takes no letter for an option and so ends them as any operand does.
+		word, _ := wordValue(args[i])
+		if !strings.HasPrefix(word, "-") {
+			if command == "read" {
+				return "", false
+			}
+			return wordValue(args[i])
+		}
+		for j := 1; j < len(word); j++ {
+			if !strings.ContainsRune(withArgument, rune(word[j])) {
+				continue
+			}
+			value := word[j+1:]
+			if value == "" {
+				i++
+				if i == len(args) {
+					return "", false
+				}
+				value, _ = wordValue(args[i])
+			}
+			if word[j] == 'a' {
+				return value, true
+			}
+			break
+		}
+	}
+	return "MAPFILE", command != "read"
+}
+
 // valueOperand reports an operator whose word may become the value of the
 // expansion.
 func valueOperand(op syntax.ParExpOperator) bool {
@@ -60,9 +245,10 @@ func operandParts(param *syntax.ParamExp) []syntax.WordPart {
 	return parts
 }
 
-// operandHasProcSubstText reports <( or >( in a literal part of the operand
-// of ${X:-word}, ${X#pattern}, ${X/pattern/string} and the like, in which bash
-// runs process substitutions while the parser keeps them as text.
+// operandHasProcSubstText reports <(, >( or the =( of zsh in a literal part of
+// the operand of ${X:-word}, ${X#pattern}, ${X/pattern/string} and the like,
+// in which the shell runs process substitutions while the parser keeps them
+// as text.
 func operandHasProcSubstText(param *syntax.ParamExp) bool {
 	if param.Exp == nil && param.Repl == nil {
 		return false
@@ -73,7 +259,7 @@ func operandHasProcSubstText(param *syntax.ParamExp) bool {
 			continue
 		}
 		for _, part := range word.Parts {
-			if lit, ok := part.(*syntax.Lit); ok && (strings.Contains(lit.Value, "<(") || strings.Contains(lit.Value, ">(")) {
+			if lit, ok := part.(*syntax.Lit); ok && (strings.Contains(lit.Value, "<(") || strings.Contains(lit.Value, ">(") || strings.Contains(lit.Value, "=(")) {
 				return true
 			}
 		}
@@ -82,10 +268,10 @@ func operandHasProcSubstText(param *syntax.ParamExp) bool {
 }
 
 // procSubstParen returns the offset of the parenthesis of a process
-// substitution that opens at offset i of src: < or > and then (, with line
-// continuations between them.
-func procSubstParen(src string, i, end int) (int, bool) {
-	if src[i] != '<' && src[i] != '>' {
+// substitution that opens at offset i of src: < or >, or with equals the = of
+// zsh, and then (, with line continuations between them.
+func procSubstParen(src string, i, end int, equals bool) (int, bool) {
+	if src[i] != '<' && src[i] != '>' && (!equals || src[i] != '=') {
 		return 0, false
 	}
 	j := i + 1
@@ -100,8 +286,11 @@ func procSubstParen(src string, i, end int) (int, bool) {
 // from the source text as a whole: a substitution may hold quotes, ${…} and
 // $(…) that the parser splits into parts of their own, so its end is the
 // first closing parenthesis after which the text parses as one process
-// substitution. Quoted or escaped <( is text.
-func operandProcSubsts(param *syntax.ParamExp, src string) ([][2]int, *operandError) {
+// substitution. Quoted or escaped <( is text. With equals the =(…) of zsh,
+// which runs its list as <(…) does, is one too, wherever it stands: zsh runs
+// one after a space or another IFS character of the operand when it splits
+// words as sh does, which a script may set at any point.
+func operandProcSubsts(param *syntax.ParamExp, src string, equals bool) ([][2]int, *operandError) {
 	if !operandHasProcSubstText(param) {
 		return nil, nil
 	}
@@ -118,7 +307,7 @@ func operandProcSubsts(param *syntax.ParamExp, src string) ([][2]int, *operandEr
 				j++
 				continue
 			}
-			paren, ok := procSubstParen(src, j, end)
+			paren, ok := procSubstParen(src, j, end, equals)
 			if !ok {
 				continue
 			}
@@ -218,12 +407,17 @@ func parsedProcSubstEnd(parts []syntax.WordPart, from, open, paren int, src stri
 // procSubstText returns the source text from the process substitution opened
 // at offset open, with its parenthesis at paren, to offset end, without the
 // line continuations between < or > and the parenthesis, which the parser
-// does not join there.
+// does not join there. The =( of zsh is given as <(, which the parser reads
+// the same way.
 func procSubstText(src string, open, paren, end int) string {
-	if paren == open+1 {
+	opener := src[open : open+1]
+	if opener == "=" {
+		opener = "<"
+	}
+	if paren == open+1 && opener == src[open:open+1] {
 		return src[open:end]
 	}
-	return src[open:open+1] + src[paren:end]
+	return opener + src[paren:end]
 }
 
 // wholeProcSubst reports whether text, which starts with <( or >( and ends
@@ -277,8 +471,11 @@ func operandState(param *syntax.ParamExp, st expansionState) (expansionState, bo
 
 // paramChildren calls fn with the parts of param other than its name and
 // operand, each with the state bash expands it in: the subscript, and the
-// offset and length of ${X:offset:length}, which are arithmetic.
-func paramChildren(param *syntax.ParamExp, st expansionState, fn func(syntax.Node, expansionState)) {
+// offset and length of ${X:offset:length}, which are arithmetic. The
+// subscript of an array that may be associative, as subscript tells, is a
+// string, which bash expands as a word outside double quotes wherever the
+// expansion stands.
+func paramChildren(param *syntax.ParamExp, st expansionState, subscript wordSubscript, fn func(syntax.Node, expansionState)) {
 	if param.NestedParam != nil {
 		fn(param.NestedParam, st)
 	}
@@ -288,6 +485,9 @@ func paramChildren(param *syntax.ParamExp, st expansionState, fn func(syntax.Nod
 			index.quoted = false
 		}
 		index.arith = true
+		if subscript != nil && subscript(param) {
+			index = expansionState{}
+		}
 		fn(param.Index, index)
 	}
 	for _, sub := range param.Subscripts {
@@ -306,8 +506,8 @@ func paramChildren(param *syntax.ParamExp, st expansionState, fn func(syntax.Nod
 
 // walkParam calls fn with the parts of param other than its name, each with
 // the state bash expands it in.
-func walkParam(param *syntax.ParamExp, st expansionState, fn func(syntax.Node, expansionState)) {
-	paramChildren(param, st, fn)
+func walkParam(param *syntax.ParamExp, st expansionState, subscript wordSubscript, fn func(syntax.Node, expansionState)) {
+	paramChildren(param, st, subscript, fn)
 	operand, _ := operandState(param, st)
 	words, _ := operandWords(param)
 	for _, word := range words {
@@ -319,15 +519,16 @@ func walkParam(param *syntax.ParamExp, st expansionState, fn func(syntax.Node, e
 
 // operandContext is where a parameter expansion whose operand holds process
 // substitutions bash runs stands: in a loop body or a background job, as
-// loopCalls and backgroundCalls mark calls.
+// loopCalls and backgroundCalls mark calls. equals is set where zsh may run
+// the =(…) of the operand: outside double quotes.
 type operandContext struct {
-	loop, background bool
+	loop, background, equals bool
 }
 
 // collectOperandContexts records the parameter expansions whose operand
-// holds process substitutions bash runs where they stand, and the loop body or
-// background job they stand in.
-func collectOperandContexts(node syntax.Node, st expansionState, ctx operandContext, out map[*syntax.ParamExp]operandContext) {
+// holds process substitutions the shell sh runs where they stand, and the loop
+// body or background job they stand in.
+func collectOperandContexts(node syntax.Node, st expansionState, ctx operandContext, sh *operandShell, out map[*syntax.ParamExp]operandContext) {
 	switch n := node.(type) {
 	case *syntax.DblQuoted:
 		st.quoted = true
@@ -338,33 +539,36 @@ func collectOperandContexts(node syntax.Node, st expansionState, ctx operandCont
 	case *syntax.Stmt:
 		ctx.background = ctx.background || n.Background
 	case *syntax.Redirect:
-		collectOperandContexts(n.Word, st, ctx, out)
+		collectOperandContexts(n.Word, st, ctx, sh, out)
 		if n.Hdoc != nil {
-			collectOperandContexts(n.Hdoc, expansionState{quoted: true}, ctx, out)
+			collectOperandContexts(n.Hdoc, expansionState{quoted: true}, ctx, sh, out)
 		}
 		return
 	case *syntax.WhileClause:
 		for _, stmt := range n.Cond {
-			collectOperandContexts(stmt, st, ctx, out)
+			collectOperandContexts(stmt, st, ctx, sh, out)
 		}
 		ctx.loop = true
 		for _, stmt := range n.Do {
-			collectOperandContexts(stmt, st, ctx, out)
+			collectOperandContexts(stmt, st, ctx, sh, out)
 		}
 		return
 	case *syntax.ForClause:
-		collectOperandContexts(n.Loop, st, ctx, out)
+		collectOperandContexts(n.Loop, st, ctx, sh, out)
 		ctx.loop = true
 		for _, stmt := range n.Do {
-			collectOperandContexts(stmt, st, ctx, out)
+			collectOperandContexts(stmt, st, ctx, sh, out)
 		}
 		return
 	case *syntax.ParamExp:
+		equals := sh.zsh && !st.quoted
 		if _, runs := operandState(n, st); runs && operandHasProcSubstText(n) {
-			out[n] = ctx
+			here := ctx
+			here.equals = equals
+			out[n] = here
 		}
-		walkParam(n, st, func(child syntax.Node, st expansionState) {
-			collectOperandContexts(child, st, ctx, out)
+		walkParam(n, st, sh.subscriptWord, func(child syntax.Node, st expansionState) {
+			collectOperandContexts(child, st, ctx, sh, out)
 		})
 		return
 	}
@@ -372,19 +576,30 @@ func collectOperandContexts(node syntax.Node, st expansionState, ctx operandCont
 		if child == node || child == nil {
 			return child != nil
 		}
-		collectOperandContexts(child, st, ctx, out)
+		collectOperandContexts(child, st, ctx, sh, out)
 		return false
 	})
 }
 
 // operandContexts finds, on first need, the parameter expansions of the
-// walked file whose operand holds process substitutions bash runs.
+// walked file whose operand holds process substitutions its shell runs.
 func (w *callWalker) operandContexts() map[*syntax.ParamExp]operandContext {
 	if w.operands == nil {
 		w.operands = make(map[*syntax.ParamExp]operandContext)
-		collectOperandContexts(w.file, expansionState{}, operandContext{}, w.operands)
+		sh := operandShell{zsh: viaShell(w.inherited) == "zsh", indexed: indexedArrays(w.shellFiles()...)}
+		collectOperandContexts(w.file, expansionState{}, operandContext{}, &sh, w.operands)
 	}
 	return w.operands
+}
+
+// shellFiles returns the walked script and those that run it in the same
+// shell process, an eval or a subshell, whose arrays it shares.
+func (w *callWalker) shellFiles() []syntax.Node {
+	files := []syntax.Node{w.file}
+	for script := w.script.runBy; script != nil && script.shell == w.script.shell; script = script.runBy {
+		files = append(files, script.file)
+	}
+	return files
 }
 
 // visitParamOperand walks the operand of a ${X:-word}, ${X#pattern},
@@ -406,7 +621,7 @@ func (w *callWalker) visitParamOperand(param *syntax.ParamExp) bool {
 		return false
 	}
 	start := int(param.Pos().Offset())
-	spans, err := operandProcSubsts(param, w.src)
+	spans, err := operandProcSubsts(param, w.src, ctx.equals)
 	if err != nil {
 		// The operand is then walked as the parser gives it, and the error tells that calls may be missing;
 		// those found elsewhere stay, as with a nested script that does not parse.
@@ -418,14 +633,14 @@ func (w *callWalker) visitParamOperand(param *syntax.ParamExp) bool {
 	if len(spans) == 0 {
 		return false
 	}
-	paramChildren(param, expansionState{}, func(child syntax.Node, _ expansionState) {
+	paramChildren(param, expansionState{}, nil, func(child syntax.Node, _ expansionState) {
 		syntax.Walk(child, w.visitFn)
 	})
 	operandSteps(operandParts(param), spans, func(span [2]int) {
 		if w.outerSubstitutionAt(span[0]) {
 			return
 		}
-		paren, _ := procSubstParen(w.src, span[0], span[1])
+		paren, _ := procSubstParen(w.src, span[0], span[1], ctx.equals)
 		from, to := paren+1, span[1]-1
 		pos := make([]int, to-from)
 		for i := range pos {
@@ -491,15 +706,15 @@ func (m *mapped) recordSubst(node syntax.Node, src string, st expansionState) {
 		var spans [][2]int
 		if _, runs := operandState(n, st); runs {
 			// An operand whose substitution has no end found is walked as the parser gives it.
-			spans, _ = operandProcSubsts(n, src)
+			spans, _ = operandProcSubsts(n, src, false)
 		}
 		if len(spans) == 0 {
-			walkParam(n, st, func(child syntax.Node, st expansionState) {
+			walkParam(n, st, anySubscriptWord, func(child syntax.Node, st expansionState) {
 				m.recordSubst(child, src, st)
 			})
 			return
 		}
-		paramChildren(n, st, func(child syntax.Node, st expansionState) {
+		paramChildren(n, st, anySubscriptWord, func(child syntax.Node, st expansionState) {
 			m.recordSubst(child, src, st)
 		})
 		operand, _ := operandState(n, st)
@@ -562,7 +777,7 @@ func valueQuotesProcSubst(param *syntax.ParamExp, src string) bool {
 // are kept as source and recorded.
 func (m *mapped) expandValueWord(param *syntax.ParamExp, src string, vars map[string]string) error {
 	from := int(valueWord(param).Pos().Offset())
-	spans, _ := operandProcSubsts(param, src)
+	spans, _ := operandProcSubsts(param, src, false)
 	var err error
 	operandSteps(operandParts(param), spans, func(span [2]int) {
 		if span[0] < from {
@@ -580,9 +795,9 @@ func (m *mapped) expandValueWord(param *syntax.ParamExp, src string, vars map[st
 	return err
 }
 
-// valueProcSubstText reports a parameter expansion whose value word holds <(
-// or >( as text, at any depth of ${X:-word}: in double quotes it is the text
-// of the value, which a shell that reads it as a script runs.
+// valueProcSubstText reports a parameter expansion whose value word holds <(,
+// >( or =( as text, at any depth of ${X:-word}: in double quotes it is the
+// text of the value, which a shell that reads it as a script runs.
 func valueProcSubstText(part syntax.WordPart) bool {
 	param, ok := part.(*syntax.ParamExp)
 	if !ok || param.Exp == nil || !valueOperand(param.Exp.Op) || param.Exp.Word == nil {

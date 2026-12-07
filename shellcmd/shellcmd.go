@@ -372,15 +372,18 @@ type nestedParseBudget struct {
 	rootWords    map[string]int
 	script       *walkedScript
 	nestedLocals []savedValue
-	// newShell is set while the script of a new shell process is parsed.
+	// newShell is set while the script of a new shell process is parsed; shells counts the new shell processes
+	// the script being parsed is nested in.
 	newShell bool
+	shells   int
 }
 
 // enterShell marks the scripts parsed until the func it returns is called as run by a new shell process.
 func (b *nestedParseBudget) enterShell() func() {
 	previous := b.newShell
 	b.newShell = true
-	return func() { b.newShell = previous }
+	b.shells++
+	return func() { b.newShell = previous; b.shells-- }
 }
 
 // inNewShell reports whether the script being walked, or one that runs it, is run by a new shell process. Such a
@@ -1585,7 +1588,7 @@ func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited
 
 	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly}
 	walker.visitFn = walker.visit
-	walker.script = walkedScript{file: file, src: src, runBy: budget.script, newShell: budget.newShell}
+	walker.script = walkedScript{file: file, src: src, runBy: budget.script, newShell: budget.newShell, shell: budget.shells}
 	budget.script = &walker.script
 	defer func(runBy *walkedScript) { budget.script = runBy }(walker.script.runBy)
 	syntax.Walk(file, walker.visitFn)
@@ -5002,13 +5005,15 @@ func (w *callWalker) uncalledName(name string) bool {
 }
 
 // walkedScript is a script being walked, what its words show of the commands it runs, found on first need, the
-// script that runs it, and whether a new shell process runs it.
+// script that runs it, and whether a new shell process runs it. shell is the count of new shell processes it is
+// nested in: a script runs in the process of the one that runs it when the counts are equal.
 type walkedScript struct {
 	file     *syntax.File
 	src      string
 	calls    *scriptCalls
 	runBy    *walkedScript
 	newShell bool
+	shell    int
 }
 
 // walkedScripts reports whether any script being walked, this one and those that run it, is as test says; it is
@@ -8064,12 +8069,17 @@ func viaUsesKornShell(via []string) bool {
 }
 
 func viaUsesFishShell(via []string) bool {
+	return viaShell(via) == "fish"
+}
+
+// viaShell returns the shell that runs the script via leads to: the last shell on it, or "" if there is none.
+func viaShell(via []string) string {
 	for i := len(via) - 1; i >= 0; i-- {
 		if isShell(via[i]) {
-			return via[i] == "fish"
+			return via[i]
 		}
 	}
-	return false
+	return ""
 }
 
 func kornScriptUsesAlias(src string) bool {

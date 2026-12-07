@@ -82,7 +82,7 @@ var paramPatternCases = []string{
 	"a=(1); b=(0); echo \"${a[b[${X:-<(mark 101)}]]}\"",
 	"a=(1); b=(0); echo $(( a[b[${X:-<(mark 101)}]] ))",
 	"X=abc; echo ${X:1:a[${Y:-<(mark 101)}]}",
-	"(( ${a[${X:-<(mark 101)}]} ))",
+	"a=(1); (( ${a[${X:-<(mark 101)}]} ))",
 	"(( a[\"${X:-<(mark 101)}\"] ))",
 	// The offset and length of ${X:offset:length} are arithmetic.
 	"X=abc; echo ${X:1:${Y:-<(mark 101)}}",
@@ -110,7 +110,7 @@ func TestFindParamPatternProcessSubstitution(t *testing.T) {
 		"X=abc; cat <<'EOF'\n${X%<(mark 101)}\nEOF":           none,
 		"X=1; echo \"${X:+<(mark 101)}\"":                     none,
 		"cat ${X:-x\"<(mark 101)\"}":                          none,
-		"(( ${a[${X:-<(mark 101)}]} ))":                       none,
+		"a=(1); (( ${a[${X:-<(mark 101)}]} ))":                none,
 		"(( a[\"${X:-<(mark 101)}\"] ))":                      none,
 		"X=abc; echo ${X:1:${Y:-<(mark 101)}}":                none,
 		"X=abc; echo ${X:${Y:-<(mark 101)}}":                  none,
