@@ -32,6 +32,12 @@ categories:
               The shell snippets are cases of the parser's tests handed to
               shellcmd.Calls; the file runs fish only with fixed `builtin -n`
               and `functions -an` to list its names.
+          - file: "shellcmd/param_operand_assoc_zsh_test.go"
+            reason: >-
+              The snippets with kill are rows of a table handed only to
+              shellcmd.Find through checkOperandCalls; the file starts bash and
+              zsh only on its cases that call a stub named mark, never on the
+              rows with kill.
   typesafety: {enabled: true}
   security: {enabled: true}
   deadcode: {enabled: true}
