@@ -746,6 +746,7 @@ func TestParseFileRowUsesStoredCWDWithoutReadingRollout(t *testing.T) {
 	set("mtime", "2026-11-24 00:00:00.000")
 	set("first_ts", "1970-01-01 00:00:00.000")
 	set("last_ts", "1970-01-01 00:00:00.000")
+	set("start_ts", "1970-01-01 00:00:00.000")
 	set("session", "rollout")
 	set("cwd", "/work/akit")
 	parsed, _, _, err := parseFileRow(home, row)

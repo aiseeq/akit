@@ -50,6 +50,8 @@ type fakeCH struct {
 	fail         map[string]bool
 	legacyUsage  bool
 	noFlatLen    bool // the events table has rows loaded before flat_len, with 0 there
+	// rows loaded before start_ts: noStarts — with 0 there, noStartColumn — the table has no such column yet
+	noStarts, noStartColumn bool
 }
 
 type chFile struct {
@@ -58,6 +60,8 @@ type chFile struct {
 	session, parent, project    string
 	mtime                       time.Time
 	first                       time.Time
+	start                       time.Time // start_ts as the loader writes it: transcript.LineStart of the first lines
+	startLines                  int       // start_lines: the first lines looked at for it
 	lines, evLines              int
 	loaded                      time.Time
 	events                      []chEvent
@@ -138,6 +142,10 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 		f := &chFile{id: uint64(i+1) << 22, path: path, lines: n, evLines: n, loaded: time.Now()}
 		for _, l := range lines {
 			f.raw = append(f.raw, strings.TrimRight(l, "\r\n"))
+		}
+		for i := 0; i < min(n, transcript.SourceStartLines) && f.start.IsZero(); i++ {
+			f.startLines = i + 1
+			f.start, _ = transcript.LineStart([]byte(f.raw[i]))
 		}
 		st, err := os.Stat(path)
 		if err != nil {
@@ -295,12 +303,25 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			row(0)
 		}
 	case "files":
+		withStarts := strings.Contains(sql, "toUnixTimestamp64Milli(start_ts), start_lines FROM")
+		if withStarts && s.noStartColumn {
+			w.Header().Set("X-ClickHouse-Exception-Code", "47")
+			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
+			return
+		}
+		if !withStarts && !strings.Contains(sql, "cwd, 0, 0 FROM") {
+			s.t.Errorf("files without the start columns: %s", sql)
+		}
 		for _, f := range s.files {
 			if !fakeFileMatches(q, sql, f) {
 				continue
 			}
+			start, startLines := ms(f.start), f.startLines
+			if !withStarts || s.noStarts {
+				start, startLines = 0, 0
+			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
-				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd)
+				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, start, startLines)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))
@@ -1702,10 +1723,10 @@ func TestDBUntilUsesEarliestStoredEvent(t *testing.T) {
 	if strings.Contains(w.sql, "first_ts") || w.params["file_until"] != "" {
 		t.Fatalf("--until should be applied using the loaded first raw timestamp: SQL=%q params=%v", w.sql, w.params)
 	}
-	before := &dbFile{mtime: cutoff, first: cutoff.Add(-time.Second)}
-	after := &dbFile{mtime: cutoff, first: cutoff.Add(time.Second)}
+	before := &dbFile{mtime: cutoff, start: cutoff.Add(-time.Second)}
+	after := &dbFile{mtime: cutoff, start: cutoff.Add(time.Second)}
 	if !d.selectedAll(before, cutoff.Add(-time.Hour)) || d.selectedAll(after, cutoff.Add(-time.Hour)) {
-		t.Fatal("--until did not select sessions by their first event time")
+		t.Fatal("--until did not select sessions by their start")
 	}
 }
 

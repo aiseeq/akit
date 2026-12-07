@@ -519,7 +519,7 @@ func (l *loader) rewind(f *file, why string) error {
 	if err := l.flush(); err != nil {
 		return err
 	}
-	f.lines, f.evLines, f.ingested, f.complete, f.tail = 0, 0, 0, 0, 0
+	f.lines, f.evLines, f.ingested, f.complete, f.tail, f.start = 0, 0, 0, 0, 0, startScan{}
 	f.first, f.last, f.bad, f.badBase, f.name, f.follow, f.parsed = time.Time{}, time.Time{}, 0, 0, "", nil, 0
 	return l.truncate(f, "rewind ("+why+")", true)
 }
@@ -821,6 +821,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		raw, next, _ := bytes.Cut(rest, []byte{'\n'})
 		if line > f.lines {
 			b.rawPart(f, line)
+			f.start.add(line, raw)
 			rawRow(&b.raw, f.id, line, off, raw)
 			b.rawRows++
 			b.rawBytes += int64(len(raw) + 1)

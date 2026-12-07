@@ -127,7 +127,7 @@ func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, nil)
 	for i, p := range paths {
-		files[p] = &dbFile{id: ch.files[i].id, path: p}
+		files[p] = &dbFile{id: ch.files[i].id, path: p, mtime: e.now, lines: 2}
 	}
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
@@ -141,7 +141,7 @@ func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, p := range paths {
-		if got := files[p].first; !got.Equal(want.Add(time.Duration(i) * time.Minute)) {
+		if got := files[p].start; !got.Equal(want.Add(time.Duration(i) * time.Minute)) {
 			t.Fatalf("file %d start=%s, want %s; requests=%v", i, got, want.Add(time.Duration(i)*time.Minute), ch.requests())
 		}
 	}
@@ -173,14 +173,15 @@ func TestReview2UntilStartRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := &dbFile{id: ch.files[0].id, path: p, first: tc.first}
+			// loaded before the stored starts and modified after --until: only raw tells whether it starts after it
+			f := &dbFile{id: ch.files[0].id, path: p, first: tc.first, mtime: cutoff.Add(time.Hour), lines: len(tc.raw)}
 			d := &dbPath{c: c, ctx: context.Background(), opts: options{until: cutoff}, files: map[string]*dbFile{p: f}}
 			if err := d.loadFileStarts(); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("got=%s expected=%s", f.first, tc.want)
-			if !f.first.Equal(tc.want) {
-				t.Fatalf("got first timestamp %s, want %s", f.first, tc.want)
+			t.Logf("got=%s expected=%s", f.start, tc.want)
+			if !f.start.Equal(tc.want) {
+				t.Fatalf("got start %s, want %s", f.start, tc.want)
 			}
 		})
 	}

@@ -126,8 +126,14 @@ func (e *ServerError) Error() string {
 // Busy reports whether the server refused the query because too many ran at once.
 func (e *ServerError) Busy() bool { return e.code == tooManyQueries }
 
-// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES.
-const tooManyQueries = "202"
+// UnknownColumn reports whether the query names a column the table does not have.
+func (e *ServerError) UnknownColumn() bool { return e.code == unknownIdentifier }
+
+// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES, unknownIdentifier UNKNOWN_IDENTIFIER.
+const (
+	tooManyQueries    = "202"
+	unknownIdentifier = "47"
+)
 
 // Query is one read: the statement with typed parameters, their values and the settings of this query.
 // Name goes to log_comment after the tool name, so the query is found in system.query_log by it.

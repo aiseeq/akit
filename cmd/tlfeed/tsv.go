@@ -121,7 +121,7 @@ const (
 	eventColumns = "ts, file_id, session, kind, project, line, seq, role, who, text, images, error, subtype, model, reply_id, " +
 		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
-		"first_ts, last_ts, bad, tail, gen, dirty, ver, cwd"
+		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd"
 	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo"
@@ -245,6 +245,12 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.num(f.inode)
 	r.ms(f.first)
 	r.ms(f.last)
+	if f.start.found {
+		r.ms(f.start.at)
+	} else {
+		r.ms(time.Time{})
+	}
+	r.num(uint64(f.start.lines))
 	r.num(uint64(max(f.bad, 0)))
 	r.num(f.tail)
 	r.num(f.gen)

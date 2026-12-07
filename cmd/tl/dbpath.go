@@ -68,10 +68,16 @@ type dbFile struct {
 	desc    string
 	mtime   time.Time
 	first   time.Time
-	lines   int
-	evLines int
-	loaded  time.Time // when the loader wrote this row
-	bad     int       // lines the loader could not parse
+	// start is when the transcript starts as transcript.SelectSources tells it for --until: zero when unknown or
+	// surely not after --until, so the transcript stays. The loader stores it: storedStart, or nothing in the
+	// first startLines lines; a row loaded before that has startLines 0.
+	start       time.Time
+	storedStart time.Time
+	startLines  int
+	lines       int
+	evLines     int
+	loaded      time.Time // when the loader wrote this row
+	bad         int       // lines the loader could not parse
 }
 
 type dbPath struct {
@@ -250,24 +256,34 @@ func (d *dbPath) loadFiles() error {
 	if err != nil {
 		return err
 	}
-	rows, err := d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
-		"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
-		"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd FROM files FINAL WHERE " + where.sql,
-		Params: where.params})
+	ask := func(starts string) ([][]string, error) {
+		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
+			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
+			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, " + starts + " FROM files FINAL WHERE " + where.sql,
+			Params: where.params})
+	}
+	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines")
+	// a table the loader has not migrated yet: every row is one loaded before the start columns
+	if server := (*chServerError)(nil); errors.As(err, &server) && server.UnknownColumn() {
+		rows, err = ask("0, 0")
+	}
 	if err != nil {
 		return err
 	}
 	d.files = make(map[string]*dbFile, len(rows))
 	for _, row := range rows {
-		if len(row) != 15 {
-			return fmt.Errorf("files: %d fields in a row, want 15", len(row))
+		if len(row) != 17 {
+			return fmt.Errorf("files: %d fields in a row, want 17", len(row))
 		}
 		p := fields{row: row}
 		f := &dbFile{id: p.uint(0), path: row[1], name: row[2], desc: row[3], lines: p.int(4), evLines: p.int(5),
 			loaded: time.UnixMilli(int64(p.uint(6))), bad: p.int(7), mtime: time.UnixMilli(int64(p.uint(8))),
-			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14]}
+			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], startLines: p.int(16)}
 		if first := p.uint(9); first != 0 {
 			f.first = time.UnixMilli(int64(first))
+		}
+		if start := p.uint(15); start != 0 {
+			f.storedStart = time.UnixMilli(int64(start))
 		}
 		if p.err != nil {
 			return fmt.Errorf("files: %w", p.err)
@@ -278,7 +294,8 @@ func (d *dbPath) loadFiles() error {
 		}
 		d.files[f.path] = f
 	}
-	if !d.opts.until.IsZero() {
+	// --until leaves out of --all the transcripts that start after it; a session call names its transcripts.
+	if d.opts.all && !d.opts.until.IsZero() {
 		if err := d.loadFileStarts(); err != nil {
 			return err
 		}
@@ -293,13 +310,22 @@ func (d *dbPath) loadFileStarts() error {
 		base := filepath.Base(f.path)
 		if stamp, ok := strings.CutPrefix(base, "rollout-"); ok && len(stamp) >= len("2006-01-02T15-04-05") {
 			if at, err := time.ParseInLocation("2006-01-02T15-04-05", stamp[:len("2006-01-02T15-04-05")], time.Local); err == nil {
-				f.first = at
+				f.start = at
 				continue
 			}
 		}
+		// the loader's start: its first timestamp, or none in all the first lines of the row
+		if !f.storedStart.IsZero() || f.startLines >= min(f.lines, transcript.SourceStartLines) {
+			f.start = f.storedStart
+			continue
+		}
+		// A row loaded before the loader stored starts. Its lines were written by its mtime, which older rows
+		// keep in whole seconds: a transcript modified a second before --until or earlier starts by then.
+		if !f.mtime.Add(time.Second).After(d.opts.until) {
+			continue
+		}
 		// Match transcript.sourceStart: use the first parseable timestamp in
 		// the first 64 raw lines, including service rows and out-of-order events.
-		f.first = time.Time{}
 		files = append(files, f)
 		byID[f.id] = f
 	}
@@ -314,7 +340,7 @@ func (d *dbPath) loadFileStarts() error {
 		}
 		unresolved := make([]uint64, 0, len(ids))
 		for _, id := range ids {
-			if f := byID[id]; f != nil && f.first.IsZero() {
+			if f := byID[id]; f != nil && f.start.IsZero() {
 				unresolved = append(unresolved, id)
 			}
 		}
@@ -346,7 +372,7 @@ func (d *dbPath) loadFileStartRows(ids []uint64, byID map[uint64]*dbFile, linePr
 			continue
 		}
 		if at, e := time.Parse(time.RFC3339Nano, row[2]); e == nil {
-			f.first = at
+			f.start = at
 			seen[id] = true
 		}
 	}
@@ -568,7 +594,7 @@ func (d *dbPath) resolveAll() ([]source, error) {
 }
 
 func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
-	if f.mtime.Before(since) || !d.opts.until.IsZero() && f.first.After(d.opts.until) {
+	if f.mtime.Before(since) || !d.opts.until.IsZero() && f.start.After(d.opts.until) {
 		return false
 	}
 	if f.kind == "codex" && !d.opts.codex || f.kind == transcriptdb.KindCodexExt && !d.opts.codexExt || f.kind == "sub" && d.opts.noSubagents {

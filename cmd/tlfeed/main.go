@@ -32,6 +32,10 @@ Usage:
                                  wait_calls rows with what the raw lines give; not seen: rows missing
                                  before the first one of a file, all of them too. Lines loaded meanwhile
                                  by a loader without the table count as problems until they expire
+  tlfeed --fill-starts [flags]   give the files rows loaded before start_ts their start (tl --until reads
+                                 their first lines from raw else): from the file when it is the one loaded,
+                                 else from raw; --fill-rate N files a second (default 50); holds the loader
+                                 lock, so it runs while the loader is stopped
   tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete; reads
                                  all of them whole, over 10 minutes: next to other work run it under
                                  nice ionice -c3; after an install --verify N and the state file's
@@ -88,6 +92,8 @@ type options struct {
 	materialize bool
 	verify      int
 	check       bool
+	fillStarts  bool
+	fillRate    int
 }
 
 func parse(args []string) (options, error) {
@@ -103,6 +109,8 @@ func parse(args []string) (options, error) {
 	fs.BoolVar(&o.materialize, "materialize", false, "")
 	fs.IntVar(&o.verify, "verify", 0, "")
 	fs.BoolVar(&o.check, "check", false, "")
+	fs.BoolVar(&o.fillStarts, "fill-starts", false, "")
+	fs.IntVar(&o.fillRate, "fill-rate", 50, "")
 	fs.DurationVar(&o.cfg.tick, "tick", time.Second, "")
 	fs.DurationVar(&o.cfg.idle, "idle", time.Hour, "")
 	fs.DurationVar(&o.cfg.sweep, "sweep", 5*time.Minute, "")
@@ -127,15 +135,17 @@ func parse(args []string) (options, error) {
 		return o, fmt.Errorf("--beat must be above 0 and at most 60s")
 	case o.verify < 0:
 		return o, fmt.Errorf("--verify N: N must be above 0")
+	case o.fillRate <= 0:
+		return o, fmt.Errorf("--fill-rate N: N must be above 0")
 	}
 	modes := 0
-	for _, on := range []bool{o.cfg.once, o.materialize, o.verify > 0, o.check} {
+	for _, on := range []bool{o.cfg.once, o.materialize, o.verify > 0, o.check, o.fillStarts} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return o, fmt.Errorf("--once, --materialize, --verify and --check do not go together")
+		return o, fmt.Errorf("--once, --materialize, --verify, --check and --fill-starts do not go together")
 	}
 	o.cfg.home = filepath.Clean(o.cfg.home)
 	stateGiven := false
@@ -188,8 +198,39 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case o.check:
 		ok, err := c.check()
 		return result(err, ok, stderr)
+	case o.fillStarts:
+		return fillStarts(o, srv, stderr)
 	}
 	return load(o, srv, stderr)
+}
+
+// fillStarts runs tlfeed --fill-starts: no state file, the loader lock held as a loader holds it.
+func fillStarts(o options, srv *server, stderr io.Writer) int {
+	stop := make(chan struct{})
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		<-sigs
+		close(stop)
+	}()
+	l := newLoader(o.cfg, srv, stop, stderr, newStatus(""))
+	l.dirs.w = noWatch{}
+	if err := l.lock(); err != nil {
+		if errors.Is(err, errStopped) {
+			return 1
+		}
+		l.logf("%v", err)
+		return 2 // as a loader that finds the lock taken
+	}
+	start := time.Now()
+	fromFile, fromRaw, err := l.fillStarts(o.fillRate)
+	if err != nil {
+		l.logf("fill starts: %v (after %d from files, %d from raw)", err, fromFile, fromRaw)
+		return 1
+	}
+	l.logf("fill starts: %d from files, %d from raw in %s", fromFile, fromRaw, time.Since(start).Round(time.Second))
+	return 0
 }
 
 func result(err error, ok bool, stderr io.Writer) int {

@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS {db}.files
     inode UInt64,
     first_ts DateTime64(3, 'UTC'),
     last_ts DateTime64(3, 'UTC'),
+    -- the start of the transcript as transcript.LineStart gives it: the first timestamp of its first 64 lines, 0 when none
+    start_ts DateTime64(3, 'UTC') DEFAULT 0,
+    -- first lines looked at for start_ts; 0 on rows loaded before the column until tlfeed --fill-starts
+    start_lines UInt8 DEFAULT 0,
     bad UInt32,                           -- lines the parser could not read
     tail UInt64,                          -- first 8 bytes of sha256 of the last 256 ingested bytes
     gen UInt64,                           -- generation: new at every delete of rows to load them again, never the same for two loaders
@@ -99,6 +103,8 @@ ALTER TABLE {db}.files MODIFY COLUMN gen UInt64;
 ALTER TABLE {db}.files MODIFY COLUMN mtime DateTime64(3, 'UTC');
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS description String AFTER name;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS cwd String AFTER description;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS start_ts DateTime64(3, 'UTC') DEFAULT 0 AFTER last_ts;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS start_lines UInt8 DEFAULT 0 AFTER start_ts;
 ALTER TABLE {db}.files MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288;
 
 CREATE TABLE IF NOT EXISTS {db}.raw

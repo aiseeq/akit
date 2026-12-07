@@ -41,6 +41,7 @@ type file struct {
 	bad         int
 	metadataErr error
 	first, last time.Time
+	start       startScan
 	follow      *transcript.Follow
 	done        []waitrec.Record // command results of the piece being parsed
 	parsed      int64            // bytes the parser has read
@@ -61,18 +62,37 @@ type stored struct {
 	lines, evLines int
 	ingested       int64
 	tail           uint64
+	start          startScan
 }
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, ingested: f.ingested, tail: f.tail}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, ingested: f.ingested, tail: f.tail, start: f.start}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
-	c.lines, c.evLines, c.ingested, c.tail = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail
+	c.lines, c.evLines, c.ingested, c.tail, c.start = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail, f.ack.start
 	return &c
+}
+
+// startScan is the start of a transcript as transcript.LineStart gives it over its first lines, which tl reads instead
+// of those lines: at is the first time found, lines the first lines looked at. A row loaded before these columns has
+// lines 0, as one of an empty file: tl tells them apart by the lines of the file.
+type startScan struct {
+	at    time.Time
+	found bool
+	lines int
+}
+
+// add looks at line n of the file: it counts only when every line before it was looked at.
+func (s *startScan) add(n int, raw []byte) {
+	if s.found || n != s.lines+1 || n > transcript.SourceStartLines {
+		return
+	}
+	s.lines = n
+	s.at, s.found = transcript.LineStart(raw)
 }
 
 // describe sets the source fields that come from the path.

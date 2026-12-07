@@ -227,6 +227,16 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			fmt.Fprintln(w, escapeRow(got))
 		}
+	case rawHeadRe.MatchString(q):
+		m := rawHeadRe.FindStringSubmatch(q)
+		last, _ := strconv.Atoi(m[2])
+		for id := range strings.SplitSeq(m[1], ",") {
+			for _, row := range f.fileRaw(id) {
+				if n, _ := strconv.Atoi(row[1]); n <= last {
+					fmt.Fprintln(w, escapeRow([]string{row[0], row[1], row[3]}))
+				}
+			}
+		}
 	case rawAllRe.MatchString(q):
 		for _, row := range f.fileRaw(rawAllRe.FindStringSubmatch(q)[1]) {
 			fmt.Fprintln(w, row[3])
@@ -439,6 +449,7 @@ var (
 	waitSelRe = regexp.MustCompile(`^SELECT ver, line, seq, rec, .* FROM \w+\.wait_calls WHERE file_id = (\d+) AND line <= (\d+) AND `)
 	rawAllRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) ORDER BY line `)
 	rawSelRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) AND line <= (\d+) ORDER BY line `)
+	rawHeadRe = regexp.MustCompile(`^SELECT file_id, line, raw FROM \w+\.raw WHERE file_id IN \(([\d,]+)\) AND line <= (\d+) ORDER BY file_id, line `)
 )
 
 // selectWaits — the wait_calls rows a select of verifyWaits asks for, the times in milliseconds.

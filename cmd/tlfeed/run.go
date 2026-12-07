@@ -35,6 +35,8 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 		lines: p.int(c("lines")), evLines: p.int(c("ev_lines")), mtime: p.time(c("mtime")), inode: p.uint(c("inode")),
 		first: p.time(c("first_ts")), last: p.time(c("last_ts")), bad: p.int(c("bad")), tail: p.uint(c("tail")),
 		gen: p.uint(c("gen"))}
+	f.start.at, f.start.lines = p.time(c("start_ts")), p.int(c("start_lines"))
+	f.start.found = !f.start.at.IsZero()
 	dirty = p.uint(c("dirty")) != 0
 	ver = p.uint(c("ver"))
 	if p.err != nil {

@@ -264,6 +264,22 @@ func StartsAfter(path string, head io.Reader, until time.Time) bool {
 	return err == nil && known && started.After(until)
 }
 
+// LineStart is the time one of the first SourceStartLines lines gives the start of its transcript: its parseable
+// "timestamp".
+func LineStart(line []byte) (time.Time, bool) {
+	var rec struct {
+		Timestamp string `json:"timestamp"`
+	}
+	if json.Unmarshal(line, &rec) != nil || rec.Timestamp == "" {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
+	return at, err == nil
+}
+
+// RolloutStart is the start time a codex rollout file name gives, in local time.
+func RolloutStart(path string) (time.Time, bool) { return rolloutStart(path) }
+
 func rolloutStart(path string) (time.Time, bool) {
 	stamp, ok := strings.CutPrefix(filepath.Base(path), "rollout-")
 	if !ok || len(stamp) < len(rolloutStamp) {
@@ -277,14 +293,7 @@ func linesStart(r io.Reader) (time.Time, bool, error) {
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 4096), 1<<20)
 	for lines := 0; lines < SourceStartLines && s.Scan(); lines++ {
-		var rec struct {
-			Timestamp string `json:"timestamp"`
-		}
-		if json.Unmarshal(s.Bytes(), &rec) != nil || rec.Timestamp == "" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, rec.Timestamp)
-		if err == nil {
+		if at, ok := LineStart(s.Bytes()); ok {
 			return at, true, nil
 		}
 	}
