@@ -9,7 +9,7 @@ import (
 )
 
 func TestMachineHelp(t *testing.T) {
-	clihelp.CheckSource(t, ".", machineHelp, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
+	clihelp.CheckSource(t, ".", machineHelp, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
 	if machineHelp.Commands[0].Rest != "args" || !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe positional session or reference arguments")
 	}

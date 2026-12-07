@@ -28,19 +28,22 @@ func admission(sources []source, args []string, stdout, stderr io.Writer, cache 
 	if backendFromEnv(io.Discard) == backendDB {
 		env["TL_FALLBACK_CHILD"] = "1"
 	}
-	return admitRead(func() int64 {
-		var size int64
-		for _, src := range sources {
-			if cache != nil && cache.valid(src.Path) || replies != nil && replies.Valid(src.Path, rejectBad) {
-				continue
-			}
-			// Файл, пропавший после выбора, не в счёт: его ошибку чтения scan отдаст в итог, как раньше.
-			if info, err := os.Stat(src.Path); err == nil {
-				size += info.Size()
-			}
+	return admitRead(func() int64 { return readSize(sources, cache, replies, rejectBad) }, env, args, stdout, stderr)
+}
+
+// readSize is what admission weighs: the bytes of sources a files read takes past the caches.
+func readSize(sources []source, cache *waitCache, replies *replycache.Cache, rejectBad bool) int64 {
+	var size int64
+	for _, src := range sources {
+		if cache != nil && cache.valid(src.Path) || replies != nil && replies.Valid(src.Path, rejectBad) {
+			continue
 		}
-		return size
-	}, env, args, stdout, stderr)
+		// Файл, пропавший после выбора, не в счёт: его ошибку чтения scan отдаст в итог, как раньше.
+		if info, err := os.Stat(src.Path); err == nil {
+			size += info.Size()
+		}
+	}
+	return size
 }
 
 // admitRead — admission для чтения в readSize байт; env — переменные перезапуска под очередью.
@@ -55,7 +58,9 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 		runtime.GOMAXPROCS(threads)
 	}
 	if !set {
-		if readSize() < heavyThreshold {
+		// A shadow repeat reads where its launcher put it: a repeat run again under the queue would print its answer
+		// instead of comparing it.
+		if os.Getenv(shadowChildEnv) != "" || readSize() < heavyThreshold {
 			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
 			return 0, false, nil
 		}

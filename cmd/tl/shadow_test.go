@@ -372,6 +372,7 @@ func TestGraftServiceLinesAreFiltered(t *testing.T) {
 }
 
 func TestShadowLauncherWarnsAfterGraftAdmissionAndWaits(t *testing.T) {
+	stubShadowReadSize(t, heavyThreshold) // the queue path
 	oldWarnAfter, oldCommand := shadowRepeatWarnAfter, shadowCommand
 	shadowRepeatWarnAfter = 50 * time.Millisecond
 	dir := t.TempDir()
@@ -391,7 +392,7 @@ func TestShadowLauncherWarnsAfterGraftAdmissionAndWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(dir, "errors.log")
+	logPath := filepath.Join(spec.Slots, shadowLogName)
 	done := make(chan error, 1)
 	go func() { done <- runShadowLauncher(specPath, logPath, backendDB) }()
 	readLog := func() string {
@@ -502,6 +503,7 @@ func TestDatabaseRepeatRunsPastOldTimeout(t *testing.T) {
 }
 
 func TestShadowLauncherHoldsSlotsThroughWarningAndCompletion(t *testing.T) {
+	stubShadowReadSize(t, heavyThreshold) // the queue path
 	oldWarnAfter, oldCommand := shadowRepeatWarnAfter, shadowCommand
 	shadowRepeatWarnAfter = 20 * time.Millisecond
 	marker := filepath.Join(t.TempDir(), "backend")
@@ -523,7 +525,7 @@ func TestShadowLauncherHoldsSlotsThroughWarningAndCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- runShadowLauncher(specPath, filepath.Join(dir, "errors.log"), backendDB) }()
+	go func() { done <- runShadowLauncher(specPath, slotsLog(specPath), backendDB) }()
 	waitFor(t, "shadow repeat slot", func() bool {
 		heldMu.Lock()
 		held := len(heldSlots) > heldBefore
@@ -540,7 +542,7 @@ func TestShadowLauncherHoldsSlotsThroughWarningAndCompletion(t *testing.T) {
 	if free, err := slotFree(spec.Slots, "all", shadowAll); err != nil || !free {
 		t.Fatalf("slot after completed repeat: free=%v err=%v", free, err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "errors.log"))
+	data, err := os.ReadFile(slotsLog(specPath))
 	if err != nil || !strings.Contains(string(data), "still running") {
 		t.Fatalf("long-repeat warning = %q, err=%v", data, err)
 	}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -68,6 +69,24 @@ func lockShadowResultTimeout(path string, timeout time.Duration) (func(), *os.Fi
 			fmt.Fprintf(os.Stderr, "tl: release shadow lock: %v\n", err)
 		}
 	}, f, true, nil
+}
+
+// shadowSlotPoll is how often a repeat waiting for a slot tries it again.
+var shadowSlotPoll = 200 * time.Millisecond
+
+// waitShadowSlot holds the lock file at path once no other process holds it, or ends with ctx.
+func waitShadowSlot(ctx context.Context, path string) (func(), error) {
+	for {
+		release, err := takeSlot(path)
+		if err != nil || release != nil {
+			return release, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(shadowSlotPoll):
+		}
+	}
 }
 
 // detached starts the repeat in a session of its own: it outlives the call and its terminal.

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"syscall"
@@ -24,5 +25,8 @@ func lockShadowResultTimeout(path string, _ time.Duration) (func(), *os.File, bo
 	release, f, err := lockShadowResult(path)
 	return release, f, err == nil, err
 }
+
+// waitShadowSlot: no repeat starts here, see takeSlot.
+func waitShadowSlot(context.Context, string) (func(), error) { return func() {}, nil }
 
 func detached() *syscall.SysProcAttr { return nil }

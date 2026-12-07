@@ -12,12 +12,14 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/aiseeq/akit/transcriptdb"
@@ -383,7 +385,230 @@ func spawnShadow(specPath, logPath, primary string) error {
 	return closeErr
 }
 
+// shadowHeavyEvery is how often a heavy files repeat of one form may run: such a repeat waits for the machine queue
+// and holds it for minutes.
+const shadowHeavyEvery = time.Hour
+
+// shadowStopDelay is how long a stopped repeat may take to end before it is killed.
+var shadowStopDelay = 10 * time.Second
+
+// shadowLightLimit is how long a light repeat may wait for its slot, and then how long it may run: a stuck one would
+// hold the slot, and the light repeats after it would not start.
+var shadowLightLimit = 10 * time.Minute
+
+// shadowLightLockName is the slot of light repeats: they run past the machine queue, one at a time, and the others
+// wait for it.
+const shadowLightLockName = "light.lock"
+
+// shadowHeavyLooseFlags do not make a heavy form of their own: the window goes with its value, a pattern keeps only its
+// name.
+var (
+	shadowWindowFlags  = []string{"--since", "--until"}
+	shadowPatternFlags = []string{"--grep", "--raw", "--wait"}
+)
+
+// shadowReadSize is the read of the files repeat of spec, weighed by readSize as admission weighs a call. An error
+// names why the sources could not be named; the repeat then fails at the same step without reading.
+var shadowReadSize = func(spec shadowSpec, home string) (int64, error) {
+	opts, err := parseArgs(spec.Args, spec.Now)
+	if err != nil {
+		return 0, err
+	}
+	opts = boundShadowOptions(opts, spec.Cutoff)
+	refs, err := splitRefs(opts.args)
+	if err != nil {
+		return 0, err
+	}
+	var sources []source
+	if len(refs) > 0 {
+		for _, ref := range refs {
+			path, err := find(ref.id, home)
+			if err != nil {
+				return 0, err
+			}
+			sources = append(sources, source{Path: path})
+		}
+		return readSize(sources, nil, nil, false), nil
+	}
+	e := env{home: home, sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: spec.Now}
+	if sources, err = resolve(opts, e); err != nil {
+		return 0, err
+	}
+	f, err := newFilter(opts)
+	if err != nil {
+		return 0, err
+	}
+	return readSize(sources, nil, replyCacheFor(opts, spec.Now), len(f.needles) > 0), nil
+}
+
+// shadowHeavyForm is the kind of call a heavy repeat is limited by: the set of its flags in any order, without the
+// window (--since and --until with their values) and without the values of patterns (--grep and the like), and the
+// number of its references. Calls that differ in the window or the pattern only are one heavy form.
+func shadowHeavyForm(args []string) string {
+	kept := make([]string, 0, len(args))
+	positionals := 0
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") {
+			positionals++
+			continue
+		}
+		name, value, inline := strings.Cut(args[i], "=")
+		takesValue := slices.Contains(shadowValueFlags, name)
+		if takesValue && !inline && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		switch {
+		case slices.Contains(shadowWindowFlags, name):
+			continue
+		case takesValue && !slices.Contains(shadowPatternFlags, name):
+			name += "=" + value
+		}
+		kept = append(kept, name)
+	}
+	slices.Sort(kept)
+	return strings.Join(slices.Compact(kept), "\x00") + fmt.Sprintf("\x00%d", positionals)
+}
+
+// claimHeavyShadow tells whether a heavy repeat of the form of args may run now, and marks it run when it may: the
+// mark is a file in dir with the time, replaced whole. Marks older than shadowHeavyEvery are removed. The time is read
+// from clock under the lock: a claim that waited for it sees the mark of the one before as past.
+func claimHeavyShadow(dir string, args []string, clock func() time.Time) (bool, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("heavy shadow mark: %w", err)
+	}
+	release, lockFile, acquired, err := lockShadowResultTimeout(filepath.Join(dir, "heavy.lock"), time.Second)
+	if err != nil {
+		return false, fmt.Errorf("heavy shadow mark: %w", err)
+	}
+	if !acquired {
+		return false, nil
+	}
+	defer lockFile.Close()
+	defer release()
+	now := clock()
+	mark := shadowHeavyMark(dir, args)
+	if data, err := os.ReadFile(mark); err == nil {
+		if last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data))); err == nil && now.Sub(last) < shadowHeavyEvery && !last.After(now) {
+			return false, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("heavy shadow mark: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".heavy-*")
+	if err != nil {
+		return false, fmt.Errorf("heavy shadow mark: %w", err)
+	}
+	_, werr := tmp.WriteString(now.Format(time.RFC3339Nano))
+	if err := errors.Join(werr, tmp.Close()); err != nil {
+		return false, errors.Join(fmt.Errorf("heavy shadow mark: %w", err), os.Remove(tmp.Name()))
+	}
+	if err := os.Rename(tmp.Name(), mark); err != nil {
+		return false, errors.Join(fmt.Errorf("heavy shadow mark: %w", err), os.Remove(tmp.Name()))
+	}
+	if err := pruneHeavyMarks(dir, mark, now); err != nil {
+		fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", now.Format(time.RFC3339), err)
+	}
+	return true, nil
+}
+
+// shadowHeavyMark is the file in dir that holds when a heavy repeat of the form of args last ran.
+func shadowHeavyMark(dir string, args []string) string {
+	sum := sha256.Sum256([]byte(shadowHeavyForm(args)))
+	return filepath.Join(dir, "heavy-"+hex.EncodeToString(sum[:6]))
+}
+
+// pruneHeavyMarks removes the marks of other forms that no longer hold a repeat back.
+func pruneHeavyMarks(dir, keep string, now time.Time) error {
+	marks, err := filepath.Glob(filepath.Join(dir, "heavy-*"))
+	if err != nil {
+		return fmt.Errorf("prune heavy shadow marks: %w", err)
+	}
+	var errs []error
+	for _, mark := range marks {
+		if info, err := os.Stat(mark); mark != keep && err == nil && now.Sub(info.ModTime()) >= shadowHeavyEvery {
+			if err := os.Remove(mark); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("prune heavy shadow mark: %w", err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// runShadowLauncher runs the repeat of the spec at specPath and removes the spec: the repeat takes it off as it starts,
+// and a repeat that never started (refused or stopped in the queue, failed to start) leaves it behind. The spec is a
+// spec-*.json beside logPath, in the slots the call wrote both to; a path elsewhere is left as it is and not run.
 func runShadowLauncher(specPath, logPath, primary string) error {
+	if !ownSpec(specPath, logPath) {
+		return fmt.Errorf("shadow spec %s: not a spec-*.json of the shadow slots %s", specPath, filepath.Dir(logPath))
+	}
+	err := launchShadow(specPath, logPath, primary)
+	return errors.Join(err, removeSpec(specPath))
+}
+
+// ownSpec tells whether specPath is a spec the call wrote to the slots beside logPath.
+func ownSpec(specPath, logPath string) bool {
+	if specPath == "" || logPath == "" {
+		return false
+	}
+	matched, err := filepath.Match("spec-*.json", filepath.Base(specPath))
+	return err == nil && matched && filepath.Clean(filepath.Dir(specPath)) == filepath.Clean(filepath.Dir(logPath))
+}
+
+// shadowPlan is how the repeat runs: the program with its arguments, whether it is a light repeat, which takes the
+// light slot first, and whether it waits in the machine queue; skip — the repeat does not run now.
+type shadowPlan struct {
+	program string
+	args    []string
+	light   bool
+	queued  bool
+	skip    bool
+}
+
+// shadowProgram is what runs the repeat of spec: tl itself, or tl through the machine queue of graft. The files repeat is weighed as a call is: a light one runs past the queue at the lowest
+// CPU and disk priority, one at a time; a heavy one waits for the queue, and one heavy form at most once in
+// shadowHeavyEvery.
+func shadowProgram(spec shadowSpec, primary, exe string) (shadowPlan, error) {
+	if primary != backendDB {
+		return shadowPlan{program: exe}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return shadowPlan{}, fmt.Errorf("shadow: %w", err)
+	}
+	if !shadowHeavy(spec, home) {
+		program, args := lowPriority(exe)
+		return shadowPlan{program: program, args: args, light: true}, nil
+	}
+	due, err := claimHeavyShadow(spec.Slots, spec.Args, time.Now)
+	if err != nil {
+		return shadowPlan{}, err
+	}
+	if !due {
+		fmt.Fprintf(os.Stderr, "%s tl: shadow: heavy repeat of form %s skipped: one ran within %s\n", time.Now().Format(time.RFC3339),
+			strings.TrimPrefix(filepath.Base(shadowHeavyMark(spec.Slots, spec.Args)), "heavy-"), shadowHeavyEvery)
+		return shadowPlan{skip: true}, nil
+	}
+	graft, err := exec.LookPath("graft")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s tl: shadow: %v; heavy repeat without the queue\n", time.Now().Format(time.RFC3339), err)
+		return shadowPlan{program: exe}, nil
+	}
+	return shadowPlan{program: graft, args: []string{"exec", "--heavy", "--local", "--", exe}, queued: true}, nil
+}
+
+// shadowHeavy tells whether the files repeat of spec reads past heavyThreshold. A repeat that cannot be weighed is
+// light: it fails where the weighing did, before reading.
+func shadowHeavy(spec shadowSpec, home string) bool {
+	size, err := shadowReadSize(spec, home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s tl: shadow: weigh the repeat: %s; run without the queue\n", time.Now().Format(time.RFC3339), hideSafe(err.Error()))
+		return false
+	}
+	return size >= heavyThreshold
+}
+
+func launchShadow(specPath, logPath, primary string) error {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return fmt.Errorf("shadow spec: %w", err)
@@ -393,25 +618,38 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 		return fmt.Errorf("shadow spec %s: %w", specPath, err)
 	}
 	if !holdShadowSlots(spec) {
-		return removeSpec(specPath)
+		return nil
 	}
 	defer releaseHeldSlots()
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find tl executable: %w", err)
 	}
-	program, args := exe, []string{}
-	if primary == backendDB {
-		if graft, lookErr := exec.LookPath("graft"); lookErr == nil {
-			program = graft
-			args = []string{"exec", "--heavy", "--local", "--", exe}
+	// A launcher stopped by a signal stops the repeat too, graft gently, and then removes the spec.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	plan, err := shadowProgram(spec, primary, exe)
+	if err != nil || plan.skip {
+		return err
+	}
+	runCtx := ctx
+	if plan.light {
+		release, err := waitLightSlot(ctx, spec.Slots, logPath)
+		if err != nil || release == nil {
+			return err
 		}
+		defer release()
+		var cancelRun context.CancelFunc
+		runCtx, cancelRun = context.WithTimeout(ctx, shadowLightLimit)
+		defer cancelRun()
 	}
 	// Started is the primary read's start and may predate a long graft queue wait. This process begins after graft
 	// admits the shadow, so the diagnostic work window starts only once graft reports admission.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cmd := shadowCommand(ctx, program, args...)
+	cmd := shadowCommand(runCtx, plan.program, plan.args...)
+	if stop := shadowRepeatStop(cmd); stop != nil {
+		cmd.Cancel = stop
+	}
+	cmd.WaitDelay = shadowStopDelay
 	values := map[string]string{shadowChildEnv: specPath, "TL_SHADOW_SLOTS_HELD": "1", "TL_SHADOW_LAUNCH": "", "TL_SHADOW_LOG": "", "TL_SHADOW_PRIMARY": ""}
 	if primary == backendDB {
 		values["TL_BACKEND"] = backendFiles
@@ -427,38 +665,68 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 	markAdmitted := func() { admitOnce.Do(func() { close(admitted) }) }
 	filteredLog := &graftLogWriter{w: logFile, onAdmitted: markAdmitted}
 	cmd.Stderr = filteredLog
-	if program == exe {
+	if !plan.queued {
 		markAdmitted()
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Run() }()
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	startTimer := func() {
-		if timer == nil {
-			timer = time.NewTimer(shadowRepeatWarnAfter)
-			timerC = timer.C
-		}
-	}
-	for {
-		select {
-		case <-admitted:
-			startTimer()
-			admitted = nil
-		case <-timerC:
-			fmt.Fprintf(logFile, "tl: shadow repeat is still running after %s; waiting\n", shadowRepeatWarnAfter)
-			timerC = nil
-		case err = <-done:
-			goto repeatFinished
-		}
-	}
-repeatFinished:
-	if timer != nil {
-		timer.Stop()
+	err = awaitRepeat(done, admitted, logFile)
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		fmt.Fprintf(logFile, "%s tl: shadow: light repeat ran past %s; stopped\n", time.Now().Format(time.RFC3339), shadowLightLimit)
+		err = nil
 	}
 	flushErr := filteredLog.Flush()
 	closeErr := logFile.Close()
 	return errors.Join(err, flushErr, closeErr)
+}
+
+// awaitRepeat waits for the repeat to end and warns in log once it has run shadowRepeatWarnAfter since admitted.
+func awaitRepeat(done <-chan error, admitted <-chan struct{}, log io.Writer) error {
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-admitted:
+			if timer == nil {
+				timer = time.NewTimer(shadowRepeatWarnAfter)
+				timerC = timer.C
+			}
+			admitted = nil
+		case <-timerC:
+			fmt.Fprintf(log, "tl: shadow repeat is still running after %s; waiting\n", shadowRepeatWarnAfter)
+			timerC = nil
+		case err := <-done:
+			return err
+		}
+	}
+}
+
+// waitLightSlot holds the slot of light repeats in slots once it is free. A nil release — the slot stayed held for
+// shadowLightLimit: the repeat is dropped and a line in logPath says so.
+func waitLightSlot(ctx context.Context, slots, logPath string) (func(), error) {
+	waitCtx, cancelWait := context.WithTimeout(ctx, shadowLightLimit)
+	defer cancelWait()
+	release, err := waitShadowSlot(waitCtx, filepath.Join(slots, shadowLightLockName))
+	if err == nil {
+		return release, nil
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return nil, fmt.Errorf("shadow: wait for the light slot: %w", err)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("shadow log: %w", err)
+	}
+	_, werr := fmt.Fprintf(logFile, "%s tl: shadow: light slot not free within %s; repeat dropped\n", time.Now().Format(time.RFC3339), shadowLightLimit)
+	if err := errors.Join(werr, logFile.Close()); err != nil {
+		return nil, fmt.Errorf("shadow log: %w", err)
+	}
+	return nil, nil
 }
 
 type graftLogWriter struct {
