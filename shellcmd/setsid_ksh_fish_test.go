@@ -267,7 +267,7 @@ func TestKshFishBuiltinTableMatchesFish(t *testing.T) {
 	if err != nil {
 		t.Skip("fish is not installed")
 	}
-	output, err := exec.Command(path, "-c", "builtin -n").Output()
+	output, err := testShellCommand(t, nil, t.TempDir(), nil, path, "-c", "builtin -n").Output()
 	if err != nil {
 		t.Fatalf("fish builtin -n: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestKshFishFunctionTableCoversFish(t *testing.T) {
 	if err != nil {
 		t.Skip("fish is not installed")
 	}
-	output, err := exec.Command(path, "--no-config", "-c", "functions -an").Output()
+	output, err := testShellCommand(t, nil, t.TempDir(), nil, path, "--no-config", "-c", "functions -an").Output()
 	if err != nil {
 		t.Fatalf("fish functions -an: %v", err)
 	}

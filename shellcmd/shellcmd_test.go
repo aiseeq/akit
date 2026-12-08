@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -5629,6 +5628,7 @@ func TestCorpus(t *testing.T) {
 	var total, parsed, failures, bashRejected, nestedRejected, backtickRejected int
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
+	shellTmp := t.TempDir() // one directory for every bash -n of the corpus
 	for scanner.Scan() {
 		total++
 		var row struct {
@@ -5647,7 +5647,7 @@ func TestCorpus(t *testing.T) {
 		failures++
 		var nestedErr *NestedError
 		if errors.As(parseErr, &nestedErr) {
-			if err := exec.Command("bash", "-n", "-c", nestedErr.Script).Run(); err == nil {
+			if err := testShellCommand(t, nil, shellTmp, nil, "bash", "-n", "-c", nestedErr.Script).Run(); err == nil {
 				t.Errorf("строка %d: вложенный скрипт не разобран, но bash -n его принял: %v", total, parseErr)
 				continue
 			}
@@ -5655,7 +5655,7 @@ func TestCorpus(t *testing.T) {
 			bashRejected++
 			continue
 		}
-		if err := exec.Command("bash", "-n", "-c", row.Command).Run(); err != nil {
+		if err := testShellCommand(t, nil, shellTmp, nil, "bash", "-n", "-c", row.Command).Run(); err != nil {
 			bashRejected++
 			continue
 		}

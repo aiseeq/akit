@@ -198,8 +198,8 @@ func bashMarkRuns(t *testing.T, cases []string) [][]string {
 		// With SIGPIPE ignored a substitution whose pipe nobody reads goes on
 		// to mark after its write fails, rather than ending when bash closes
 		// the read end first: the runs do not depend on the timing.
-		cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", "-c", "trap '' PIPE; "+src)
-		cmd.Env = []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + dir}
+		env := []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + dir}
+		cmd := testShellCommand(t, ctx, t.TempDir(), env, bash, "--norc", "--noprofile", "-c", "trap '' PIPE; "+src)
 		cmd.Dir = dir
 		// Wait returns once every process that holds stderr, a process
 		// substitution too, has ended.
