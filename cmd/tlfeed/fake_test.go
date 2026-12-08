@@ -30,10 +30,11 @@ type fakeCH struct {
 	// pass: inserts into these tables let through before fail applies; tried: inserts refused by fail
 	pass, tried map[string]int
 	down        bool
-	refuseRaw   bool // selects of raw lines fail
-	kills       int  // KILL QUERY statements
-	maxURI      int  // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
-	maxQuery    int  // a query longer than this is refused as the server does (max_query_size)
+	refuseRaw   bool   // selects of raw lines fail
+	kills       int    // KILL QUERY statements
+	logSeq      uint64 // what SELECT max(seq) FROM usage_log answers
+	maxURI      int    // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	maxQuery    int    // a query longer than this is refused as the server does (max_query_size)
 	// unknown closes at the first statement the fake does not know: the test fails then, and harness.started stops its
 	// loader, which would send it again and again
 	unknown      chan struct{}
@@ -91,6 +92,7 @@ var (
 	fenceRe    = regexp.MustCompile(`\(file_id, gen\) IN \(((?:\(\d+,\d+\),?)+)\)`)
 	pairRe     = regexp.MustCompile(`\((\d+),(\d+)\)`)
 	filesSelRe = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
+	logSeqRe   = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
 func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +198,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(q, "CREATE "), strings.HasPrefix(q, "ALTER TABLE "), strings.HasPrefix(q, "DROP TABLE "):
 	case strings.HasPrefix(q, "KILL QUERY "):
 		f.kills++
+	case logSeqRe.MatchString(q):
+		fmt.Fprintln(w, f.logSeq)
 	case q == "SELECT serverUUID()":
 		fmt.Fprintln(w, "00000000-0000-4000-8000-0000000000fa")
 	case waitSelRe.MatchString(q):

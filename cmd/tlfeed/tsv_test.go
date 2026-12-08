@@ -22,8 +22,8 @@ func TestEventRowKeepsClaudePriceFields(t *testing.T) {
 		Line: 1, Role: transcript.Agent, Reply: &transcript.Reply{ID: "reply", RequestID: "request", Model: "claude-opus-5-5", Usage: u},
 	}, 7)
 	fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
-	if len(fields) != 27 {
-		t.Fatalf("event row has %d columns, want 27: %q", len(fields), b.String())
+	if want := strings.Count(eventColumns, ",") + 1; len(fields) != want {
+		t.Fatalf("event row has %d columns, want %d: %q", len(fields), want, b.String())
 	}
 	if fields[6] != "7" {
 		t.Fatalf("event sequence = %q, want 7", fields[6])

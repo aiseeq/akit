@@ -30,7 +30,8 @@ type config struct {
 	rescan, sweep   time.Duration // full listing period; every known file and folder is looked at once per sweep
 	batch           int           // raw bytes per insert
 	inotify         bool
-	lock            string // folder of the lock files; "" — no lock (tests)
+	lock            string        // folder of the lock files; "" — no lock (tests)
+	logEvery        time.Duration // least time between two reconciles of usage_log (usagelog.go)
 }
 
 // loader keeps the files in the tables in step with the files on disk.
@@ -59,6 +60,7 @@ type loader struct {
 	adopt         []*file           // files with wait_calls rows of another generation, to compare with raw (adopt.go)
 	adopted       []*file           // files compared, whose rows of other generations go once the queue is empty
 	adoptHook     func(stmt string) // tests: called before each copy and delete of adopt.go
+	logAt         time.Time         // when usage_log was last reconciled
 	// errText is the last error of a retried call; it is cleared when a call succeeds
 	errText string
 	backoff time.Duration // first wait of a retry
@@ -212,17 +214,23 @@ func (l *loader) loadKnown() error {
 		was := make([]uint64, len(dirty))
 		for i, f := range dirty {
 			was[i], f.gen = f.gen, l.nextGen()
+			f.reloaded()
 		}
 		if err := l.storeFiles(dirty, true, was); err != nil {
 			return err
 		}
-		if err := l.killOthers(); err != nil {
+	}
+	// with or without dirty files: a reconcile of usage_log of a stopped loader may still run on the server, and one
+	// of this run must neither run beside it nor get a smaller seq
+	if err := l.killOthers(); err != nil {
+		return err
+	}
+	if err := l.readLogSeq(); err != nil {
+		return err
+	}
+	for _, f := range dirty {
+		if err := l.purge(f, fmt.Sprintf("stopped while sending lines past %d", f.lines), false); err != nil {
 			return err
-		}
-		for _, f := range dirty {
-			if err := l.purge(f, fmt.Sprintf("stopped while sending lines past %d", f.lines), false); err != nil {
-				return err
-			}
 		}
 	}
 	if len(metadata) > 0 {
@@ -237,17 +245,34 @@ func (l *loader) loadKnown() error {
 	return nil
 }
 
+// restoreMetadata fills what a files row loaded before a column lacks and the file still gives: the description and
+// the agent of a subagent, the cwd and the account of a rollout. True — the row is to be written again.
 func (l *loader) restoreMetadata(f *file, row []string) bool {
 	changed := false
-	if f.src.Description == "" && strings.Contains(f.src.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator)) {
+	sub := strings.Contains(f.src.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator))
+	if sub && (f.src.Description == "" || f.src.Agent.Type == "") {
 		l.rememberSubMeta(f)
-		if src, err := l.readSource(f.src.Path); err == nil && src.Description != "" {
-			f.src.Description = src.Description
-			changed = true
+		if src, err := l.readSource(f.src.Path); err == nil {
+			if f.src.Description == "" && src.Description != "" {
+				f.src.Description = src.Description
+				changed = true
+			}
+			if f.src.Agent.Type == "" && src.Agent.Type != "" {
+				f.src.Agent = src.Agent
+				changed = true
+			}
 		}
+	}
+	if sub && row[fileCol["agent_id"]] == "" && transcript.SubAgentID(f.src.Path) != "" {
+		changed = true
 	}
 	if f.cwd != "" && row[fileCol["cwd"]] == "" {
 		changed = true
+	}
+	if transcriptdb.IsCodexKind(f.kind) && f.account == "" {
+		if account, err := transcript.CodexAccount(f.src.Path); err == nil && account != "" {
+			f.account, changed = account, true
+		}
 	}
 	return changed
 }
@@ -291,7 +316,7 @@ func (l *loader) refreshSubMeta(f *file) bool {
 		l.logf("subagent metadata %s: %v", path, readErr)
 		return false
 	}
-	f.src.Description = src.Description
+	f.src.Description, f.src.Agent = src.Description, src.Agent
 	// Cache the state observed before reading; a concurrent sidecar change will be noticed next pass.
 	f.metaSeen, f.metaExists = true, exists
 	f.metaSize, f.metaMTime, f.metaInode = 0, time.Time{}, 0
@@ -520,6 +545,7 @@ func (l *loader) rewind(f *file, why string) error {
 		return err
 	}
 	f.lines, f.evLines, f.ingested, f.complete, f.tail, f.start = 0, 0, 0, 0, 0, startScan{}
+	f.reloaded()
 	f.first, f.last, f.bad, f.badBase, f.name, f.follow, f.parsed = time.Time{}, time.Time{}, 0, 0, "", nil, 0
 	return l.truncate(f, "rewind ("+why+")", true)
 }
@@ -531,6 +557,7 @@ func (l *loader) reloadEvents(f *file) error {
 		return err
 	}
 	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
+	f.reloaded()
 	return l.truncate(f, "message events appeared", false)
 }
 
@@ -578,8 +605,8 @@ func (l *loader) purge(f *file, why string, clearUsage bool) error {
 		}
 	}
 	if f.evLines > 0 {
-		q := fmt.Sprintf("INSERT INTO %s.usage (%s) SELECT file_id, ts, usage_session AS session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo FROM %s.events WHERE file_id = %d AND (reply_id != '' OR request_id != '') AND %s AND %s",
-			db, usageColumns, db, f.id, withinRetention, gen)
+		q := fmt.Sprintf("INSERT INTO %s.usage (%s) SELECT %s FROM %s.events WHERE file_id = %d AND (reply_id != '' OR request_id != '') AND %s AND %s",
+			db, usageColumns, usageSelect, db, f.id, withinRetention, gen)
 		settings := url.Values{"insert_deduplication_token": {fmt.Sprintf("usage:%d:g%d", f.id, f.gen)}, "async_insert": {"0"}}
 		if err := l.write("usage of the kept events", q, settings); err != nil {
 			return err
@@ -800,8 +827,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		return err
 	}
 	f.parsed = at + int64(len(data))
-	m := f.follow.Meta()
-	f.name, f.bad = m.Name, f.badBase+m.Bad
+	f.takeMeta(f.follow.Meta())
 	if f.id == 0 {
 		// the first event with a time in the lines seen so far; none yet (a file cut before its first event) — mtime
 		start := f.mtime
@@ -880,6 +906,7 @@ type batch struct {
 	rawBytes                  int64
 	touched                   []*file
 	seen                      map[*file]bool
+	log                       []*file // files usage_log takes in this flush (settle), after the events
 	rawTok, evTok, waitTok    []string
 	rawSeen, evSeen, waitSeen map[*file]bool
 }
@@ -967,7 +994,7 @@ func token(parts []string) string {
 // with the table sends lines they were left for. Whoever reads wait_calls finds that out by comparing them with events.
 func (l *loader) flush() error {
 	b := &l.batch
-	if len(b.touched) == 0 {
+	if len(b.touched) == 0 && len(b.log) == 0 {
 		return nil
 	}
 	if b.rawRows > 0 || b.evRows > 0 || b.waitRows > 0 {
@@ -996,6 +1023,9 @@ func (l *loader) flush() error {
 		if err := l.insert("wait_calls", waitColumns, &b.waits, b.waitRows, token(b.waitTok), l.genIs(b.touched...)); err != nil {
 			return err
 		}
+	}
+	if err := l.reconcileBatch(); err != nil {
+		return err
 	}
 	// the token of a files insert is its ver: a row of the same lines is new when the path or the size changed
 	var files bytes.Buffer
@@ -1087,5 +1117,5 @@ func (l *loader) visitAll(paths []string) error {
 			}
 		}
 	}
-	return l.flush()
+	return l.settle()
 }

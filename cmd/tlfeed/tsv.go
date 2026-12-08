@@ -119,12 +119,15 @@ func msTime(t time.Time) string {
 const (
 	rawColumns   = "file_id, line, off, raw"
 	eventColumns = "ts, file_id, session, kind, project, line, seq, role, who, text, images, error, subtype, model, reply_id, " +
-		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len"
+		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len, " +
+		"prompt_id, account, limits"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
-		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd"
+		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd, ul_lines, ul_sweep, account, agent_id, agent_type, " +
+		"parent_agent_id, tool_use_id, is_fork"
 	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
-	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo"
+	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, " +
+		"cache_write_1h, fast, geo, line, cwd, prompt_id, account"
 )
 
 // rawRow — one line of a file, without its '\n'.
@@ -189,7 +192,33 @@ func eventRow(b *bytes.Buffer, f *file, e *transcript.Event, seq uint16) {
 	} else {
 		r.str(f.src.ID)
 	}
-	r.last(strconv.FormatUint(min(uint64(utf8.RuneCountInString(transcript.Short(shown, 0))), math.MaxUint32), 10))
+	r.num(min(uint64(utf8.RuneCountInString(transcript.Short(shown, 0))), math.MaxUint32))
+	r.str(e.Turn)
+	var account string
+	if e.Tokens != nil {
+		account = e.Tokens.Account
+	}
+	r.str(account)
+	r.last(limitsField(e.Tokens))
+}
+
+// limitsField — the rate_limits of a Codex token count as the limits column of events keeps them:
+// used1|window1|resets1|used2|window2|resets2|plan, a window that is not there with empty fields; "" — none.
+func limitsField(t *transcript.Tokens) string {
+	if t == nil || t.Limits == nil {
+		return ""
+	}
+	parts := make([]string, 0, 7)
+	for _, w := range []*transcript.RateWindow{t.Limits.Primary, t.Limits.Secondary} {
+		if w == nil {
+			parts = append(parts, "", "", "")
+			continue
+		}
+		parts = append(parts, strconv.FormatFloat(w.UsedPercent, 'f', -1, 64), strconv.FormatInt(w.WindowMinutes, 10),
+			strconv.FormatInt(w.ResetsAt, 10))
+	}
+	// the plan is the last field: '|' in it stays in it
+	return strings.Join(append(parts, t.Limits.PlanType), "|")
 }
 
 // waitRow — one wait record of the file; rec is cmd, out or done.
@@ -257,7 +286,21 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.num(flag)
 	r.b.WriteString(strconv.FormatUint(ver, 10))
 	r.sep()
-	r.last(f.cwd)
+	r.str(f.cwd)
+	r.num(uint64(max(f.ulLines, 0)))
+	sweep := uint64(0)
+	if f.ulSweep {
+		sweep = 1
+	}
+	r.num(sweep)
+	r.str(f.account)
+	r.str(transcript.SubAgentID(f.src.Path))
+	a := f.src.Agent
+	r.str(a.Type)
+	r.str(a.ParentAgent)
+	r.str(a.ToolUseID)
+	r.b.WriteString(strconv.FormatBool(a.Fork))
+	r.end()
 }
 
 // fields reads typed fields of one answer row; the first field that does not parse is kept in err, and the

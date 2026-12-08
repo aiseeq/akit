@@ -40,6 +40,27 @@ func EventKeptForever(kind string, role Role) bool {
 // Source describes a transcript file and, for a subagent, its parent.
 type Source struct {
 	Path, ID, ParentID, Description string
+	// Agent — what the metadata file of a subagent says of it; zero for other transcripts and for a subagent without
+	// the file.
+	Agent AgentMeta
+}
+
+// AgentMeta — a subagent as its metadata file (agent-<id>.meta.json) gives it: the tool call that started it and the
+// agent that made the call (empty — the main session).
+type AgentMeta struct {
+	Type        string `json:"agentType"`
+	ToolUseID   string `json:"toolUseId"`
+	ParentAgent string `json:"parentAgentId"`
+	Fork        bool   `json:"isFork"`
+}
+
+// SubAgentID — the full agent id of a subagent transcript, from its name agent-<id>.jsonl; "" for other files.
+func SubAgentID(path string) string {
+	base := filepath.Base(path)
+	if filepath.Base(filepath.Dir(path)) != "subagents" || !strings.HasPrefix(base, "agent-") {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(base, "agent-"), ".jsonl")
 }
 
 // IsRollout reports whether a transcript path uses Codex's rollout filename form.
@@ -169,31 +190,47 @@ func codexProjectMatches(path, project string) (bool, error) {
 }
 
 func codexCWD(path string) (string, error) {
+	return codexMetaField(path, "cwd", func(p codexMetaPayload) string { return p.CWD })
+}
+
+// codexMetaPayload — the fields of a session_meta payload read from the head of a rollout.
+type codexMetaPayload struct {
+	CWD     string `json:"cwd"`
+	Account string `json:"creator_account_id"`
+}
+
+// codexMetaField — the first non-empty field of a session_meta among the first records of a rollout; what names
+// the field in errors.
+func codexMetaField(path, what string, field func(codexMetaPayload) string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open transcript for cwd: %w", err)
+		return "", fmt.Errorf("open transcript for %s: %w", what, err)
 	}
 	defer f.Close()
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 4096), 1<<20)
 	for lines := 0; lines < 64 && s.Scan(); lines++ {
 		var rec struct {
-			Type    string `json:"type"`
-			Payload struct {
-				CWD string `json:"cwd"`
-			} `json:"payload"`
+			Type    string           `json:"type"`
+			Payload codexMetaPayload `json:"payload"`
 		}
-		if json.Unmarshal(s.Bytes(), &rec) == nil && rec.Type == "session_meta" && rec.Payload.CWD != "" {
-			return rec.Payload.CWD, nil
+		if json.Unmarshal(s.Bytes(), &rec) == nil && rec.Type == "session_meta" && field(rec.Payload) != "" {
+			return field(rec.Payload), nil
 		}
 	}
 	if err := s.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
 			return "", nil
 		}
-		return "", fmt.Errorf("read transcript cwd: %w", err)
+		return "", fmt.Errorf("read transcript %s: %w", what, err)
 	}
 	return "", nil
+}
+
+// CodexAccount reads the creator_account_id of the first session_meta among the first records of a rollout, as
+// Meta.Account gives it for a rollout that has it there; "" when none of them has it.
+func CodexAccount(path string) (string, error) {
+	return codexMetaField(path, "account", func(p codexMetaPayload) string { return p.Account })
 }
 
 // CodexCWD reads the cwd from the first records of a rollout, when present.
@@ -391,9 +428,10 @@ func SubSource(path string) (Source, error) {
 	if err == nil {
 		var meta struct {
 			Description string `json:"description"`
+			AgentMeta
 		}
 		if json.Unmarshal(data, &meta) == nil {
-			src.Description = meta.Description
+			src.Description, src.Agent = meta.Description, meta.AgentMeta
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Source{}, fmt.Errorf("subagent metadata %s: %w", path, err)

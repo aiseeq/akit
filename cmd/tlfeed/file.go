@@ -35,6 +35,9 @@ type file struct {
 	complete    int64 // end of the last complete line seen in the file
 	lines       int   // lines in raw
 	evLines     int   // lines whose events are in events (below lines only after a crash between the inserts)
+	ulLines     int   // lines whose usage keys usage_log has taken (usagelog.go)
+	ulSweep     bool  // loaded anew: usage_log takes every key it has for the file again
+	account     string
 	tail        uint64
 	gen         uint64
 	name        string
@@ -59,22 +62,39 @@ type file struct {
 
 // stored — the state of a file as the files table has it, for the dirty row of a batch that sends more.
 type stored struct {
-	lines, evLines int
-	ingested       int64
-	tail           uint64
-	start          startScan
+	lines, evLines, ulLines int
+	ulSweep                 bool
+	ingested                int64
+	tail                    uint64
+	start                   startScan
 }
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, ingested: f.ingested, tail: f.tail, start: f.start}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, start: f.start}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
 	c.lines, c.evLines, c.ingested, c.tail, c.start = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail, f.ack.start
+	c.ulLines, c.ulSweep = f.ack.ulLines, f.ack.ulSweep
 	return &c
+}
+
+// takeMeta takes what the parser has learnt of the file so far: its name, bad lines and the Codex account (kept when
+// the parser has not seen it, as after a restart).
+func (f *file) takeMeta(m transcript.Meta) {
+	f.name, f.bad = m.Name, f.badBase+m.Bad
+	if m.Account != "" {
+		f.account = m.Account
+	}
+}
+
+// reloaded — the file's rows past evLines are going to be deleted and loaded again: usage_log has to take the keys
+// of the lines from evLines on again, and the keys it has for the file that are no longer in usage.
+func (f *file) reloaded() {
+	f.ulLines, f.ulSweep = min(f.ulLines, f.evLines), true
 }
 
 // startScan is the start of a transcript as transcript.LineStart gives it over its first lines, which tl reads instead

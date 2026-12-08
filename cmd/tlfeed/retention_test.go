@@ -247,11 +247,12 @@ func TestPurgePreservesExpiredUsageAndRebuildsRecentUsage(t *testing.T) {
 		return []string{"42", at.Format("2006-01-02 15:04:05.000"), "s", "p", "m", reply, "r-" + reply, "1", out, "0", "0"}
 	}
 	eventRow := func(at time.Time, reply, out string) []string {
-		row := make([]string, 25)
-		row[0], row[1], row[2], row[3], row[4] = at.Format("2006-01-02 15:04:05.000"), "42", "s", "claude", "p"
-		row[5], row[6], row[12], row[13], row[14] = "1", "agent", "m", reply, "r-"+reply
-		row[15], row[16], row[17], row[18] = "1", out, "0", "0"
-		row[24] = "usage-session-" + reply
+		row := make([]string, strings.Count(eventColumns, ",")+1)
+		for name, v := range map[string]string{"ts": at.Format("2006-01-02 15:04:05.000"), "file_id": "42", "session": "s",
+			"kind": "claude", "project": "p", "line": "1", "role": "agent", "model": "m", "reply_id": reply, "request_id": "r-" + reply,
+			"in_tok": "1", "out_tok": out, "cache_read": "0", "cache_write": "0", "usage_session": "usage-session-" + reply} {
+			row[evCol(t, name)] = v
+		}
 		return row
 	}
 	oldAt, staleAt, recentAt, ttlLingeringAt := now.Add(-91*24*time.Hour), now.Add(-88*24*time.Hour), now.Add(-10*24*time.Hour), now.Add(-90*24*time.Hour-23*time.Hour)
@@ -400,24 +401,41 @@ func (f *fakeCH) usageFromEvents(query string) ([][]string, error) {
 		return nil, fmt.Errorf("unrecognized usage rebuild: %s", query)
 	}
 	id := m[1]
+	col := map[string]int{}
+	for i, name := range strings.Split(eventColumns, ",") {
+		col[strings.TrimSpace(name)] = i
+	}
+	// usage_mv: the columns of usageColumns, session from usage_session
+	var from []int
+	for name := range strings.SplitSeq(usageColumns, ",") {
+		name = strings.TrimSpace(name)
+		if name == "session" {
+			name = "usage_session"
+		}
+		from = append(from, col[name])
+	}
 	var out [][]string
 	for _, event := range f.rows["events"] {
-		if event[1] != id || event[13] == "" && event[14] == "" {
+		if len(event) != len(col) {
+			return nil, fmt.Errorf("event row with %d fields, want %d", len(event), len(col))
+		}
+		if event[col["file_id"]] != id || event[col["reply_id"]] == "" && event[col["request_id"]] == "" {
 			continue
 		}
-		at, err := time.Parse("2006-01-02 15:04:05.000", event[0])
+		at, err := time.Parse("2006-01-02 15:04:05.000", event[col["ts"]])
 		if err != nil {
 			return nil, fmt.Errorf("event time %q: %w", event[0], err)
 		}
-		kept, err := retainedByRetentionSQL(query, at, event[3], event[6])
+		kept, err := retainedByRetentionSQL(query, at, event[col["kind"]], event[col["role"]])
 		if err != nil {
 			return nil, err
 		}
 		if kept {
-			if len(event) <= 24 {
-				return nil, fmt.Errorf("event row has no usage_session column")
+			row := make([]string, len(from))
+			for i, c := range from {
+				row[i] = event[c]
 			}
-			out = append(out, []string{event[1], event[0], event[24], event[4], event[12], event[13], event[14], event[15], event[16], event[17], event[18], event[19], event[20], event[21], event[22]})
+			out = append(out, row)
 		}
 	}
 	return out, nil

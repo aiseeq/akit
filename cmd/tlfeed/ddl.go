@@ -93,7 +93,16 @@ CREATE TABLE IF NOT EXISTS {db}.files
     tail UInt64,                          -- first 8 bytes of sha256 of the last 256 ingested bytes
     gen UInt64,                           -- generation: new at every delete of rows to load them again, never the same for two loaders
     dirty UInt8,                          -- 1: rows past lines and ev_lines may be in raw, events and wait_calls; size is 0 then
-    ver UInt64                            -- write order: the latest row of a file wins
+    ver UInt64,                           -- write order: the latest row of a file wins
+    -- lines whose usage keys usage_log has taken; a row loaded before the column counts its ev_lines as taken
+    ul_lines UInt32 DEFAULT ev_lines,
+    ul_sweep UInt8 DEFAULT 0,             -- 1: the file was loaded anew, usage_log takes every key it has for it again
+    account LowCardinality(String) DEFAULT '', -- Codex: creator_account_id of the first session_meta
+    agent_id String DEFAULT '',           -- subagent: the agent id of its file name
+    agent_type LowCardinality(String) DEFAULT '', -- subagent: from its metadata file, as the next three
+    parent_agent_id String DEFAULT '',    -- the agent that started it; empty: the main session
+    tool_use_id String DEFAULT '',        -- the call that started it
+    is_fork Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(ver)
 ORDER BY file_id
@@ -106,6 +115,14 @@ ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS cwd String AFTER description;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS start_ts DateTime64(3, 'UTC') DEFAULT 0 AFTER last_ts;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS start_lines UInt8 DEFAULT 0 AFTER start_ts;
 ALTER TABLE {db}.files MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS ul_lines UInt32 DEFAULT ev_lines AFTER ver;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS ul_sweep UInt8 DEFAULT 0 AFTER ul_lines;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS account LowCardinality(String) DEFAULT '' AFTER ul_sweep;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS agent_id String DEFAULT '' AFTER account;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS agent_type LowCardinality(String) DEFAULT '' AFTER agent_id;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS parent_agent_id String DEFAULT '' AFTER agent_type;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS tool_use_id String DEFAULT '' AFTER parent_agent_id;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS is_fork Bool DEFAULT false AFTER tool_use_id;
 
 CREATE TABLE IF NOT EXISTS {db}.raw
 (
@@ -149,6 +166,10 @@ CREATE TABLE IF NOT EXISTS {db}.events
     usage_session String DEFAULT '',
     -- characters of transcript.Short(text, 0); 0 on rows loaded before the column, until they are recounted
     flat_len UInt32 DEFAULT 0,
+    prompt_id String DEFAULT '' CODEC(ZSTD(1)), -- Claude: the turn (transcript.Event.Turn)
+    account LowCardinality(String) DEFAULT '', -- Codex token counts: the account of the last session_meta
+    -- Codex token counts: rate_limits as used1|window1|resets1|used2|window2|resets2|plan, '' when none
+    limits String DEFAULT '' CODEC(ZSTD(1)),
     head String MATERIALIZED substringUTF8(text, 1, 300) CODEC(ZSTD(3)),
     hay String MATERIALIZED lowerUTF8(concat(who, ' ', text)) CODEC(LZ4),
     INDEX hay_ng hay TYPE text(tokenizer = ngrams(3)),
@@ -168,6 +189,9 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS fast Bool DEFAULT false AFTER c
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS geo LowCardinality(String) DEFAULT '' AFTER fast;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS usage_session String DEFAULT '' AFTER cwd;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS flat_len UInt32 DEFAULT 0 AFTER usage_session;
+ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS prompt_id String DEFAULT '' CODEC(ZSTD(1)) AFTER flat_len;
+ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS account LowCardinality(String) DEFAULT '' AFTER prompt_id;
+ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(ZSTD(1)) AFTER account;
 
 CREATE TABLE IF NOT EXISTS {db}.replies
 (
@@ -247,7 +271,11 @@ CREATE TABLE IF NOT EXISTS {db}.usage
     cache_write_5m UInt64,
     cache_write_1h UInt64,
     fast Bool,
-    geo LowCardinality(String)
+    geo LowCardinality(String),
+    line UInt32 DEFAULT 0,
+    cwd LowCardinality(String) DEFAULT '',
+    prompt_id String DEFAULT '',
+    account LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(out_tok)
 PARTITION BY toYYYYMM(ts)
@@ -259,22 +287,89 @@ ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS cache_write_1h UInt64 DEFAULT 0 
 ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS fast Bool DEFAULT false AFTER cache_write_1h;
 ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS geo LowCardinality(String) DEFAULT '' AFTER fast;
 ALTER TABLE {db}.usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288;
+ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS line UInt32 DEFAULT 0 AFTER geo;
+ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS cwd LowCardinality(String) DEFAULT '' AFTER line;
+ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS prompt_id String DEFAULT '' AFTER cwd;
+ALTER TABLE {db}.usage ADD COLUMN IF NOT EXISTS account LowCardinality(String) DEFAULT '' AFTER prompt_id;
 
 -- Refresh the view definition so new event fields and Codex token counts reach usage.
 CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.usage_mv TO {db}.usage AS
-SELECT file_id, ts, usage_session AS session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo
+SELECT {usage_select}
 FROM {db}.events
 WHERE reply_id != '' OR request_id != '';
 ALTER TABLE {db}.usage_mv MODIFY QUERY
-SELECT file_id, ts, usage_session AS session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo
+SELECT {usage_select}
 FROM {db}.events
 WHERE reply_id != '' OR request_id != '';
+
+-- The changes of usage as the rule of one row per (session, reply_id, request_id), the one with the most out_tok, gives
+-- them (usagelog.go): a reader that keeps the seq it read takes only what came since. A row that takes back a change
+-- carries the labels of the row it takes back. A row is kept 100 days from when it was written.
+-- by_key sums the rows by key and labels for the next comparison; hourly is the hourly sum a reader starts from.
+-- Rows of kind limit are the rate_limits of Codex token counts; their sums are 0.
+CREATE TABLE IF NOT EXISTS {db}.usage_log
+(
+    seq UInt64,                           -- write order: rows of one insert share it, a later insert has a larger one
+    at DateTime DEFAULT now(),            -- when the row was written
+    kind LowCardinality(String),          -- usage | limit
+    file_id UInt64,
+    line UInt32,
+    ts DateTime64(3, 'UTC'),              -- the reply's time
+    session String,
+    reply_id String,
+    request_id String,
+    model LowCardinality(String),
+    fast Bool,
+    geo LowCardinality(String),
+    cwd LowCardinality(String),
+    account LowCardinality(String),
+    prompt_id String,
+    d_in Int64,
+    d_out Int64,
+    d_cr Int64,
+    d_cw Int64,
+    d_cw5m Int64,
+    d_cw1h Int64,
+    used1 Float32 DEFAULT 0,              -- limit: percent of the primary window used, its length and reset
+    win1 UInt32 DEFAULT 0,
+    reset1 DateTime DEFAULT 0,
+    used2 Float32 DEFAULT 0,              -- limit: the secondary window
+    win2 UInt32 DEFAULT 0,
+    reset2 DateTime DEFAULT 0,
+    plan LowCardinality(String) DEFAULT '',
+    PROJECTION by_key
+    (
+        SELECT session, reply_id, request_id, ts, file_id, line, model, fast, geo, cwd, account, prompt_id,
+            sum(d_in), sum(d_out), sum(d_cr), sum(d_cw), sum(d_cw5m), sum(d_cw1h)
+        GROUP BY session, reply_id, request_id, ts, file_id, line, model, fast, geo, cwd, account, prompt_id
+    ),
+    PROJECTION hourly
+    (
+        SELECT toStartOfHour(ts), file_id, session, cwd, model, fast, geo, account, prompt_id,
+            sum(d_in), sum(d_out), sum(d_cr), sum(d_cw), sum(d_cw5m), sum(d_cw1h)
+        GROUP BY toStartOfHour(ts), file_id, session, cwd, model, fast, geo, account, prompt_id
+    )
+)
+ENGINE = MergeTree
+ORDER BY seq
+TTL at + INTERVAL 100 DAY DELETE
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000;
+
+CREATE OR REPLACE VIEW {db}.usage_hourly AS
+SELECT toStartOfHour(ts) AS hour, file_id, session, cwd, model, fast, geo, account, prompt_id,
+    sum(d_in) AS d_in, sum(d_out) AS d_out, sum(d_cr) AS d_cr, sum(d_cw) AS d_cw, sum(d_cw5m) AS d_cw5m, sum(d_cw1h) AS d_cw1h
+FROM {db}.usage_log
+GROUP BY toStartOfHour(ts), file_id, session, cwd, model, fast, geo, account, prompt_id;
 `
+
+// usageSelect — the columns of usage as usage_mv and the rebuild of purge take them from events.
+const usageSelect = "file_id, ts, usage_session AS session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, " +
+	"cache_write, cache_write_5m, cache_write_1h, fast, geo, line, cwd, prompt_id, account"
 
 // statements splits the schema of database db into single statements: the HTTP interface takes one per query.
 func statements(db string) []string {
 	var out []string
-	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL()).Replace(schema)
+	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL(), "{usage_select}", usageSelect).Replace(schema)
 	for s := range strings.SplitSeq(ddl, ";\n") {
 		var kept []string
 		for l := range strings.SplitSeq(s, "\n") {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -925,11 +926,19 @@ func TestStatements(t *testing.T) {
 	for _, statement := range got {
 		if strings.Contains(statement, "CREATE MATERIALIZED VIEW IF NOT EXISTS tq.usage_mv") || strings.HasPrefix(statement, "ALTER TABLE tq.usage_mv MODIFY QUERY") {
 			// the whole column list: a view that drops a price column fills it with zeros in every new row
-			const columns = "SELECT file_id, ts, usage_session AS session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo\n"
-			if !strings.Contains(statement, columns) {
+			if !strings.Contains(statement, "SELECT "+usageSelect+"\n") {
 				t.Errorf("usage view query does not select every usage column: %s", statement)
 			}
 		}
+	}
+	// the view and the rebuild of purge select the columns of usage in their order
+	var selected []string
+	for c := range strings.SplitSeq(usageSelect, ",") {
+		_, as, _ := strings.Cut(strings.TrimSpace(c), " AS ")
+		selected = append(selected, cmp.Or(as, strings.TrimSpace(c)))
+	}
+	if got, want := strings.Join(selected, ", "), usageColumns; got != want {
+		t.Fatalf("usage select gives %s, usage columns %s", got, want)
 	}
 	for _, column := range []string{"cache_write_5m", "cache_write_1h", "fast", "geo"} {
 		if !strings.Contains(joined, "ADD COLUMN IF NOT EXISTS "+column) {
@@ -952,7 +961,7 @@ func TestStatements(t *testing.T) {
 		t.Fatalf("events schema lacks the flattened length column, its migration or its insert: %s", eventColumns)
 	}
 	for _, s := range got {
-		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.usage") && !strings.Contains(s, "max_bytes_to_merge_at_max_space_in_pool = 524288") {
+		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.usage\n") && !strings.Contains(s, "max_bytes_to_merge_at_max_space_in_pool = 524288") {
 			t.Fatalf("usage table lacks the merge cap: %q", s)
 		}
 		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.events") && !strings.Contains(s, "index_granularity_bytes = 131072") {
@@ -961,7 +970,8 @@ func TestStatements(t *testing.T) {
 		// ALTER migrations run on every start and are idempotent.
 		idempotent := strings.Contains(s, "IF NOT EXISTS") || strings.Contains(s, "IF EXISTS") || s == "ALTER TABLE tq.files MODIFY COLUMN gen UInt64" || s == "ALTER TABLE tq.files MODIFY COLUMN mtime DateTime64(3, 'UTC')" ||
 			s == "ALTER TABLE tq.files MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288" ||
-			s == "ALTER TABLE tq.usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288" || strings.HasPrefix(s, "CREATE MATERIALIZED VIEW IF NOT EXISTS tq.usage_mv TO tq.usage AS") || strings.HasPrefix(s, "ALTER TABLE tq.usage_mv MODIFY QUERY")
+			s == "ALTER TABLE tq.usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288" || strings.HasPrefix(s, "CREATE MATERIALIZED VIEW IF NOT EXISTS tq.usage_mv TO tq.usage AS") || strings.HasPrefix(s, "ALTER TABLE tq.usage_mv MODIFY QUERY") ||
+			strings.HasPrefix(s, "CREATE OR REPLACE VIEW tq.usage_hourly AS")
 		if strings.Contains(s, "{db}") || strings.Contains(s, "--") || !idempotent {
 			t.Fatalf("statement %q", s)
 		}
@@ -1173,9 +1183,10 @@ func TestLateInsertOfStoppedLoader(t *testing.T) {
 				if fresh {
 					appendTo(t, path, data[half:])
 				}
+				kills := h.fake.kills
 				l2 := h.loader(nil)
-				if h.fake.kills != 1 {
-					t.Fatalf("%d KILL QUERY at the start after a stop in a batch, want 1", h.fake.kills)
+				if h.fake.kills != kills+1 {
+					t.Fatalf("%d KILL QUERY at the start after a stop in a batch, want 1", h.fake.kills-kills)
 				}
 				h.fake.sendLate()
 				h.same(l2, path)

@@ -34,7 +34,7 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 	f = &file{id: p.uint(c("file_id")), name: r[c("name")], size: int64(p.uint(c("size"))), ingested: int64(p.uint(c("ingested"))),
 		lines: p.int(c("lines")), evLines: p.int(c("ev_lines")), mtime: p.time(c("mtime")), inode: p.uint(c("inode")),
 		first: p.time(c("first_ts")), last: p.time(c("last_ts")), bad: p.int(c("bad")), tail: p.uint(c("tail")),
-		gen: p.uint(c("gen"))}
+		gen: p.uint(c("gen")), ulLines: p.int(c("ul_lines")), ulSweep: p.uint(c("ul_sweep")) != 0, account: r[c("account")]}
 	f.start.at, f.start.lines = p.time(c("start_ts")), p.int(c("start_lines"))
 	f.start.found = !f.start.at.IsZero()
 	dirty = p.uint(c("dirty")) != 0
@@ -42,7 +42,9 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 	if p.err != nil {
 		return nil, 0, false, fmt.Errorf("files row: %w", p.err)
 	}
-	f.src = transcript.Source{Path: r[c("path")], ID: r[c("session")], ParentID: r[c("parent")], Description: r[c("description")]}
+	f.src = transcript.Source{Path: r[c("path")], ID: r[c("session")], ParentID: r[c("parent")], Description: r[c("description")],
+		Agent: transcript.AgentMeta{Type: r[c("agent_type")], ParentAgent: r[c("parent_agent_id")], ToolUseID: r[c("tool_use_id")],
+			Fork: r[c("is_fork")] == "true"}}
 	f.kind, f.project = kindOf(home, f.src)
 	f.cwd = r[c("cwd")]
 	if transcriptdb.IsCodexKind(f.kind) && f.cwd == "" {

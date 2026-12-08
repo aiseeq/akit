@@ -62,6 +62,9 @@ type Event struct {
 	Sidechain bool
 	// PromptID — ход Claude Code: есть у событий записей user; ответы хода — после его записи user.
 	PromptID string
+	// Turn — ход, к которому относится событие: promptId его записи или последней записи с ним выше в файле. Так у
+	// ответа модели есть ход, хотя в записи ответа promptId нет. У codex пуст.
+	Turn string
 	// CallID — вызов инструмента: у cmd — его id, у out — id вызова, чей это вывод. Error — вывод ошибки
 	// (is_error; у codex — «Script failed»).
 	CallID string
@@ -434,6 +437,7 @@ type reader struct {
 	fn            func(Event)
 	commandFn     func(CodexCommandResult)
 	lineNo        int
+	turn          string // promptId of the last record that has one (Event.Turn)
 }
 
 func (rd *reader) line(raw []byte) {
@@ -442,7 +446,14 @@ func (rd *reader) line(raw []byte) {
 		rd.meta.Name = name
 		return
 	}
-	if skipLine(raw) || (rd.keep != nil && !rd.keep(raw)) {
+	if skipLine(raw) {
+		return
+	}
+	// before any filter: lines a reader skips (SkipThrough, keep) still move the turn
+	if t := promptOf(raw); t != "" {
+		rd.turn = t
+	}
+	if rd.keep != nil && !rd.keep(raw) {
 		return
 	}
 	rd.plainType, rd.noUnicode = false, false
@@ -557,6 +568,9 @@ func (rd *reader) emitParsed(raw []byte, codex bool, events []Event) {
 			}
 		}
 		events[i].Line = rd.lineNo
+		if !codex {
+			events[i].Turn = rd.turn
+		}
 		rd.fn(events[i])
 	}
 	if len(changes) > 0 {
@@ -570,6 +584,25 @@ func (rd *reader) emitParsed(raw []byte, codex bool, events []Event) {
 		bytes.Contains(raw, []byte(`"function_call"`)) || bytes.Contains(raw, []byte(`"custom_tool_call"`))) {
 		rd.collectToolNames()
 	}
+}
+
+// promptHead — how far into a record promptOf looks: Claude Code writes promptId among the first fields, before the
+// message, so a long record is not searched whole.
+const promptHead = 1024
+
+// promptOf — the promptId of a Claude Code record, "" when it has none. The first `"promptId":"` of the head is the
+// field of the record: inside a string the quotes would be escaped.
+func promptOf(raw []byte) string {
+	head := raw[:min(len(raw), promptHead)]
+	_, rest, ok := bytes.Cut(head, []byte(`"promptId":"`))
+	if !ok {
+		return ""
+	}
+	id, _, ok := bytes.Cut(rest, []byte(`"`))
+	if !ok {
+		return ""
+	}
+	return string(id)
 }
 
 func (rd *reader) collectToolNames() {

@@ -36,6 +36,10 @@ Usage:
                                  their first lines from raw else): from the file when it is the one loaded,
                                  else from raw; --fill-rate N files a second (default 50); holds the loader
                                  lock, so it runs while the loader is stopped
+  tlfeed --fill-log [flags]      write usage_log for the replies of usage within 99 days, an hour of reply
+                                 times at a time from the oldest; --fill-rate N hours a second (default 2
+                                 here); holds the loader lock, so it runs while the loader is stopped. A
+                                 key already in the log gets only what it lacks: a repeat writes nothing
   tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete; reads
                                  all of them whole, over 10 minutes: next to other work run it under
                                  nice ionice -c3; after an install --verify N and the state file's
@@ -93,7 +97,20 @@ type options struct {
 	verify      int
 	check       bool
 	fillStarts  bool
+	fillLog     bool
 	fillRate    int
+}
+
+// fillLogRate — hours of reply times --fill-log reconciles a second unless --fill-rate says otherwise.
+const fillLogRate = 2
+
+// defaultFillRate gives --fill-log its own rate when --fill-rate is not given.
+func (o *options) defaultFillRate(fs *flag.FlagSet) {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "fill-rate" })
+	if o.fillLog && !given {
+		o.fillRate = fillLogRate
+	}
 }
 
 func parse(args []string) (options, error) {
@@ -110,6 +127,7 @@ func parse(args []string) (options, error) {
 	fs.IntVar(&o.verify, "verify", 0, "")
 	fs.BoolVar(&o.check, "check", false, "")
 	fs.BoolVar(&o.fillStarts, "fill-starts", false, "")
+	fs.BoolVar(&o.fillLog, "fill-log", false, "")
 	fs.IntVar(&o.fillRate, "fill-rate", 50, "")
 	fs.DurationVar(&o.cfg.tick, "tick", time.Second, "")
 	fs.DurationVar(&o.cfg.idle, "idle", time.Hour, "")
@@ -122,6 +140,8 @@ func parse(args []string) (options, error) {
 	}
 	o.cfg.inotify = !*noInotify
 	o.cfg.batch = 32 << 20
+	o.cfg.logEvery = logEvery
+	o.defaultFillRate(fs)
 	switch {
 	case fs.NArg() > 0:
 		return o, fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -139,13 +159,13 @@ func parse(args []string) (options, error) {
 		return o, fmt.Errorf("--fill-rate N: N must be above 0")
 	}
 	modes := 0
-	for _, on := range []bool{o.cfg.once, o.materialize, o.verify > 0, o.check, o.fillStarts} {
+	for _, on := range []bool{o.cfg.once, o.materialize, o.verify > 0, o.check, o.fillStarts, o.fillLog} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return o, fmt.Errorf("--once, --materialize, --verify, --check and --fill-starts do not go together")
+		return o, fmt.Errorf("--once, --materialize, --verify, --check, --fill-starts and --fill-log do not go together")
 	}
 	o.cfg.home = filepath.Clean(o.cfg.home)
 	stateGiven := false
@@ -199,13 +219,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ok, err := c.check()
 		return result(err, ok, stderr)
 	case o.fillStarts:
-		return fillStarts(o, srv, stderr)
+		return fill(o, srv, stderr, func(l *loader) (string, error) {
+			fromFile, fromRaw, err := l.fillStarts(o.fillRate)
+			return fmt.Sprintf("fill starts: %d from files, %d from raw", fromFile, fromRaw), err
+		})
+	case o.fillLog:
+		return fill(o, srv, stderr, func(l *loader) (string, error) {
+			hours, err := l.fillLog(o.fillRate)
+			return fmt.Sprintf("fill log: %d hour(s) of replies", hours), err
+		})
 	}
 	return load(o, srv, stderr)
 }
 
-// fillStarts runs tlfeed --fill-starts: no state file, the loader lock held as a loader holds it.
-func fillStarts(o options, srv *server, stderr io.Writer) int {
+// fill runs a --fill-* mode: no state file, the loader lock held as a loader holds it.
+func fill(o options, srv *server, stderr io.Writer, do func(*loader) (string, error)) int {
 	stop := make(chan struct{})
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
@@ -224,12 +252,12 @@ func fillStarts(o options, srv *server, stderr io.Writer) int {
 		return 2 // as a loader that finds the lock taken
 	}
 	start := time.Now()
-	fromFile, fromRaw, err := l.fillStarts(o.fillRate)
+	done, err := do(l)
 	if err != nil {
-		l.logf("fill starts: %v (after %d from files, %d from raw)", err, fromFile, fromRaw)
+		l.logf("%s, then %v", done, err)
 		return 1
 	}
-	l.logf("fill starts: %d from files, %d from raw in %s", fromFile, fromRaw, time.Since(start).Round(time.Second))
+	l.logf("%s in %s", done, time.Since(start).Round(time.Second))
 	return 0
 }
 
