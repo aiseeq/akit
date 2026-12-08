@@ -55,4 +55,4 @@ lock:
   scope: worktree
 
 worktree:
-  disposable: [/.pc/] # PC sandbox runs of review and acceptance; results are kept outside the tree
+  disposable: [/.pc/, /bin/] # PC sandbox runs of review and acceptance, results kept outside the tree; build output
