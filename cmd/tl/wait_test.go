@@ -106,6 +106,87 @@ func TestWaitLegacyCanSelectWrapperProgram(t *testing.T) {
 	}
 }
 
+func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
+	command := "for r in a b c; do glint rules; done"
+	calls, invalid := parseWaitCalls(command)
+	if matchedWaitCallData(calls, invalid, "glint", "rules") {
+		t.Fatal("--wait counted glint rules in a loop")
+	}
+	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); ok && program == "glint" && sub == "rules" {
+		t.Fatal("--wait-all counted glint rules in a loop")
+	}
+	for _, command := range []string{"glint rules | grep x", `echo "$(glint rules)"`} {
+		calls, invalid := parseWaitCalls(command)
+		if !matchedWaitCallData(calls, invalid, "glint", "rules") {
+			t.Errorf("--wait did not count %q", command)
+		}
+		if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); !ok || program != "glint" || sub != "rules" {
+			t.Errorf("--wait-all identity(%q) = %q %q %v", command, program, sub, ok)
+		}
+	}
+	calls, invalid = parseWaitCalls("glint rules; for f in a b; do echo $f; done")
+	if !matchedWaitCallData(calls, invalid, "glint", "rules") {
+		t.Fatal("--wait discarded glint rules before a loop")
+	}
+	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); !ok || program != "glint" || sub != "rules" {
+		t.Fatalf("--wait-all identity before a loop = %q %q %v", program, sub, ok)
+	}
+	calls, invalid = parseWaitCalls("glint rules; for x in a b; do glint other; done")
+	if !matchedWaitCallData(calls, invalid, "glint", "rules") {
+		t.Fatal("--wait discarded glint rules because a different glint command is in a loop")
+	}
+	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); !ok || program != "glint" || sub != "rules" {
+		t.Fatalf("--wait-all identity with a different loop command = %q %q %v", program, sub, ok)
+	}
+	calls, invalid = parseWaitCalls("glint rules; for x in a b; do glint rules; done")
+	if matchedWaitCallData(calls, invalid, "glint", "rules") {
+		t.Fatal("--wait counted glint rules both inside and outside a loop")
+	}
+	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); ok {
+		t.Fatalf("--wait-all counted mixed loop/non-loop glint rules as %q %q", program, sub)
+	}
+
+	e := fakeHome(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	specs := []struct {
+		command string
+		delay   int
+		bg      bool
+		output  bool
+	}{
+		{command: "for r in a b c; do glint rules; done", delay: 1, output: true},
+		{command: "glint rules; for f in a b; do echo $f; done", delay: 1, output: true},
+		{command: "glint rules; for x in a b; do glint other; done", delay: 1, output: true},
+		{command: "glint rules; for x in a b; do glint rules; done", delay: 1, output: true},
+	}
+	for range 10 {
+		specs = append(specs,
+			struct {
+				command string
+				delay   int
+				bg      bool
+				output  bool
+			}{command: "glint rules | grep x", delay: 1, output: true},
+			struct {
+				command string
+				delay   int
+				bg      bool
+				output  bool
+			}{command: `echo "$(glint rules)"`, delay: 1, output: true},
+		)
+	}
+	path := writeWaitTranscript(t, e, "loop-wait.jsonl", claudeWaitRows(specs))
+	code, out, errOut := runTL(t, e, "--wait", "glint rules", "--q", "95", path)
+	if code != 0 || out != "1000\n" || !strings.Contains(errOut, "22 wait event(s)") {
+		t.Errorf("--wait code=%d out=%q stderr=%q; want 22 non-loop program events", code, out, errOut)
+	}
+	code, out, errOut = runTL(t, e, "--wait-all", path)
+	want := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly) + "\tglint\trules\t22\t22000\t1000\t1000"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Errorf("--wait-all code=%d out=%q stderr=%q; want row %q", code, out, errOut, want)
+	}
+}
+
 func TestWaitAllUsesFirstWrapperWhenCommandHasNoProgram(t *testing.T) {
 	for _, command := range []string{"head -n 1 f", "cat f | head"} {
 		calls, invalid := parseWaitCalls(command)

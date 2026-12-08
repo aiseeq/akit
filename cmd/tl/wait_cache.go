@@ -26,7 +26,7 @@ const waitCacheMaxAge = 30 * 24 * time.Hour
 var afterWaitRead = func(string) {}
 
 // waitCacheVersion — формат записи кэша ожиданий.
-const waitCacheVersion = 10
+const waitCacheVersion = 11
 
 var errNoBuildCode = errors.New("this tl was built without a cache code (graft build sets it)")
 
@@ -46,6 +46,7 @@ type cachedShellCall struct {
 	Arg0       string
 	HasArg     bool
 	Background bool
+	Loop       bool
 }
 
 type waitCacheRecord struct {

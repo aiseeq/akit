@@ -46,6 +46,7 @@ type waitSample struct {
 	At           time.Time
 	Program, Sub string
 	Duration     time.Duration
+	Excluded     bool
 }
 
 // waitTracker сводит вызов команды с его выводом по ходу чтения одного файла: в памяти только вызовы, ждущие
@@ -138,16 +139,81 @@ func (t *waitTracker) trackResult(event cachedWaitEvent) {
 	if session, running := event.Session, event.Running; running && call.codex {
 		// Сессию с тем же номером получила новая команда: брошенное ожидание прежней не кончится её опросом.
 		delete(t.sessions, session)
-		if call.command != "" && call.count == 1 && !call.bg && !call.refused && t.matches(call) {
+		if call.command == "" || call.count != 1 || call.bg || call.refused {
+			return
+		}
+		if t.matches(call) {
 			call.session = session
 			t.sessions[session] = call
+		} else {
+			t.recordLoopExclusion(call)
 		}
 		return
 	}
-	if call.command == "" || call.count != 1 || call.bg || call.refused || !t.matches(call) {
+	if call.command == "" || call.count != 1 || call.bg || call.refused {
+		return
+	}
+	if !t.matches(call) {
+		t.recordLoopExclusion(call)
 		return
 	}
 	t.addWait(call, event.Time)
+}
+
+func (t *waitTracker) recordLoopExclusion(call *waitCall) {
+	calls, invalid := t.callsOf(call)
+	if invalid || len(calls) == 0 {
+		return
+	}
+	if t.waitAll {
+		if selectAnyWaitProgram(calls).Name != "" {
+			return
+		}
+		loopCalls := make(map[waitProgramCallKey]bool, len(calls))
+		for _, candidate := range calls {
+			if candidate.Loop && !candidate.Background {
+				loopCalls[waitProgramCallKeyOf(candidate)] = true
+			}
+		}
+		for _, candidate := range calls {
+			if candidate.Loop || candidate.Background || waitWrappers[candidate.Name] {
+				continue
+			}
+			if loopCalls[waitProgramCallKeyOf(candidate)] {
+				t.waitRows = append(t.waitRows, waitSample{At: call.at, Excluded: true})
+				return
+			}
+		}
+		return
+	}
+	var outside, inside bool
+	for _, candidate := range calls {
+		if !isRequestedWaitProgram(candidate, t.prog, t.sub) {
+			continue
+		}
+		if candidate.Loop {
+			inside = true
+		} else {
+			outside = true
+		}
+	}
+	if inside && outside {
+		t.waitRows = append(t.waitRows, waitSample{At: call.at, Excluded: true})
+	}
+}
+
+type waitProgramCallKey struct {
+	name   string
+	arg0   string
+	hasArg bool
+}
+
+func waitProgramCallKeyOf(call cachedShellCall) waitProgramCallKey {
+	return waitProgramCallKey{name: call.Name, arg0: call.Arg0, hasArg: call.HasArg}
+}
+
+func sameWaitProgramCall(a, b cachedShellCall) bool {
+	return waitProgramCallKeyOf(a) == waitProgramCallKeyOf(b)
 }
 
 func (t *waitTracker) matches(call *waitCall) bool {
@@ -275,6 +341,9 @@ func reportWaitAll(res result, stdout io.Writer) int {
 	type key struct{ day, program, sub string }
 	groups := map[key][]time.Duration{}
 	for _, sample := range res.waitRows {
+		if sample.Excluded {
+			continue
+		}
 		local := sample.At.In(time.Local)
 		k := key{local.Format(time.DateOnly), sample.Program, sample.Sub}
 		groups[k] = append(groups[k], sample.Duration)
@@ -309,6 +378,16 @@ func reportWaitAll(res result, stdout io.Writer) int {
 	return 0
 }
 
+func waitSampleCount(samples []waitSample) int {
+	count := 0
+	for _, sample := range samples {
+		if !sample.Excluded {
+			count++
+		}
+	}
+	return count
+}
+
 func matchedWaitCommand(command, prog, sub string) bool {
 	calls, invalid := parseWaitCalls(command)
 	return matchedWaitCallData(calls, invalid, prog, sub)
@@ -321,7 +400,7 @@ func parseWaitCalls(command string) ([]cachedShellCall, bool) {
 	calls := make([]cachedShellCall, 0, len(found))
 	for i := range found {
 		call := &found[i]
-		c := cachedShellCall{Name: call.Name, Background: call.Background}
+		c := cachedShellCall{Name: call.Name, Background: call.Background, Loop: call.Loop}
 		if len(call.Args) > 0 {
 			c.Arg0, c.HasArg = call.Args[0], true
 		}
@@ -342,7 +421,7 @@ func waitCallDataIdentity(found []cachedShellCall, invalid bool, requestedProgra
 		return "", "", false
 	}
 	program := selectWaitProgram(found, requestedProgram, requestedSub)
-	if program.Name == "" {
+	if program.Name == "" || program.Loop {
 		return "", "", false
 	}
 	sub := "-"
@@ -363,6 +442,9 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 	var program cachedShellCall
 	count := 0
 	for _, call := range found {
+		if call.Loop && !isRequestedWaitProgram(call, requestedProgram, requestedSub) {
+			continue
+		}
 		if isRequestedWaitProgram(call, requestedProgram, requestedSub) {
 			count++
 			program = call
@@ -381,7 +463,7 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 	var program cachedShellCall
 	for _, call := range found {
-		if waitWrappers[call.Name] {
+		if call.Loop || waitWrappers[call.Name] {
 			continue
 		}
 		if call.Background || program.Name != "" {
@@ -390,21 +472,44 @@ func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 		program = call
 	}
 	if program.Name != "" {
-		if selected := selectNamedWaitProgram(found, program.Name, ""); selected.Name != "" {
+		if selected := selectWaitProgramCall(found, program); selected.Name != "" {
 			return selected
 		}
 	}
 	var first cachedShellCall
 	for _, call := range found {
-		if !call.Background {
+		if !call.Background && !call.Loop {
 			first = call
 			break
 		}
 	}
-	if first.Name != "" && selectNamedWaitProgram(found, first.Name, "").Name != "" {
-		return first
+	if first.Name != "" {
+		return selectWaitProgramCall(found, first)
 	}
 	return cachedShellCall{}
+}
+
+func selectWaitProgramCall(found []cachedShellCall, requested cachedShellCall) cachedShellCall {
+	var program cachedShellCall
+	count := 0
+	for _, call := range found {
+		if sameWaitProgramCall(call, requested) {
+			if call.Background {
+				continue
+			}
+			count++
+			program = call
+			continue
+		}
+		if call.Loop || waitWrappers[call.Name] {
+			continue
+		}
+		return cachedShellCall{}
+	}
+	if count != 1 {
+		return cachedShellCall{}
+	}
+	return program
 }
 
 func isRequestedWaitProgram(call cachedShellCall, requestedProgram, requestedSub string) bool {

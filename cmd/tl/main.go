@@ -900,11 +900,20 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 }
 
 func reportWaitOutput(res result, sources []source, opts options, stdout, stderr io.Writer) int {
+	var excluded int
+	for _, sample := range res.waitRows {
+		if sample.Excluded {
+			excluded++
+		}
+	}
+	if excluded > 0 {
+		fmt.Fprintf(stderr, "tl: skipped %d wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n", excluded)
+	}
 	if opts.waitAll {
 		if len(res.errs) > 0 {
 			reportWaitAll(res, stdout)
 			fmt.Fprintln(stderr, res.errs[0])
-			if len(res.waitRows) < minWaitEvents(opts.q) {
+			if waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
 				return 3
 			}
 			return 0
