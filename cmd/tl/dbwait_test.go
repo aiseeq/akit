@@ -1426,3 +1426,60 @@ func TestStallReaderTimesReadsOnly(t *testing.T) {
 	case <-time.After(4 * dbWaitStall):
 	}
 }
+
+// A command of wrappers alone whose call runs inside and outside a loop is skipped by --wait-all as by --wait,
+// while the rest of the answer stays the same.
+func TestWaitAllSkipsWrapperCallInAndOutOfLoop(t *testing.T) {
+	answers := func(withMixed bool) map[string]string {
+		e := fakeHome(t)
+		var rows []string
+		for i := range 2 {
+			rows = append(rows, waitRowsOf(i+1, 2, fmt.Sprintf("plain%d", i), "echo hello")[:2]...)
+			rows = append(rows, waitRowsOf(i+4, 3, fmt.Sprintf("other%d", i), "echo a; for x in a b; do echo b; done")[:2]...)
+			// not counted for running two programs, which is not a loop ambiguity
+			rows = append(rows, waitRowsOf(i+10, 4, fmt.Sprintf("two%d", i), "make; git status; echo x; for x in a b; do echo x; done")[:2]...)
+			// a background call is not the waited one, inside the loop or outside it
+			rows = append(rows, waitRowsOf(i+13, 6, fmt.Sprintf("bgout%d", i), "echo hello & for x in a; do echo hello; done")[:2]...)
+			rows = append(rows, waitRowsOf(i+16, 7, fmt.Sprintf("bgin%d", i), "echo hello; for x in a; do echo hello & done")[:2]...)
+			rows = append(rows, waitRowsOf(i+19, 8, fmt.Sprintf("bgtwice%d", i), "echo hello; echo hello; for x in a; do echo hello & done")[:2]...)
+			if withMixed {
+				rows = append(rows, waitRowsOf(i+7, 5, fmt.Sprintf("mixed%d", i), "echo hello; for x in a b; do echo hello; done")[:2]...)
+			}
+		}
+		path := writeReviewClaude(t, e, "-home-x-proj", "00000011-0000-4000-8000-000000000002", rows...)
+		ch := waitServer(t, map[string]string{"mixed": path})
+		ch.storeWaits(t)
+		got := map[string]string{}
+		for _, args := range [][]string{
+			{"--all", "--since", "2026-10-25T00:00:00Z", "--wait", "echo hello", "--q", "50"},
+			{"--all", "--since", "2026-10-25T00:00:00Z", "--wait-all"},
+		} {
+			for _, backend := range []string{backendFiles, backendDB} {
+				got[backend+" "+strings.Join(args, " ")] = waitAnswer(t, e, backend, args...)
+			}
+		}
+		return got
+	}
+	without, with := answers(false), answers(true)
+	notice := "tl: skipped 2 wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n"
+	for form, answer := range with {
+		if !strings.Contains(answer, notice) {
+			t.Errorf("%s lacks the skip notice:\n%s", form, answer)
+		}
+		if rest := strings.Replace(answer, notice, "", 1); rest != without[form] {
+			t.Errorf("%s: the skipped calls changed the answer:\nwith: %s\nwithout: %s", form, rest, without[form])
+		}
+	}
+	for form, answer := range without {
+		if strings.Contains(answer, "skipped") {
+			t.Errorf("%s reports a skip with no ambiguous call:\n%s", form, answer)
+		}
+	}
+	// the wrapper calls without the ambiguity are still counted
+	all := without[backendFiles+" --all --since 2026-10-25T00:00:00Z --wait-all"]
+	for _, row := range []string{"\techo\thello\t4\t", "\techo\ta\t2\t"} {
+		if !strings.Contains(all, row) {
+			t.Errorf("--wait-all lacks the row %q:\n%s", row, all)
+		}
+	}
+}

@@ -169,20 +169,9 @@ func (t *waitTracker) recordLoopExclusion(call *waitCall) {
 		if selectAnyWaitProgram(calls).Name != "" {
 			return
 		}
-		loopCalls := make(map[waitProgramCallKey]bool, len(calls))
-		for _, candidate := range calls {
-			if candidate.Loop && !candidate.Background {
-				loopCalls[waitProgramCallKeyOf(candidate)] = true
-			}
-		}
-		for _, candidate := range calls {
-			if candidate.Loop || candidate.Background || waitWrappers[candidate.Name] {
-				continue
-			}
-			if loopCalls[waitProgramCallKeyOf(candidate)] {
-				t.waitRows = append(t.waitRows, waitSample{At: call.at, Excluded: true})
-				return
-			}
+		// A command of wrappers alone is counted under "-", so its wrappers decide the ambiguity.
+		if sameCallInAndOutOfLoop(calls, onlyWaitWrappers(calls)) {
+			t.waitRows = append(t.waitRows, waitSample{At: call.at, Excluded: true})
 		}
 		return
 	}
@@ -200,6 +189,35 @@ func (t *waitTracker) recordLoopExclusion(call *waitCall) {
 	if inside && outside {
 		t.waitRows = append(t.waitRows, waitSample{At: call.at, Excluded: true})
 	}
+}
+
+// sameCallInAndOutOfLoop reports whether one call (name and first argument) runs both inside and outside a loop;
+// wrappers count only when withWrappers is set.
+func sameCallInAndOutOfLoop(calls []cachedShellCall, withWrappers bool) bool {
+	loopCalls := make(map[waitProgramCallKey]bool, len(calls))
+	for _, candidate := range calls {
+		if candidate.Loop && !candidate.Background {
+			loopCalls[waitProgramCallKeyOf(candidate)] = true
+		}
+	}
+	for _, candidate := range calls {
+		if candidate.Loop || candidate.Background || !withWrappers && waitWrappers[candidate.Name] {
+			continue
+		}
+		if loopCalls[waitProgramCallKeyOf(candidate)] {
+			return true
+		}
+	}
+	return false
+}
+
+func onlyWaitWrappers(calls []cachedShellCall) bool {
+	for _, command := range calls {
+		if !waitWrappers[command.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 type waitProgramCallKey struct {
@@ -227,12 +245,7 @@ func (t *waitTracker) matches(call *waitCall) bool {
 	if invalid || len(calls) == 0 {
 		return false
 	}
-	for _, command := range calls {
-		if !waitWrappers[command.Name] {
-			return false
-		}
-	}
-	return true
+	return onlyWaitWrappers(calls) && !sameCallInAndOutOfLoop(calls, true)
 }
 
 func (t *waitTracker) addWait(call *waitCall, end time.Time) {
