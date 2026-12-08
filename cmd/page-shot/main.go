@@ -232,6 +232,10 @@ type windowShot struct {
 // Chrome; what a window printed is replayed in the order of viewports, as a run
 // one window after another would print it.
 func shootViewports(allocCtx context.Context, target, dir string, moments []time.Duration) error {
+	return shootViewportsWith(allocCtx, target, dir, moments, os.Stdout, os.Stderr, nil)
+}
+
+func shootViewportsWith(allocCtx context.Context, target, dir string, moments []time.Duration, stdout, stderr io.Writer, windowContext func(int, context.Context) context.Context) error {
 	browserCtx, cancelBrowser := chromedp.NewContext(withScriptChecks(allocCtx))
 	defer cancelBrowser()
 	if err := chromedp.Do(browserCtx); err != nil {
@@ -246,25 +250,27 @@ func shootViewports(allocCtx context.Context, target, dir string, moments []time
 	var wg sync.WaitGroup
 	for i, vp := range viewports {
 		wg.Go(func() { //nolint:unbounded-goroutine-fanout // one tab per window of the fixed viewports table, four at most
-			lay, err := shoot(withShotLog(browserCtx, logs[i]), target, dir, vp, moments)
+			windowCtx := browserCtx
+			if windowContext != nil {
+				windowCtx = windowContext(i, browserCtx)
+			}
+			lay, err := shoot(withShotLog(windowCtx, logs[i]), target, dir, vp, moments)
 			shots[i] = windowShot{lay: lay, err: err, log: logs[i]}
 		})
 	}
 	wg.Wait()
 	stopFlush()
-	return reportWindows(shots)
+	return reportWindowsTo(shots, stdout, stderr)
 }
 
-// reportWindows prints what each window printed and its layout findings, in
-// the order of viewports, and joins the findings into one error.
-func reportWindows(shots []windowShot) error {
+func reportWindowsTo(shots []windowShot, stdout, stderr io.Writer) error {
 	var overflowed, overlapped, misaligned, badFonts []string
 	var failed []error
 	gazetteMissing, titlesReported := false, false
 	for i, vp := range viewports {
 		// A window that failed still lists the frames it saved, and the other
 		// windows ran to the end, so their frames and findings are reported too.
-		shots[i].log.replay(os.Stdout, os.Stderr)
+		shots[i].log.replay(stdout, stderr)
 		lay, err := shots[i].lay, shots[i].err
 		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", vp.name(), err))
@@ -272,7 +278,7 @@ func reportWindows(shots []windowShot) error {
 		}
 		// Tooltips do not depend on the window: one warning is enough.
 		if !titlesReported && lay.titles != nil {
-			fmt.Fprint(os.Stderr, lay.titles.report())
+			fmt.Fprint(stderr, lay.titles.report())
 		}
 		titlesReported = true
 		for _, theme := range lay.themes {
@@ -281,19 +287,19 @@ func reportWindows(shots []windowShot) error {
 				window += "-dark"
 			}
 			if theme.overflow != nil {
-				fmt.Fprint(os.Stderr, theme.overflow.report(window))
+				fmt.Fprint(stderr, theme.overflow.report(window))
 				overflowed = append(overflowed, window)
 			}
 			if theme.overlap != nil {
-				fmt.Fprint(os.Stderr, theme.overlap.report(window))
+				fmt.Fprint(stderr, theme.overlap.report(window))
 				overlapped = append(overlapped, window)
 			}
 			if theme.align != nil {
-				fmt.Fprint(os.Stderr, theme.align.report(window))
+				fmt.Fprint(stderr, theme.align.report(window))
 				misaligned = append(misaligned, window)
 			}
 			if theme.fonts != nil {
-				fmt.Fprint(os.Stderr, theme.fonts.report(window))
+				fmt.Fprint(stderr, theme.fonts.report(window))
 				badFonts = append(badFonts, window)
 			}
 		}

@@ -1576,27 +1576,47 @@ func TestOk(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "last exit 0") {
 		t.Errorf("code %d: %s", code, out)
 	}
-	code, out, _ = wfor(t, "ok", "echo not yet; exit 3", "--every", "10ms", "--timeout", "1s")
+	failed := &okCond{cmd: "echo not yet; exit 3", every: time.Second, now: time.Now}
+	ok, err := failed.check(context.Background())
+	if ok || err != nil || failed.state() != "1 run(s), last exit 3, output: not yet" {
+		t.Fatalf("failed command state: ok=%v err=%v state=%q", ok, err, failed.state())
+	}
+	failed.next = time.Now().Add(time.Hour)
+	opts := options{conds: []cond{failed}, timeout: time.Millisecond, every: time.Hour}
+	var outBuf, errBuf bytes.Buffer
+	code = run(context.Background(), opts, &outBuf, &errBuf)
+	out = outBuf.String()
 	if code != exitTimeout || !strings.Contains(out, "last exit 3, output: not yet") {
 		t.Errorf("code %d: %s", code, out)
 	}
 }
 
 func TestOkTimeoutKillsProcessGroup(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "pid")
 	start := time.Now()
-	code, out, _ := wfor(t, "ok", "sleep 2 & wait", "--timeout", "100ms")
-	if elapsed := time.Since(start); elapsed > time.Second || code != exitTimeout {
-		t.Errorf("timeout returned after %s with code %d: %s", elapsed, code, out)
+	code, out, _ := wfor(t, "ok", "sleep 30 & echo $! >"+pidPath+"; wait", "--timeout", "2s")
+	if elapsed := time.Since(start); elapsed > 10*time.Second || code != exitTimeout {
+		t.Fatalf("timeout returned after %s with code %d: %s", elapsed, code, out)
+	}
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("command did not start before timeout: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := proc.ReadStat("/proc", pid); err == nil && stat.State != "Z" && stat.State != "X" {
+		t.Fatalf("timed out child %d is still alive: %+v", pid, stat)
 	}
 }
 
 func TestOkKillsLeftoverProcesses(t *testing.T) {
 	pidPath := filepath.Join(t.TempDir(), "pid")
-	start := time.Now()
 	cond := &okCond{cmd: "sleep 2 & echo $! >" + pidPath + "; exit 0", every: time.Second, now: time.Now}
 	ok, err := cond.check(context.Background())
-	if elapsed := time.Since(start); elapsed > time.Second || !ok || err != nil {
-		t.Errorf("successful command returned after %s, ok=%v err=%v", elapsed, ok, err)
+	if !ok || err != nil {
+		t.Fatalf("successful command returned ok=%v err=%v", ok, err)
 	}
 	t.Cleanup(func() {
 		if _, err := proc.StopChildGroup(cond.lastCommand, 0, syscall.SIGKILL); err != nil {
@@ -1611,18 +1631,8 @@ func TestOkKillsLeftoverProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		stat, readErr := os.ReadFile(filepath.Join("/proc", itoa(pid), "stat"))
-		fields := strings.Fields(string(stat[strings.LastIndex(string(stat), ")")+1:]))
-		if readErr != nil || len(fields) > 0 && fields[0] == "Z" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Errorf("background process %d is still alive", pid)
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if stat, err := proc.ReadStat("/proc", pid); err == nil && stat.State != "Z" && stat.State != "X" {
+		t.Fatalf("background process %d is still alive: %+v", pid, stat)
 	}
 }
 

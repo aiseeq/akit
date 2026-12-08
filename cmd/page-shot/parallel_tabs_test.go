@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -176,19 +177,71 @@ func listsAllFrames(t *testing.T, out, output string) {
 	}
 }
 
-// When one window fails, the other windows still ran to the end: the frames
-// they saved are listed, as a run that shot them would list them.
+// When one window fails, frames reported by the other windows stay in output.
 func TestFailedWindowKeepsFramesOfOtherWindowsInOutput(t *testing.T) {
-	t.Parallel()
-	path := writeLayoutTestPage(t, "hang", hangPage)
+	const windowFailureTimeout = 2 * time.Second
+	path := writeLayoutTestPage(t, "failed-window", `<!doctype html><meta charset=utf-8><script>if(innerWidth===1440){for(;;){}}</script>`)
 	out := t.TempDir()
-	// The other windows of a plain page take about a second.
-	cmd, stdout := pageShotProcess("--timeout", "4s", "--out", out, path)
-	var exit *exec.ExitError
-	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != exitError {
-		t.Fatalf("the hanging window must fail the run: %v", err)
+	runCtx, cancelRun := context.WithTimeout(newLayoutTestBrowser(t), 120*time.Second)
+	defer cancelRun()
+	failedWindowCancel := make(chan context.CancelFunc, 1)
+	go func() {
+		cancelFailedWindow := <-failedWindowCancel
+		if err := waitForViewportFrames(runCtx, out, viewports[1:]); err != nil {
+			cancelFailedWindow()
+			return
+		}
+		timer := time.NewTimer(windowFailureTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancelFailedWindow()
+		case <-runCtx.Done():
+			cancelFailedWindow()
+		}
+	}()
+	var stdout, stderr bytes.Buffer
+	err := shootViewportsWith(runCtx, "file://"+path, out, []time.Duration{0}, &stdout, &stderr, func(i int, browserCtx context.Context) context.Context {
+		if i != 0 {
+			return browserCtx
+		}
+		windowCtx, cancel := context.WithCancel(browserCtx)
+		failedWindowCancel <- cancel
+		return windowCtx
+	})
+	if runCtx.Err() != nil {
+		t.Fatalf("the emergency deadline expired before the window failure: %v", runCtx.Err())
+	}
+	if err == nil || !strings.Contains(err.Error(), viewports[0].name()) {
+		t.Fatalf("report error = %v, want failure from window %s", err, viewports[0].name())
 	}
 	listsAllFrames(t, out, stdout.String())
+}
+
+func waitForViewportFrames(ctx context.Context, out string, vps []viewport) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		ready := true
+		for _, vp := range vps {
+			for _, suffix := range []string{".png", "-full.png"} {
+				if _, err := os.Stat(filepath.Join(out, vp.name()+suffix)); err != nil {
+					if !os.IsNotExist(err) {
+						return err
+					}
+					ready = false
+				}
+			}
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // A TERM while one window hangs ends the run; the frames the other windows

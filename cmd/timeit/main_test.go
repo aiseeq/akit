@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -363,7 +364,7 @@ func TestForwardSignalToCommandGroup(t *testing.T) {
 	if os.Getenv("TIMEIT_SIGNAL_HELPER") == "1" {
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-		if err := os.WriteFile(os.Getenv("TIMEIT_SIGNAL_READY"), []byte("ready"), 0o600); err != nil {
+		if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
 			t.Fatal(err)
 		}
 		opts := options{command: []string{"sh", "-c", "sleep 60"}, runs: 1, okExit: map[int]bool{0: true}}
@@ -373,10 +374,13 @@ func TestForwardSignalToCommandGroup(t *testing.T) {
 	}
 	for _, forwarded := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(forwarded.String(), func(t *testing.T) {
-			ready := filepath.Join(t.TempDir(), "ready")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestForwardSignalToCommandGroup$")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			cmd.Env = append(os.Environ(), "TIMEIT_SIGNAL_HELPER=1", "TIMEIT_SIGNAL_READY="+ready)
+			cmd.Env = append(os.Environ(), "TIMEIT_SIGNAL_HELPER=1")
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -385,20 +389,14 @@ func TestForwardSignalToCommandGroup(t *testing.T) {
 					t.Errorf("stop signal helper group: %v", err)
 				}
 			})
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				if _, err := os.Stat(ready); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("signal helper did not become ready")
-				}
-				time.Sleep(5 * time.Millisecond)
+			ready, err := bufio.NewReader(stdout).ReadString('\n')
+			if err != nil || ready != "ready\n" {
+				t.Fatalf("signal helper readiness: %q, %v", ready, err)
 			}
 			if _, err := proc.StopChild(cmd.Process.Pid, time.Second, func() error { return proc.SignalChild(cmd.Process.Pid, forwarded) }); err != nil {
 				t.Fatal(err)
 			}
-			err := cmd.Wait()
+			err = cmd.Wait()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 128+int(forwarded) {
 				t.Fatalf("helper exit: %v", err)
