@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/transcript"
 )
 
 func TestCollidingRolloutLinksStayDistinct(t *testing.T) {
@@ -122,7 +124,7 @@ func TestFindUUIDAsRegexp(t *testing.T) {
 		cases = append(cases, string(b))
 	}
 	for _, s := range cases {
-		if got, want := findUUID(s), re.FindString(s); got != want {
+		if got, want := transcript.FindSessionID(s), re.FindString(s); got != want {
 			t.Errorf("%q: findUUID %q, regexp %q", s, got, want)
 		}
 	}

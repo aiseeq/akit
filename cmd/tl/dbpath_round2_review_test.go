@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -132,35 +131,38 @@ func TestDBCodexProjectUsesRolloutCWD(t *testing.T) {
 	probeCompare(t, e, "codex cwd project", "--all", "--codex", "--project", "akit", "--role", "all", "--max", "0")
 }
 
-func TestDBFindPrioritizesLiveNames(t *testing.T) {
+func TestDBFindUsesSharedEventResolver(t *testing.T) {
 	home := t.TempDir()
 	projects := filepath.Join(home, ".claude", "projects", "-home-akit")
 	if err := os.MkdirAll(projects, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d := &dbPath{e: env{home: home}, files: map[string]*dbFile{}}
-	for i := range 119 {
-		path := filepath.Join(projects, fmt.Sprintf("%08x-0000-4000-8000-%012x.jsonl", i+1, i+1))
-		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		d.files[path] = &dbFile{path: path, name: "lead", session: filepath.Base(path)[:8]}
+	id := "00000077-0000-4000-8000-000000000077"
+	path := filepath.Join(projects, id+".jsonl")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"lead", "akit-master"} {
-		id := "00000077"
-		path := filepath.Join(projects, id+"-0000-4000-8000-000000000077.jsonl")
-		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		d.files[path] = &dbFile{path: path, name: name, session: id}
-		got, err := d.findAfterLive(name, map[string]session.Info{name: {SessionID: filepath.Base(path)[:len(filepath.Base(path))-6]}}, nil)
+	stat, err := proc.ReadStat("/proc", os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := session.Info{Pid: os.Getpid(), SessionID: id, ProcStart: stat.Start, Name: "live-name"}
+	registry := filepath.Join(home, ".claude", "sessions")
+	if err := os.MkdirAll(registry, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, fmt.Sprintf("%d.json", info.Pid)), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &dbPath{e: env{home: home}, files: map[string]*dbFile{path: {path: path, session: id[:8]}}}
+	for _, name := range []string{"live-name", id[:8]} {
+		got, err := d.find(name)
 		if err != nil || got != path {
-			t.Errorf("find %q = %q, %v; want live path %q", name, got, err, path)
-		}
-	}
-	for _, name := range []string{"lead", "akit-master"} {
-		if _, err := d.findAfterLive(name, nil, nil); err == nil || strings.Contains(err.Error(), "ambiguous") {
-			t.Errorf("non-live name %q was matched as a transcript name: %v", name, err)
+			t.Errorf("find %q = %q, %v; want %q", name, got, err, path)
 		}
 	}
 }
@@ -168,19 +170,15 @@ func TestDBFindPrioritizesLiveNames(t *testing.T) {
 func TestDBFindSkipsGoneIDPrefix(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gone-00000000-0000-4000-8000-000000000001.jsonl")
 	d := &dbPath{e: env{home: t.TempDir()}, files: map[string]*dbFile{path: {path: path, name: "gone-session", session: "gone0000"}}}
-	if got, err := d.findAfterLive("gone0000", nil, nil); err != nil || got != path {
+	if got, err := d.find("gone0000"); err != nil || got != path {
 		t.Fatalf("gone file lookup = %q, %v; want database path %q", got, err, path)
 	}
 }
 
 func TestDBFindRejectsShortIDsAndUnloadedLiveSessions(t *testing.T) {
-	d := &dbPath{files: map[string]*dbFile{}}
-	if _, err := d.findAfterLive("abc", nil, nil); err == nil || !strings.Contains(err.Error(), "at least 6") {
+	d := &dbPath{e: env{home: t.TempDir()}, files: map[string]*dbFile{}}
+	if _, err := d.find("abc"); err == nil || !strings.Contains(err.Error(), "at least 6") {
 		t.Fatalf("short id error = %v", err)
-	}
-	_, err := d.findAfterLive("live-name", map[string]session.Info{"live-name": {SessionID: "0199aaaa-0000-7000-8000-000000000001"}}, nil)
-	if !errors.Is(err, errLiveSessionNotLoaded) || !strings.Contains(err.Error(), "not loaded") {
-		t.Fatalf("unloaded live session error = %v", err)
 	}
 }
 

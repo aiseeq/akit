@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/transcript"
 )
 
 func reviewHome(t *testing.T) env {
@@ -34,6 +35,29 @@ func writeReviewClaude(t *testing.T, e env, project, filename string, rows ...st
 	path := filepath.Join(e.home, ".claude", "projects", project, filename+".jsonl")
 	writeWorkFile(t, path, rows)
 	return path
+}
+
+func TestDBAndFilesResolveClaudeBeforeExternalCodex(t *testing.T) {
+	e := reviewHome(t)
+	id := "abcdef12-0000-4000-8000-000000000001"
+	claude := writeReviewClaude(t, e, "synthetic", id, userRecord("2026-11-14T08:00:00.000Z", "Claude event"))
+	codexRoot := filepath.Join(e.home, "external-codex", "sessions")
+	writeWorkFile(t, transcript.CodexRootsFile(e.home), []string{codexRoot})
+	codex := filepath.Join(codexRoot, "2026", "11", "14", "rollout-2026-11-14T08-00-00-"+id+".jsonl")
+	writeWorkFile(t, codex, []string{`{"timestamp":"2026-11-14T08:00:00Z","type":"session_meta","payload":{"id":"` + id + `"}}`})
+
+	filesPath, err := find(id[:8], e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := &dbPath{e: e, files: map[string]*dbFile{claude: {path: claude, session: id}}}
+	dbPath, err := db.find(id[:8])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filesPath != claude || dbPath != claude {
+		t.Fatalf("files resolved %q and db resolved %q, want Claude path %q", filesPath, dbPath, claude)
+	}
 }
 
 func reviewEventRefs(out string) [][2]string {
@@ -154,12 +178,12 @@ func TestSubagentReferencesDistinguishDuplicateAndPrimaryIDs(t *testing.T) {
 
 func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T) {
 	e := reviewHome(t)
-	for i := range 11 {
+	for i := range 12 {
 		id := fmt.Sprintf("deadcafe-%04x-4000-8000-%012x", i+1, i+1)
 		writeReviewClaude(t, e, "synthetic", id, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"synthetic"}}`)
 	}
 	code, _, stderr := runTL(t, e, "deadcafe")
-	if code != exitUsage || !strings.Contains(stderr, "11") || !strings.Contains(stderr, "give more of the id") || !strings.Contains(stderr, "…") {
+	if code != exitUsage || !strings.Contains(stderr, "12") || !strings.Contains(stderr, "give more of the id") || !strings.Contains(stderr, "… ещё 2") {
 		t.Errorf("ambiguous error lacks count, capped list, or hint: code %d, stderr %q", code, stderr)
 	}
 	if got := strings.Count(stderr, "deadcafe-"); got != 10 {
@@ -178,6 +202,18 @@ func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T
 	code, _, stderr = runTL(t, e, "eeeeeeee")
 	if code != exitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "give more of the id") {
 		t.Errorf("metadata error hid ambiguity: code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestEventReferenceWithBrokenCodexRootsStillReadsClaude(t *testing.T) {
+	e := reviewHome(t)
+	path := writeReviewClaude(t, e, "synthetic", "abcdef12-0000-4000-8000-000000000001",
+		userRecord("2026-11-14T08:00:00Z", "synthetic Claude event"))
+	writeWorkFile(t, transcript.CodexRootsFile(e.home), []string{"relative/sessions"})
+	e.backend = backendFiles
+	code, out, stderr := runTL(t, e, path+":1")
+	if code != 0 || !strings.Contains(out, "synthetic Claude event") || strings.Contains(stderr, "codex roots") {
+		t.Fatalf("Claude event with broken Codex roots = (%d, %q, %q)", code, out, stderr)
 	}
 }
 

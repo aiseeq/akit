@@ -26,6 +26,8 @@ import (
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
+var errTranscriptNotInDB = errors.New("transcript is not in the database")
+
 // The database path answers only from the tables the transcript loader fills — files, events and raw.
 
 // backendDB and backendFiles are the values of TL_BACKEND; db is the default.
@@ -39,7 +41,7 @@ const dbQueryTimeout = 60 * time.Second
 const dbFileStartBatchSize = 3000
 
 var errLiveSessionNotLoaded = errors.New("live session is not loaded in the database")
-var errNonRegularTranscript = errors.New("transcript is not a regular file")
+var errNonRegularTranscript = transcript.ErrNonRegularTranscript
 
 // filesTimeout bounds the first query, the list of files: it takes well under a second, so a server that hangs
 // sends the call to the files in seconds rather than at dbQueryTimeout.
@@ -429,8 +431,8 @@ func (d *dbPath) sessionFilePredicate() (where, error) {
 		fmt.Fprintf(d.trace, "tl: db live session registry: %v\n", aliveErr)
 	}
 	for _, arg := range args {
-		if ref := refArg.FindStringSubmatch(arg); ref != nil {
-			arg = ref[1]
+		if id, _, ok, err := transcript.ParseEventRef(arg); ok && err == nil {
+			arg = id
 		}
 		arg = sessionArg(arg, d.e.home)
 		if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, "/") {
@@ -611,74 +613,36 @@ func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
 
 func (d *dbPath) find(arg string) (string, error) {
 	arg = sessionArg(arg, d.e.home)
-	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, "/") {
-		info, err := os.Stat(arg)
-		if err != nil {
-			return "", fmt.Errorf("transcript %s: %w", arg, err)
-		}
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: %s", errNonRegularTranscript, arg)
-		}
-		if d.files[arg] != nil {
-			return arg, nil
-		}
-		return "", fmt.Errorf("transcript %s is not in the database", arg)
-	}
-	// Match the file resolver: live names take precedence over transcript names and ids.
-	alive, aliveErr := session.ForHome(d.e.home).Alive()
-	return d.findAfterLive(arg, alive, aliveErr)
-}
-
-func (d *dbPath) findAfterLive(arg string, alive map[string]session.Info, aliveErr error) (string, error) {
-	if in, ok := alive[arg]; ok {
-		var path string
-		var newest time.Time
-		for p, f := range d.files {
-			if sourceFullID(source{Path: p, ID: p}) == in.SessionID && dbTranscriptPresent(p) && (path == "" || f.mtime.After(newest)) {
-				path, newest = p, f.mtime
-			}
-		}
-		if path != "" {
-			return path, nil
-		}
-		return "", fmt.Errorf("%w: %q", errLiveSessionNotLoaded, arg)
-	}
-	if len(arg) < 6 {
-		return "", fmt.Errorf("%q: session id must be at least 6 characters", arg)
-	}
-	var matches, rotated []string
+	current, rotated := make([]transcript.Source, 0, len(d.files)), make([]transcript.Source, 0)
+	paths := make([]transcript.Source, 0, len(d.files))
 	for path, f := range d.files {
+		src := transcript.Source{Path: path, ID: f.session, ParentID: f.parent, Description: f.desc}
+		paths = append(paths, src)
 		if f.kind == transcriptdb.KindCodexExt {
-			continue // named by its path only, as in the files
+			continue // codex-ext is named by its path only, as in the files backend
 		}
-		id := f.session
-		if id == "" {
-			id = sourceFullID(source{Path: path, ID: path})
-		}
-		if strings.HasPrefix(id, arg) || strings.HasPrefix(sourceFullID(source{Path: path, ID: path}), arg) {
-			if dbTranscriptPresent(path) {
-				matches = append(matches, path)
-			} else {
-				rotated = append(rotated, path)
-			}
+		if dbTranscriptPresent(path) {
+			current = append(current, src)
+		} else {
+			rotated = append(rotated, src)
 		}
 	}
-	// Prefer names that still exist on disk. Rotated names remain usable from the database
-	// only when no live candidate matches the prefix.
-	if len(matches) == 0 {
-		matches = rotated
+	roots := transcript.EventRootsForHome(d.e.home)
+	roots.CompactAmbiguous = true
+	roots.DatabaseSemantics = true
+	roots.RequireLiveCandidate = true
+	candidates := [][]transcript.Source{current, rotated}
+	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, "/") {
+		candidates = [][]transcript.Source{paths}
 	}
-	sort.Strings(matches)
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	if len(matches) == 0 {
-		if aliveErr != nil {
-			return "", fmt.Errorf("%q: no transcript with this id; live sessions read with error: %w", arg, aliveErr)
+	src, _, _, err := transcript.FindEvents(arg, roots, candidates...)
+	if err != nil {
+		if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
+			return "", fmt.Errorf("%w: %q", errLiveSessionNotLoaded, arg)
 		}
-		return "", fmt.Errorf("%q: no transcript with this id in the database", arg)
+		return "", err
 	}
-	return "", fmt.Errorf("%q is ambiguous: matches %d transcripts; give more of the id", arg, len(matches))
+	return src.Path, nil
 }
 
 // dbTranscriptPresent excludes stale names for files the loader has already seen disappear. It only stats
@@ -1595,22 +1559,31 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 }
 
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
-	path, err := d.find(ref.id)
+	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
+	id, line, ok, err := transcript.ParseEventRef(fullRef)
+	if err != nil || !ok {
+		if err == nil {
+			err = fmt.Errorf("invalid event reference %q", fullRef)
+		}
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return exitUsage, nil
+	}
+	path, err := d.find(id)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage, nil
 	}
-	d.e.collect.pin(ref.id, d.e.home, path)
 	f := d.files[path]
-	var found []sortedHit
 	if f == nil {
-		fmt.Fprintf(stderr, "tl: transcript %s is not in the database\n", path)
+		err := fmt.Errorf("%w: %s", errTranscriptNotInDB, path)
+		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitNone, nil
 	}
 	src := source{Path: path, ID: f.session, ParentID: f.parent}
-	if ref.line > f.evLines {
+	var found []sortedHit
+	if line > f.evLines {
 		// Event references may read one requested line from disk; they are not a search path.
-		evs, err := eventsAt(path, ref.line)
+		_, _, evs, err := transcript.FindEvents(fmt.Sprintf("%s:%d", src.Path, line), transcript.EventRoots{})
 		if err != nil {
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return exitUsage, nil
@@ -1620,7 +1593,7 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 	} else {
 		rows, err := d.query(chQuery{Name: "event", SQL: "SELECT toUnixTimestamp64Milli(ts), seq, role, who, text, _part, _part_offset FROM events " +
-			"WHERE file_id = {file:UInt64} AND line = {line:UInt32}", Params: map[string]string{"file": strconv.FormatUint(f.id, 10), "line": strconv.Itoa(ref.line)}})
+			"WHERE file_id = {file:UInt64} AND line = {line:UInt32}", Params: map[string]string{"file": strconv.FormatUint(f.id, 10), "line": strconv.Itoa(line)}})
 		if err != nil {
 			return 0, err
 		}
@@ -1633,11 +1606,12 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			if p.err != nil {
 				return 0, fmt.Errorf("event: %w", p.err)
 			}
-			found = append(found, sortedHit{hit: hit{src: src, ev: dbEvent(ref.line, ms, row[2], row[3], row[4])}, seq: seq, rank: roleRank[transcript.Role(row[2])],
-				part: row[5], off: off})
+			ev := dbEvent(line, ms, row[2], row[3], row[4])
+			found = append(found, sortedHit{hit: hit{src: src, ev: ev}, seq: seq, rank: roleRank[transcript.Role(row[2])], part: row[5], off: off})
 		}
 		sortHits(found)
 	}
+	d.e.collect.pin(ref.id, d.e.home, src.Path)
 	if d.e.collect != nil {
 		for i := range found {
 			d.e.collect.refs = append(d.e.collect.refs, found[i].hit)
@@ -1666,20 +1640,6 @@ func printRef(ref string, lineNo, width int, found []sortedHit, w io.Writer) int
 		fmt.Fprintf(w, "--- %s %s:%d %s%s\n%s\n", ev.Time.Local().Format("02.01.2006 15:04:05 MST"), ref, ev.Line, ev.Role, who, text)
 	}
 	return 0
-}
-
-// eventsAt reads the events of one line from the file, as showRef does.
-func eventsAt(path string, lineNo int) ([]transcript.Event, error) {
-	var found []transcript.Event
-	_, err := transcript.Read(path, nil, func(ev transcript.Event) {
-		if ev.Line == lineNo {
-			found = append(found, ev)
-		}
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	return found, nil
 }
 
 // rolesKeptForever tells whether every role the search asks for is one the loader keeps past the event retention

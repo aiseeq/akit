@@ -133,7 +133,7 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The project link makes the Claude ids ambiguous on both backends, as the loader lists both names; a rollout is not.
-		probeComparePath(t, e, "looping project link", findUUID(filepath.Base(rollout)), false, true)
+		probeComparePath(t, e, "looping project link", transcript.FindSessionID(filepath.Base(rollout)), false, true)
 	})
 }
 

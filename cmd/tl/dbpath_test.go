@@ -154,7 +154,7 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 		f.mtime = st.ModTime()
 		f.project = filepath.Base(filepath.Dir(path))
 		f.session = strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if findUUID(filepath.Base(path)) != "" {
+		if transcript.FindSessionID(filepath.Base(path)) != "" {
 			f.session = sourceFullID(source{Path: path, ID: path})[:8]
 		}
 		switch {

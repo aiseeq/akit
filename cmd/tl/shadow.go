@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/session"
+	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
@@ -106,7 +107,7 @@ func sessionInput(arg, home, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: live sessions read with error: %w", arg, err)
 	}
-	if findUUID(name) == name {
+	if transcript.FindSessionID(name) == name {
 		return name, nil
 	}
 	if id := sourceFullID(source{Path: path, ID: path}); strings.HasPrefix(id, name) {
@@ -130,7 +131,7 @@ func pinSessions(opts options, sessions map[string]string) options {
 	args := make([]string, len(opts.args))
 	for i, arg := range opts.args {
 		args[i] = arg
-		if ref, line, ok, err := parseRef(arg); ok && err == nil {
+		if ref, line, ok, err := transcript.ParseEventRef(arg); ok && err == nil {
 			if id, found := sessions[ref]; found {
 				args[i] = id + ":" + strconv.Itoa(line)
 			}
@@ -515,12 +516,13 @@ var shadowReadSize = func(spec shadowSpec, home string) (int64, error) {
 	}
 	var sources []source
 	if len(refs) > 0 {
+		roots := transcript.EventRootsForHome(home)
 		for _, ref := range refs {
-			path, err := find(ref.id, home)
+			src, _, err := transcript.ResolveEventRef(fmt.Sprintf("%s:%d", ref.id, ref.line), roots)
 			if err != nil {
 				return 0, err
 			}
-			sources = append(sources, source{Path: path})
+			sources = append(sources, src)
 		}
 		return readSize(sources, nil, nil, false), nil
 	}

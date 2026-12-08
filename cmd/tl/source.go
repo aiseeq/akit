@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -97,64 +95,32 @@ func find(arg, home string) (string, error) {
 // findIn is find over the transcript names that names lists: the folders, or the database's list of files.
 func findIn(arg, home string, names func() ([]string, error)) (string, error) {
 	arg = sessionArg(arg, home)
-	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, "/") {
-		if _, err := os.Stat(arg); err != nil {
-			return "", fmt.Errorf("transcript %s: %w", arg, err)
-		}
-		return arg, nil
-	}
-	projects := session.ProjectsDir(home)
-	// Реестр читается частично, если запись пишется прямо сейчас: его ошибка нужна, только если имя не нашлось.
-	alive, aliveErr := session.ForHome(home).Alive()
-	if in, ok := alive[arg]; ok {
-		t, err := session.Describe(projects, in.SessionID)
+	roots := transcript.EventRootsForHome(home)
+	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, string(filepath.Separator)) {
+		src, _, _, err := transcript.FindEvents(arg, roots)
 		if err != nil {
-			return "", fmt.Errorf("session %s: %w", arg, err)
+			return "", err
 		}
-		return t.Path, nil
+		return src.Path, nil
 	}
-	if len(arg) < 6 || strings.ContainsAny(arg, "*?[") {
-		return "", fmt.Errorf("%q: not a live session name, and too short for a session id (6+ chars); find sessions with --grep or --all --project", arg)
+	// Live names resolve without listing every transcript. The library returns an error for an ordinary id;
+	// that case continues with the names supplied by the files or database backend below.
+	if src, _, _, err := transcript.FindEvents(arg, roots, []transcript.Source{}); err == nil {
+		return src.Path, nil
 	}
 	paths, err := names()
 	if err != nil {
-		return "", fmt.Errorf("find %s: %w", arg, err)
+		return "", err
 	}
-	matches := make([]string, 0)
+	candidates := make([]transcript.Source, 0, len(paths))
 	for _, path := range paths {
-		if strings.HasPrefix(sourceFullID(source{Path: path, ID: path}), arg) {
-			matches = append(matches, path)
-		}
+		candidates = append(candidates, transcript.NewSource(path))
 	}
-	switch len(matches) {
-	case 0:
-		if aliveErr != nil {
-			return "", fmt.Errorf("%q: no transcript with this id; live sessions read with error: %w", arg, aliveErr)
-		}
-		return "", fmt.Errorf("%q: no live session with this name and no transcript with this id; find sessions with --grep or --all --project", arg)
-	case 1:
-		return matches[0], nil
+	src, _, _, err := transcript.FindEvents(arg, roots, candidates)
+	if err != nil {
+		return "", err
 	}
-	ids := make([]string, len(matches))
-	counts := make(map[string]int, len(matches))
-	for i, path := range matches {
-		ids[i] = sourceFullID(source{Path: path, ID: path})
-		counts[ids[i]]++
-	}
-	const maxCandidates = 10
-	shown := make([]string, 0, min(len(matches), maxCandidates))
-	for i, path := range matches[:min(len(matches), maxCandidates)] {
-		candidate := ids[i]
-		if counts[candidate] > 1 {
-			candidate = tilde(path, home)
-		}
-		shown = append(shown, candidate)
-	}
-	more := len(matches) - len(shown)
-	if more > 0 {
-		shown = append(shown, fmt.Sprintf("… ещё %d", more))
-	}
-	return "", fmt.Errorf("%q is ambiguous: matches %d transcripts (%s); give more of the id", arg, len(matches), strings.Join(shown, ", "))
+	return src.Path, nil
 }
 
 // sessionArg normalizes a session argument for both backends: it strips "id:", expands "~/", and turns a filesystem
@@ -251,39 +217,9 @@ func underDir(path, dir string) bool {
 
 const idPrefix = "id:"
 
-var refArg = regexp.MustCompile(`^(.+):([1-9][0-9]{0,8})$`)
-
-// findUUID is the leftmost lower-case UUID in s, as the regexp [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
-// finds it, or "". The link ids take it from every name of the search area, tens of thousands per call, where the
-// regexp costs tens of milliseconds.
-func findUUID(s string) string {
-	const n = 36
-	for i := 0; i+n <= len(s); i++ {
-		if uuidAt(s[i : i+n]) {
-			return s[i : i+n]
-		}
-	}
-	return ""
-}
-
-// uuidAt tells whether s, 36 bytes, is a lower-case UUID.
-func uuidAt(s string) bool {
-	for j := range len(s) {
-		c := s[j]
-		if j == 8 || j == 13 || j == 18 || j == 23 {
-			if c != '-' {
-				return false
-			}
-		} else if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func sourceFullID(src source) string {
 	base := filepath.Base(src.Path)
-	if id := findUUID(base); id != "" {
+	if id := transcript.FindSessionID(base); id != "" {
 		return id
 	}
 	if id, ok := strings.CutPrefix(base, "agent-"); ok {
@@ -362,7 +298,7 @@ func sourceLinkIDs(sources []source, allPaths []string, home string, liveNames m
 			ids[path] = tilde(path, home)
 			continue
 		}
-		if src.ID == path && findUUID(base) == "" && !strings.HasPrefix(base, "agent-") {
+		if src.ID == path && transcript.FindSessionID(base) == "" && !strings.HasPrefix(base, "agent-") {
 			ids[path] = tilde(path, home)
 			continue
 		}
@@ -409,30 +345,12 @@ type eventRef struct {
 	line int
 }
 
-// parseRef узнаёт аргумент вида «id:строка» или «id:<id>:строка» (форма из документации) и отделяет строку; не он —
-// ok=false.
-func parseRef(arg string) (string, int, bool, error) {
-	m := refArg.FindStringSubmatch(arg)
-	if m == nil {
-		return "", 0, false, nil
-	}
-	id := m[1]
-	if id == idPrefix {
-		return "", 0, true, fmt.Errorf("ref %s: empty id", arg)
-	}
-	line, err := strconv.Atoi(m[2])
-	if err != nil {
-		return "", 0, true, fmt.Errorf("ref %s: %w", arg, err)
-	}
-	return id, line, true, nil
-}
-
 // splitRefs accepts either session arguments or event references, never a mixture.
 func splitRefs(args []string) ([]eventRef, error) {
 	refs := make([]eventRef, 0, len(args))
 	matched := 0
 	for _, arg := range args {
-		id, line, ok, err := parseRef(arg)
+		id, line, ok, err := transcript.ParseEventRef(arg)
 		if err != nil {
 			return nil, err
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/replycache"
 )
 
@@ -396,6 +397,41 @@ func TestShadowChildDoesNotQueueItselfAgain(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(graft), "ran")); !os.IsNotExist(err) {
 		t.Fatalf("a shadow repeat went to the queue again: %v", err)
+	}
+}
+
+func TestShadowReferenceWeighDoesNotReadTranscript(t *testing.T) {
+	e := reviewHome(t)
+	id := "abcdef12-0000-4000-8000-000000000001"
+	path := filepath.Join(e.home, ".claude", "projects", "synthetic", id+".jsonl")
+	writeWorkFile(t, path, []string{"not a transcript record"})
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := shadowReadSize(shadowSpec{Args: []string{"abcdef12:1"}, Now: e.now}, e.home)
+	if err != nil {
+		t.Fatalf("weighing reference read the transcript: %v", err)
+	}
+	if got != info.Size() {
+		t.Fatalf("shadowReadSize = %d, want file size %d", got, info.Size())
+	}
+
+	codexRoot := filepath.Join(e.home, "external-codex", "sessions")
+	writeWorkFile(t, transcript.CodexRootsFile(e.home), []string{codexRoot})
+	codexID := "1234abcd-0000-4000-8000-000000000002"
+	codexPath := filepath.Join(codexRoot, "2026", "11", "14", "rollout-2026-11-14T08-00-00-"+codexID+".jsonl")
+	writeWorkFile(t, codexPath, []string{"not a transcript record either"})
+	codexInfo, err := os.Stat(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = shadowReadSize(shadowSpec{Args: []string{"1234abcd:1"}, Now: e.now}, e.home)
+	if err != nil {
+		t.Fatalf("weighing Codex reference read the transcript: %v", err)
+	}
+	if got != codexInfo.Size() {
+		t.Fatalf("Codex shadowReadSize = %d, want file size %d", got, codexInfo.Size())
 	}
 }
 

@@ -1363,25 +1363,17 @@ func tilde(path, home string) string {
 
 // showRef печатает одно событие полностью: все события строки ref (у вызова их бывает несколько).
 func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
-	path, err := find(ref, e.home)
+	fullRef := fmt.Sprintf("%s:%d", ref, lineNo)
+	roots := transcript.EventRootsForHome(e.home)
+	src, _, events, err := transcript.FindEvents(fullRef, roots)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage
 	}
-	e.collect.pin(ref, e.home, path)
-	if _, err := transcript.SourceAt(path); err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
-	}
-	var found []sortedHit
-	_, err = transcript.Read(path, nil, func(ev transcript.Event) {
-		if ev.Line == lineNo {
-			found = append(found, sortedHit{hit: hit{src: source{Path: path}, ev: ev}})
-		}
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+	e.collect.pin(ref, e.home, src.Path)
+	found := make([]sortedHit, len(events))
+	for i := range events {
+		found[i] = sortedHit{hit: hit{src: src, ev: events[i]}}
 	}
 	if e.collect != nil {
 		for i := range found {
