@@ -95,6 +95,16 @@ const (
 		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantTaken + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )
 
+func TestWaitFastAdmissionExcludesStoredDBBytes(t *testing.T) {
+	covered := []storedWaits{{bytes: heavyThreshold, rows: 100}}
+	if got := waitFastAdmissionSize(0, covered); got != 0 {
+		t.Fatalf("covered DB rows added %d bytes to local file admission", got)
+	}
+	if got := waitFastAdmissionSize(17, covered); got != 17 {
+		t.Fatalf("admission %d bytes, want the 17 local bytes only", got)
+	}
+}
+
 var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-records"}
 
 // waitIDsRe is the pattern of waitIDs in the SQL.
@@ -957,11 +967,11 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 		threshold       int64
 		queued, records bool
 	}{
-		{waitForms[7], records, true, false},
+		{waitForms[7], records, true, true},
 		{waitForms[7], records + 1, true, true},
 		{waitForms[7], unsure, true, true},
 		{waitForms[7], unsure + 1, false, true},
-		{waitForms[0], records, true, false},
+		{waitForms[0], records, true, true},
 		{waitForms[0], unsure, true, true},
 		{waitForms[0], 1 << 30, false, true},
 	} {
@@ -992,7 +1002,7 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 	}
 }
 
-// The lines the records do not cover count besides the records, before these are asked.
+// Server-side raw bytes and wait_calls records do not count as local file reads for admission.
 func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	only := map[string]string{"plain": files["plain"], "rollout-plain": files["rollout-plain"]}
@@ -1026,16 +1036,12 @@ func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 	unsetEnv(t, "GRAFT_THREADS")
 	old := heavyThreshold
 	t.Cleanup(func() { heavyThreshold = old })
-	for _, queued := range []bool{true, false} {
-		ch.reset()
-		heavyThreshold = size
-		if !queued {
-			heavyThreshold++
-		}
-		got := waitAnswer(t, e, backendDB, waitForms[7]...)
-		if strings.HasPrefix(got, "exit 5\nqueued") != queued || (ch.count["wait-records"] == 0) != queued || queued != (ch.count["raw"] == 0) {
-			t.Errorf("at %d of %d: asked %v, %s", heavyThreshold, size, ch.count, got)
-		}
+	want := waitAnswer(t, e, backendFiles, waitForms[7]...)
+	ch.reset()
+	heavyThreshold = size
+	got := waitAnswer(t, e, backendDB, waitForms[7]...)
+	if got != want || strings.HasPrefix(got, "exit 5\nqueued") || ch.count["wait-records"] == 0 || ch.count["raw"] == 0 {
+		t.Errorf("at %d of %d: asked %v, files %q, db %q", heavyThreshold, size, ch.count, want, got)
 	}
 }
 

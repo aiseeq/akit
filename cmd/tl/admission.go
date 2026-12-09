@@ -20,6 +20,27 @@ var heavyThreshold int64 = 512 << 20
 // нескольких агентов) не должен занять все ядра; до порога это не дольше пары секунд.
 const lightThreads = 2
 
+const admissionTraceEnv = "TL_ADMISSION_TRACE"
+const admissionTraceFileEnv = "TL_ADMISSION_TRACE_FILE"
+
+func traceAdmission(stderr io.Writer, decision string, bytes int64, reason string) {
+	var trace io.Writer
+	if path := os.Getenv(admissionTraceFileEnv); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintf(stderr, "tl admission trace: %v\n", err)
+			return
+		}
+		defer f.Close()
+		trace = f
+	} else if os.Getenv(admissionTraceEnv) != "" {
+		trace = stderr
+	}
+	if trace != nil {
+		fmt.Fprintf(trace, "tl admission: decision=%s local_bytes=%d threshold_bytes=%d reason=%s\n", decision, bytes, heavyThreshold, reason)
+	}
+}
+
 // admission пускает тяжёлый вызов через очередь graft: перезапускает tl под `graft exec --heavy --local` и
 // отдаёт код дочернего; done — вызов уже выполнен там. Под очередью (GRAFT_THREADS задан) и для лёгкого
 // чтения — done false, читать здесь.
@@ -56,14 +77,23 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 		// Под очередью потоки — столько, сколько дала очередь: иначе фоновые и простаивающие воркеры GC
 		// займут все ядра сверх воркеров scan.
 		runtime.GOMAXPROCS(threads)
+		traceAdmission(stderr, "inline", 0, "graft-threads-set")
 	}
 	if !set {
 		// A shadow repeat reads where its launcher put it: a repeat run again under the queue would print its answer
 		// instead of comparing it.
-		if os.Getenv(shadowChildEnv) != "" || readSize() < heavyThreshold {
+		if os.Getenv(shadowChildEnv) != "" {
+			traceAdmission(stderr, "inline", 0, "shadow-child")
 			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
 			return 0, false, nil
 		}
+		size := readSize()
+		if size < heavyThreshold {
+			traceAdmission(stderr, "inline", size, "below-threshold")
+			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
+			return 0, false, nil
+		}
+		traceAdmission(stderr, "queue", size, "at-or-above-threshold")
 		graft, err := exec.LookPath("graft")
 		if err != nil {
 			if errors.Is(err, exec.ErrNotFound) {

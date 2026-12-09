@@ -10,6 +10,18 @@ import (
 	"testing"
 )
 
+func TestAdmissionTraceDecision(t *testing.T) {
+	t.Setenv(admissionTraceEnv, "1")
+	var got strings.Builder
+	old := heavyThreshold
+	heavyThreshold = 10
+	t.Cleanup(func() { heavyThreshold = old })
+	traceAdmission(&got, "queue", 12, "at-or-above-threshold")
+	if want := "tl admission: decision=queue local_bytes=12 threshold_bytes=10 reason=at-or-above-threshold\n"; got.String() != want {
+		t.Fatalf("trace %q, want %q", got.String(), want)
+	}
+}
+
 func TestAdmissionQueuesHeavyReadAndPropagatesGraft125(t *testing.T) {
 	dir := t.TempDir()
 	transcriptPath := filepath.Join(dir, "transcript.jsonl")

@@ -38,14 +38,6 @@ type storedWaits struct {
 	first uint64 // the line of the first record
 }
 
-func storedWaitsSize(files []storedWaits) int64 {
-	var size int64
-	for i := range files {
-		size += files[i].bytes
-	}
-	return size
-}
-
 // waitFrom is the time from which the records are read: 1970 without --since.
 func (d *dbPath) waitFrom() time.Time {
 	if d.opts.since.IsZero() {
@@ -278,21 +270,6 @@ func (d *dbPath) waitSides(q chQuery) (map[uint64][4]waitSide, error) {
 		sides[id] = all
 	}
 	return sides, nil
-}
-
-// waitSearchShare is how many bytes searched by the server cost as much as one parsed here: about 2.5 CPU seconds a GiB
-// against 10.
-const waitSearchShare = 4
-
-// waitSearchSize is how much waitCompleted searches.
-func waitSearchSize(files []storedWaits) int64 {
-	var size int64
-	for i := range files {
-		if f := &files[i]; waitrec.IsRollout(f.src.Path) {
-			size += int64(f.row.Ingested) * (int64(f.row.Lines) - int64(f.first) + 1) / int64(f.row.Lines)
-		}
-	}
-	return size / waitSearchShare
 }
 
 // waitCompleted parts the transcripts into those whose completions wait_calls holds as the lines do, all but rollouts
@@ -529,6 +506,8 @@ func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
 	return id, r, p.err
 }
 
+func waitFastAdmissionSize(searched int64, covered []storedWaits) int64 { return searched }
+
 // waitFast is what wait_calls gives of the call and the transcripts it does not give. A table that does not answer gives
 // none, and the journal tells why.
 func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)) (res result, rest []waitFile, queued bool) {
@@ -549,7 +528,9 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	}
 	d.tracef("wait covered", start, len(covered))
 	searched := waitScanSize(rest)
-	if queued = admit(searched + waitSearchSize(covered) + storedWaitsSize(covered)); queued {
+	// Only transcript bytes read here count toward machine admission. The covered calls and completion
+	// rows are already in ClickHouse; their size is not local file work and must not queue the caller.
+	if queued = admit(waitFastAdmissionSize(searched, covered)); queued {
 		return result{}, nil, true
 	}
 	start = time.Now()
