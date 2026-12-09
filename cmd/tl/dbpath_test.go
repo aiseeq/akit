@@ -491,6 +491,16 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	case "raw":
+		fileID, _ := strconv.ParseUint(param("file"), 10, 64)
+		for _, f := range s.files {
+			if f.id != fileID {
+				continue
+			}
+			for i, raw := range f.raw {
+				row(i+1, raw)
+			}
+		}
 	default:
 		s.t.Errorf("unknown query %q: %s", name, sql)
 		http.Error(w, "Code: 62. DB::Exception: unknown", http.StatusBadRequest)
@@ -1425,7 +1435,7 @@ func TestDBPrintsAsFiles(t *testing.T) {
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	defer func() {
 		// each kind of query is asked: the whole text of a long event, the unparsable lines, the usage records
-		for _, name := range []string{"files", "events", "texts", "bad", "usage", "event"} {
+		for _, name := range []string{"files", "events", "texts", "bad", "usage", "raw"} {
 			if !slices.Contains(ch.requests(), name) {
 				t.Errorf("no %s query", name)
 			}

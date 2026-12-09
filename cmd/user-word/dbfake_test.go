@@ -131,7 +131,7 @@ func fakeCorpusDBAdjust(t *testing.T, e env, adjust func(*fakeCorpus)) map[strin
 }
 
 const (
-	fakeFilesSQL = "SELECT file_id, path, kind, project, session, parent, toInt64(toUnixTimestamp(mtime)) AS mtime_s, " +
+	fakeFilesSQL = "SELECT file_id, path, kind, project, session, parent, description, toInt64(toUnixTimestamp(mtime)) AS mtime_s, " +
 		"toInt64(toUnixTimestamp64Milli(mtime)) AS mtime_ms, size, ingested, lines, dirty, ev_lines, bad, tail FROM tr.files FINAL WHERE "
 	fakeFilesEnd = " SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"
 	fakeLinesSQL = "SELECT toString(events.file_id), toString(events.line), toString(toUnixTimestamp64Milli(events.ts)), events.role, events.text, " +

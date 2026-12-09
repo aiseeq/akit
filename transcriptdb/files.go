@@ -42,21 +42,22 @@ func IsCodexKind(kind string) bool { return kind == "codex" || kind == KindCodex
 // File is the newest version of a files row. The lines of the file in raw are numbered 1 to Lines; Ingested is
 // their length in bytes, each with its '\n'.
 type File struct {
-	ID       uint64 `json:"file_id"`
-	Path     string `json:"path"`
-	Kind     string `json:"kind"`    // claude, sub, codex (worker tasks) or KindCodexExt
-	Project  string `json:"project"` // the Claude project folder, worker:<task>, or for KindCodexExt its cwd named as a Claude project folder
-	Session  string `json:"session"` // the short id tl prints
-	Parent   string `json:"parent"`  // the parent session of a subagent
-	MTimeSec int64  `json:"mtime_s"`
-	MTimeMS  int64  `json:"mtime_ms"`
-	Size     uint64 `json:"size"`
-	Ingested uint64 `json:"ingested"`
-	Lines    uint32 `json:"lines"`
-	Dirty    uint8  `json:"dirty"`
-	EvLines  uint32 `json:"ev_lines"` // the lines events hold
-	Bad      uint32 `json:"bad"`      // the lines that did not parse
-	Tail     uint64 `json:"tail"`     // TailSum of the loaded bytes
+	ID          uint64 `json:"file_id"`
+	Path        string `json:"path"`
+	Kind        string `json:"kind"`    // claude, sub, codex (worker tasks) or KindCodexExt
+	Project     string `json:"project"` // the Claude project folder, worker:<task>, or for KindCodexExt its cwd named as a Claude project folder
+	Session     string `json:"session"` // the short id tl prints
+	Parent      string `json:"parent"`  // the parent session of a subagent
+	Description string `json:"description,omitempty"`
+	MTimeSec    int64  `json:"mtime_s"`
+	MTimeMS     int64  `json:"mtime_ms"`
+	Size        uint64 `json:"size"`
+	Ingested    uint64 `json:"ingested"`
+	Lines       uint32 `json:"lines"`
+	Dirty       uint8  `json:"dirty"`
+	EvLines     uint32 `json:"ev_lines"` // the lines events hold
+	Bad         uint32 `json:"bad"`      // the lines that did not parse
+	Tail        uint64 `json:"tail"`     // TailSum of the loaded bytes
 }
 
 // EventsWhole: events give the same as the first Ingested bytes of the file of that size: every loaded line is parsed,
@@ -109,6 +110,7 @@ func DateTimeParam(t time.Time) string { return t.UTC().Format(time.DateTime) }
 // values go as typed parameters ({name:Type}) in params, never into the text. Every error is a SourceError.
 func (c *Client) Files(ctx context.Context, where string, params map[string]string) ([]File, error) {
 	q := Query{Name: "files", Params: params, SQL: "SELECT file_id, path, kind, project, session, parent, " +
+		"description, " +
 		"toInt64(toUnixTimestamp(mtime)) AS mtime_s, toInt64(toUnixTimestamp64Milli(mtime)) AS mtime_ms, size, ingested, lines, dirty, ev_lines, bad, tail FROM " + c.db + ".files FINAL WHERE " + where +
 		" SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"}
 	resp, err := c.post(ctx, q)

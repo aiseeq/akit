@@ -137,6 +137,46 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 	})
 }
 
+func TestDBEventQueryErrorFallsBackToTranscriptFile(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	ch := newFakeCH(t, paths, unloaded)
+	ch.fail = map[string]bool{"raw": true}
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	arg := sessionID + ":7"
+	e.backend = backendFiles
+	codeFiles, outFiles, _ := runTL(t, e, arg)
+	e.backend = backendDB
+	codeDB, outDB, errDB := runTL(t, e, arg)
+	if codeDB != codeFiles || outDB != outFiles || !strings.Contains(errDB, "synthetic query failure") {
+		t.Fatalf("event query error did not fall back: files=(%d,%q), db=(%d,%q,%q)", codeFiles, outFiles, codeDB, outDB, errDB)
+	}
+}
+
+func TestDBRotatedPathReferencesMatchFilesBackend(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	path := paths[0]
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{path, path + ":1"} {
+		t.Run(arg, func(t *testing.T) {
+			e.backend = backendFiles
+			codeFiles, outFiles, errFiles := runTL(t, e, arg)
+			e.backend = backendDB
+			codeDB, outDB, errDB := runTL(t, e, arg)
+			if codeFiles != 2 || codeDB != codeFiles || outDB != outFiles || errDB != errFiles {
+				t.Fatalf("rotated path %q differs: files=(%d,%q,%q), db=(%d,%q,%q)", arg, codeFiles, outFiles, errFiles, codeDB, outDB, errDB)
+			}
+		})
+	}
+}
+
 func probeComparePath(t *testing.T, e env, label, arg string, allowMissing, wantTranscript bool) {
 	t.Helper()
 	e.backend = backendFiles

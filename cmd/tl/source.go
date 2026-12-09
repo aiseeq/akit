@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aiseeq/akit/session"
 	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/transcriptdb"
 )
 
 type source = transcript.Source
@@ -97,14 +99,12 @@ func findIn(arg, home string, names func() ([]string, error)) (string, error) {
 	arg = sessionArg(arg, home)
 	roots := transcript.EventRootsForHome(home)
 	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, string(filepath.Separator)) {
-		src, _, _, err := transcript.FindEvents(arg, roots)
+		src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, nil, nil, transcript.EventLookupOptions{})
 		if err != nil {
 			return "", err
 		}
 		return src.Path, nil
 	}
-	// Live names resolve without listing every transcript. The library returns an error for an ordinary id;
-	// that case continues with the names supplied by the files or database backend below.
 	if src, _, _, err := transcript.FindEvents(arg, roots, []transcript.Source{}); err == nil {
 		return src.Path, nil
 	}
@@ -112,11 +112,11 @@ func findIn(arg, home string, names func() ([]string, error)) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	candidates := make([]transcript.Source, 0, len(paths))
+	candidates := make([]transcriptdb.File, 0, len(paths))
 	for _, path := range paths {
-		candidates = append(candidates, transcript.NewSource(path))
+		candidates = append(candidates, transcriptdb.File{Path: path})
 	}
-	src, _, _, err := transcript.FindEvents(arg, roots, candidates)
+	src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, candidates, nil, transcript.EventLookupOptions{})
 	if err != nil {
 		return "", err
 	}

@@ -3,9 +3,9 @@ module github.com/aiseeq/akit
 go 1.26.0
 
 require (
-	github.com/chromedp/cdproto v0.161.2
-	github.com/chromedp/chromedp v0.24.6
-	golang.org/x/net v0.63.0
+	github.com/chromedp/cdproto v0.161.4
+	github.com/chromedp/chromedp v0.24.8
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	mvdan.cc/sh/v3 v3.15.0
 )

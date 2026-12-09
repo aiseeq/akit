@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -382,7 +381,7 @@ func (d *dbPath) openQuestionRaw(rawPairs []string) (map[[2]uint64][]transcript.
 			if p.err != nil {
 				return nil, p.err
 			}
-			user, agent := codexEventMessageKinds(row[2])
+			user, agent := transcript.CodexEventMessageKinds(row[2])
 			if user || agent {
 				mode := codexModes[id]
 				mode[0], mode[1] = mode[0] || user, mode[1] || agent
@@ -432,19 +431,6 @@ func (d *dbPath) openQuestionRaw(rawPairs []string) (map[[2]uint64][]transcript.
 		}
 	}
 	return parsed, nil
-}
-
-func codexEventMessageKinds(raw string) (user, agent bool) {
-	var rec struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Type string `json:"type"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal([]byte(raw), &rec) != nil || rec.Type != "event_msg" {
-		return false, false
-	}
-	return rec.Payload.Type == "user_message", rec.Payload.Type == "agent_message"
 }
 
 func (d *dbPath) collectOpenQuestions(sources []source, byID map[uint64]source, items []dbQuestionRowEvent,

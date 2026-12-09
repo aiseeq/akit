@@ -1,8 +1,12 @@
 package transcript
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/akit/session"
+	"github.com/aiseeq/akit/transcriptdb"
 )
 
 var eventReference = regexp.MustCompile(`^(.+):([1-9][0-9]{0,8})$`)
@@ -20,6 +25,9 @@ var ErrLiveSessionNotInCandidates = errors.New("live session transcript is not i
 
 // ErrNonRegularTranscript means an event reference names a non-regular filesystem entry.
 var ErrNonRegularTranscript = errors.New("transcript is not a regular file")
+
+// ErrEventQuery marks a failure while reading an event row from the database.
+var ErrEventQuery = errors.New("event query failed")
 
 // EventRoots names the transcript directories searched for event references.
 type EventRoots struct {
@@ -31,6 +39,16 @@ type EventRoots struct {
 	CompactAmbiguous     bool
 	DatabaseSemantics    bool
 	RequireLiveCandidate bool
+}
+
+// EventDBReader reads event rows stored for a transcript file.
+type EventDBReader interface {
+	EachTSV(context.Context, transcriptdb.Query, func([]string) error) error
+}
+
+// EventLookupOptions controls lookup behavior that may differ between callers.
+type EventLookupOptions struct {
+	RequirePathOnDisk bool
 }
 
 // EventRootsForHome returns the Claude, worker and Codex roots used to find transcripts under home.
@@ -80,6 +98,271 @@ func FindEvents(ref string, roots EventRoots, candidates ...[]Source) (Source, i
 	return source, line, events, nil
 }
 
+// FindEventsInFiles resolves an event reference against a supplied transcript file list. If a selected file has
+// rotated off disk, client supplies its stored events when the requested line is in the events table.
+func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files []transcriptdb.File, client EventDBReader, options EventLookupOptions) (Source, int, []Event, error) {
+	if files == nil && client == nil {
+		return FindEvents(ref, roots)
+	}
+	paths, current, rotated := eventFileCandidates(files)
+	candidates := [][]Source{current, rotated}
+	if eventRefNamesPath(ref) {
+		candidates = [][]Source{paths}
+	}
+	if options.RequirePathOnDisk && eventRefNamesPath(ref) {
+		if err := requireEventPathOnDisk(eventRefPath(ref), roots.Home); err != nil {
+			return Source{}, 0, nil, err
+		}
+	}
+	source, line, resolveErr := ResolveEventRef(ref, roots, candidates...)
+	if resolveErr != nil {
+		return Source{}, 0, nil, resolveErr
+	}
+	if options.RequirePathOnDisk {
+		if err := requireEventPathOnDisk(source.Path, roots.Home); err != nil {
+			return Source{}, 0, nil, err
+		}
+	}
+	if line == 0 {
+		return source, 0, nil, nil
+	}
+	if events, found, err := findEventDBEvents(ctx, ref, roots, files, client, candidates, source, line); found || err != nil {
+		return source, line, events, err
+	}
+	_, _, events, err := FindEvents(ref, roots, candidates...)
+	if err != nil {
+		return Source{}, 0, nil, err
+	}
+	return source, line, events, nil
+}
+
+func requireEventPathOnDisk(name, home string) error {
+	if strings.HasPrefix(name, "~/") && home != "" {
+		name = filepath.Join(home, name[2:])
+	}
+	if _, err := os.Stat(name); err != nil {
+		return fmt.Errorf("transcript %s: %w", name, err)
+	}
+	return nil
+}
+
+func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files []transcriptdb.File, client EventDBReader, candidates [][]Source, source Source, line int) ([]Event, bool, error) {
+	var file *transcriptdb.File
+	for i := range files {
+		if files[i].Path == source.Path {
+			file = &files[i]
+			break
+		}
+	}
+	if client != nil && file != nil && file.ID != 0 && uint32(line) <= file.EvLines {
+		events, err := rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
+		}
+		return events, true, nil
+	}
+	_, _, events, err := FindEvents(ref, roots, candidates...)
+	if err != nil {
+		return nil, true, err
+	}
+	return events, true, nil
+}
+
+func eventRefNamesPath(ref string) bool {
+	name := eventRefPath(ref)
+	return strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator)
+}
+
+func eventRefPath(ref string) string {
+	name := ref
+	if id, _, ok, err := ParseEventRef(ref); ok && err == nil {
+		name = id
+	}
+	return name
+}
+
+func eventFileCandidates(files []transcriptdb.File) ([]Source, []Source, []Source) {
+	current := make([]Source, 0, len(files))
+	rotated := make([]Source, 0)
+	paths := make([]Source, 0, len(files))
+	for i := range files {
+		file := &files[i]
+		source := Source{Path: file.Path, ID: file.Session, ParentID: file.Parent, Description: file.Description}
+		paths = append(paths, source)
+		if file.Kind == transcriptdb.KindCodexExt {
+			continue
+		}
+		if _, err := os.Stat(file.Path); !errors.Is(err, os.ErrNotExist) {
+			current = append(current, source)
+		} else {
+			rotated = append(rotated, source)
+		}
+	}
+	return paths, current, rotated
+}
+
+func rawEventsFromDB(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32) ([]Event, error) {
+	pr, pw := io.Pipe()
+	writerDone := make(chan rawRowsResult, 1)
+	var targetFound bool
+	reader := &rawLinePipeReader{reader: bufio.NewReaderSize(pr, 64<<10), pipe: pr, target: line, found: &targetFound}
+	cancelCloseErr := make(chan error, 1)
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		defer close(cancelDone)
+		if err := pw.CloseWithError(ctx.Err()); err != nil {
+			cancelCloseErr <- err
+		}
+	})
+	go func() {
+		writerDone <- writeRawRows(ctx, client, pw, fileID, line, totalLines)
+	}()
+	var events []Event
+	_, readErr := ReadReader("database raw", reader, nil, func(ev Event) {
+		if ev.Line == line {
+			events = append(events, ev)
+			targetFound = true
+		}
+	})
+	_ = pr.Close()
+	result := <-writerDone
+	if !stopCancel() {
+		<-cancelDone
+	}
+	select {
+	case err := <-cancelCloseErr:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			result.err = errors.Join(result.err, err)
+		}
+	default:
+	}
+	return rawEventResult(events, readErr, result, line, totalLines, reader.line, fileID)
+}
+
+type rawRowsResult struct {
+	rows int
+	err  error
+}
+
+func writeRawRows(ctx context.Context, client EventDBReader, pw *io.PipeWriter, fileID uint64, line int, totalLines uint32) rawRowsResult {
+	query := transcriptdb.Query{Name: "raw", SQL: "SELECT line, raw FROM raw " +
+		"WHERE file_id = {file:UInt64} ORDER BY line", Params: map[string]string{"file": strconv.FormatUint(fileID, 10)}}
+	expected := 1
+	rows := 0
+	err := client.EachTSV(ctx, query, func(row []string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(row) != 2 {
+			return fmt.Errorf("raw: %d fields in a row, want 2", len(row))
+		}
+		rowLine, err := strconv.Atoi(row[0])
+		if err != nil {
+			return fmt.Errorf("raw: line number: %w", err)
+		}
+		if rowLine != expected {
+			return fmt.Errorf("raw: missing line %d for file %d (found line %d)", expected, fileID, rowLine)
+		}
+		expected++
+		rows++
+		if _, err := io.WriteString(pw, row[1]+"\n"); err != nil {
+			if errors.Is(err, io.ErrClosedPipe) {
+				return errRawStreamStopped
+			}
+			return err
+		}
+		return nil
+	})
+	stopped := errors.Is(err, errRawStreamStopped)
+	if stopped {
+		err = nil
+	}
+	if err == nil && !stopped && totalLines > 0 && uint64(expected-1) < uint64(totalLines) {
+		err = fmt.Errorf("raw: missing line %d for file %d (file has %d lines)", expected, fileID, totalLines)
+	}
+	if err == nil && rows == 0 {
+		err = fmt.Errorf("raw: no rows for file %d (requested line %d)", fileID, line)
+	}
+	if err != nil {
+		if closeErr := pw.CloseWithError(err); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	} else if closeErr := pw.Close(); closeErr != nil {
+		err = closeErr
+	}
+	return rawRowsResult{rows: rows, err: err}
+}
+
+func rawEventResult(events []Event, readErr error, rows rawRowsResult, line int, totalLines uint32, lastReadLine int, fileID uint64) ([]Event, error) {
+	followingLineRead := lastReadLine > line
+	completeEvent := len(events) > 0 && followingLineRead
+	if readErr != nil && !completeEvent {
+		return nil, fmt.Errorf("raw: read transcript: %w", readErr)
+	}
+	if rows.err != nil && !completeEvent {
+		return nil, rows.err
+	}
+	if totalLines > 0 && uint64(rows.rows) < uint64(totalLines) && !completeEvent {
+		return nil, fmt.Errorf("raw: missing line %d for file %d (file has %d lines)", rows.rows+1, fileID, totalLines)
+	}
+	if len(events) == 0 && rows.rows < line {
+		return nil, fmt.Errorf("raw: no event for requested line %d in file %d", line, fileID)
+	}
+	return events, nil
+}
+
+var errRawStreamStopped = errors.New("raw stream stopped after requested event")
+
+// rawLinePipeReader preserves line boundaries so the parser can emit an event before the next row is read.
+type rawLinePipeReader struct {
+	reader  *bufio.Reader
+	pipe    *io.PipeReader
+	target  int
+	line    int
+	found   *bool
+	pending []byte
+	lineEnd bool
+}
+
+func (r *rawLinePipeReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(r.pending) == 0 {
+		part, err := r.reader.ReadSlice('\n')
+		if len(part) > 0 {
+			r.pending = part
+			r.lineEnd = part[len(part)-1] == '\n'
+		} else {
+			return 0, err
+		}
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	if len(r.pending) == 0 && r.lineEnd {
+		r.line++
+		r.lineEnd = false
+		if *r.found && r.line > r.target {
+			_ = r.pipe.Close()
+		}
+	}
+	return n, nil
+}
+
+// CodexEventMessageKinds reports whether a Codex event_msg contains a user or agent message.
+func CodexEventMessageKinds(raw string) (user, agent bool) {
+	var rec struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type string `json:"type"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(raw), &rec) != nil || rec.Type != "event_msg" {
+		return false, false
+	}
+	return rec.Payload.Type == "user_message", rec.Payload.Type == "agent_message"
+}
+
 // ResolveEventRef resolves a transcript reference without reading its contents.
 func ResolveEventRef(ref string, roots EventRoots, candidates ...[]Source) (Source, int, error) {
 	id, line, ok, err := ParseEventRef(ref)
@@ -120,6 +403,11 @@ func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Sourc
 func findEventPath(path string, roots EventRoots, candidates [][]Source) (Source, error) {
 	info, err := os.Stat(path)
 	if err != nil {
+		if roots.DatabaseSemantics && errors.Is(err, os.ErrNotExist) {
+			if candidate, found := candidateByPath(path, candidates); found {
+				return candidate, nil
+			}
+		}
 		return Source{}, fmt.Errorf("transcript %s: %w", path, err)
 	}
 	if roots.DatabaseSemantics && !info.Mode().IsRegular() {

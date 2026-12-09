@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -785,6 +786,9 @@ func finishFallback(fallback *fallbackState) {
 // runOutputDB answers through the database; false — it could not, nothing is printed but the warning, and the
 // caller reads the files.
 func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool, error) {
+	if hasMissingExplicitPath(opts.args, e.home) {
+		return 0, false, nil
+	}
 	state, err := transcriptdb.CheckHealth(e.home)
 	if transcriptdb.NoLoader(context.Background(), err) {
 		return 0, false, nil
@@ -831,6 +835,22 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		e.fallback.reason = hideSafe(err.Error())
 	}
 	return 0, false, fmt.Errorf("database: %w; reading files instead", err)
+}
+
+func hasMissingExplicitPath(args []string, home string) bool {
+	for _, arg := range args {
+		id, _, ok, err := transcript.ParseEventRef(arg)
+		if ok && err == nil {
+			arg = id
+		}
+		arg = sessionArg(arg, home)
+		if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
+			if _, err := os.Stat(arg); errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type dbState = transcriptdb.State
