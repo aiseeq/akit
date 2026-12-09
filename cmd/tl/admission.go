@@ -106,6 +106,7 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 		if err != nil {
 			return exitUsage, true, fmt.Errorf("find tl executable: %w", err)
 		}
+		// --local: the transcripts and the database tl reads are on this machine only.
 		cmd := exec.Command(graft, append([]string{"exec", "--heavy", "--local", "--", executable}, args...)...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 		cmd.Env = shadowEnv(env)

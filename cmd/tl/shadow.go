@@ -690,6 +690,7 @@ func shadowProgram(spec shadowSpec, primary, exe string) (shadowPlan, error) {
 		fmt.Fprintf(os.Stderr, "%s tl: shadow: %v; heavy repeat without the queue\n", time.Now().Format(time.RFC3339), err)
 		return shadowPlan{program: exe}, nil
 	}
+	// --local: the transcripts and the database tl reads are on this machine only.
 	return shadowPlan{program: graft, args: []string{"exec", "--heavy", "--local", "--", exe}, queued: true}, nil
 }
 
