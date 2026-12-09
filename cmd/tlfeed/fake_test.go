@@ -92,12 +92,13 @@ func newFake(t *testing.T) (*fakeCH, *server) {
 }
 
 var (
-	insertRe   = regexp.MustCompile(`^INSERT INTO \w+\.(\w+) \(`)
-	deleteRe   = regexp.MustCompile(`^DELETE FROM \w+\.(\w+) WHERE file_id = (\d+)(?: AND line > (\d+))?(?: AND .*)?$`)
-	fenceRe    = regexp.MustCompile(`\(file_id, gen\) IN \(((?:\(\d+,\d+\),?)+)\)`)
-	pairRe     = regexp.MustCompile(`\((\d+),(\d+)\)`)
-	filesSelRe = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
-	logSeqRe   = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
+	insertRe      = regexp.MustCompile(`^INSERT INTO \w+\.(\w+) \(`)
+	deleteRe      = regexp.MustCompile(`^DELETE FROM \w+\.(\w+) WHERE file_id = (\d+)(?: AND line > (\d+))?(?: AND .*)?$`)
+	fenceRe       = regexp.MustCompile(`\(file_id, gen\) IN \(((?:\(\d+,\d+\),?)+)\)`)
+	pairRe        = regexp.MustCompile(`\((\d+),(\d+)\)`)
+	filesSelRe    = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
+	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines FROM \w+\.wait_complete_files FINAL`)
+	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
 func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -373,6 +374,16 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case filesSelRe.MatchString(q):
 		for _, row := range f.latestFiles() {
 			fmt.Fprintln(w, escapeRow(row))
+		}
+	case coverageSelRe.MatchString(q):
+		best := map[string][]string{}
+		for _, row := range f.rows["wait_complete_files"] {
+			if old, ok := best[row[0]]; !ok || atouint(row[3]) >= atouint(old[3]) {
+				best[row[0]] = row
+			}
+		}
+		for _, row := range best {
+			fmt.Fprintln(w, escapeRow(row[:3]))
 		}
 	default:
 		if f.allowUnknown {

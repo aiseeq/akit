@@ -87,10 +87,11 @@ const (
 	wantEarly = wantCoveredHead +
 		"SELECT file_id, 'calls' AS side, line, seq, toString(rec) AS kind, ts, length(command) + length(err_text) AS bytes FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND " + wantTaken +
 		wantCoveredLeft
-	wantRecorded  = "SELECT file_id, min(line) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " GROUP BY file_id FORMAT TabSeparated"
-	wantWaitFirst = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
-	wantCompleted = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
-		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND ` + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
+	wantRecorded         = "SELECT file_id, min(line) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " GROUP BY file_id FORMAT TabSeparated"
+	wantWaitFirst        = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
+	wantWaitCoveredFiles = "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
+	wantCompleted        = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
+		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + " AND (" + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
 	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns " +
 		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantTaken + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )

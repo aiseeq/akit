@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,6 +179,20 @@ func (l *loader) loadKnown() error {
 	}); err != nil {
 		return err
 	}
+	var coverage [][]string
+	if err := l.retry("read wait coverage", func() error {
+		data, err := l.srv.query(context.Background(), "SELECT file_id, gen, lines FROM "+l.cfg.db+".wait_complete_files FINAL FORMAT TabSeparated", 10*time.Minute)
+		coverage = tsvRows(data)
+		return err
+	}); err != nil {
+		return err
+	}
+	covered := make(map[string][2]string, len(coverage))
+	for _, row := range coverage {
+		if len(row) == 3 {
+			covered[row[0]] = [2]string{row[1], row[2]}
+		}
+	}
 	var dirty []*file
 	var metadata []*file
 	var metadataPath string
@@ -198,6 +213,9 @@ func (l *loader) loadKnown() error {
 		// the stored size can run past the loaded lines: a loader stopped after a files row took the new size
 		// and before the lines came; the first look reads the file past ingested
 		f.complete = f.size
+		if mark, ok := covered[strconv.FormatUint(f.id, 10)]; ok && mark[0] == strconv.FormatUint(f.gen, 10) && mark[1] == strconv.Itoa(f.lines) && transcriptdb.IsCodexKind(f.kind) {
+			f.waitFull = true
+		}
 		if l.restoreMetadata(f, r) {
 			metadata = append(metadata, f)
 		}
@@ -588,6 +606,7 @@ func (l *loader) truncate(f *file, why string, clearUsage bool) error {
 	if err := l.flush(); err != nil {
 		return err
 	}
+	f.waitFull = false
 	was := f.gen
 	f.gen = l.nextGen()
 	if err := l.storeFiles([]*file{f}, true, []uint64{was}); err != nil {
@@ -744,6 +763,9 @@ func (l *loader) load(f *file) error {
 // again. A file that cannot be read now is left without a parser.
 func (l *loader) newParser(f *file) error {
 	path := f.src.Path
+	if waitrec.IsRollout(path) && f.evLines == 0 {
+		f.waitFull = true
+	}
 	fl := transcript.NewFollow()
 	if waitrec.IsRollout(path) {
 		if err := fl.OnCodexCommands(func(r transcript.CodexCommandResult) {
@@ -1040,6 +1062,27 @@ func (l *loader) flush() error {
 	}
 	if b.waitRows > 0 {
 		if err := l.insert("wait_calls", waitColumns, &b.waits, b.waitRows, token(b.waitTok), l.genIs(b.touched...)); err != nil {
+			return err
+		}
+	}
+	var coverage bytes.Buffer
+	coverageRows := 0
+	coverageVer := l.nextVer()
+	for _, f := range b.touched {
+		if !f.waitFull || f.ingested != f.size || f.evLines < f.lines {
+			continue
+		}
+		r := row{&coverage}
+		r.num(f.id)
+		r.num(f.gen)
+		r.num(uint64(f.lines))
+		r.num(coverageVer)
+		r.end()
+		coverageRows++
+	}
+	if coverageRows > 0 {
+		if err := l.insert("wait_complete_files", "file_id, gen, lines, ver", &coverage, coverageRows,
+			fmt.Sprintf("wait-complete:v%d", coverageVer), l.genIs(b.touched...)); err != nil {
 			return err
 		}
 	}

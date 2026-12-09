@@ -273,11 +273,12 @@ func (d *dbPath) waitSides(q chQuery) (map[uint64][4]waitSide, error) {
 }
 
 // waitCompleted parts the transcripts into those whose completions wait_calls holds as the lines do, all but rollouts
-// among them, and the rest. Events know no completions, so only the lines tell whether a loader without the table took
-// one between two loads of one with it. A completion before the first record of the window has no call there, and one
-// with a negative exit code is none to the parser. One with the marker spelled by escapes would be overlooked: no Codex
-// writes it so. Any other difference in what the server and the parser take for a completion sends the rollout to its
-// lines.
+// among them, and the rest. Events know no completions. A wait_complete_files row proves wait_calls parsed the rollout
+// from its first line through the snapshot, so those completions can be compared without reading raw; other rollouts
+// keep the raw check for a loader without the table between loads. A completion before the first record of the window
+// has no call there, and one with a negative exit code is none to the parser. One with the marker spelled by escapes
+// would be overlooked: no Codex writes it so. Any other difference in what the server and the parser take for a
+// completion sends the rollout to its lines.
 func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, rest []waitFile, err error) {
 	var ask []waitFile
 	var first []uint64
@@ -291,8 +292,10 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 	}
 	params := d.waitParams(ask)
 	params["first"] = chUints(first)
+	covered := "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
 	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
-		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0` +
+		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + covered + ")" +
+		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND (" + covered + ")" +
 		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
 		") GROUP BY file_id, side", Params: params, Settings: rawSettings})
 	if err != nil {

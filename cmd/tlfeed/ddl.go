@@ -246,6 +246,17 @@ ORDER BY (file_id, line, seq, rec)
 TTL {wait_ttl}
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000, merge_with_ttl_timeout = 604800;
 
+-- A row means wait_calls contains every parsed completion from line 1 through lines for this file generation.
+CREATE TABLE IF NOT EXISTS {db}.wait_complete_files
+(
+    file_id UInt64,
+    gen UInt64,
+    lines UInt32,
+    ver UInt64
+)
+ENGINE = ReplacingMergeTree(ver)
+ORDER BY file_id;
+
 ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS ts_ns UInt32 DEFAULT 0 AFTER err_text;
 ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS started_ns UInt32 DEFAULT 0 AFTER ts_ns;
 ALTER TABLE {db}.wait_calls ADD COLUMN IF NOT EXISTS gen UInt64 DEFAULT 18446744073709551615 AFTER started_ns;

@@ -47,6 +47,7 @@ type file struct {
 	start       startScan
 	follow      *transcript.Follow
 	done        []waitrec.Record // command results of the piece being parsed
+	waitFull    bool             // this generation's wait_calls were parsed from line 1
 	parsed      int64            // bytes the parser has read
 	badBase     int              // bad lines among those the parser skipped (transcript.Follow.SkipThrough)
 	grown       time.Time

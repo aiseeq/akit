@@ -547,6 +547,44 @@ func TestWaitTableInSchema(t *testing.T) {
 			t.Errorf("wait_calls DDL without %q:\n%s", want, ddl)
 		}
 	}
+	if !strings.Contains(strings.Join(statements("synthetic"), "\n"), "EXISTS synthetic.wait_complete_files") {
+		t.Fatal("no wait_complete_files coverage table in the schema")
+	}
+}
+
+func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
+	h := newHarness(t)
+	path := rolloutPath(h.home)
+	write(t, path, waitRollout(waitBase))
+	l := h.loader(nil)
+	f := l.files[path]
+	rows := h.fake.rows["wait_complete_files"]
+	if len(rows) != 1 || rows[0][0] != strconv.FormatUint(f.id, 10) || rows[0][1] != strconv.FormatUint(f.gen, 10) || rows[0][2] != strconv.Itoa(f.lines) {
+		t.Fatalf("full load coverage %v, want file %d generation %d through line %d", rows, f.id, f.gen, f.lines)
+	}
+	restarted, _ := h.started(nil)
+	if restarted.files[path] == nil || !restarted.files[path].waitFull {
+		t.Fatal("restart did not restore exact full-file wait coverage")
+	}
+	appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}`+"\n"))
+	h.pass(restarted)
+	if got := h.fake.rows["wait_complete_files"]; len(got) != 2 || got[1][0] != strconv.FormatUint(f.id, 10) || got[1][1] != strconv.FormatUint(f.gen, 10) || got[1][2] != strconv.Itoa(restarted.files[path].lines) {
+		t.Fatalf("incremental load did not extend full-file coverage after restart: %v, file has %d lines", got, restarted.files[path].lines)
+	}
+	h.fake.mu.Lock()
+	var latest []string
+	for _, row := range h.fake.rows["files"] {
+		if row[fileCol["file_id"]] == strconv.FormatUint(f.id, 10) && (latest == nil || ver(row) > ver(latest)) {
+			latest = row
+		}
+	}
+	latest[fileCol["lines"]] = strconv.Itoa(restarted.files[path].lines + 1)
+	latest[fileCol["ver"]] = strconv.FormatUint(ver(latest)+1, 10)
+	h.fake.mu.Unlock()
+	incomplete, _ := h.started(nil)
+	if incomplete.files[path] == nil || incomplete.files[path].waitFull {
+		t.Fatal("restart trusted a coverage watermark behind the files row")
+	}
 }
 
 // verifyWaits sees what is in wait_calls but not in raw and the reverse, and takes what forward loading leaves out for
