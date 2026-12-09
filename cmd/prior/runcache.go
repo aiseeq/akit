@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	runCacheVersion        = 12
+	runCacheVersion        = 13
 	transcriptCacheVersion = 6
 	cacheDirMode           = 0700
 	// The index keeps the full per-report bloom, so rejected reports need no per-report cache files.
@@ -44,12 +44,12 @@ const (
 	accessWrite           = 2
 )
 
-var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '7'}
+var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '8'}
 
 // runIndexName is the report index file. Its absence marks a cache that may still hold files of earlier layouts:
 // the call that writes the index first removes them (removeOldLayoutCacheFiles).
-const runIndexName = "runs-index-v16.bin"
-const runContentName = "runs-content-v16.bin"
+const runIndexName = "runs-index-v17.bin"
+const runContentName = "runs-content-v17.bin"
 
 var openPriorSource = os.Open
 
@@ -80,10 +80,11 @@ type replyPrewarmCache struct {
 // runIndexManifest is the report index. A loaded index keeps the file's records as they are, sorted by path
 // hash, and decodes only the entry a report looks up; an index being built keeps its entries in Files.
 type runIndexManifest struct {
-	Version int                      `json:"version"`
-	Files   map[string]runIndexEntry `json:"files"`
-	records []byte
-	content []byte
+	Version  int                      `json:"version"`
+	Files    map[string]runIndexEntry `json:"files"`
+	records  []byte
+	indexMap []byte
+	content  []byte
 }
 
 func (index runIndexManifest) count() int {
@@ -427,23 +428,39 @@ func loadRunIndex() (runIndexManifest, error) {
 	if path == "" {
 		return index, nil
 	}
-	data, err := readFileRaw(path)
+	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return index, nil
 	}
 	if err != nil {
 		return index, fmt.Errorf("отчётный индекс не прочитался: %w", err)
 	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return index, errors.Join(fmt.Errorf("отчётный индекс не прочитался: %w", statErr), f.Close())
+	}
+	if info.Size() < 16 || info.Size() > int64(int(^uint(0)>>1)) {
+		return index, errors.Join(fmt.Errorf("размер отчётного индекса недопустим"), f.Close())
+	}
+	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
+	closeErr := f.Close()
+	if mapErr != nil || closeErr != nil {
+		if len(data) > 0 {
+			mapErr = errors.Join(mapErr, syscall.Munmap(data))
+		}
+		return index, fmt.Errorf("отчётный индекс не отобразился: %w", errors.Join(mapErr, closeErr))
+	}
 	if len(data) < 16 {
-		return index, fmt.Errorf("заголовок отчётного индекса не прочитался: %w", io.ErrUnexpectedEOF)
+		return index, errors.Join(fmt.Errorf("заголовок отчётного индекса не прочитался: %w", io.ErrUnexpectedEOF), syscall.Munmap(data))
 	}
 	if !bytes.Equal(data[:8], runIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != runCacheVersion {
-		return index, fmt.Errorf("версия отчётного индекса не подходит")
+		return index, errors.Join(fmt.Errorf("версия отчётного индекса не подходит"), syscall.Munmap(data))
 	}
 	count := uint64(binary.LittleEndian.Uint32(data[12:16]))
 	if uint64(len(data)-16) != count*runIndexRecordBytes {
-		return index, fmt.Errorf("размер отчётного индекса не совпадает с числом записей")
+		return index, errors.Join(fmt.Errorf("размер отчётного индекса не совпадает с числом записей"), syscall.Munmap(data))
 	}
+	index.indexMap = data
 	index.records = data[16:]
 	return index, nil
 }
@@ -612,6 +629,9 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 
 func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
 	index, indexErr := loadRunIndex()
+	if len(index.indexMap) > 0 {
+		defer syscall.Munmap(index.indexMap)
+	}
 	if indexErr == nil {
 		index, indexErr = mapRunIndexContents(index)
 	}
@@ -696,11 +716,11 @@ func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
 
 // oldLayoutCacheFile matches the cache files of earlier prior layouts: per-report entries, compressed reply
 // journals and report indexes before runIndexName.
-var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-5])\.(?:bin|json)|runs-content-v15\.bin|runs-v1\.gob|runs-data-v1\.bin)$`)
+var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-6])\.(?:bin|json)|runs-content-v(?:15|16)\.bin|runs-v1\.gob|runs-data-v1\.bin)$`)
 
 var removeOldLayoutCacheFile = os.Remove
 
-const oldLayoutCleanupMarker = "runs-index-v16-cleanup.done"
+const oldLayoutCleanupMarker = "runs-index-v17-cleanup.done"
 
 // ensureOldLayoutCacheCleanup retries the idempotent removal until every old-layout file is gone.
 func ensureOldLayoutCacheCleanup() error {

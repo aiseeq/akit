@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,23 +68,12 @@ func mechanisms(w io.Writer, q query, s paths) {
 		fmt.Fprintln(w, "(нет карточек)")
 		return
 	}
-	cache := loadInstructionCache()
-	cacheChanged := pruneDeletedInstructionSources(&cache)
 	if len(files) == 0 {
-		if cacheChanged {
-			if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
-				logCacheError(err)
-			}
-		}
+		readMechanismCards(w, files, q)
 		fmt.Fprintln(w, "(нет карточек)")
 		return
 	}
-	cards, cacheChanged := readMechanismCards(w, files, q, &cache, cacheChanged)
-	if cacheChanged {
-		if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
-			logCacheError(err)
-		}
-	}
+	cards := readMechanismCards(w, files, q)
 	if len(cards) == 0 {
 		fmt.Fprintln(w, "(нет)")
 		return
@@ -118,23 +108,40 @@ func mechanisms(w io.Writer, q query, s paths) {
 	}
 }
 
-func readMechanismCards(w io.Writer, files []string, q query, cache *instructionCache, cacheChanged bool) ([]card, bool) {
+func readMechanismCards(w io.Writer, files []string, q query) []card {
+	lock, err := lockMechanismCache()
+	if err != nil {
+		logCacheError(err)
+		return readMechanismCardsFromFiles(w, files, q)
+	}
+	defer func() {
+		logCacheError(syscall.Flock(int(lock.Fd()), syscall.LOCK_UN))
+		logCacheError(lock.Close())
+	}()
+
+	cache := loadMechanismCache()
+	updated := false
+	active := make(map[string]mechanismCached, len(files))
 	var cards []card
 	for _, f := range files {
 		info, err := os.Stat(f)
-		var data []byte
-		if err == nil {
-			var cached instructionCached
-			var cacheable, updated bool
-			data, cached, cacheable, updated, err = instructionData(f, info, cache.Files[f])
-			if updated {
-				cacheChanged = true
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(w, "(карточка не прочиталась: %s: %v)\n", f, err)
 			}
-			if cacheable {
-				cache.Files[f] = cached
-			} else {
-				delete(cache.Files, f)
+			updated = updated || len(cache.Files[f].Data) != 0
+			continue
+		}
+		cached := cache.Files[f]
+		data := cached.Data
+		if !mechanismFingerprintMatches(info, cached.Fingerprint) {
+			data, err = readFileRaw(f)
+			updated = true
+			if err == nil && info.Mode().IsRegular() {
+				active[f] = mechanismCached{Fingerprint: instructionFingerprint(info), Data: bytes.Clone(data)}
 			}
+		} else {
+			active[f] = cached
 		}
 		var c card
 		if err == nil {
@@ -148,7 +155,104 @@ func readMechanismCards(w io.Writer, files []string, q query, cache *instruction
 			cards = append(cards, c)
 		}
 	}
-	return cards, cacheChanged
+	if len(active) != len(cache.Files) {
+		updated = true
+	}
+	cache.Files = active
+	if updated {
+		logCacheError(saveJSONCache(cachePath(mechanismCacheName), "mechanism cache", cache))
+	}
+	return cards
+}
+
+const mechanismCacheName = "mechanisms-v1.json"
+const mechanismCacheVersion = 2
+
+type mechanismCache struct {
+	Version int                        `json:"version"`
+	Files   map[string]mechanismCached `json:"files"`
+}
+
+type mechanismCached struct {
+	Fingerprint instructionCached `json:"fingerprint"`
+	Data        []byte            `json:"data"`
+}
+
+func mechanismFingerprintMatches(info os.FileInfo, cached instructionCached) bool {
+	if info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+	device, inode, identityOK := fileIdentity(info)
+	stat, statOK := info.Sys().(*syscall.Stat_t)
+	if !identityOK || !statOK {
+		return false
+	}
+	changeTime := stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
+	return cached.Size == info.Size() && cached.ModTime == info.ModTime().UnixNano() &&
+		cached.ChangeTime == changeTime && cached.Device == device && cached.Inode == inode
+}
+
+func instructionFingerprint(info os.FileInfo) instructionCached {
+	device, inode, _ := fileIdentity(info)
+	stat, _ := info.Sys().(*syscall.Stat_t)
+	changeTime := int64(0)
+	if stat != nil {
+		changeTime = stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
+	}
+	return instructionCached{Size: info.Size(), ModTime: info.ModTime().UnixNano(), ChangeTime: changeTime, Device: device, Inode: inode}
+}
+
+func lockMechanismCache() (*os.File, error) {
+	path := cachePath("mechanisms.lock")
+	if path == "" {
+		return nil, errors.New("mechanism cache path is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
+		return nil, fmt.Errorf("create mechanism cache directory: %w", err)
+	}
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open mechanism cache lock: %w", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock mechanism cache: %w", err), lock.Close())
+	}
+	return lock, nil
+}
+
+func loadMechanismCache() mechanismCache {
+	cache := mechanismCache{Version: mechanismCacheVersion, Files: make(map[string]mechanismCached)}
+	data, err := os.ReadFile(cachePath(mechanismCacheName))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logCacheError(fmt.Errorf("read mechanism cache: %w", err))
+		}
+		return cache
+	}
+	if err := json.Unmarshal(data, &cache); err != nil || cache.Version != mechanismCacheVersion || cache.Files == nil {
+		logCacheError(errors.Join(fmt.Errorf("mechanism cache is invalid"), err))
+		return mechanismCache{Version: mechanismCacheVersion, Files: make(map[string]mechanismCached)}
+	}
+	return cache
+}
+
+func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []card {
+	var cards []card
+	for _, f := range files {
+		data, err := readFileRaw(f)
+		var c card
+		if err == nil {
+			c, err = readCardData(f, q, data)
+		}
+		if err != nil {
+			fmt.Fprintf(w, "(%v)\n", err)
+			continue
+		}
+		if c.words > 0 {
+			cards = append(cards, c)
+		}
+	}
+	return cards
 }
 
 // syncCards — сверка карточек программой разбора inventory; молчит, если всё свежо.
@@ -543,17 +647,15 @@ func replies(w io.Writer, q query, s paths) {
 	if err := exec.Command(s.daydigest, "-log", s.replies).Run(); err != nil {
 		fmt.Fprintf(w, "(daydigest не дописал журнал - он может отставать: %v)\n", err)
 	}
-	data, err := readReplies(s.replies)
+	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
 		fmt.Fprintf(w, "(нет журнала: %v)\n", err)
 		return
 	}
 	transcripts := indexTranscripts(s.projects)
-	text := string(data)
-	if activePriorDB == nil {
-		prewarmReplyTranscripts(s.replies, text, transcripts)
+	if activePriorDB == nil && full != nil {
+		prewarmReplyTranscripts(s.replies, string(full), transcripts)
 	}
-	hits := replyBlocksOf(text, data, q)
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
 		if activePriorDB != nil {

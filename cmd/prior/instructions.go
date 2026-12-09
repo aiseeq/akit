@@ -38,6 +38,7 @@ type instructionDoc struct {
 	path     string
 	fragment bool
 	lines    []instructionLine
+	data     []byte
 }
 
 type instructionHit struct {
@@ -47,11 +48,12 @@ type instructionHit struct {
 	rows      []instructionLine
 }
 
-const instructionCacheVersion = 2
+const instructionCacheVersion = 5
 
 type instructionCache struct {
-	Version int                          `json:"version"`
-	Files   map[string]instructionCached `json:"files"`
+	Version    int                          `json:"version"`
+	Generation uint64                       `json:"generation"`
+	Files      map[string]instructionCached `json:"files"`
 }
 
 type instructionCached struct {
@@ -60,10 +62,12 @@ type instructionCached struct {
 	ChangeTime int64  `json:"ctime"`
 	Device     uint64 `json:"device"`
 	Inode      uint64 `json:"inode"`
-	Data       []byte `json:"data"`
+	BlobAt     int64  `json:"blob_at"`
+	BlobSize   int64  `json:"blob_size"`
+	Data       []byte `json:"-"`
 }
 
-const instructionCacheName = "instructions-v1.json"
+const instructionCacheName = "instructions-v3.json"
 
 func addInstructionFileRoots(roots *[]instructionRoot, dir string) {
 	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
@@ -137,7 +141,7 @@ func addProjectInstructionRoots(roots *[]instructionRoot, project string) {
 func instructions(w io.Writer, q query, roots []instructionRoot, home string, notes []string) {
 	files, fileNotes := instructionFiles(roots)
 	allNotes := append(slicesClone(notes), fileNotes...)
-	docs := readInstructionDocs(files, home, &allNotes)
+	docs := readInstructionDocs(files, home, q, &allNotes)
 	hits := instructionMatches(q, docs, builtInstructionLines(docs))
 	for _, note := range uniqueStrings(allNotes) {
 		fmt.Fprintln(w, note)
@@ -245,37 +249,80 @@ func walkInstructionRoot(root instructionRoot, addResolved, add func(string, ins
 	}
 }
 
-func readInstructionDocs(files []instructionFile, home string, notes *[]string) []instructionDoc {
+func readInstructionDocs(files []instructionFile, home string, q query, notes *[]string) []instructionDoc {
 	canonicalHome, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		*notes = append(*notes, fmt.Sprintf("(путь HOME не разрешился: %s: %v)", home, err))
 		return nil
 	}
-	var docs []instructionDoc
-	loaded := loadInstructionCache()
-	cache := loaded
-	changed := pruneDeletedInstructionSources(&cache)
+	lock, lockErr := lockInstructionCache()
+	if lockErr != nil {
+		*notes = append(*notes, fmt.Sprintf("(блокировка индекса инструкций не установилась: %v)", lockErr))
+		return nil
+	}
+	defer func() {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			logCacheError(err)
+		}
+		if err := lock.Close(); err != nil {
+			logCacheError(err)
+		}
+	}()
+	index, indexedFiles, indexErr := loadCurrentInstructionIndex(files, notes)
+	if indexErr != nil {
+		logCacheError(indexErr)
+		return nil
+	}
+	defer func() { logCacheError(index.close()) }()
+	return readInstructionCandidates(indexedFiles, canonicalHome, q, index, notes)
+}
+
+func loadCurrentInstructionIndex(files []instructionFile, notes *[]string) (instructionIndex, []instructionFile, error) {
+	index, indexErr := loadInstructionIndex()
+	dataGeneration, dataErr := instructionDataGeneration()
+	valid := indexErr == nil && dataErr == nil && dataGeneration == index.generation && instructionIndexValid(files, index)
+	if !valid {
+		cache := loadInstructionCache()
+		files = readableInstructionFiles(files, notes)
+		oldIndex := index
+		_, rebuilt, rebuildErr := rebuildInstructionIndex(files, cache, index)
+		index, indexErr = rebuilt, rebuildErr
+		logCacheError(oldIndex.close())
+	}
+	if indexErr != nil {
+		*notes = append(*notes, fmt.Sprintf("(индекс инструкций не прочитался: %v)", indexErr))
+		return index, files, indexErr
+	}
+	return index, files, nil
+}
+
+func readableInstructionFiles(files []instructionFile, notes *[]string) []instructionFile {
+	readable := make([]instructionFile, 0, len(files))
 	for _, file := range files {
-		info, err := os.Stat(file.path)
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				*notes = append(*notes, fmt.Sprintf("(инструкция не прочиталась: %s: %v)", file.path, err))
-			}
-			if _, ok := cache.Files[file.path]; ok {
-				delete(cache.Files, file.path)
-				changed = true
-			}
+		if err := syscall.Access(file.path, accessRead); err != nil {
+			*notes = append(*notes, fmt.Sprintf("(инструкция не прочиталась: %s: %v)", file.path, err))
 			continue
 		}
-		data, cached, cacheable, updated, err := instructionData(file.path, info, loaded.Files[file.path])
-		if updated {
-			changed = true
+		readable = append(readable, file)
+	}
+	return readable
+}
+
+func readInstructionCandidates(files []instructionFile, canonicalHome string, q query, index instructionIndex, notes *[]string) []instructionDoc {
+	candidates := instructionCandidateIDs(q, index)
+	dataMap, dataErr := mapInstructionData()
+	if dataErr != nil {
+		*notes = append(*notes, fmt.Sprintf("(кэш инструкций не прочитался: %v)", dataErr))
+		return nil
+	}
+	defer func() { logCacheError(syscall.Munmap(dataMap)) }()
+	var docs []instructionDoc
+	for id, file := range files {
+		if id >= len(candidates) || !candidates[id] {
+			continue
 		}
-		if cacheable {
-			cache.Files[file.path] = cached
-		} else {
-			delete(cache.Files, file.path)
-		}
+		cached := index.files[id]
+		data, err := readInstructionCachedFromMap(dataMap, cached)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				*notes = append(*notes, fmt.Sprintf("(инструкция не прочиталась: %s: %v)", file.path, err))
@@ -289,26 +336,46 @@ func readInstructionDocs(files []instructionFile, home string, notes *[]string) 
 			docs = append(docs, doc)
 		}
 	}
-	if changed {
-		if err := saveJSONCache(cachePath(instructionCacheName), "кэш инструкций", cache); err != nil {
-			logCacheError(err)
-		}
-	}
 	return docs
 }
 
-// Instruction, fragment, and mechanism sources share one cache. Prune vanished paths
-// without assuming that the caller enumerated the other source classes.
-func pruneDeletedInstructionSources(cache *instructionCache) bool {
-	changed := false
-	for path := range cache.Files {
-		_, err := os.Stat(path)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			delete(cache.Files, path)
-			changed = true
-		}
+func mapInstructionData() ([]byte, error) {
+	f, err := os.Open(cachePath(instructionDataName))
+	if err != nil {
+		return nil, fmt.Errorf("open instruction data cache: %w", err)
 	}
-	return changed
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return nil, errors.Join(statErr, f.Close())
+	}
+	if info.Size() < instructionDataHeaderBytes || info.Size() > int64(int(^uint(0)>>1)) {
+		return nil, errors.Join(fmt.Errorf("instruction data cache size is invalid"), f.Close())
+	}
+	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
+	closeErr := f.Close()
+	if mapErr != nil || closeErr != nil {
+		if len(data) > 0 {
+			mapErr = errors.Join(mapErr, syscall.Munmap(data))
+		}
+		return nil, errors.Join(mapErr, closeErr)
+	}
+	return data, nil
+}
+
+func readInstructionCachedFromMap(data []byte, entry instructionCached) ([]byte, error) {
+	if entry.BlobAt < 0 || entry.BlobSize < 0 || entry.BlobAt > int64(len(data)) || entry.BlobSize > int64(len(data))-entry.BlobAt {
+		return nil, fmt.Errorf("instruction cache record is out of bounds")
+	}
+	start, end := int(entry.BlobAt), int(entry.BlobAt+entry.BlobSize)
+	compressed := data[start:end]
+	decoded, err := decompressInstructionData(compressed, entry.Size)
+	if err != nil {
+		return nil, err
+	}
+	if compressed[0] == 0 {
+		decoded = bytes.Clone(decoded)
+	}
+	return decoded, nil
 }
 
 func instructionDocument(file instructionFile, home string, data []byte) (instructionDoc, bool, error) {
@@ -317,14 +384,30 @@ func instructionDocument(file instructionFile, home string, data []byte) (instru
 		return instructionDoc{}, false, fmt.Errorf("путь инструкции не вычислился относительно корня: %w", err)
 	}
 	lines := splitInstructionLines(data)
+	firstLine := 1
 	if file.fragment {
+		originalLineCount := len(lines)
 		var skip bool
 		lines, skip = fragmentBody(lines, rel)
 		if skip {
 			return instructionDoc{}, false, nil
 		}
+		if len(lines) > 0 {
+			firstLine = lines[0].number
+		} else {
+			firstLine = originalLineCount + 1
+		}
 	}
-	return instructionDoc{path: filepath.ToSlash(rel), fragment: file.fragment, lines: lines}, true, nil
+	bodyOffset := 0
+	for line := 1; line < firstLine; line++ {
+		newline := bytes.IndexByte(data[bodyOffset:], '\n')
+		if newline < 0 {
+			bodyOffset = len(data)
+			break
+		}
+		bodyOffset += newline + 1
+	}
+	return instructionDoc{path: filepath.ToSlash(rel), fragment: file.fragment, lines: lines, data: data[bodyOffset:]}, true, nil
 }
 
 func instructionData(path string, info os.FileInfo, cached instructionCached) ([]byte, instructionCached, bool, bool, error) {
@@ -473,13 +556,21 @@ func builtInstructionLines(docs []instructionDoc) func(string) bool {
 func instructionMatches(q query, docs []instructionDoc, builtLines func(string) bool) []instructionHit {
 	var hits []instructionHit
 	for _, doc := range docs {
-		body := make([]string, len(doc.lines))
-		for i, line := range doc.lines {
-			body[i] = line.text
+		data := doc.data
+		if data == nil {
+			body := make([]string, len(doc.lines))
+			for i, line := range doc.lines {
+				body[i] = line.text
+			}
+			data = []byte(strings.Join(body, "\n"))
 		}
-		matches := matchingLines(q, []byte(strings.Join(body, "\n")), q.runs)
+		matches := matchingLines(q, data, q.runs)
 		for _, match := range matches {
-			line := doc.lines[match.number-1]
+			lineIndex := match.number - 1
+			if lineIndex < 0 || lineIndex >= len(doc.lines) {
+				continue
+			}
+			line := doc.lines[lineIndex]
 			if doc.fragment && builtLines(normalizeInstruction(line.text)) {
 				continue
 			}
