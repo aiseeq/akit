@@ -45,7 +45,13 @@ var gateStopGrace = 10 * time.Second
 // doneChecks holds the results of done's checks for the journal line.
 type doneChecks struct {
 	glintFindings int
-	gate          string
+	glintIssues   []struct {
+		Rule     string `json:"rule"`
+		Severity string `json:"severity"`
+		File     string `json:"file"`
+		Line     int    `json:"line"`
+	}
+	gate string
 }
 
 // graftGate runs the project's full check before a ticket closes: graft gate in the code tree when its root has

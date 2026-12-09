@@ -89,7 +89,7 @@ Flags:
   --note TEXT    review: add a review note to the journal
   --check TEXT   done: describe independent verification (required)
   --doer NAME    done: specify the executor of an older ticket
-  --glint-debt S done: link findings to an open ticket when glint reports them
+  --glint-debt S done: use the shared docs/tasks/.tk-glint-debt limit; lower it when findings are fixed
                  done runs the plan, then graft gate (GRAFT_MODULES_HOLD=1, go.mod stays as is) when the
                  project has .graft.yaml, then glint -s low. A red gate keeps the ticket open: stderr names
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
@@ -1109,6 +1109,7 @@ const guideText = `Зависимости
   Без открытых блокеров задача сразу попадает в tk next, даже если срок впереди.
   Другой открытый блокер, в том числе перенесённый, держит её дальше; блокер,
   открытый заново, — до закрытия.
+  --glint-debt SLUG uses the shared docs/tasks/.tk-glint-debt limit and lowers it as findings are fixed.
   tk start ID снимает ожидание; закрытый тикет требует явного tk start ID --reopen.
   Переоткрытие записывается в журнал; остальные переходы по закрытому тикету отказывают.
 `
@@ -3801,6 +3802,14 @@ type glintReport struct {
 }
 
 func checkGlint(root string) (glintReport, error) {
+	return checkGlintWithExit(root, false)
+}
+
+func checkGlintDebt(root string) (glintReport, error) {
+	return checkGlintWithExit(root, true)
+}
+
+func checkGlintWithExit(root string, strictExit bool) (glintReport, error) {
 	if _, err := os.Stat(filepath.Join(root, ".glint.yaml")); errors.Is(err, os.ErrNotExist) {
 		return glintReport{}, nil
 	} else if err != nil {
@@ -3834,7 +3843,13 @@ func checkGlint(root string) (glintReport, error) {
 	if report.Summary == nil || report.Summary.Total == nil || report.Issues == nil || *report.Summary.Total < 0 {
 		return glintReport{}, errors.New("parse glint JSON: missing summary.total or issues")
 	}
-	if runErr != nil && len(*report.Issues) == 0 && *report.Summary.Total == 0 {
+	if strictExit && runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 1 {
+			return glintReport{}, fmt.Errorf("glint check failed (%w): %s", runErr, strings.TrimSpace(stderr.String()))
+		}
+	}
+	if !strictExit && runErr != nil && len(*report.Issues) == 0 && *report.Summary.Total == 0 {
 		return glintReport{}, fmt.Errorf("glint check failed: %s", strings.TrimSpace(stderr.String()))
 	}
 	return report, nil
@@ -3854,6 +3869,70 @@ func openDebtTicket(dir, slug string) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+const glintDebtLimitName = ".tk-glint-debt"
+
+func isOpenDebtStatus(status string) bool {
+	switch status {
+	case "открыт", "в работе", "ждёт", "на проверке":
+		return true
+	default:
+		return false
+	}
+}
+
+func readGlintDebtLimit(dir string) (int, bool, error) {
+	b, err := os.ReadFile(filepath.Join(dir, glintDebtLimitName))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read glint debt limit: %w", err)
+	}
+	value := strings.TrimSpace(string(b))
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 0 {
+		return 0, true, fmt.Errorf("invalid glint debt limit %q", value)
+	}
+	return count, true, nil
+}
+
+func writeGlintDebtLimit(dir string, count int) error {
+	return writeTask(filepath.Join(dir, glintDebtLimitName), fmt.Sprintf("%d\n", count))
+}
+
+// Caller holds the task-directory lock from checkDone through commitTransition.
+func ratchetGlintDebt(ticketDir, limitDir, slug string, findings int, issues []struct {
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+}, errout io.Writer) (task, bool, int, int, int) {
+	debt, err := find(ticketDir, slug)
+	if err != nil {
+		return task{}, false, 0, 0, fail(errout, err)
+	}
+	if !isOpenDebtStatus(debt.status) {
+		fmt.Fprintf(errout, "tk: glint debt ticket %q not found or not open\n", slug)
+		return debt, false, 0, 0, exitNone
+	}
+	old, exists, err := readGlintDebtLimit(limitDir)
+	if err != nil {
+		return debt, false, 0, 0, fail(errout, err)
+	}
+	if !exists {
+		return debt, true, findings, findings, 0
+	}
+	if findings > old {
+		reportGlintFindings(errout, findings, issues)
+		fmt.Fprintln(errout, "tk: долг не растёт: исправь новые находки")
+		return debt, false, 0, 0, exitNone
+	}
+	if findings < old {
+		return debt, true, old, findings, 0
+	}
+	return debt, false, old, findings, 0
 }
 
 func prepareDone(t *task, o options, errout io.Writer) int {
@@ -3948,8 +4027,13 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 		return checks, nil, code
 	}
 	checks.gate = gate
-	if checks.glintFindings, code = glintStep(o, errout); code != 0 {
-		return checks, nil, code
+	var err error
+	if o.glintDebt == "" {
+		if checks.glintFindings, code = glintStep(o, errout); code != 0 {
+			return checks, nil, code
+		}
+	} else if checks.glintFindings, checks.glintIssues, err = glintDebtStep(o); err != nil {
+		return checks, nil, fail(errout, err)
 	}
 	release, err := lockTasks(filepath.Dir(t.path))
 	if err != nil {
@@ -3966,6 +4050,35 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 		return checks, nil, exitNone
 	}
 	return checks, release, 0
+}
+
+func glintDebtStep(o options) (int, []struct {
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+}, error) {
+	if o.baseRoot == "" {
+		return 0, nil, nil
+	}
+	report, err := checkGlintDebt(o.baseRoot)
+	if err != nil {
+		return 0, nil, err
+	}
+	findings := 0
+	if report.Summary != nil {
+		findings = *report.Summary.Total
+	}
+	var issues []struct {
+		Rule     string `json:"rule"`
+		Severity string `json:"severity"`
+		File     string `json:"file"`
+		Line     int    `json:"line"`
+	}
+	if report.Issues != nil {
+		issues = *report.Issues
+	}
+	return findings, issues, nil
 }
 
 func transition(t task, o options, out, errout io.Writer) int {
@@ -4109,6 +4222,14 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 		entry += " — без причины"
 	}
 	body = journal(body, entry)
+	debt, debtChanged, debtOld, debtNew, limitDir, code := prepareGlintDebtRatchet(t, o, checks, errout)
+	if code != 0 {
+		return code
+	}
+	body, code = persistGlintDebtRatchet(t, debt, debtChanged, debtOld, debtNew, limitDir, body, errout)
+	if code != 0 {
+		return code
+	}
 	newPath, err := transitionPath(&t, o)
 	if err != nil {
 		return fail(errout, err)
@@ -4133,6 +4254,58 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 		recordAdvice(o, "tk: приоритет "+o.prio+" установлен без причины; добавь причину через tk set "+t.slug+" --why TEXT")
 	}
 	return 0
+}
+
+func persistGlintDebtRatchet(t, debt task, changed bool, oldCount, newCount int, limitDir, body string, errout io.Writer) (string, int) {
+	if !changed {
+		return body, 0
+	}
+	updated, err := recordGlintDebtChange(t, debt, oldCount, newCount, body)
+	if err != nil {
+		return body, fail(errout, err)
+	}
+	if err := writeGlintDebtLimit(limitDir, newCount); err != nil {
+		return body, fail(errout, fmt.Errorf("write glint debt limit: %w", err))
+	}
+	return updated, 0
+}
+
+func prepareGlintDebtRatchet(t task, o options, checks doneChecks, errout io.Writer) (task, bool, int, int, string, int) {
+	if o.cmd != "done" || o.glintDebt == "" {
+		return task{}, false, 0, 0, "", 0
+	}
+	limitDir := filepath.Dir(t.path)
+	main := o.mainRoot
+	if main == "" {
+		target := o.baseRoot
+		if target == "" {
+			target = filepath.Dir(t.path)
+		}
+		var err error
+		main, err = gitMainRoot(target)
+		if err != nil {
+			return task{}, false, 0, 0, "", fail(errout, err)
+		}
+	}
+	if main != "" {
+		limitDir = filepath.Join(main, "docs/tasks")
+	}
+	debt, changed, oldCount, newCount, code := ratchetGlintDebt(filepath.Dir(t.path), limitDir, o.glintDebt, checks.glintFindings, checks.glintIssues, errout)
+	return debt, changed, oldCount, newCount, limitDir, code
+}
+
+func recordGlintDebtChange(t, debt task, oldCount, newCount int, closingBody string) (string, error) {
+	line := journalNoteLine(time.Now().Format("2006-01-02 15:04"), "tk", fmt.Sprintf("долг glint %d→%d (тикет %s)", oldCount, newCount, t.slug))
+	if debt.path == t.path {
+		if err := writeTask(t.path, journal(t.body, line)); err != nil {
+			return closingBody, fmt.Errorf("write glint debt ticket journal: %w", err)
+		}
+		return journal(closingBody, line), nil
+	}
+	if err := writeTask(debt.path, journal(debt.body, line)); err != nil {
+		return closingBody, fmt.Errorf("write glint debt ticket journal: %w", err)
+	}
+	return closingBody, nil
 }
 
 func guardStart(t task, o options, out, errout io.Writer) (int, bool) {
