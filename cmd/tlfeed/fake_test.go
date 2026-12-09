@@ -97,7 +97,7 @@ var (
 	fenceRe       = regexp.MustCompile(`\(file_id, gen\) IN \(((?:\(\d+,\d+\),?)+)\)`)
 	pairRe        = regexp.MustCompile(`\((\d+),(\d+)\)`)
 	filesSelRe    = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
-	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines FROM \w+\.wait_complete_files FINAL`)
+	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines, parser_ver FROM \w+\.wait_complete_files FINAL`)
 	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
@@ -383,7 +383,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, row := range best {
-			fmt.Fprintln(w, escapeRow(row[:3]))
+			fmt.Fprintln(w, escapeRow(row[:4]))
 		}
 	default:
 		if f.allowUnknown {

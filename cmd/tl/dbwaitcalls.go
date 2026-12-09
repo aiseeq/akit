@@ -292,7 +292,7 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 	}
 	params := d.waitParams(ask)
 	params["first"] = chUints(first)
-	covered := "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
+	covered := "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
 	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
 		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + covered + ")" +
 		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND (" + covered + ")" +

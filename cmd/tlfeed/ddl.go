@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS {db}.wait_complete_files
     file_id UInt64,
     gen UInt64,
     lines UInt32,
+    parser_ver UInt16,
     ver UInt64
 )
 ENGINE = ReplacingMergeTree(ver)

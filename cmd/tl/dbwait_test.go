@@ -42,13 +42,15 @@ type waitCH struct {
 	// line changes a stored line.
 	line func(f *chFile, line int, raw string) string
 	// waits are the rows of wait_calls; nil — there is no such table.
-	waits   map[uint64][]waitCallRow
-	count   map[string]int
-	at      map[string][]time.Time // when each query came
-	read    []string               // files whose lines were read, in order
-	asked   []url.Values
-	running int
-	most    int
+	waits      map[uint64][]waitCallRow
+	coverage   map[uint64]waitCoverageRow
+	count      map[string]int
+	at         map[string][]time.Time // when each query came
+	read       []string               // files whose lines were read, in order
+	rawChecked []string               // files whose wait-completed lines came from raw
+	asked      []url.Values
+	running    int
+	most       int
 }
 
 type waitFileRow struct {
@@ -56,6 +58,10 @@ type waitFileRow struct {
 	dirty                          int
 	gen                            int
 	gone                           bool
+}
+
+type waitCoverageRow struct {
+	gen, lines, parserVersion int
 }
 
 func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +362,7 @@ func (s *waitCH) setAnswer(answer func(name string, n int, w http.ResponseWriter
 func (s *waitCH) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.count, s.at, s.read, s.asked, s.most = map[string]int{}, map[string][]time.Time{}, nil, nil, 0
+	s.count, s.at, s.read, s.rawChecked, s.asked, s.most = map[string]int{}, map[string][]time.Time{}, nil, nil, nil, 0
 }
 
 func (s *waitCH) readNames(files map[string]string) []string {

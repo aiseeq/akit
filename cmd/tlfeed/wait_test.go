@@ -559,7 +559,7 @@ func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
 	l := h.loader(nil)
 	f := l.files[path]
 	rows := h.fake.rows["wait_complete_files"]
-	if len(rows) != 1 || rows[0][0] != strconv.FormatUint(f.id, 10) || rows[0][1] != strconv.FormatUint(f.gen, 10) || rows[0][2] != strconv.Itoa(f.lines) {
+	if len(rows) != 1 || rows[0][0] != strconv.FormatUint(f.id, 10) || rows[0][1] != strconv.FormatUint(f.gen, 10) || rows[0][2] != strconv.Itoa(f.lines) || rows[0][3] != strconv.Itoa(waitrec.Version) {
 		t.Fatalf("full load coverage %v, want file %d generation %d through line %d", rows, f.id, f.gen, f.lines)
 	}
 	restarted, _ := h.started(nil)
@@ -568,7 +568,7 @@ func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
 	}
 	appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}`+"\n"))
 	h.pass(restarted)
-	if got := h.fake.rows["wait_complete_files"]; len(got) != 2 || got[1][0] != strconv.FormatUint(f.id, 10) || got[1][1] != strconv.FormatUint(f.gen, 10) || got[1][2] != strconv.Itoa(restarted.files[path].lines) {
+	if got := h.fake.rows["wait_complete_files"]; len(got) != 2 || got[1][0] != strconv.FormatUint(f.id, 10) || got[1][1] != strconv.FormatUint(f.gen, 10) || got[1][2] != strconv.Itoa(restarted.files[path].lines) || got[1][3] != strconv.Itoa(waitrec.Version) {
 		t.Fatalf("incremental load did not extend full-file coverage after restart: %v, file has %d lines", got, restarted.files[path].lines)
 	}
 	h.fake.mu.Lock()

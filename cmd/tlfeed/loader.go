@@ -179,19 +179,9 @@ func (l *loader) loadKnown() error {
 	}); err != nil {
 		return err
 	}
-	var coverage [][]string
-	if err := l.retry("read wait coverage", func() error {
-		data, err := l.srv.query(context.Background(), "SELECT file_id, gen, lines FROM "+l.cfg.db+".wait_complete_files FINAL FORMAT TabSeparated", 10*time.Minute)
-		coverage = tsvRows(data)
+	covered, err := l.loadWaitCoverage()
+	if err != nil {
 		return err
-	}); err != nil {
-		return err
-	}
-	covered := make(map[string][2]string, len(coverage))
-	for _, row := range coverage {
-		if len(row) == 3 {
-			covered[row[0]] = [2]string{row[1], row[2]}
-		}
 	}
 	var dirty []*file
 	var metadata []*file
@@ -213,9 +203,7 @@ func (l *loader) loadKnown() error {
 		// the stored size can run past the loaded lines: a loader stopped after a files row took the new size
 		// and before the lines came; the first look reads the file past ingested
 		f.complete = f.size
-		if mark, ok := covered[strconv.FormatUint(f.id, 10)]; ok && mark[0] == strconv.FormatUint(f.gen, 10) && mark[1] == strconv.Itoa(f.lines) && transcriptdb.IsCodexKind(f.kind) {
-			f.waitFull = true
-		}
+		f.waitFull = waitCoverageMatches(covered, f)
 		if l.restoreMetadata(f, r) {
 			metadata = append(metadata, f)
 		}
@@ -232,6 +220,7 @@ func (l *loader) loadKnown() error {
 		was := make([]uint64, len(dirty))
 		for i, f := range dirty {
 			was[i], f.gen = f.gen, l.nextGen()
+			f.waitFull = false
 			f.reloaded()
 		}
 		if err := l.storeFiles(dirty, true, was); err != nil {
@@ -261,6 +250,29 @@ func (l *loader) loadKnown() error {
 		}
 	}
 	return nil
+}
+
+func (l *loader) loadWaitCoverage() (map[string][3]string, error) {
+	var rows [][]string
+	if err := l.retry("read wait coverage", func() error {
+		data, err := l.srv.query(context.Background(), "SELECT file_id, gen, lines, parser_ver FROM "+l.cfg.db+".wait_complete_files FINAL FORMAT TabSeparated", 10*time.Minute)
+		rows = tsvRows(data)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	covered := make(map[string][3]string, len(rows))
+	for _, row := range rows {
+		if len(row) == 4 {
+			covered[row[0]] = [3]string{row[1], row[2], row[3]}
+		}
+	}
+	return covered, nil
+}
+
+func waitCoverageMatches(covered map[string][3]string, f *file) bool {
+	mark, ok := covered[strconv.FormatUint(f.id, 10)]
+	return ok && mark[0] == strconv.FormatUint(f.gen, 10) && mark[1] == strconv.Itoa(f.lines) && mark[2] == strconv.Itoa(waitrec.Version) && transcriptdb.IsCodexKind(f.kind)
 }
 
 // restoreMetadata fills what a files row loaded before a column lacks and the file still gives: the description and
@@ -1065,26 +1077,8 @@ func (l *loader) flush() error {
 			return err
 		}
 	}
-	var coverage bytes.Buffer
-	coverageRows := 0
-	coverageVer := l.nextVer()
-	for _, f := range b.touched {
-		if !f.waitFull || f.ingested != f.size || f.evLines < f.lines {
-			continue
-		}
-		r := row{&coverage}
-		r.num(f.id)
-		r.num(f.gen)
-		r.num(uint64(f.lines))
-		r.num(coverageVer)
-		r.end()
-		coverageRows++
-	}
-	if coverageRows > 0 {
-		if err := l.insert("wait_complete_files", "file_id, gen, lines, ver", &coverage, coverageRows,
-			fmt.Sprintf("wait-complete:v%d", coverageVer), l.genIs(b.touched...)); err != nil {
-			return err
-		}
+	if err := l.storeWaitCoverage(b); err != nil {
+		return err
 	}
 	if err := l.reconcileBatch(); err != nil {
 		return err
@@ -1110,6 +1104,30 @@ func (l *loader) flush() error {
 	l.rawBytes += b.rawBytes
 	b.reset()
 	return nil
+}
+
+func (l *loader) storeWaitCoverage(b *batch) error {
+	var coverage bytes.Buffer
+	coverageRows := 0
+	coverageVer := l.nextVer()
+	for _, f := range b.touched {
+		if !f.waitFull || f.ingested != f.size || f.evLines < f.lines {
+			continue
+		}
+		r := row{&coverage}
+		r.num(f.id)
+		r.num(f.gen)
+		r.num(uint64(f.lines))
+		r.num(uint64(waitrec.Version))
+		r.num(coverageVer)
+		r.end()
+		coverageRows++
+	}
+	if coverageRows == 0 {
+		return nil
+	}
+	return l.insert("wait_complete_files", "file_id, gen, lines, parser_ver, ver", &coverage, coverageRows,
+		fmt.Sprintf("wait-complete:v%d", coverageVer), l.genIs(b.touched...))
 }
 
 // insert sends rows in TSV under a dedup token; the server keeps only the rows where holds (genIs, filesHeld): a

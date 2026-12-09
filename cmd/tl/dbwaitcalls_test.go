@@ -38,6 +38,7 @@ const waitGen = 7
 func (s *waitCH) storeWaits(t *testing.T) {
 	t.Helper()
 	s.waits = map[uint64][]waitCallRow{}
+	s.coverage = map[uint64]waitCoverageRow{}
 	for _, f := range s.files {
 		rows := []waitCallRow{}
 		for _, e := range f.events {
@@ -46,6 +47,7 @@ func (s *waitCH) storeWaits(t *testing.T) {
 			}
 		}
 		if waitrec.IsRollout(f.path) {
+			s.coverage[f.id] = waitCoverageRow{gen: waitGen, lines: f.lines, parserVersion: waitrec.Version}
 			_, err := transcript.ReadReaderCalls(f.path, strings.NewReader(strings.Join(f.raw[:f.lines], "\n")+"\n"), func(transcript.Event) {}, func(c transcript.CodexCommandResult) {
 				if record, ok := waitrec.Stored(c); ok {
 					rows = append(rows, waitCallRow{waitrec.Version, 0, "done", record, waitGen})
@@ -89,7 +91,7 @@ const (
 		wantCoveredLeft
 	wantRecorded         = "SELECT file_id, min(line) FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " GROUP BY file_id FORMAT TabSeparated"
 	wantWaitFirst        = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
-	wantWaitCoveredFiles = "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
+	wantWaitCoveredFiles = "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
 	wantCompleted        = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
 		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + " AND (" + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
 	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns " +
@@ -195,9 +197,24 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		}
 		switch name {
 		case "wait-completed":
-			for i, l := range f.raw[:last] {
-				if i+1 >= first && strings.Contains(l, `"CommandExecution"`) && !strings.Contains(l, `"exit_code":-`) {
-					add(&events, i+1, 0, "", time.Time{}, 0)
+			covered := false
+			if mark, ok := s.coverage[f.id]; ok {
+				covered = mark.gen == waitGen && mark.lines >= last && mark.parserVersion == waitrec.Version && q.Get("param_ver") == strconv.Itoa(mark.parserVersion)
+			}
+			if covered {
+				for _, r := range s.waits[f.id] {
+					if r.rec == "done" && took(r) && r.record.Line >= first {
+						add(&events, r.record.Line, 0, "", time.Time{}, 0)
+					}
+				}
+			} else {
+				s.mu.Lock()
+				s.rawChecked = append(s.rawChecked, f.path)
+				s.mu.Unlock()
+				for i, l := range f.raw[:last] {
+					if i+1 >= first && strings.Contains(l, `"CommandExecution"`) && !strings.Contains(l, `"exit_code":-`) {
+						add(&events, i+1, 0, "", time.Time{}, 0)
+					}
 				}
 			}
 			for _, r := range s.waits[f.id] {
@@ -268,8 +285,8 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 	return true
 }
 
-// unsureRollouts have a completion the server does not find: their lines are read though wait_calls holds it.
-var unsureRollouts = []string{"rollout-escaped"}
+// Fully loaded rollouts have a coverage mark, so wait-completed reads no raw lines for them.
+var unsureRollouts []string
 
 // The records answer as the files do: no line is read but those of a rollout whose completions do not agree.
 func TestDBWaitAnswersFromRecords(t *testing.T) {
@@ -309,6 +326,47 @@ func TestDBWaitAnswersFromRecords(t *testing.T) {
 				t.Errorf("records asked from %v of %v lines", q.Get("param_from"), lines)
 			}
 		}
+	}
+}
+
+func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
+	for name, change := range map[string]func(*waitCH, *chFile){
+		"covered":              func(*waitCH, *chFile) {},
+		"missing mark":         func(ch *waitCH, f *chFile) { delete(ch.coverage, f.id) },
+		"other parser version": func(ch *waitCH, f *chFile) { mark := ch.coverage[f.id]; mark.parserVersion++; ch.coverage[f.id] = mark },
+		"mark behind file":     func(ch *waitCH, f *chFile) { mark := ch.coverage[f.id]; mark.lines--; ch.coverage[f.id] = mark },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			var f *chFile
+			for _, candidate := range ch.files {
+				if candidate.path == files["rollout-ran"] {
+					f = candidate
+					break
+				}
+			}
+			if f == nil {
+				t.Fatal("rollout-ran fixture missing")
+			}
+			change(ch, f)
+			ch.reset()
+			args := waitForms[7]
+			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+				t.Fatalf("files: %s\ndb: %s", want, got)
+			}
+			wantRaw := []string(nil)
+			if name != "covered" {
+				wantRaw = []string{files["rollout-ran"]}
+			}
+			ch.mu.Lock()
+			gotRaw := slices.Clone(ch.rawChecked)
+			ch.mu.Unlock()
+			if !slices.Equal(gotRaw, wantRaw) {
+				t.Fatalf("raw comparison used for %v, want %v", gotRaw, wantRaw)
+			}
+		})
 	}
 }
 
@@ -370,6 +428,7 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 			for _, f := range ch.files {
 				if f.path == files[d.file] {
 					ch.waits[f.id] = d.change(ch.waits[f.id])
+					delete(ch.coverage, f.id)
 				}
 			}
 			want := append([]string{d.file}, unsureRollouts...)
@@ -937,6 +996,7 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 			search += size * int64(f.lines-1) / int64(f.lines) // the first line is no record
 			if f.path != files["rollout-plain"] && f.path != files["ext"] {
 				unsure += size
+				delete(ch.coverage, f.id)
 				ch.waits[f.id] = slices.DeleteFunc(ch.waits[f.id], func(r waitCallRow) bool { return r.rec == "done" && f.path != files["rollout-escaped"] })
 			}
 		}
@@ -1010,6 +1070,7 @@ func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 	for _, f := range ch.files {
 		if f.path == only["rollout-plain"] {
 			ch.waits[f.id] = nil
+			delete(ch.coverage, f.id)
 			for _, l := range f.raw {
 				size += int64(len(l)) + 1
 			}
@@ -1049,7 +1110,7 @@ func TestDBWaitAsksRecordsInParts(t *testing.T) {
 		bytes   int64
 		most    int // transcripts of one query
 		queries int
-	}{{6, 1 << 20, 1, 17}, {12, 1 << 20, 2, 10}, {1 << 20, 1, 1, 17}, {1 << 20, 100, 3, 10}, {1 << 20, 1 << 20, len(files), 1}} {
+	}{{6, 1 << 20, 1, 18}, {12, 1 << 20, 2, 11}, {1 << 20, 1, 1, 18}, {1 << 20, 100, 3, 11}, {1 << 20, 1 << 20, len(files), 1}} {
 		waitBatchRows, waitBatchBytes = tc.rows, tc.bytes
 		ch.reset()
 		if got := waitAnswer(t, e, backendDB, waitForms[7]...); got != want {
