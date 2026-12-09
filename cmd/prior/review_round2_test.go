@@ -515,6 +515,56 @@ func TestReplyIndexAppendRebuildsAfterFullIndexExpires(t *testing.T) {
 	}
 }
 
+func TestReplyIndexAppendRebuildsAfterVersionChange(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
+	path := filepath.Join(t.TempDir(), "user-replies.md")
+	initial := "### first\nold phrase remains searchable\n"
+	write(t, path, initial)
+	if _, _, err := indexedReplyBlocks(path, mustQuery(t, "old phrase")); err != nil {
+		t.Fatal(err)
+	}
+
+	indexPath := cachePath(replyIndexName)
+	indexFile, err := os.OpenFile(indexPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousBuiltAt := time.Now().Add(-time.Hour).UnixNano()
+	var oldVersion [4]byte
+	binary.LittleEndian.PutUint32(oldVersion[:], replyIndexVersion-1)
+	var builtAt [8]byte
+	binary.LittleEndian.PutUint64(builtAt[:], uint64(previousBuiltAt))
+	if _, err := indexFile.WriteAt(oldVersion[:], 8); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := indexFile.WriteAt(builtAt[:], 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := indexFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := initial + "\n### appended\nnewcomer phrase appears here\n"
+	write(t, path, updated)
+	q := mustQuery(t, "newcomer phrase")
+	got, _, err := indexedReplyBlocks(path, q)
+	want := replyBlocks(updated, q)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("query after appending to an older-version index = %v, want %v, err=%v", got, want, err)
+	}
+
+	indexData, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version := binary.LittleEndian.Uint32(indexData[8:12]); version != replyIndexVersion {
+		t.Fatalf("reply index version after query = %d, want %d", version, replyIndexVersion)
+	}
+	if rebuiltAt := int64(binary.LittleEndian.Uint64(indexData[60:68])); rebuiltAt <= previousBuiltAt {
+		t.Fatalf("reply index full-build time after query = %d, want later than %d", rebuiltAt, previousBuiltAt)
+	}
+}
+
 func mustQuery(t *testing.T, text string) query {
 	t.Helper()
 	q, err := newQuery([]string{text})
