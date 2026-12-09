@@ -95,16 +95,6 @@ const (
 		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantTaken + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )
 
-func TestWaitFastAdmissionExcludesStoredDBBytes(t *testing.T) {
-	covered := []storedWaits{{bytes: heavyThreshold, rows: 100}}
-	if got := waitFastAdmissionSize(0, covered); got != 0 {
-		t.Fatalf("covered DB rows added %d bytes to local file admission", got)
-	}
-	if got := waitFastAdmissionSize(17, covered); got != 17 {
-		t.Fatalf("admission %d bytes, want the 17 local bytes only", got)
-	}
-}
-
 var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-records"}
 
 // waitIDsRe is the pattern of waitIDs in the SQL.

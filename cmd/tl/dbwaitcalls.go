@@ -506,8 +506,6 @@ func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
 	return id, r, p.err
 }
 
-func waitFastAdmissionSize(searched int64, covered []storedWaits) int64 { return searched }
-
 // waitFast is what wait_calls gives of the call and the transcripts it does not give. A table that does not answer gives
 // none, and the journal tells why.
 func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)) (res result, rest []waitFile, queued bool) {
@@ -530,7 +528,7 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	searched := waitScanSize(rest)
 	// Only transcript bytes read here count toward machine admission. The covered calls and completion
 	// rows are already in ClickHouse; their size is not local file work and must not queue the caller.
-	if queued = admit(waitFastAdmissionSize(searched, covered)); queued {
+	if queued = admit(searched); queued {
 		return result{}, nil, true
 	}
 	start = time.Now()
