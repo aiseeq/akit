@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -315,6 +316,9 @@ func saveCacheBytes(path string, data []byte) (err error) {
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
 		return fmt.Errorf("каталог кэша не создался: %w", err)
 	}
+	if err := removeInterruptedCacheTemps(filepath.Dir(path)); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".prior-cache-*.tmp")
 	if err != nil {
 		return fmt.Errorf("временный кэш не создался: %w", err)
@@ -342,6 +346,25 @@ func saveCacheBytes(path string, data []byte) (err error) {
 	}
 	if err != nil {
 		return fmt.Errorf("кэш не сохранился: %w", err)
+	}
+	return nil
+}
+
+// removeInterruptedCacheTemps removes the temporary files of killed processes: those an hour old, for a write takes
+// seconds.
+func removeInterruptedCacheTemps(dir string) error {
+	paths, err := filepath.Glob(filepath.Join(dir, ".prior-cache-*.tmp"))
+	if err != nil {
+		return fmt.Errorf("временный кэш не перечислился: %w", err)
+	}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err == nil && time.Since(info.ModTime()) > time.Hour {
+			err = os.Remove(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("временный кэш не очистился: %w", err)
+		}
 	}
 	return nil
 }
@@ -693,11 +716,11 @@ func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
 }
 
 func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
-	if index.count() == 0 {
-		return index, nil
-	}
 	contentFile, err := os.Open(cachePath(runContentName))
 	if err != nil {
+		if index.count() == 0 && errors.Is(err, fs.ErrNotExist) {
+			return index, nil
+		}
 		return runIndexManifest{Version: runCacheVersion}, fmt.Errorf("кэш содержимого отчётов не открылся: %w", err)
 	}
 	info, statErr := contentFile.Stat()

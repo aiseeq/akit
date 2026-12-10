@@ -41,8 +41,12 @@ func runTreeCachePath(root string) string {
 }
 
 func loadRunTree(root string) ([]string, bool, error) {
-	if _, err := os.Stat(root); err != nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
-		return nil, false, err
+	info, statErr := os.Stat(root)
+	if statErr != nil && (errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR)) {
+		return nil, false, statErr
+	}
+	if statErr == nil && !info.IsDir() {
+		return nil, false, nil
 	}
 	data, err := os.ReadFile(runTreeCachePath(root))
 	if err != nil {
