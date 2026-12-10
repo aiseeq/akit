@@ -132,7 +132,7 @@ func (c *checker) check() (bool, error) {
 	if c.now != nil {
 		now = c.now().UTC().Truncate(time.Second)
 	}
-	events, err := c.rows("SELECT file_id, any(kind), count() FROM " + c.db + ".events WHERE " + eventRetentionPredicateAt("ts", now) + " GROUP BY file_id FORMAT TabSeparated")
+	events, err := c.rows("SELECT file_id, count() FROM " + c.db + ".events WHERE " + eventRetentionPredicateAt("ts", now) + " GROUP BY file_id FORMAT TabSeparated")
 	if err != nil {
 		return false, err
 	}
@@ -147,9 +147,9 @@ func (c *checker) check() (bool, error) {
 			c.problem("raw\tfile_id %s\t%s rows of %s lines: a line is there twice", r[0], r[1], r[3])
 		}
 	}
-	evOf, evKindOf := map[string]string{}, map[string]string{}
+	evOf := map[string]string{}
 	for _, r := range events {
-		evKindOf[r[0]], evOf[r[0]] = r[1], r[2]
+		evOf[r[0]] = r[1]
 	}
 	for _, s := range srcs {
 		r, ok := byPath[s.Path]
@@ -157,11 +157,7 @@ func (c *checker) check() (bool, error) {
 			c.problem("missing\t%s", s.Path)
 			continue
 		}
-		kind := evKindOf[r[1]]
-		if kind == "" {
-			kind = r[6]
-		}
-		if err := c.checkFile(s.Path, r, rawOf[r[1]], evOf[r[1]], kind, now); err != nil {
+		if err := c.checkFile(s.Path, r, rawOf[r[1]], evOf[r[1]], now); err != nil {
 			return false, err
 		}
 	}
@@ -221,7 +217,7 @@ func (c *checker) materialize() error {
 }
 
 // checkFile — one transcript against its files row r, its raw rows (count, max line) and its event count.
-func (c *checker) checkFile(path string, r []string, raw [2]string, events, eventKind string, now time.Time) error {
+func (c *checker) checkFile(path string, r []string, raw [2]string, events string, now time.Time) error {
 	ingested := r[2]
 	p := &fields{row: r}
 	lines, dirty, evLines := p.int(3), p.int(4), p.int(5)
@@ -247,7 +243,7 @@ func (c *checker) checkFile(path string, r []string, raw [2]string, events, even
 	}
 	n := 0
 	if _, err := transcript.Read(path, nil, func(e transcript.Event) {
-		if e.Line <= lines && eventRetained(e.Time, eventKind, string(e.Role), now) {
+		if e.Line <= lines && eventRetained(e.Time, r[6], string(e.Role), now) {
 			n++
 		}
 	}); err != nil {

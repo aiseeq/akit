@@ -350,6 +350,42 @@ func TestRename(t *testing.T) {
 	}
 }
 
+// A rename that changes kind rebuilds events from the transcript, including events already loaded before the rename.
+func TestRenameReloadsEventsWhenKindChanges(t *testing.T) {
+	h := newHarness(t)
+	data := sample(t, "codex.jsonl")
+	oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
+		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
+	newPath := claudePath(h.home)
+	write(t, oldPath, data)
+	l := h.loader(nil)
+	id := h.same(l, oldPath).id
+	if f := l.files[oldPath]; f.kind != "codex" {
+		t.Fatalf("initial kind %q, want codex", f.kind)
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	h.pass(l)
+	f := h.same(l, newPath)
+	if f.id != id || f.kind != "claude" {
+		t.Fatalf("renamed file id=%d kind=%q, want id=%d kind=claude", f.id, f.kind, id)
+	}
+	wantEvents := readEvents(t, newPath, f.evLines)
+	gotEvents := h.fake.events(id)
+	if !slices.Equal(gotEvents, wantEvents) {
+		t.Fatalf("events after kind change:\n%v\ntranscript.Read:\n%v", gotEvents, wantEvents)
+	}
+	for _, row := range h.fake.rows["events"] {
+		if row[evCol(t, "file_id")] == strconv.FormatUint(id, 10) && row[evCol(t, "kind")] != "claude" {
+			t.Fatalf("event kept old kind: %v", row)
+		}
+	}
+}
+
 // The server applied an insert but its answer was lost, then it was down: the loader sends the same rows with
 // the same token until it gets an answer, and the rows are not doubled; the error is in the state meanwhile.
 func TestRetryKeepsToken(t *testing.T) {

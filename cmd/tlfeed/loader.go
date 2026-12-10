@@ -417,7 +417,10 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if f = l.renamed(src, transcript.Inode(st), st.Size()); f == nil {
+		if f, err = l.renamed(src, transcript.Inode(st), st.Size()); err != nil {
+			return nil, err
+		}
+		if f == nil {
 			f = &file{}
 			if err := f.describe(l.cfg.home, src); err != nil {
 				l.logf("%v", err)
@@ -483,7 +486,7 @@ func (l *loader) checkTail(f *file, size int64) error {
 // still there. A new file that got the inode of a deleted one does not have those bytes and gets its own id.
 // The same goes for a deleted file that comes back at its path (rebuilt from raw): with its loaded bytes it keeps
 // its id, without them it is a new file and the old rows stay.
-func (l *loader) renamed(src transcript.Source, ino uint64, size int64) *file {
+func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, error) {
 	path := src.Path
 	for _, f := range l.all {
 		if f.ingested == 0 || size < f.ingested {
@@ -499,7 +502,7 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) *file {
 		sum, ok, err := tailAt(path, f.ingested)
 		if err != nil {
 			l.fileErr(path, err)
-			return nil
+			return nil, nil
 		}
 		if !ok || sum != f.tail {
 			continue
@@ -512,6 +515,7 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) *file {
 		if l.files[f.src.Path] == f {
 			delete(l.files, f.src.Path)
 		}
+		oldKind := f.kind
 		if err := f.describe(l.cfg.home, src); err != nil {
 			l.logf("%v", err)
 		}
@@ -519,9 +523,14 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) *file {
 		l.files[path] = f
 		l.dirs.addFileDir(path, f.mtime)
 		l.batch.touch(f)
-		return f
+		if f.kind != oldKind {
+			if err := l.reloadEvents(f); err != nil {
+				return nil, err
+			}
+		}
+		return f, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // alive: the old path still has the inode — a second link, both paths are files of their own. An old path that
