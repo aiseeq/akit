@@ -142,6 +142,66 @@ func TestSearchUnreadableGrowthWarnsWithoutFileFallback(t *testing.T) {
 	}
 }
 
+func TestSearchUnknownUnreadableFileWarnsWithoutFileFallback(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	fakeCorpusDB(t, e)
+	p := writeTranscript(t, e.home, "-home-x-proj", "unknown", human("2026-10-31T10:00:00Z", "needle phrase"))
+	opens := 0
+	oldOpen := openTranscript
+	openTranscript = func(path string) (*os.File, error) {
+		if path == p {
+			opens++
+			return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return oldOpen(path)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	code, out, stderr := runUW(t, e, "--search", "needle phrase")
+	if code != exitUsage || out != "" || !strings.Contains(stderr, p) || strings.Contains(stderr, "reading files instead") || opens != 1 {
+		t.Fatalf("unknown unreadable file: code %d, opens %d, stdout %q, stderr %q", code, opens, out, stderr)
+	}
+}
+
+func TestSearchWarningKeepsFullHitOutput(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	hitPath := writeTranscript(t, e.home, "-home-x-proj", "known", agent("2026-10-31T09:59:00Z", "What should we fix?"),
+		human("2026-10-31T10:00:00Z", "needle phrase in context"))
+	fakeCorpusDB(t, e)
+	badPath := writeTranscript(t, e.home, "-home-x-proj", "unknown", human("2026-10-31T10:01:00Z", "needle phrase inaccessible"))
+	oldOpen := openTranscript
+	openTranscript = func(path string) (*os.File, error) {
+		if path == badPath {
+			return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return oldOpen(path)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	code, out, stderr := runUW(t, e, "--search", "needle phrase")
+	if code != exitUsage || !strings.Contains(out, hitPath) || !strings.Contains(out, "What should we fix?") || !strings.Contains(out, "needle phrase in context") || !strings.Contains(stderr, badPath) {
+		t.Fatalf("warning must preserve full hit output: code %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
+func TestSearchMissingBetweenStatAndOpenIsSilent(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", "vanishing", human("2026-10-31T10:00:00Z", "needle phrase"))
+	fakeCorpusDBAdjust(t, e, func(c *fakeCorpus) { c.bad[p] = 1 })
+	appendLines(t, p, time.Now(), human("2026-10-31T10:01:00Z", "later line"))
+	opens := removeOnFirstOpen(t, p)
+	code, out, stderr := runUW(t, e, "--search", "needle phrase")
+	if code != exitNone || out != "" || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || strings.Contains(stderr, "reading files instead") || *opens != 1 {
+		t.Fatalf("missing file: code %d, opens %d, stdout %q, stderr %q", code, *opens, out, stderr)
+	}
+	t.Setenv("TL_BACKEND", "files")
+	filesCode, filesOut, filesStderr := runUW(t, e, "--search", "needle phrase")
+	if code != filesCode || out != filesOut || withoutFreshness(stderr) != filesStderr {
+		t.Fatalf("database and files differ for disappeared transcript\nfiles: code %d, stdout %q, stderr %q\ndatabase: code %d, stdout %q, stderr %q", filesCode, filesOut, filesStderr, code, out, stderr)
+	}
+}
+
 func TestStoredBadLineSearch(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T09:01:00Z", "слово раз"), human("2026-10-31T09:02:00Z", "иное"), `{"broken слово`)

@@ -384,6 +384,7 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 		return nil, nil, err
 	}
 	found := make(map[string][]line)
+	var fileWarnings []line
 	for i := range candidates {
 		c := &candidates[i]
 		switch raw, ok := raws[c.key]; {
@@ -395,20 +396,30 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 		found[c.path] = append(found[c.path], c.line)
 	}
 	hits, warnings, err := hitsIn(paths, opts, e, func(path string, keep func([]byte) bool) ([]line, error) {
-		if read[path] {
-			return readLines(path, keep)
-		}
-		return append(found[path], tails[path]...), nil
+		return dbSearchLines(path, keep, read[path], found[path], tails[path], &fileWarnings)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	warnings = append(warnings, fileWarnings...)
 	for _, path := range paths {
 		if err := tailErrors[path]; err != nil {
 			warnings = append(warnings, line{warning: fmt.Sprintf("read transcript tail %s: %v", path, err), warningError: true})
 		}
 	}
 	return hits, warnings, nil
+}
+
+func dbSearchLines(path string, keep func([]byte) bool, read bool, found, tails []line, warnings *[]line) ([]line, error) {
+	if !read {
+		return append(found, tails...), nil
+	}
+	lines, err := readLines(path, keep)
+	if isTranscriptFileError(err) {
+		*warnings = append(*warnings, line{warning: fmt.Sprintf("read transcript %s: %v", path, err), warningError: true})
+		return nil, nil
+	}
+	return lines, err
 }
 
 // searchTails — транскрипты paths, которых events не дают целиком (read), и хвосты остальных, выросших на диске.
@@ -419,13 +430,10 @@ func searchTails(paths []string, known map[string]transcriptdb.File, keep func([
 		st, err := os.Stat(path)
 		if err == nil && ok && st.Size() > int64(f.Ingested) {
 			tails[path], err = tailLines(f, keep)
-			if err != nil {
-				var pathErr *os.PathError
-				if errors.As(err, &pathErr) {
-					tailErrors[path] = err
-					read[path] = false
-					continue
-				}
+			if isTranscriptFileError(err) {
+				tailErrors[path] = err
+				read[path] = false
+				continue
 			}
 		}
 		read[path] = err != nil || !ok || !f.EventsWhole(st.Size())

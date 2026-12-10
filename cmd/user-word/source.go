@@ -24,6 +24,27 @@ type transcriptFile struct {
 
 var openTranscript = os.Open
 
+// transcriptFileError is a failure to read one transcript from the disk: the database may still answer for the others.
+type transcriptFileError struct{ err error }
+
+func (e transcriptFileError) Error() string { return e.err.Error() }
+func (e transcriptFileError) Unwrap() error { return e.err }
+
+func asTranscriptFileError(err error) error {
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if isTranscriptFileError(err) {
+		return err
+	}
+	return transcriptFileError{err: err}
+}
+
+func isTranscriptFileError(err error) bool {
+	var fileErr transcriptFileError
+	return errors.As(err, &fileErr)
+}
+
 // withTranscript — fn на байтах транскрипта: из базы, а если база не отдаёт его целиком (его нет, файл усечён или
 // переписан, в raw пропуск) или чтение из неё оборвалось — из файла; fn тогда вызывается второй раз.
 func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, error) {
@@ -50,16 +71,17 @@ func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, 
 	}
 	disk, err := openTranscript(path)
 	if err != nil {
-		return none, fmt.Errorf("transcript: %w", err)
+		return none, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
 	defer disk.Close()
 	st, err := disk.Stat()
 	if err != nil {
-		return none, fmt.Errorf("transcript: %w", err)
+		return none, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
-	return fn(transcriptFile{disk, st.Size(), func() (io.ReadCloser, error) {
+	out, err := fn(transcriptFile{disk, st.Size(), func() (io.ReadCloser, error) {
 		return io.NopCloser(io.NewSectionReader(disk, 0, st.Size())), nil
 	}})
+	return out, asTranscriptFileError(err)
 }
 
 // storedTranscript — строки транскрипта из raw (первые file.Ingested байт файла), за ними хвост с диска.
@@ -81,7 +103,7 @@ func (d *wordDB) openStored(path string) (*storedTranscript, error) {
 	}
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
+		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
 	s := &storedTranscript{client: d.client, file: file, size: st.Size()}
 	if s.size != s.loaded() {
@@ -170,12 +192,19 @@ func (s *storedTranscript) load(off int64) error {
 func openTail(f transcriptdb.File) (*os.File, error) {
 	disk, err := openTranscript(f.Path)
 	if err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
+		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
 	end := int64(f.Ingested)
 	from := max(end-transcriptdb.TailBytes, 0)
 	loaded := make([]byte, end-from)
-	if _, err := disk.ReadAt(loaded, from); err != nil || transcriptdb.TailSum(loaded) != f.Tail {
+	if _, err := disk.ReadAt(loaded, from); err != nil {
+		disk.Close()
+		if errors.Is(err, io.EOF) {
+			return nil, errReadFile
+		}
+		return nil, fmt.Errorf("transcript tail: %w", asTranscriptFileError(err))
+	}
+	if transcriptdb.TailSum(loaded) != f.Tail {
 		disk.Close()
 		return nil, errReadFile
 	}
@@ -213,7 +242,7 @@ func tailLines(f transcriptdb.File, keep func([]byte) bool) ([]line, error) {
 		return kept
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: tail: %w", errReadFile, err)
+		return nil, fmt.Errorf("%w: tail: %w", errReadFile, asTranscriptFileError(err))
 	}
 	if meta.Bad > 0 || answers {
 		return nil, errReadFile

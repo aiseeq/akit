@@ -76,6 +76,26 @@ func TestBriefUnreadableTranscriptWarnsAndKeepsDatabaseResult(t *testing.T) {
 	}
 }
 
+func TestBriefMissingBetweenStatAndOpenIsSilent(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", "vanishing-brief", human("2026-10-31T10:00:00Z", "оставь кэш сборки"))
+	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»).\n")
+	fakeCorpusDBAdjust(t, e, func(c *fakeCorpus) { c.bad[p] = 1 })
+	appendLines(t, p, time.Now(), human("2026-10-31T10:01:00Z", "добавлена новая строка"))
+	opens := removeOnFirstOpen(t, p)
+	args := []string{"--brief", b, "--until", "2026-10-31 11:00"}
+	code, out, stderr := runUW(t, e, args...)
+	if code != exitNone || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || *opens != 1 {
+		t.Fatalf("missing brief file: code %d, opens %d, stderr %q", code, *opens, stderr)
+	}
+	t.Setenv("TL_BACKEND", "files")
+	filesCode, filesOut, filesStderr := runUW(t, e, args...)
+	if code != filesCode || withoutFreshness(stderr) != filesStderr {
+		t.Fatalf("database and files differ for disappeared brief transcript\nfiles: code %d, stdout %q, stderr %q\ndatabase: code %d, stdout %q, stderr %q", filesCode, filesOut, filesStderr, code, out, stderr)
+	}
+}
+
 func TestAcceptBriefLinkWholeLine(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-home-x-proj", "aaaa1111-0000",

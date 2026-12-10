@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -77,6 +78,26 @@ func runUW(t *testing.T, e env, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := run(opts, e, &out, &errOut)
 	return code, out.String(), errOut.String()
+}
+
+func removeOnFirstOpen(t *testing.T, path string) *int {
+	t.Helper()
+	opens := new(int)
+	oldOpen := openTranscript
+	openTranscript = func(got string) (*os.File, error) {
+		if got == path {
+			(*opens)++
+			if *opens == 1 {
+				if err := os.Remove(got); err != nil {
+					t.Fatal(err)
+				}
+				return nil, &os.PathError{Op: "open", Path: got, Err: fs.ErrNotExist}
+			}
+		}
+		return oldOpen(got)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	return opens
 }
 
 func testEnv(t *testing.T) env {

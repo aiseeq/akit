@@ -47,7 +47,7 @@ func readLines(path string, keep func([]byte) bool) ([]line, error) {
 		if err == nil {
 			return lines, nil
 		}
-		if !errors.Is(err, errReadFile) {
+		if !errors.Is(err, errReadFile) && !isTranscriptFileError(err) {
 			setWordFreshnessFailure(err)
 		}
 	}
@@ -829,12 +829,15 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 		}
 		return exitNone
 	}
-	if len(hits) <= fullHits && !hasWarningError(warnings) {
+	if len(hits) <= fullHits {
 		for _, h := range hits {
 			if err := showHit(stdout, h, opts.mins, e.loc); err != nil {
 				fmt.Fprintf(stderr, "user-word: %v\n", err)
 				return exitUsage
 			}
+		}
+		if hasWarningError(warnings) {
+			return exitUsage
 		}
 		return 0
 	}
@@ -1156,17 +1159,21 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 	scanResults := scanBriefTranscriptPaths(scanPaths, filters, foldBriefQuotes(fragments), until, e.loc)
 	for i := range scanResults {
 		if scanResults[i].path == "" {
-			scanResults[i].path = scanPaths[i]
-			scanResults[i].warnings = append(scanResults[i].warnings, line{warning: fmt.Sprintf("read transcript %s: %v", scanPaths[i], fs.ErrNotExist), warningError: true})
+			continue
+		}
+		if scanResults[i].err != nil {
+			if errors.Is(scanResults[i].err, fs.ErrNotExist) {
+				scanResults[i] = briefQuoteScanResult{}
+				continue
+			}
+			if !isTranscriptFileError(scanResults[i].err) {
+				return nil, nil, nil, scanResults[i].err
+			}
+			warning := line{warning: fmt.Sprintf("read transcript %s: %v", scanPaths[i], scanResults[i].err), warningError: true}
+			scanResults[i] = briefQuoteScanResult{path: scanPaths[i], warnings: []line{warning}}
 		}
 	}
 	results = append(results, scanResults...)
-	for i := range results {
-		if results[i].err != nil {
-			results[i].warnings = append(results[i].warnings, line{warning: fmt.Sprintf("read transcript %s: %v", results[i].path, results[i].err), warningError: true})
-			results[i].err = nil
-		}
-	}
 	slices.SortStableFunc(results, func(a, b briefQuoteScanResult) int { return strings.Compare(a.path, b.path) })
 	hits, scanned, warnings, err := mergeBriefQuoteResults(results, len(fragments), e.loc)
 	if err != nil {
