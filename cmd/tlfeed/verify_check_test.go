@@ -125,7 +125,7 @@ func TestCheckDeletedDuringRecheckIsGone(t *testing.T) {
 
 // What is wrong stays wrong however often it is looked at.
 func TestCheckKeepsProblem(t *testing.T) {
-	for _, tc := range []struct{ name, kind string }{{"raw row lost", "raw"}, {"raw row too many", "raw"}, {"event lost", "events"},
+	for _, tc := range []struct{ name, kind string }{{"raw row lost", "raw"}, {"raw row too many", "raw"}, {"raw row of another line", "raw"}, {"no raw rows", "raw"}, {"event lost", "events"},
 		{"event too many", "events"}, {"file cut", "ingested"}, {"no files row", "missing"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -145,6 +145,10 @@ func TestCheckKeepsProblem(t *testing.T) {
 				row := slices.Clone(h.fake.rows["raw"][own("raw", 0)])
 				row[1] = "1000"
 				h.fake.rows["raw"] = append(h.fake.rows["raw"], row)
+			case "raw row of another line":
+				h.fake.rows["raw"][own("raw", 0)][1] = "1000"
+			case "no raw rows":
+				h.fake.rows["raw"] = nil
 			case "event lost":
 				i := own("events", 1)
 				h.fake.rows["events"] = slices.Delete(h.fake.rows["events"], i, i+1)
