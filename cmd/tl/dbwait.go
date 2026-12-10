@@ -357,7 +357,7 @@ func (d *dbPath) waitNarrows() bool {
 // transcript package finds commands, events have to be loaded anew, or a transcript whose commands only the new
 // parser finds is left out. scanned is how many stored bytes the server searched.
 func (d *dbPath) waitSelect(files []waitFile) (selected []waitFile, scanned int64, err error) {
-	if !d.waitNarrows() {
+	if d.waitReadAll || !d.waitNarrows() {
 		return files, 0, nil
 	}
 	given, err := d.readWaitSelection()

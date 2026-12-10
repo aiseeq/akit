@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -628,6 +629,9 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	}
 	start = time.Now()
 	complete, unsure, err := d.waitCompleted(covered)
+	if err != nil && strings.Contains(err.Error(), "wait_complete_files") {
+		d.waitReadAll = true
+	}
 	if err == nil {
 		d.tracef("wait completed", start, len(complete))
 		start = time.Now()

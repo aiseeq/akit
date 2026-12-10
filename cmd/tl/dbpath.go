@@ -92,6 +92,7 @@ type dbPath struct {
 	rawLines      *transcriptdb.Table
 	trace         io.Writer
 	waitQueryTest func(chQuery) ([][]string, error)
+	waitReadAll   bool // a failed completion comparison requires the lines, including transcripts the event index missed
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }

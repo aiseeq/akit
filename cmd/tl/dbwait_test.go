@@ -443,6 +443,31 @@ func TestWaitLoopExclusionsReportedForFilesAndDB(t *testing.T) {
 	}
 }
 
+func TestDBWaitMissingCompletionTableReadsUnselectedRollout(t *testing.T) {
+	e, files, _ := waitCorpus(t)
+	rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
+	writeWorkFile(t, files["rollout-ran"], rows)
+	ch := waitServer(t, files)
+	ch.storeWaits(t)
+	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+		switch name {
+		case "wait-completed-mark":
+			w.Header().Set("X-ClickHouse-Exception-Code", "60")
+			http.Error(w, "Code: 60. DB::Exception: Unknown table wait_complete_files", http.StatusNotFound)
+			return true
+		case "wait-commands", "wait-completions":
+			return true // the stored events do not identify this synthetic rollout
+		default:
+			return false
+		}
+	})
+	want := waitAnswer(t, e, backendFiles, waitForms[0]...)
+	got := waitAnswer(t, e, backendDB, waitForms[0]...)
+	if got != want {
+		t.Errorf("without wait_complete_files:\nfiles: %s\ndb: %s", want, got)
+	}
+}
+
 func TestDBWaitAnswersAsFiles(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, files)
