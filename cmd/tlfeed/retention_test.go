@@ -270,7 +270,8 @@ func TestCheckUsesTranscriptKind(t *testing.T) {
 		`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":%q,"message":{"role":"user","content":"old codex user"}}`+"\n", old.Format("2006-01-02T15:04:05.000Z"))
 	write(t, path, data)
 	r := []string{path, "1", strconv.Itoa(len(data)), "1", "0", "1", "codex"}
-	if problem, err := checkFile(path, r, [2]string{"1", "1"}, "0", now); err != nil || problem != "" {
+	l := loadedFiles{files: map[string][]string{path: r}, raw: map[string][]string{"1": {"1", "1", "1", "1"}}, now: now}
+	if problem, err := l.checkFile(path); err != nil || problem != "" {
 		t.Fatalf("old user event of a codex file was counted as retained: %q %v", problem, err)
 	}
 }

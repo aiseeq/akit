@@ -5,17 +5,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func checkHarnessResult(t *testing.T, h *harness) (bool, string) {
+// checkHarnessResult runs the check; slept, when given, stands for a second between two looks at what is wrong.
+func checkHarnessResult(t *testing.T, h *harness, slept ...func()) (bool, string) {
 	t.Helper()
 	var out bytes.Buffer
-	c := &checker{srv: h.srv, db: "tq", home: h.home, out: &out, sleep: func(time.Duration) {}}
+	c := &checker{srv: h.srv, db: "tq", home: h.home, out: &out, sleep: func(time.Duration) {
+		for _, f := range slept {
+			f()
+		}
+	}}
 	ok, err := c.check()
 	if err != nil {
 		t.Fatal(err)
@@ -47,42 +52,6 @@ func TestCheckRecheckAppendCaughtUp(t *testing.T) {
 	h.fake.mu.Unlock()
 	if ok, out := checkHarnessResult(t, h); !ok || !strings.HasSuffix(out, "check: 1 transcripts: ok=1 problems=0\n") {
 		t.Fatalf("check after caught-up append: ok=%t\n%s", ok, out)
-	}
-}
-
-// The loader writes new lines between the look at the files row and at the raw rows.
-func TestCheckRecheckWhileLoading(t *testing.T) {
-	h := newHarness(t)
-	path := claudePath(h.home)
-	write(t, path, sample(t, "claude.jsonl"))
-	l := h.loader(nil)
-	appended := false
-	h.fake.mu.Lock()
-	h.fake.onQuery = func(q string) bool {
-		if strings.Contains(q, ".events WHERE ") && strings.Contains(q, "GROUP BY file_id") {
-			appendTo(t, path, sample(t, "claude.jsonl"))
-			appended = true
-			return false
-		}
-		if appended && strings.Contains(q, " WHERE path = '") {
-			appended = false
-			if err := l.pass(false); err != nil {
-				t.Errorf("load appended transcript: %v", err)
-			}
-			return false
-		}
-		if !strings.HasPrefix(q, "SELECT count(), max(line) FROM ") {
-			return false
-		}
-		appendTo(t, path, sample(t, "claude.jsonl"))
-		if err := l.pass(false); err != nil {
-			t.Errorf("load appended transcript: %v", err)
-		}
-		return true
-	}
-	h.fake.mu.Unlock()
-	if ok, out := checkHarnessResult(t, h); !ok || out != "check: 1 transcripts: ok=1 problems=0\n" {
-		t.Fatalf("check while loading: ok=%t\n%s", ok, out)
 	}
 }
 
@@ -137,7 +106,7 @@ func TestCheckDeletedDuringRecheckIsGone(t *testing.T) {
 	appendTo(t, path, sample(t, "claude.jsonl")) // creates the first-pass ingested problem
 	h.fake.mu.Lock()
 	h.fake.onQuery = func(q string) bool {
-		if !strings.Contains(q, " WHERE path = '") {
+		if !strings.Contains(q, " FINAL WHERE path IN ('") {
 			return false
 		}
 		h.fake.mu.Lock()
@@ -154,61 +123,70 @@ func TestCheckDeletedDuringRecheckIsGone(t *testing.T) {
 	}
 }
 
-func TestCheckRecheckFindsRawEventsAndTruncation(t *testing.T) {
-	for _, mode := range []string{"raw", "events", "truncated"} {
-		t.Run(mode, func(t *testing.T) {
+// What is wrong stays wrong however often it is looked at.
+func TestCheckKeepsProblem(t *testing.T) {
+	for _, tc := range []struct{ name, kind string }{{"raw row lost", "raw"}, {"raw row too many", "raw"}, {"event lost", "events"},
+		{"event too many", "events"}, {"file cut", "ingested"}, {"no files row", "missing"}} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			path := claudePath(h.home)
 			data := sample(t, "claude.jsonl")
 			write(t, path, data)
-			l := h.loader(nil)
-			f := h.same(l, path)
-			switch mode {
-			case "raw":
-				h.fake.mu.Lock()
-				for i, row := range h.fake.rows["raw"] {
-					if row[0] == idString(f.id) {
-						h.fake.rows["raw"] = append(h.fake.rows["raw"][:i], h.fake.rows["raw"][i+1:]...)
-						break
-					}
-				}
-				h.fake.mu.Unlock()
-			case "events":
-				h.fake.mu.Lock()
-				for i, row := range h.fake.rows["events"] {
-					if row[1] == idString(f.id) {
-						h.fake.rows["events"] = append(h.fake.rows["events"][:i], h.fake.rows["events"][i+1:]...)
-						break
-					}
-				}
-				h.fake.mu.Unlock()
-			case "truncated":
+			id := idString(h.same(h.loader(nil), path).id)
+			h.fake.mu.Lock()
+			own := func(table string, col int) int {
+				return slices.IndexFunc(h.fake.rows[table], func(r []string) bool { return r[col] == id })
+			}
+			switch tc.name {
+			case "raw row lost":
+				i := own("raw", 0)
+				h.fake.rows["raw"] = slices.Delete(h.fake.rows["raw"], i, i+1)
+			case "raw row too many":
+				row := slices.Clone(h.fake.rows["raw"][own("raw", 0)])
+				row[1] = "1000"
+				h.fake.rows["raw"] = append(h.fake.rows["raw"], row)
+			case "event lost":
+				i := own("events", 1)
+				h.fake.rows["events"] = slices.Delete(h.fake.rows["events"], i, i+1)
+			case "event too many":
+				row := slices.Clone(h.fake.rows["events"][own("events", 1)])
+				row[2] = "1000"
+				h.fake.rows["events"] = append(h.fake.rows["events"], row)
+			case "file cut":
 				if err := os.WriteFile(path, data[:len(data)/2], 0o600); err != nil {
 					t.Fatal(err)
 				}
+			case "no files row":
+				h.fake.rows["files"] = nil
 			}
-			ok, out := checkHarnessResult(t, h)
-			want := mode + "\t" + path + "\t"
-			if mode == "truncated" {
-				want = "ingested\t" + path + "\t"
+			h.fake.mu.Unlock()
+			seconds := 0
+			ok, out := checkHarnessResult(t, h, func() { seconds++ })
+			if ok || !strings.HasPrefix(out, tc.kind+"\t"+path) || !strings.HasSuffix(out, "\ncheck: 1 transcripts: ok=0 problems=1\n") {
+				t.Errorf("ok=%t\n%s", ok, out)
 			}
-			if ok || !strings.Contains(out, want) || !strings.Contains(out, "check: 1 transcripts: ok=0 problems=1\n") {
-				t.Fatalf("check %s mismatch: ok=%t\n%s", mode, ok, out)
-			}
-			if mode == "truncated" {
-				h.fake.mu.Lock()
-				queries := 0
-				for _, q := range h.fake.statements {
-					if strings.Contains(q, " WHERE path = ") {
-						queries++
-					}
-				}
-				h.fake.mu.Unlock()
-				if queries < 2 {
-					t.Fatalf("short file row was queried %d times, want retry before reporting", queries)
-				}
+			if seconds != recheckRounds-1 {
+				t.Errorf("%d seconds between looks, want %d", seconds, recheckRounds-1)
 			}
 		})
+	}
+}
+
+// A loader that catches up some seconds later.
+func TestCheckWaitsForLoader(t *testing.T) {
+	h := newHarness(t)
+	path := claudePath(h.home)
+	write(t, path, sample(t, "claude.jsonl"))
+	l := h.loader(nil)
+	appendTo(t, path, sample(t, "claude.jsonl"))
+	seconds := 0
+	ok, out := checkHarnessResult(t, h, func() {
+		if seconds++; seconds == 3 {
+			h.pass(l)
+		}
+	})
+	if !ok || out != "check: 1 transcripts: ok=1 problems=0\n" || seconds != 3 {
+		t.Errorf("ok=%t after %d seconds\n%s", ok, seconds, out)
 	}
 }
 
@@ -240,50 +218,33 @@ func TestCheckDoesNotAcceptDirtyOrPartlyProcessedRows(t *testing.T) {
 	}
 }
 
-func TestCheckRechecksOnlyFirstTwoHundredProblems(t *testing.T) {
+// Of many wrong transcripts the first recheckFiles are looked at again, and one that goes meanwhile hides no other.
+func TestCheckRechecksFirstOfManyProblems(t *testing.T) {
 	h := newHarness(t)
-	data := sample(t, "claude.jsonl")
 	dir := filepath.Dir(claudePath(h.home))
-	paths := make([]string, 0, recheckFiles+2)
+	path := func(i int) string { return filepath.Join(dir, fmt.Sprintf("problem-%03d.jsonl", i)) }
 	for i := range recheckFiles + 2 {
-		path := filepath.Join(dir, fmt.Sprintf("problem-%03d.jsonl", i))
-		paths = append(paths, path)
-		write(t, path, data)
+		write(t, path(i), sample(t, "claude.jsonl"))
 	}
-	sort.Strings(paths)
-	gonePath := paths[len(paths)-1]
-	h.fake.mu.Lock()
 	h.fake.onQuery = func(q string) bool {
-		if !strings.Contains(q, ".events WHERE ") || !strings.Contains(q, "GROUP BY file_id") {
+		if !strings.Contains(q, " FINAL WHERE path IN ('") {
 			return false
 		}
-		h.fake.mu.Lock()
-		h.fake.onQuery = nil
-		h.fake.mu.Unlock()
-		if err := os.Remove(gonePath); err != nil {
-			t.Errorf("remove untracked transcript: %v", err)
+		for i, want := range map[int]bool{0: true, recheckFiles - 1: true, recheckFiles: false} {
+			if strings.Contains(q, path(i)) != want {
+				t.Errorf("file %d looked at again: %t, want %t", i, !want, want)
+			}
+		}
+		for _, i := range []int{recheckFiles - 1, recheckFiles + 1} {
+			if err := os.Remove(path(i)); err != nil {
+				t.Error(err)
+			}
 		}
 		return true
 	}
-	h.fake.mu.Unlock()
-	var out bytes.Buffer
-	c := &checker{srv: h.srv, db: "tq", home: h.home, out: &out, sleep: func(time.Duration) {}}
-	if ok, err := c.check(); err != nil || ok {
-		t.Fatalf("check with too many missing rows: ok=%t err=%v", ok, err)
-	}
-	if !strings.Contains(out.String(), "not-rechecked=1\n") {
-		t.Fatalf("check lacks un-rechecked count:\n%s", out.String())
-	}
-	h.fake.mu.Lock()
-	defer h.fake.mu.Unlock()
-	queries := 0
-	for _, q := range h.fake.statements {
-		if strings.Contains(q, " WHERE path = ") {
-			queries++
-		}
-	}
-	if queries < recheckFiles || queries > recheckFiles+recheckWaits {
-		t.Fatalf("fresh files query count %d, want a bounded nonzero count", queries)
+	ok, out := checkHarnessResult(t, h)
+	if ok || !strings.HasSuffix(out, "\ncheck: 202 transcripts: ok=0 problems=201 gone=1 not-rechecked=2\n") {
+		t.Errorf("ok=%t\n%s", ok, out)
 	}
 }
 
