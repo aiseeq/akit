@@ -90,7 +90,7 @@ func (d *dbPath) waitWhole() bool { return d.opts.waitAll && !d.opts.since.IsZer
 // is repeated by the call run under the machine queue, as the rest of the comparison: it is of the transcripts that
 // began before the table, and their lines read under the queue cost more.
 func (d *dbPath) waitCovered(files []waitFile) (covered []storedWaits, rest []waitFile, err error) {
-	kept := d.e.now.Add(-transcript.EventRetention + 24*time.Hour)
+	kept := transcript.EventRetentionBoundary(d.e.now)
 	whole := d.waitWhole()
 	var ask []waitFile
 	for i := range files {
@@ -293,9 +293,11 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 	params := d.waitParams(ask)
 	params["first"] = chUints(first)
 	covered := "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
+	retained := "toDateTime(ts) >= {retained:DateTime64(3, 'UTC')}"
+	params["retained"] = chTime(transcript.EventRetentionBoundary(d.e.now))
 	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
-		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + covered + ")" +
-		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND (" + covered + ")" +
+		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + covered + " AND toDateTime(fromUnixTimestamp64Milli(JSONExtractInt(raw, 'payload', 'completed_at_ms'), 'UTC')) >= {retained:DateTime64(3, 'UTC')})" +
+		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND " + retained + " AND (" + covered + ")" +
 		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
 		") GROUP BY file_id, side", Params: params, Settings: rawSettings})
 	if err != nil {

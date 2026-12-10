@@ -35,7 +35,8 @@ func waitTTL() string {
 }
 
 func eventRetained(at time.Time, kind, role string, now time.Time) bool {
-	return at.Truncate(time.Second).Add(time.Duration(eventRetentionDays)*24*time.Hour).After(now) || transcript.EventKeptForever(kind, transcript.Role(role))
+	cutoff := transcript.EventRetentionBoundary(now).Add(-24 * time.Hour)
+	return at.UTC().Truncate(time.Second).After(cutoff) || transcript.EventKeptForever(kind, transcript.Role(role))
 }
 
 func eventRetentionPredicate(column string) string {

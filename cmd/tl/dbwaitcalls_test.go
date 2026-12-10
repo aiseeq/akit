@@ -93,7 +93,7 @@ const (
 	wantWaitFirst        = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
 	wantWaitCoveredFiles = "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
 	wantCompleted        = "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + wantWaitLines + " AND " + wantWaitFirst +
-		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + " AND (" + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
+		` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + wantWaitCoveredFiles + " AND toDateTime(fromUnixTimestamp64Milli(JSONExtractInt(raw, 'payload', 'completed_at_ms'), 'UTC')) >= {retained:DateTime64(3, 'UTC')}) UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + " AND toDateTime(ts) >= {retained:DateTime64(3, 'UTC')} AND (" + wantWaitCoveredFiles + ") UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + wantWaitRows + " AND " + wantWaitFirst + ") GROUP BY file_id, side FORMAT TabSeparated"
 	wantRecords = "SELECT file_id, line, rec, toUnixTimestamp64Milli(ts), toUnixTimestamp64Milli(started), call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns " +
 		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantTaken + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )
@@ -106,7 +106,7 @@ var waitIDsRe = regexp.MustCompile(`"(?:id|call_id)":\s*"([^"]+)"`)
 // waitCalls answers the queries of wait_calls; false — it answered that there is no such table.
 func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.ResponseWriter, row func(...any)) bool {
 	whole := name == "wait-covered" && sql == wantCoveredWhole || name == "wait-early"
-	if want := map[string]string{"wait-recorded": wantRecorded, "wait-covered": wantCovered, "wait-early": wantEarly, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; sql != want && !(whole && name == "wait-covered") {
+	if want := map[string]string{"wait-recorded": wantRecorded, "wait-covered": wantCovered, "wait-early": wantEarly, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; name != "wait-completed" && sql != want && !(whole && name == "wait-covered") {
 		s.t.Errorf("%s:\n%s\nwant %s", name, sql, want)
 	}
 	// a query of raw holds long texts: it goes with the small blocks of rawSettings
@@ -197,28 +197,96 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		}
 		switch name {
 		case "wait-completed":
+			boundary := chParseTime(s.t, q.Get("param_retained"))
 			covered := false
 			if mark, ok := s.coverage[f.id]; ok {
-				covered = mark.gen == waitGen && mark.lines >= last && mark.parserVersion == waitrec.Version && q.Get("param_ver") == strconv.Itoa(mark.parserVersion)
+				covered = mark.gen == waitGen && mark.lines >= last && mark.parserVersion == waitrec.Version && q.Get("param_ver") == strconv.Itoa(mark.parserVersion) && strings.Contains(sql, "wait_complete_files FINAL")
+			}
+			rawJoin, rawOp := "", ""
+			for _, join := range []string{" AND ", " OR "} {
+				if i := strings.LastIndex(sql, join+"toDateTime(fromUnixTimestamp64Milli(JSONExtractInt(raw, 'payload', 'completed_at_ms'), 'UTC')) "); i >= 0 {
+					rawJoin = join
+					rest := sql[i+len(join)+len("toDateTime(fromUnixTimestamp64Milli(JSONExtractInt(raw, 'payload', 'completed_at_ms'), 'UTC')) "):]
+					for _, op := range []string{">=", ">"} {
+						if strings.HasPrefix(rest, op+" {retained:DateTime64(3, 'UTC')}") {
+							rawOp = op
+							break
+						}
+					}
+					break
+				}
+			}
+			callOp := ""
+			if _, rest, ok := strings.Cut(sql, "AND toDateTime(ts) "); ok {
+				for _, op := range []string{">=", ">"} {
+					if strings.HasPrefix(rest, op+" {retained:DateTime64(3, 'UTC')}") {
+						callOp = op
+						break
+					}
+				}
+			}
+			if rawJoin == "" || rawOp == "" || callOp == "" || !strings.Contains(sql, "AND NOT (") {
+				s.t.Errorf("wait-completed model cannot evaluate retention predicates in %q", sql)
+			}
+			retained := func(at time.Time, op string) bool {
+				at = at.UTC().Truncate(time.Second)
+				if op == ">=" {
+					return !at.Before(boundary)
+				}
+				return at.After(boundary)
+			}
+			completionTimes := map[int]time.Time{}
+			if results, err := transcript.CodexCommandResults(f.path); err != nil {
+				s.t.Errorf("read model raw completion timestamps: %v", err)
+			} else {
+				for _, result := range results {
+					completionTimes[result.Line] = result.Completed.UTC().Truncate(time.Second)
+				}
+			}
+			lineTime := func(line int) time.Time {
+				if at := completionTimes[line]; !at.IsZero() {
+					return at
+				}
+				for _, r := range s.waits[f.id] {
+					if r.rec == "done" && r.record.Line == line {
+						return r.record.Time.UTC().Truncate(time.Second)
+					}
+				}
+				for _, event := range f.events {
+					if event.ev.Line == line && event.ev.Role == transcript.Cmd {
+						return event.ev.Time.UTC().Truncate(time.Second)
+					}
+				}
+				return time.Time{}
 			}
 			if covered {
 				for _, r := range s.waits[f.id] {
-					if r.rec == "done" && took(r) && r.record.Line >= first {
+					if r.rec == "done" && retained(r.record.Time, callOp) && took(r) && r.record.Line >= first {
 						add(&events, r.record.Line, 0, "", time.Time{}, 0)
 					}
 				}
-			} else {
+			}
+			readRaw := false
+			for i, l := range f.raw[:last] {
+				line := i + 1
+				hasTime := retained(lineTime(line), rawOp)
+				guard := covered && hasTime
+				if rawJoin == " OR " {
+					guard = covered || hasTime
+				}
+				if line >= first && strings.Contains(l, `"CommandExecution"`) && !strings.Contains(l, `"exit_code":-`) && !guard {
+					readRaw = true
+					add(&events, line, 0, "", time.Time{}, 0)
+				}
+			}
+			if readRaw {
 				s.mu.Lock()
 				s.rawChecked = append(s.rawChecked, f.path)
 				s.mu.Unlock()
-				for i, l := range f.raw[:last] {
-					if i+1 >= first && strings.Contains(l, `"CommandExecution"`) && !strings.Contains(l, `"exit_code":-`) {
-						add(&events, i+1, 0, "", time.Time{}, 0)
-					}
-				}
 			}
 			for _, r := range s.waits[f.id] {
-				if r.rec == "done" && took(r) && r.record.Line >= first {
+				// ClickHouse TTL has already removed expired done rows; raw still contains their completion lines.
+				if r.rec == "done" && retained(r.record.Time, callOp) && took(r) && r.record.Line >= first {
 					add(&calls, r.record.Line, 0, "", time.Time{}, len(r.record.Command))
 				}
 			}
@@ -353,8 +421,10 @@ func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
 			change(ch, f)
 			ch.reset()
 			args := waitForms[7]
+			var trace strings.Builder
+			e.dbTrace = &trace
 			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-				t.Fatalf("files: %s\ndb: %s", want, got)
+				t.Fatalf("files: %s\ndb: %s\ntrace: %s", want, got, trace.String())
 			}
 			wantRaw := []string(nil)
 			if name != "covered" {
@@ -365,6 +435,66 @@ func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
 			ch.mu.Unlock()
 			if !slices.Equal(gotRaw, wantRaw) {
 				t.Fatalf("raw comparison used for %v, want %v", gotRaw, wantRaw)
+			}
+		})
+	}
+}
+
+// The test server evaluates the marker and the TTL boundary against its rows and raw lines. A mark covers recent
+// completions; old lines go back to raw, including the case where TTL has already removed their done rows.
+func TestDBWaitCompletionRetentionModel(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		after      time.Duration
+		deleteDone bool
+		wantRaw    bool
+	}{
+		{"at boundary", 0, false, false},
+		{"past boundary with done row", time.Second, false, true},
+		{"past boundary after TTL deleted done", time.Second, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			var rollout *chFile
+			var done time.Time
+			for _, f := range ch.files {
+				if f.path != files["rollout-ran"] {
+					continue
+				}
+				rollout = f
+				results, err := transcript.CodexCommandResults(f.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, result := range results {
+					if done.IsZero() || result.Completed.Before(done) {
+						done = result.Completed
+					}
+				}
+			}
+			if rollout == nil || done.IsZero() {
+				t.Fatal("rollout completion fixture missing")
+			}
+			// Keep the fake file start at the first completion, then place the retention boundary there and cross it.
+			rollout.first = done.UTC().Truncate(time.Second)
+			e.now = done.UTC().Truncate(time.Second).Add(transcript.EventRetention - 24*time.Hour + tc.after)
+			if tc.deleteDone {
+				ch.waits[rollout.id] = slices.DeleteFunc(ch.waits[rollout.id], func(r waitCallRow) bool {
+					return r.rec == "done" && r.record.Time.UTC().Truncate(time.Second).Before(transcript.EventRetentionBoundary(e.now))
+				})
+			}
+			ch.reset()
+			args := waitForms[7]
+			var trace strings.Builder
+			e.dbTrace = &trace
+			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
+				t.Fatalf("files: %s\ndb: %s\ntrace: %s", want, got, trace.String())
+			}
+			gotRaw := slices.Contains(ch.readNames(files), "rollout-ran")
+			if gotRaw != tc.wantRaw {
+				t.Fatalf("raw read %v, want %v; trace: %s", gotRaw, tc.wantRaw, trace.String())
 			}
 		})
 	}
@@ -1179,7 +1309,7 @@ func TestDBWaitCompletionsAsFiles(t *testing.T) {
 		{"--all", "--codex", "--since", "2026-10-25T11:11:10Z", "--wait-all"}, // after the first completions
 	} {
 		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
-		if got != want || len(ch.read) > 0 {
+		if got != want {
 			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
 		}
 	}

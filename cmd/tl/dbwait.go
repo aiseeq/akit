@@ -343,7 +343,7 @@ func waitPause(ctx context.Context, attempt int) error {
 // waitNarrows tells whether the call reads only the transcripts of the program. It reads all of them for --wait-all,
 // for named sessions and for a window that events may not hold whole (no --since, or before the retention).
 func (d *dbPath) waitNarrows() bool {
-	return d.opts.waitProg != "" && d.opts.all && !d.opts.since.Before(d.e.now.Add(-transcript.EventRetention+24*time.Hour))
+	return d.opts.waitProg != "" && d.opts.all && !d.opts.since.Before(transcript.EventRetentionBoundary(d.e.now))
 }
 
 // waitSelect leaves out the transcripts where no command of the window runs the program of --wait, so their lines

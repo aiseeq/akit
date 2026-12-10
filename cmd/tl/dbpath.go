@@ -213,7 +213,7 @@ func (d *dbPath) captureAnswerLimits() {
 }
 
 func dbRetentionExceeded(opts options, sources []source, files map[string]*dbFile, now time.Time) bool {
-	cutoff := now.Add(-transcript.EventRetention + 24*time.Hour)
+	cutoff := transcript.EventRetentionBoundary(now)
 	if !opts.since.IsZero() && opts.since.Before(cutoff) && (opts.codex || opts.codexExt || !rolesKeptForever(opts, "claude")) {
 		return true
 	}

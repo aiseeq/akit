@@ -20,6 +20,12 @@ import (
 // EventRetention is the age after which the loader may remove transcript events.
 const EventRetention = 90 * 24 * time.Hour
 
+// EventRetentionBoundary is the oldest timestamp for which rows removed by the event TTL may be trusted absent.
+// The extra day covers the second precision of toDateTime(ts) in the TTL expression.
+func EventRetentionBoundary(now time.Time) time.Time {
+	return now.UTC().Add(-EventRetention + 24*time.Hour)
+}
+
 // UserWordRoles are the roles of the words of the user: what they typed and what they answered in a question window.
 var UserWordRoles = []Role{User, Ask}
 
