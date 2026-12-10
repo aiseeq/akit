@@ -1142,7 +1142,7 @@ func keysOnDisk(keys []string) []string {
 	gone := map[string]bool{}
 	var kept []string
 	for _, key := range keys {
-		path, _, _ := strings.Cut(key, ":")
+		path := key[:strings.LastIndexByte(key, ':')]
 		if _, known := gone[path]; !known {
 			gone[path] = goneFromDisk(path)
 		}

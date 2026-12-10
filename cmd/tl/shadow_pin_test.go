@@ -134,6 +134,14 @@ func TestShadowRemovedTranscriptIsNoDifference(t *testing.T) {
 	}
 }
 
+func TestShadowKeysOnDiskPathWithColon(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a:b", "s.jsonl")
+	writeWorkFile(t, path, []string{"{}"})
+	if got := keysOnDisk([]string{path + ":1", path + ".gone:1"}); len(got) != 1 || got[0] != path+":1" {
+		t.Fatalf("keys on disk = %q", got)
+	}
+}
+
 // A removed transcript hides nothing else: the repeat reports another event the files lack.
 func TestShadowRemovedTranscriptKeepsOtherDifferences(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
