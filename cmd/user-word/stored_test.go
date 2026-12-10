@@ -184,6 +184,28 @@ func TestSearchWarningKeepsFullHitOutput(t *testing.T) {
 	}
 }
 
+// The database knows the line of a transcript the disk no longer gives: the lines of other transcripts still print.
+func TestSearchUnreadableHitKeepsOtherHits(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	badPath := writeTranscript(t, e.home, "-home-x-proj", "aaa", human("2026-10-31T10:00:00Z", "needle phrase first"))
+	writeTranscript(t, e.home, "-home-x-proj", "zzz", human("2026-10-31T10:01:00Z", "needle phrase second"))
+	fakeCorpusDB(t, e)
+	appendLines(t, badPath, time.Now(), human("2026-10-31T10:02:00Z", "later line"))
+	oldOpen := openTranscript
+	openTranscript = func(path string) (*os.File, error) {
+		if path == badPath {
+			return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return oldOpen(path)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	code, out, stderr := runUW(t, e, "--search", "needle phrase")
+	if code != exitUsage || !strings.Contains(out, "needle phrase second") || !strings.Contains(stderr, badPath) {
+		t.Fatalf("unreadable hit: code %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestSearchMissingBetweenStatAndOpenIsSilent(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	e := testEnv(t)

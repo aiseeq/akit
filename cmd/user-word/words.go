@@ -830,13 +830,14 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 		return exitNone
 	}
 	if len(hits) <= fullHits {
+		failed := hasWarningError(warnings)
 		for _, h := range hits {
 			if err := showHit(stdout, h, opts.mins, e.loc); err != nil {
 				fmt.Fprintf(stderr, "user-word: %v\n", err)
-				return exitUsage
+				failed = true
 			}
 		}
-		if hasWarningError(warnings) {
+		if failed {
 			return exitUsage
 		}
 		return 0
@@ -1158,14 +1159,7 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 	scanPaths := append(missing, unindexed...)
 	scanResults := scanBriefTranscriptPaths(scanPaths, filters, foldBriefQuotes(fragments), until, e.loc)
 	for i := range scanResults {
-		if scanResults[i].path == "" {
-			continue
-		}
 		if scanResults[i].err != nil {
-			if errors.Is(scanResults[i].err, fs.ErrNotExist) {
-				scanResults[i] = briefQuoteScanResult{}
-				continue
-			}
 			if !isTranscriptFileError(scanResults[i].err) {
 				return nil, nil, nil, scanResults[i].err
 			}

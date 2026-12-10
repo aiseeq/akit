@@ -432,7 +432,6 @@ func searchTails(paths []string, known map[string]transcriptdb.File, keep func([
 			tails[path], err = tailLines(f, keep)
 			if isTranscriptFileError(err) {
 				tailErrors[path] = err
-				read[path] = false
 				continue
 			}
 		}
