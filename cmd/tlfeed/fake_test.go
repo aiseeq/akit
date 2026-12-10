@@ -388,7 +388,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case coverageSelRe.MatchString(q):
 		best := map[string][]string{}
 		for _, row := range f.rows["wait_complete_files"] {
-			if old, ok := best[row[0]]; !ok || atouint(row[3]) >= atouint(old[3]) {
+			if old, ok := best[row[0]]; !ok || atouint(row[4]) >= atouint(old[4]) {
 				best[row[0]] = row
 			}
 		}
