@@ -111,6 +111,17 @@ func (h *harness) stopOnUnknown() chan struct{} {
 	return stop
 }
 
+// stopOnFailure closes stop once the fake has refused a request; a test that ends without one closes nothing.
+func (h *harness) stopOnFailure(t *testing.T, stop chan struct{}) {
+	go func() {
+		select {
+		case <-h.fake.failedNext:
+			close(stop)
+		case <-t.Context().Done():
+		}
+	}()
+}
+
 // loader — a new loader over the same home and server, as after a restart; started, first pass done.
 func (h *harness) loader(stop chan struct{}) *loader {
 	h.t.Helper()
@@ -405,10 +416,7 @@ func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.fake.set(func(f *fakeCH) { f.failAfterFiles = true })
-	go func() {
-		<-h.fake.failedNext
-		close(stop)
-	}()
+	h.stopOnFailure(t, stop)
 	if err := l.pass(false); err != errStopped {
 		t.Fatalf("first run: %v, want errStopped", err)
 	}
@@ -468,10 +476,7 @@ func TestRenameKindChangeFlushesQueuedRowsBeforeDescribe(t *testing.T) {
 	if err := os.Rename(oldPath, newPath); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		<-h.fake.failedNext
-		close(stop)
-	}()
+	h.stopOnFailure(t, stop)
 	h.fake.set(func(fake *fakeCH) { fake.failAfterFiles = true })
 	st, err := os.Stat(newPath)
 	if err != nil {
@@ -598,10 +603,7 @@ func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
 	for stopAfter := 1; stopAfter <= requestCount; stopAfter++ {
 		t.Run(fmt.Sprintf("after_%d", stopAfter), func(t *testing.T) {
 			h, l, f, _, newPath, stop := setup(t)
-			go func() {
-				<-h.fake.failedNext
-				close(stop)
-			}()
+			h.stopOnFailure(t, stop)
 			h.fake.mu.Lock()
 			h.fake.crashAfter = stopAfter
 			h.fake.mu.Unlock()

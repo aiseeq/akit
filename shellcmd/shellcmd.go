@@ -4653,29 +4653,37 @@ func (w *callWalker) visit(node syntax.Node) bool {
 		w.visitStmt(stmt)
 	}
 	if call, ok := node.(*syntax.CallExpr); ok {
-		start := int(call.Pos().Offset())
-		for _, span := range w.ignoredCalls {
-			if start >= span[0] && start < span[1] {
-				// Bash joins only these lines to a comment: a substitution opened on them may go on below.
-				return true
-			}
-		}
-		if len(call.Args) == 0 {
-			w.visitAssignmentsInOrder(call)
-			return false
-		}
-		written, writesAll := w.visitCall(call)
-		if w.parseErr != nil {
-			return false
-		}
-		if len(written) > 0 || writesAll {
-			// Bash expands the words before the command writes.
-			w.walkChildren(call)
-			w.forget(written, writesAll)
-			return false
+		if descend, done := w.visitCommand(call); done {
+			return descend
 		}
 	}
 	return w.visitScope(node)
+}
+
+// visitCommand handles a simple command; done is false when it is left to visitScope as any other node.
+func (w *callWalker) visitCommand(call *syntax.CallExpr) (descend, done bool) {
+	start := int(call.Pos().Offset())
+	for _, span := range w.ignoredCalls {
+		if start >= span[0] && start < span[1] {
+			// Bash joins only these lines to a comment: a substitution opened on them may go on below.
+			return true, true
+		}
+	}
+	if len(call.Args) == 0 {
+		w.visitAssignmentsInOrder(call)
+		return false, true
+	}
+	written, writesAll := w.visitCall(call)
+	if w.parseErr != nil {
+		return false, true
+	}
+	if len(written) > 0 || writesAll {
+		// Bash expands the words before the command writes.
+		w.walkChildren(call)
+		w.forget(written, writesAll)
+		return false, true
+	}
+	return false, false
 }
 
 // visitScope walks the children of a node that changes values once they are done, or reports that Walk may.
