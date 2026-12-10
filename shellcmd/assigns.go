@@ -340,13 +340,7 @@ func (s *suspiciousAssignScan) call(call *syntax.CallExpr) {
 	name, args = unwrapBuiltinCommand(name, args)
 	s.callEffects(name, args, call)
 	s.nestedShellInput(call)
-	if len(call.Assigns) > 0 && (s.specialBuiltin(name) || strings.Contains(" declare local typeset ", " "+name+" ")) {
-		for _, assign := range call.Assigns {
-			if assign.Name != nil {
-				s.markWriteName(assign.Name.Value)
-			}
-		}
-	}
+	s.prefixWrites(name, call.Assigns)
 }
 
 func unwrapBuiltinCommand(name string, args []string) (string, []string) {
@@ -442,6 +436,7 @@ func nodeWrites(node syntax.Node, src string, inFunction bool, sink nameSink) bo
 			return false
 		}
 		s.declarationWrites(n.Variant.Value, declarationArgs(n, src), inFunction)
+		s.prefixWrites(n.Variant.Value, n.Assigns)
 	case *syntax.ForClause:
 		if words, ok := n.Loop.(*syntax.WordIter); ok && words.Name != nil {
 			s.markName(words.Name.Value)
@@ -508,13 +503,7 @@ func callWrites(call *syntax.CallExpr, src string, args []string, inFunction boo
 	case name != "eval":
 		s.callEffects(name, args, call)
 	}
-	if len(call.Assigns) > 0 && (s.specialBuiltin(name) || strings.Contains(" declare local typeset ", " "+name+" ")) {
-		for _, assign := range call.Assigns {
-			if assign.Name != nil {
-				s.markWriteName(assign.Name.Value)
-			}
-		}
-	}
+	s.prefixWrites(name, call.Assigns)
 	return s.written()
 }
 
@@ -814,6 +803,18 @@ func (s *suspiciousAssignScan) wrappedDeclaration(name string, args []string) {
 	}
 }
 
+// prefixWrites marks the names assigned before a command that may keep them in the shell.
+func (s *suspiciousAssignScan) prefixWrites(command string, prefix []*syntax.Assign) {
+	if len(prefix) == 0 || !s.specialBuiltin(command) && !strings.Contains(" declare local typeset ", " "+command+" ") {
+		return
+	}
+	for _, assign := range prefix {
+		if assign.Name != nil {
+			s.markWriteName(assign.Name.Value)
+		}
+	}
+}
+
 func (s *suspiciousAssignScan) specialBuiltin(name string) bool {
 	if strings.Contains(" export readonly ", " "+name+" ") {
 		return true
@@ -829,6 +830,7 @@ func (s *suspiciousAssignScan) declaration(decl *syntax.DeclClause) {
 		return
 	}
 	cmd := decl.Variant.Value
+	s.prefixWrites(cmd, decl.Assigns)
 	// Only the option words: the text of the whole clause holds nested values, and matching it at every nested
 	// declaration was quadratic.
 	declText := declOptions(decl)

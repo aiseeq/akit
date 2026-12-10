@@ -2258,7 +2258,7 @@ func (w *shellModeWalker) applyCallCommand(call *syntax.CallExpr, args []string,
 		mode.braceUnknown = mode.braceUnknown || risk.braceUnknown
 		return mode
 	}
-	if hasPosixEnvironment(call) && posixPrefixAffectsShell(name) {
+	if hasPosixEnvironment(call.Assigns) && posixPrefixAffectsShell(name) {
 		if len(args) > 0 && args[0] == "command" {
 			mode.posixUnknown = true
 		} else {
@@ -2473,6 +2473,9 @@ func declarationMode(node *syntax.DeclClause, mode shellModes, conditional bool)
 	if node.Variant == nil || !slices.Contains(declarationCommands[:], node.Variant.Value) {
 		return mode
 	}
+	if hasPosixEnvironment(node.Assigns) {
+		mode.posix, mode.posixUnknown = false, true
+	}
 	for _, assign := range node.Args {
 		if assign.Name != nil && assign.Name.Value == "POSIXLY_CORRECT" {
 			if assign.Value == nil {
@@ -2560,7 +2563,7 @@ func (w *shellModeWalker) loopChanges(stmts []*syntax.Stmt, initial shellModes) 
 		}
 		args, _, _ := wordValues(call.Args, w.src, nil, false)
 		if len(args) == 0 {
-			changes.posixUnknown = changes.posixUnknown || hasPosixEnvironment(call)
+			changes.posixUnknown = changes.posixUnknown || hasPosixEnvironment(call.Assigns)
 			continue
 		}
 		name, rest := unwrapSetCommand(args)
@@ -2745,12 +2748,7 @@ func (m shellModes) any() bool { return m.posixUnknown || m.braceUnknown }
 // declarationNamesPosix reports a declaration of POSIXLY_CORRECT by any
 // declaration command, a local one included.
 func declarationNamesPosix(decl *syntax.DeclClause) bool {
-	for _, assign := range decl.Args {
-		if assign.Name != nil && assign.Name.Value == "POSIXLY_CORRECT" {
-			return true
-		}
-	}
-	return false
+	return hasPosixEnvironment(decl.Args) || hasPosixEnvironment(decl.Assigns)
 }
 
 func declarationSetsPosix(decl *syntax.DeclClause) bool {
@@ -2760,12 +2758,7 @@ func declarationSetsPosix(decl *syntax.DeclClause) bool {
 	if decl.Variant.Value == "local" || decl.Variant.Value == "declare" || decl.Variant.Value == "typeset" {
 		return false
 	}
-	for _, assign := range decl.Args {
-		if assign.Name != nil && assign.Name.Value == "POSIXLY_CORRECT" {
-			return true
-		}
-	}
-	return false
+	return declarationNamesPosix(decl)
 }
 
 func (t *modeTexts) callModeMutation(call *syntax.CallExpr, src string) shellModes {
@@ -2796,7 +2789,7 @@ func (t *modeTexts) callModeMutationAt(call *syntax.CallExpr, src string, depth 
 			changes.braceUnknown = changes.braceUnknown || nested.braceUnknown
 		}
 	}
-	if hasPosixEnvironment(call) && (len(call.Args) == 0 || posixPrefixAffectsShell(name)) {
+	if hasPosixEnvironment(call.Assigns) && (len(call.Args) == 0 || posixPrefixAffectsShell(name)) {
 		changes.posixUnknown = true
 	}
 	if name == "unset" && unsetPosixVariable(rest) {
@@ -5773,7 +5766,7 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 		}
 	}
 	ws, tildeArgs := markedCallWords(call, words, split, w.src, w.info, w.budget.initialPosix)
-	posixEnv := hasPosixEnvironment(call)
+	posixEnv := hasPosixEnvironment(call.Assigns)
 	mode := shellModes{posix: w.info.posixCalls[call], posixUnknown: w.info.unknownPosix[call], brace: w.info.braceCalls[call], braceUnknown: w.info.unknownBrace[call]}
 	staticDirect := staticCallDirect(w.inherited, ws[0].static)
 	callName := commandWordName(args[0], ws[0])
@@ -5985,8 +5978,8 @@ func wordTildeWithMode(word *syntax.Word, src string, assignment, argumentAssign
 	return base
 }
 
-func hasPosixEnvironment(call *syntax.CallExpr) bool {
-	for _, assign := range call.Assigns {
+func hasPosixEnvironment(assigns []*syntax.Assign) bool {
+	for _, assign := range assigns {
 		if assign.Name != nil && assign.Name.Value == "POSIXLY_CORRECT" {
 			return true
 		}
