@@ -58,6 +58,8 @@ type answer struct {
 	sessions map[string]string
 	// unpinned is why some session arguments have no id in sessions: the repeat looks them up anew.
 	unpinned []string
+	// paths are the transcripts the session arguments named.
+	paths []string
 }
 
 // pin keeps the session id arg named for the answer, which found path for it: the repeat looks up the same id.
@@ -65,6 +67,7 @@ func (a *answer) pin(arg, home, path string) {
 	if a == nil {
 		return
 	}
+	a.paths = append(a.paths, path)
 	id, err := sessionInput(arg, home, path)
 	if err != nil {
 		a.unpinned = append(a.unpinned, hideSafe(err.Error()))
@@ -80,10 +83,11 @@ func (a *answer) pin(arg, home, path string) {
 }
 
 // pinCurrent keeps the id of the current session, as the environment of the answer gives it.
-func (a *answer) pinCurrent(id string) {
+func (a *answer) pinCurrent(id, path string) {
 	if a == nil {
 		return
 	}
+	a.paths = append(a.paths, path)
 	if a.sessions == nil {
 		a.sessions = map[string]string{}
 	}
@@ -187,7 +191,9 @@ type shadowSpec struct {
 	// Sessions are the session ids the session arguments named for the answer; the repeat looks up the same ids.
 	Sessions map[string]string `json:"sessions,omitempty"`
 	// Unpinned is why some session arguments have no id in Sessions.
-	Unpinned string    `json:"unpinned,omitempty"`
+	Unpinned string `json:"unpinned,omitempty"`
+	// Paths are the transcripts the session arguments named for the answer.
+	Paths    []string  `json:"paths,omitempty"`
 	Started  time.Time `json:"started"`
 	Journal  string    `json:"journal"`
 	Slots    string    `json:"slots"`
@@ -953,8 +959,8 @@ func shadowAfter(a *answer, opts options, e env, code int, elapsed time.Duration
 		cutoff := shadowCutoff(opts, e.now)
 		spec := shadowSpec{Args: opts.originalArgs, Now: e.now, Cutoff: cutoff, Keys: answerKeysWithin(a, opts, cutoff, a.limits),
 			PrimaryS: elapsed.Seconds(), PrimaryCode: code, Primary: backendDB, Limits: a.limits, Sessions: a.sessions,
-			Unpinned: strings.Join(a.unpinned, "; "),
-			Journal:  shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
+			Unpinned: strings.Join(a.unpinned, "; "), Paths: a.paths,
+			Journal: shadowJournal(e.home), Slots: filepath.Join(stateDir(e.home), shadowSlotsDirName)}
 		if err := startShadow(spec, formSlot(opts.originalArgs)); err != nil {
 			printMasked(stderr, fmt.Sprintf("tl: shadow: %v\n", err))
 		}
@@ -1101,13 +1107,9 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		}
 		keys := answerKeysWithin(fileAnswer, opts, spec.Cutoff, spec.Limits)
 		rec.FilesS, rec.FilesCode, rec.FilesKeys = round3(time.Since(start).Seconds()), code, len(keys)
-		dbKeys, removed := keepKeysWithFiles(spec.Keys)
-		if spec.Limits != nil {
-			dbKeys = filterShadowLines(dbKeys, spec.Limits)
-		}
-		rec.DBKeys = len(dbKeys)
+		dbKeys, removed := keepPresent(spec.Keys, spec.Paths)
 		rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keys, dbKeys)
-		if code != spec.PrimaryCode && (!removed || rec.Diff != 0) {
+		if code != spec.PrimaryCode && !removed {
 			rec.Error = fmt.Sprintf("exit %d through files, %d through database", code, spec.PrimaryCode)
 		}
 		return rec
@@ -1118,39 +1120,41 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		return rec
 	}
 	keys := answerKeysWithin(a, opts, spec.Cutoff, a.limits)
-	dbKeys, removed := keepKeysWithFiles(keys)
+	spec.Keys = filterShadowLines(spec.Keys, a.limits)
 	rec.DBKeys = len(keys)
-	// spec.Keys are the primary filesystem answer; only the repeated database keys are filtered.
-	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(spec.Keys, dbKeys)
-	if code != spec.PrimaryCode && (!removed || rec.Diff != 0) {
+	fileKeys, _ := keepPresent(spec.Keys, nil)
+	dbKeys, removed := keepPresent(keys, nil)
+	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(fileKeys, dbKeys)
+	if code != spec.PrimaryCode && !removed {
 		rec.Error = fmt.Sprintf("exit %d through the database, %d through files", code, spec.PrimaryCode)
 	}
 	return rec
 }
 
-var shadowStat = os.Stat
-
-// keepKeysWithFiles drops database keys for paths that no longer exist. A stat error such as permission denied
-// keeps the key: an unreadable transcript is still present and remains a real shadow difference.
-func keepKeysWithFiles(keys []string) ([]string, bool) {
-	kept := make([]string, 0, len(keys))
+// keepPresent returns the path:line keys of the transcripts on disk, and whether one among the keys or the named
+// paths is gone: the database alone has its events, so neither they nor the exit code they decide are a
+// difference. A file that cannot be examined counts as there.
+func keepPresent(keys, named []string) ([]string, bool) {
 	removed := false
+	present := func(path string) bool {
+		_, err := os.Stat(path)
+		gone := errors.Is(err, os.ErrNotExist)
+		removed = removed || gone
+		return !gone
+	}
+	for _, path := range named {
+		present(path)
+	}
+	there := map[string]bool{}
+	var kept []string
 	for _, key := range keys {
-		at := strings.LastIndexByte(key, ':')
-		if at < 0 {
+		path, _, _ := strings.Cut(key, ":")
+		if _, known := there[path]; !known {
+			there[path] = present(path)
+		}
+		if there[path] {
 			kept = append(kept, key)
-			continue
 		}
-		line := key[at+1:]
-		if line == "" || strings.Trim(line, "0123456789") != "" {
-			kept = append(kept, key)
-			continue
-		}
-		if _, err := shadowStat(key[:at]); errors.Is(err, os.ErrNotExist) {
-			removed = true
-			continue
-		}
-		kept = append(kept, key)
 	}
 	return kept, removed
 }

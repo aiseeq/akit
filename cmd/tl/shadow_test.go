@@ -121,12 +121,11 @@ func shadowCallEnv(t *testing.T, e env, serverURL, backend string) {
 	t.Setenv("TL_SHADOW_RATE", "1")
 }
 
-func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) (shadowRecord, shadowSpec) {
+func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) shadowRecord {
 	t.Helper()
 	keepMask(t)
 	shadowCallEnv(t, e, serverURL, backendDB)
 	var rec shadowRecord
-	var captured shadowSpec
 	runs := 0
 	old := shadowSpawner
 	shadowSpawner = func(specPath, _, _ string) error {
@@ -138,7 +137,6 @@ func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string
 		if err := json.Unmarshal(data, &spec); err != nil {
 			return err
 		}
-		captured = spec
 		if err := removeSpec(specPath); err != nil {
 			return err
 		}
@@ -153,7 +151,7 @@ func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string
 	if runs != 1 {
 		t.Fatalf("reverse repeats=%d, want 1", runs)
 	}
-	return rec, captured
+	return rec
 }
 
 func countOf(list []string, name string) int {
@@ -254,47 +252,7 @@ func TestTLShadowREFWithUntilKeepsKeys(t *testing.T) {
 	}
 }
 
-func TestTLShadowDatabasePrimaryIgnoresRemovedREF(t *testing.T) {
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	var refFile *chFile
-	for _, candidate := range ch.files {
-		if len(candidate.events) == 0 {
-			continue
-		}
-		id := candidate.session
-		count := 0
-		for _, f := range ch.files {
-			if f.session == id {
-				count++
-			}
-		}
-		if count == 1 {
-			refFile = candidate
-			break
-		}
-	}
-	if refFile == nil {
-		t.Fatal("fixture has no REF events")
-	}
-	ref := refFile.session + ":" + strconv.Itoa(refFile.events[0].ev.Line)
-	if err := os.Remove(refFile.path); err != nil {
-		t.Fatal(err)
-	}
-	filtered, removed := keepKeysWithFiles([]string{refFile.path + ":" + strconv.Itoa(refFile.events[0].ev.Line)})
-	if !removed || len(filtered) != 0 {
-		t.Fatalf("removed key filter = %v, removed=%v", filtered, removed)
-	}
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	rec, spec := reverseShadowFromStart(t, e, srv.URL, []string{ref})
-	if rec.Error != "" || rec.Diff != 0 || rec.FilesCode == rec.DBCode || len(rec.OnlyFiles)+len(rec.OnlyDB) != 0 {
-		t.Fatalf("removed REF shadow record = %+v, primary keys=%q, want empty diff and suppressed exit mismatch", rec, spec.Keys)
-	}
-}
-
-func TestShadowDropsDatabaseKeysPastStoredLines(t *testing.T) {
+func TestShadowDropsFileKeysPastStoredLines(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	srv := httptest.NewServer(ch)
@@ -308,7 +266,7 @@ func TestShadowDropsDatabaseKeysPastStoredLines(t *testing.T) {
 	}
 	keys = append(keys, main+":999999")
 	spec := shadowSpec{Args: []string{"--role", "all", "--max", "0", main}, Now: cutoff,
-		Cutoff: cutoff, Keys: keys, Primary: backendDB, Limits: map[string]int{main: ch.files[0].evLines}}
+		Cutoff: cutoff, Keys: keys}
 	rec := shadowRepeat(spec, e.home)
 	if rec.Error != "" || rec.Diff != 0 || rec.DBKeys != len(keys)-1 {
 		t.Fatalf("shadow repeat = %+v", rec)
@@ -366,90 +324,6 @@ func TestShadowRepeatsDBThroughFilesWithLineCaps(t *testing.T) {
 	}
 }
 
-func TestShadowRepeatIgnoresRemovedTranscriptAndKeepsNearbyDifference(t *testing.T) {
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	main, missing := paths[0], paths[1]
-	args := []string{"--role", "all", main}
-	keys := mustScanKeysForShadowTest(t, e, args)
-	if len(keys) == 0 || len(ch.files[0].events) == 0 {
-		t.Fatal("fixture has no event keys")
-	}
-	keys = append(keys, missing+":"+strconv.Itoa(ch.files[1].events[0].ev.Line))
-	slices.Sort(keys)
-	if err := os.Remove(missing); err != nil {
-		t.Fatal(err)
-	}
-	target := ch.files[0].events[0].ev.Line
-	lines, err := os.ReadFile(main)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := strings.SplitAfter(string(lines), "\n")
-	rows[target-1] = "{}\n"
-	if err := os.WriteFile(main, []byte(strings.Join(rows, "")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	rec := shadowRepeat(shadowSpec{Args: args, Now: now, Cutoff: now, Keys: keys,
-		Primary: backendDB, PrimaryCode: 0}, e.home)
-	if rec.Error != "" || rec.Diff != 1 || len(rec.OnlyFiles)+len(rec.OnlyDB) != 1 {
-		t.Fatalf("removed path or adjacent difference mishandled: %+v", rec)
-	}
-}
-
-func TestShadowFilesPrimaryFiltersOnlyRemovedDatabaseKeys(t *testing.T) {
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	removed := ch.files[0].path
-	if err := os.Remove(removed); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	rec := shadowRepeat(shadowSpec{Args: []string{removed}, Now: now, Cutoff: now,
-		Primary: backendFiles, PrimaryCode: 2}, e.home)
-	if rec.Error != "" || rec.Diff != 0 || rec.DBCode != 0 || rec.FilesCode == rec.DBCode {
-		t.Fatalf("removed DB-only path produced shadow error: %+v", rec)
-	}
-}
-
-func mustScanKeysForShadowTest(t *testing.T, e env, args []string) []string {
-	t.Helper()
-	opts, err := parseArgs(args, e.now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sources, err := resolve(opts, e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := scan(sources, opts, e.home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answerKeys(&answer{res: &got}, opts)
-}
-
-func TestShadowKeepsKeysWhenFileCannotBeRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "present.jsonl")
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	old := shadowStat
-	shadowStat = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
-	t.Cleanup(func() { shadowStat = old })
-	got, removed := keepKeysWithFiles([]string{path + ":1"})
-	if removed || !slices.Equal(got, []string{path + ":1"}) {
-		t.Fatalf("unreadable transcript was treated as removed: %v", got)
-	}
-}
-
 func TestShadowAnswerKeysApplyLineCapsToRefs(t *testing.T) {
 	opts := options{}
 	files := &answer{refs: []hit{{src: source{Path: "/p/a.jsonl"}, ev: transcript.Event{Line: 20}}}}
@@ -478,7 +352,7 @@ func TestDatabaseShadowDropsFilesMissingFromDatabaseLimits(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	rec, _ := reverseShadowFromStart(t, e, srv.URL, []string{"--all", "--max", "0"})
+	rec := reverseShadowFromStart(t, e, srv.URL, []string{"--all", "--max", "0"})
 	if rec.Error != "" || rec.Diff != 0 || len(rec.OnlyFiles) != 0 {
 		t.Fatalf("unloaded transcript should not count as a mismatch: %+v", rec)
 	}
@@ -492,7 +366,7 @@ func TestDatabaseShadowREFPastCapturedLineLimitIsIgnored(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	ref := sourceFullID(source{Path: refPath, ID: refPath})[:8] + ":20"
-	rec, _ := reverseShadowFromStart(t, e, srv.URL, []string{ref})
+	rec := reverseShadowFromStart(t, e, srv.URL, []string{ref})
 	if rec.Error != "" || rec.Diff != 0 || len(rec.OnlyDB) != 0 {
 		t.Fatalf("REF beyond captured line limit should be ignored: %+v", rec)
 	}

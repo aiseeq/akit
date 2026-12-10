@@ -69,7 +69,7 @@ func resolveWith(opts options, e env, window func(since time.Time) ([]source, er
 			return nil, err
 		}
 		if current {
-			e.collect.pinCurrent(a)
+			e.collect.pinCurrent(a, path)
 		} else {
 			e.collect.pin(a, e.home, path)
 		}

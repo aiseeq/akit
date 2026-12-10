@@ -50,9 +50,6 @@ type replyWindow struct {
 // replyPaths finds database paths for the short session ids in the reply journal.
 func (d *priorDB) replyPaths(ids []string) (map[string][]string, error) {
 	paths := make(map[string][]string)
-	if len(ids) == 0 {
-		return paths, nil
-	}
 	rows, err := d.client.SelectTSV(context.Background(), transcriptdb.Query{Name: "reply_paths",
 		SQL:    "SELECT session, path FROM files FINAL WHERE kind = 'claude' AND session IN {ids:Array(String)}",
 		Params: map[string]string{"ids": transcriptdb.Strings(ids)}})

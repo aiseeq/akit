@@ -39,6 +39,20 @@ func nameLiveSession(t *testing.T, home, name, id string) {
 // of the answer in this process.
 func shadowAfterMove(t *testing.T, e env, serverURL, backend string, args []string, move func()) shadowRecord {
 	t.Helper()
+	spec, code := shadowAnswer(t, e, serverURL, backend, args)
+	if code != 0 {
+		t.Fatalf("primary %s code=%d", backend, code)
+	}
+	if len(spec.Keys) == 0 {
+		t.Fatal("the answer found nothing: the test compares nothing")
+	}
+	move()
+	return shadowRepeat(spec, e.home)
+}
+
+// shadowAnswer answers args through backend and returns what the repeat of the answer gets.
+func shadowAnswer(t *testing.T, e env, serverURL, backend string, args []string) (shadowSpec, int) {
+	t.Helper()
 	keepMask(t)
 	shadowCallEnv(t, e, serverURL, backend)
 	var spec shadowSpec
@@ -56,17 +70,103 @@ func shadowAfterMove(t *testing.T, e env, serverURL, backend string, args []stri
 		return removeSpec(specPath)
 	}
 	t.Cleanup(func() { shadowSpawner = old })
-	if code := start(args, e.now, io.Discard, io.Discard); code != 0 {
-		t.Fatalf("primary %s code=%d", backend, code)
-	}
+	code := start(args, e.now, io.Discard, io.Discard)
 	if runs != 1 {
 		t.Fatalf("repeats=%d, want 1", runs)
 	}
-	if len(spec.Keys) == 0 {
-		t.Fatal("the answer found nothing: the test compares nothing")
+	return spec, code
+}
+
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
-	move()
-	return shadowRepeat(spec, e.home)
+}
+
+// A transcript whose file is gone is in the database alone: whenever it went, it is no difference.
+func TestShadowRemovedTranscriptIsNoDifference(t *testing.T) {
+	id := dbOtherSession[:8]
+	forms := [][]string{
+		{"--role", "all", "--max", "0", id},
+		{"--grep", "no such text", id},
+		{id + ":2"},
+		{"--all", "--role", "all", "--max", "0"},
+		{"--all", "--grep", "простое решение", "--max", "0"},
+	}
+	for _, args := range forms {
+		for _, when := range []string{"before the answer", "after the answer"} {
+			for _, backend := range []string{backendDB, backendFiles} {
+				if backend == backendFiles && when == "before the answer" {
+					continue // the files give no answer to repeat
+				}
+				t.Run(strings.Join(args, " ")+" "+when+" through "+backend, func(t *testing.T) {
+					e, paths, unloaded := dbCorpus(t)
+					srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+					defer srv.Close()
+					if when == "before the answer" {
+						mustDo(t, os.Remove(paths[1]))
+					}
+					spec, _ := shadowAnswer(t, e, srv.URL, backend, args)
+					if when == "after the answer" {
+						mustDo(t, os.Remove(paths[1]))
+					}
+					if rec := shadowRepeat(spec, e.home); rec.Error != "" || rec.Diff != 0 {
+						t.Fatalf("a removed transcript is a difference: %+v", rec)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A removed transcript hides nothing else: the repeat reports another event the files lack.
+func TestShadowRemovedTranscriptKeepsOtherDifferences(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--role", "all", "--max", "0"})
+	mustDo(t, os.Remove(paths[1]))
+	data, err := os.ReadFile(paths[0])
+	mustDo(t, err)
+	lines := strings.SplitAfter(string(data), "\n")
+	last := ch.files[0].events[len(ch.files[0].events)-1].ev.Line
+	want := strings.Count(strings.Join(spec.Keys, "\n")+"\n", fmt.Sprintf("%s:%d\n", paths[0], last))
+	lines[last-1] = "{}\n"
+	mustDo(t, os.WriteFile(paths[0], []byte(strings.Join(lines, "")), 0o600))
+	if rec := shadowRepeat(spec, e.home); rec.Diff != want || want == 0 || len(rec.OnlyDB) != want {
+		t.Fatalf("diff = %+v, want %d events only in the database", rec, want)
+	}
+}
+
+// The exit codes of the two backends part only over a removed transcript; an unreadable one is still there.
+func TestShadowExitCodeDifference(t *testing.T) {
+	args := []string{"--role", "all", "--max", "0", dbOtherSession[:8]}
+	for _, backend := range []string{backendDB, backendFiles} {
+		t.Run("through "+backend, func(t *testing.T) {
+			e, paths, unloaded := dbCorpus(t)
+			srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+			defer srv.Close()
+			spec, _ := shadowAnswer(t, e, srv.URL, backend, args)
+			spec.PrimaryCode = exitNone
+			if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") {
+				t.Fatalf("the exit codes differ, the record does not say so: %+v", rec)
+			}
+		})
+	}
+	t.Run("unreadable", func(t *testing.T) {
+		e, paths, unloaded := dbCorpus(t)
+		srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+		defer srv.Close()
+		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, args)
+		dir := filepath.Dir(paths[1])
+		mustDo(t, os.Chmod(dir, 0))
+		t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
+		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") || rec.Diff == 0 {
+			t.Fatalf("an unreadable transcript counts as removed: %+v", rec)
+		}
+	})
 }
 
 // A session argument that names another transcript by the time the repeat runs does not move the repeat: it reads

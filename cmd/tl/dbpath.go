@@ -506,7 +506,7 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 			return nil, err
 		}
 		if current {
-			d.e.collect.pinCurrent(arg)
+			d.e.collect.pinCurrent(arg, path)
 		} else {
 			d.e.collect.pin(arg, d.e.home, path)
 		}
