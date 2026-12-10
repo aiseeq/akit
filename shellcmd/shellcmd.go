@@ -4660,6 +4660,13 @@ func (w *callWalker) visit(node syntax.Node) bool {
 				return true
 			}
 		}
+		if len(call.Args) == 0 && assignmentReferencesItself(call) {
+			// An assignment takes effect after its value is expanded. Walk command
+			// substitutions first so they see the value from before the assignment.
+			w.walkChildren(call)
+			w.visitAssignments(call)
+			return false
+		}
 		written, writesAll := w.visitCall(call)
 		if w.parseErr != nil {
 			return false
@@ -5678,6 +5685,27 @@ func (w *callWalker) visitAssignments(call *syntax.CallExpr) {
 		}
 	}
 	collectAssignments(call, w.src, w.vars)
+}
+
+func assignmentReferencesItself(call *syntax.CallExpr) bool {
+	for _, assign := range call.Assigns {
+		if assign.Name == nil || assign.Value == nil {
+			continue
+		}
+		selfReference := false
+		syntax.Walk(assign.Value, func(node syntax.Node) bool {
+			param, ok := node.(*syntax.ParamExp)
+			if ok && param.Param != nil && param.Param.Value == assign.Name.Value {
+				selfReference = true
+				return false
+			}
+			return !selfReference
+		})
+		if selfReference {
+			return true
+		}
+	}
+	return false
 }
 
 // expandEvalArgs gives each non-literal argument of eval the script its expanded text makes.
