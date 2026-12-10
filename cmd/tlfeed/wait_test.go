@@ -304,7 +304,7 @@ func TestWaitRowsBeforeEvLines(t *testing.T) {
 	write(t, path, waitRollout(waitBase))
 	l := h.loader(nil)
 	l.cfg.batch = 1
-	if err := l.reloadEvents(l.files[path]); err != nil { // raw stays, so a result line is alone in its insert
+	if err := l.reloadEvents(l.files[path], "message events appeared"); err != nil { // raw stays, so a result line is alone in its insert
 		t.Fatal(err)
 	}
 	h.pass(l)
@@ -781,7 +781,7 @@ func TestLiveWaitRows(t *testing.T) {
 	}
 	both := rows(100)
 	same(both)
-	if err := l.reloadEvents(l.files[path]); err != nil {
+	if err := l.reloadEvents(l.files[path], "message events appeared"); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.pass(false); err != nil {

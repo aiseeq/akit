@@ -515,6 +515,15 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 		if l.files[f.src.Path] == f {
 			delete(l.files, f.src.Path)
 		}
+		newKind, _ := kindOf(l.cfg.home, src)
+		kindChanged := f.kind != newKind
+		if kindChanged {
+			// Flush the queued rows while their path and kind still match the stored events. If
+			// interrupted after this write, the old path will be discovered as renamed next time.
+			if err := l.flush(); err != nil {
+				return nil, err
+			}
+		}
 		oldKind := f.kind
 		if err := f.describe(l.cfg.home, src); err != nil {
 			l.logf("%v", err)
@@ -523,7 +532,7 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 		l.files[path] = f
 		l.dirs.addFileDir(path, f.mtime)
 		if f.kind != oldKind {
-			if err := l.reloadEventsForKindChange(f); err != nil {
+			if err := l.reloadEvents(f, "file kind changed"); err != nil {
 				return nil, err
 			}
 		} else {
@@ -562,29 +571,13 @@ func (l *loader) rewind(f *file, why string) error {
 
 // reloadEvents — a rollout began to write message events, so the events of its earlier lines change (see
 // transcript.ErrFollowRestart): they are deleted and parsed again from the first line; raw stays.
-func (l *loader) reloadEvents(f *file) error {
+func (l *loader) reloadEvents(f *file, why string) error {
 	if err := l.flush(); err != nil {
 		return err
 	}
 	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
 	f.reloaded()
-	return l.truncate(f, "message events appeared", false)
-}
-
-// reloadEventsForKindChange persists the renamed path and kind under a dirty row before purging events. If the
-// loader stops during the purge, loadKnown sees that row and rebuilds the events with the new kind on its next start.
-func (l *loader) reloadEventsForKindChange(f *file) error {
-	if err := l.flush(); err != nil {
-		return err
-	}
-	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
-	f.reloaded()
-	was := f.gen
-	f.gen = l.nextGen()
-	if err := l.storeFiles([]*file{f}, true, []uint64{was}); err != nil {
-		return err
-	}
-	return l.purge(f, "file kind changed", false)
+	return l.truncate(f, why, false)
 }
 
 // truncate makes the tables hold the file up to its lines (raw) and evLines (events) and no more. The rows past
@@ -739,7 +732,7 @@ func (l *loader) load(f *file) error {
 		if !errors.Is(err, transcript.ErrFollowRestart) {
 			return err
 		}
-		if err := l.reloadEvents(f); err != nil {
+		if err := l.reloadEvents(f, "message events appeared"); err != nil {
 			return err
 		}
 	}

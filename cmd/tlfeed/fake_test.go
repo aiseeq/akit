@@ -31,6 +31,8 @@ type fakeCH struct {
 	pass, tried    map[string]int
 	down           bool
 	failAfterFiles bool
+	crashAfter     int // after this many successful requests, refuse the next one
+	requests       int
 	failNext       bool
 	failedNext     chan struct{}
 	refuseRaw      bool   // selects of raw lines fail
@@ -148,6 +150,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Code: 999. refused next request", http.StatusServiceUnavailable)
 		return
 	}
+	f.requests++
 	switch {
 	case insertRe.MatchString(q):
 		table := insertRe.FindStringSubmatch(q)[1]
@@ -381,6 +384,9 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			close(f.unknown)
 		})
 		http.Error(w, "fake: unknown statement "+q, http.StatusBadRequest)
+	}
+	if f.crashAfter > 0 && f.requests == f.crashAfter {
+		f.failNext = true
 	}
 }
 

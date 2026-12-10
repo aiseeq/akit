@@ -444,6 +444,181 @@ func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
 	}
 }
 
+// A queued clean file row must be flushed with its old path and kind before the rename changes the in-memory file.
+func TestRenameKindChangeFlushesQueuedRowsBeforeDescribe(t *testing.T) {
+	h := newHarness(t)
+	data := sample(t, "codex.jsonl")
+	oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
+		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
+	newPath := claudePath(h.home)
+	write(t, oldPath, data)
+	stop := make(chan struct{})
+	l := h.loader(stop)
+	f := l.files[oldPath]
+	if f == nil || f.kind != "codex" {
+		t.Fatalf("initial file: %#v", f)
+	}
+	appendTo(t, oldPath, []byte("{")) // queue a metadata row without adding a raw or event row
+	if err := l.visit(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-h.fake.failedNext
+		close(stop)
+	}()
+	h.fake.set(func(fake *fakeCH) { fake.failAfterFiles = true })
+	st, err := os.Stat(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := l.readSource(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.renamed(src, transcript.Inode(st), st.Size()); err != errStopped {
+		t.Fatalf("rename interruption: %v", err)
+	}
+	select {
+	case <-stop:
+	case <-time.After(time.Second):
+		t.Fatal("fake did not interrupt after the first files insert")
+	}
+	var row []string
+	for _, candidate := range h.fake.latestFiles() {
+		if candidate[fileCol["file_id"]] == strconv.FormatUint(f.id, 10) {
+			row = candidate
+			break
+		}
+	}
+	if row == nil || row[fileCol["dirty"]] != "0" || row[fileCol["path"]] != oldPath || row[fileCol["kind"]] != "codex" {
+		t.Fatalf("files row at interruption: %v, want clean codex row at old path", row)
+	}
+	l2 := h.loader(nil)
+	recovered := h.same(l2, newPath)
+	if recovered.id != f.id || recovered.kind != "claude" {
+		t.Fatalf("recovered file id=%d kind=%q, want id=%d kind=claude", recovered.id, recovered.kind, f.id)
+	}
+	for _, row := range h.fake.rows["events"] {
+		if row[evCol(t, "file_id")] == strconv.FormatUint(f.id, 10) && row[evCol(t, "kind")] != "claude" {
+			t.Fatalf("event kind after recovery: %v", row)
+		}
+	}
+	var out bytes.Buffer
+	if ok, err := (&checker{srv: h.srv, db: "tq", home: h.home, out: &out}).check(); err != nil || !ok {
+		t.Fatalf("check after recovery: %v %s", err, out.String())
+	}
+}
+
+// Every interrupted request in a kind-change reload can be followed by a start and a clean check.
+func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
+	setup := func(t *testing.T) (*harness, *loader, *file, string, string, chan struct{}) {
+		h := newHarness(t)
+		oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
+			"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
+		newPath := claudePath(h.home)
+		write(t, oldPath, sample(t, "codex.jsonl"))
+		stop := make(chan struct{})
+		l := h.loader(stop)
+		f := l.files[oldPath]
+		appendTo(t, oldPath, []byte("{"))
+		if err := l.visit(oldPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(oldPath, newPath); err != nil {
+			t.Fatal(err)
+		}
+		h.fake.mu.Lock()
+		h.fake.requests = 0
+		h.fake.mu.Unlock()
+		return h, l, f, oldPath, newPath, stop
+	}
+	finish := func(t *testing.T, h *harness, newPath string, id uint64) {
+		t.Helper()
+		l := h.loader(nil)
+		f := h.same(l, newPath)
+		if f.id != id || f.kind != "claude" {
+			t.Fatalf("recovered file id=%d kind=%q, want id=%d kind=claude", f.id, f.kind, id)
+		}
+		for _, row := range h.fake.latestFiles() {
+			if row[fileCol["dirty"]] != "0" {
+				t.Fatalf("dirty file row after recovery: %v", row)
+			}
+		}
+		for _, row := range h.fake.rows["events"] {
+			if row[evCol(t, "file_id")] == strconv.FormatUint(id, 10) && row[evCol(t, "kind")] != "claude" {
+				t.Fatalf("event kind after recovery: %v", row)
+			}
+		}
+		var out bytes.Buffer
+		if ok, err := (&checker{srv: h.srv, db: "tq", home: h.home, out: &out}).check(); err != nil || !ok {
+			t.Fatalf("check after recovery: %v %s", err, out.String())
+		}
+	}
+
+	runRename := func(t *testing.T, l *loader, newPath string) error {
+		t.Helper()
+		st, err := os.Stat(newPath)
+		if err != nil {
+			return err
+		}
+		src, err := l.readSource(newPath)
+		if err != nil {
+			return err
+		}
+		f, err := l.renamed(src, transcript.Inode(st), st.Size())
+		if err != nil || f == nil {
+			return err
+		}
+		f.size, f.mtime, f.inode = st.Size(), st.ModTime(), transcript.Inode(st)
+		if err := l.load(f); err != nil {
+			return err
+		}
+		return l.flush()
+	}
+	h, l, _, _, newPath, _ := setup(t)
+	if err := runRename(t, l, newPath); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.mu.Lock()
+	requestCount := h.fake.requests
+	h.fake.mu.Unlock()
+	if requestCount < 2 {
+		t.Fatalf("kind-change reload made only %d requests", requestCount)
+	}
+
+	for stopAfter := 1; stopAfter <= requestCount; stopAfter++ {
+		t.Run(fmt.Sprintf("after_%d", stopAfter), func(t *testing.T) {
+			h, l, f, _, newPath, stop := setup(t)
+			go func() {
+				<-h.fake.failedNext
+				close(stop)
+			}()
+			h.fake.mu.Lock()
+			h.fake.crashAfter = stopAfter
+			h.fake.mu.Unlock()
+			err := runRename(t, l, newPath)
+			if err != nil && err != errStopped {
+				t.Fatalf("interrupted reload: %v", err)
+			}
+			select {
+			case <-stop:
+			case <-time.After(time.Second):
+				// The last request has no following request to refuse; it completed cleanly.
+			}
+			finish(t, h, newPath, f.id)
+		})
+	}
+}
+
 // The server applied an insert but its answer was lost, then it was down: the loader sends the same rows with
 // the same token until it gets an answer, and the rows are not doubled; the error is in the state meanwhile.
 func TestRetryKeepsToken(t *testing.T) {
