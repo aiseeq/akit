@@ -205,11 +205,11 @@ func rawEventsFromDB(ctx context.Context, client EventDBReader, fileID uint64, l
 	return rawEventsFromDBWithReadHook(ctx, client, fileID, line, totalLines, nil)
 }
 
-func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, readStarted func()) ([]Event, error) {
+func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, partialRead func()) ([]Event, error) {
 	pr, pw := io.Pipe()
 	writerDone := make(chan rawRowsResult, 1)
 	var targetFound bool
-	reader := &rawLinePipeReader{reader: bufio.NewReaderSize(pr, 64<<10), pipe: pr, target: line, found: &targetFound, readStarted: readStarted}
+	reader := &rawLinePipeReader{reader: bufio.NewReaderSize(pr, 64<<10), pipe: pr, target: line, found: &targetFound, partialRead: partialRead}
 	cancelCloseErr := make(chan error, 1)
 	cancelDone := make(chan struct{})
 	stopCancel := context.AfterFunc(ctx, func() {
@@ -326,7 +326,7 @@ type rawLinePipeReader struct {
 	found       *bool
 	pending     []byte
 	lineEnd     bool
-	readStarted func()
+	partialRead func()
 }
 
 func (r *rawLinePipeReader) Read(p []byte) (int, error) {
@@ -334,12 +334,12 @@ func (r *rawLinePipeReader) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if len(r.pending) == 0 {
-		if r.line == 1 && r.readStarted != nil {
-			started := r.readStarted
-			r.readStarted = nil
-			started()
-		}
 		part, err := r.reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull && r.line == 1 && r.partialRead != nil {
+			partialRead := r.partialRead
+			r.partialRead = nil
+			partialRead()
+		}
 		if len(part) > 0 {
 			r.pending = part
 			r.lineEnd = part[len(part)-1] == '\n'
