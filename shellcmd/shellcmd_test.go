@@ -5432,13 +5432,19 @@ func TestFindCallsAfterCommentContinuationThatBreaksParse(t *testing.T) {
 // A script with a real syntax error and many continued comments costs a
 // bounded number of reparses, not one per continuation.
 func TestCommentContinuationRetryOnSyntaxErrorIsBounded(t *testing.T) {
-	src := strings.Repeat("zz 1 # c \\\nzz 2\n", 2000) + "if then fi\n"
-	start := time.Now()
-	if _, err := Find(src, "zk"); err == nil {
-		t.Fatal("Find succeeded for a syntax error")
+	// The work grows with the script and not with the square of it: allocations count it whatever the machine does.
+	work := func(continuations int) float64 {
+		src := strings.Repeat("zz 1 # c \\\nzz 2\n", continuations) + "if then fi\n"
+		return testing.AllocsPerRun(1, func() {
+			if _, err := Find(src, "zk"); err == nil {
+				t.Error("Find succeeded for a syntax error")
+			}
+		})
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("Find took %v on a %d-byte script with a syntax error", elapsed, len(src))
+	const times = 8
+	short, long := work(2*commentRetryLimit), work(2*commentRetryLimit*times)
+	if long > 2*times*short {
+		t.Fatalf("%v allocations for a script, %v for one %d times as long", short, long, times)
 	}
 }
 
