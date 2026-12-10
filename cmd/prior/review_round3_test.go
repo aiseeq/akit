@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -138,5 +139,52 @@ func TestReviewR3InterruptedCompactionTemporaryFile(t *testing.T) {
 	}
 	if _, err := os.Stat(writing); err != nil {
 		t.Errorf("the temporary file of a process that writes it is gone: %v", err)
+	}
+}
+
+// Whatever the cache holds of the runs root before, the answer is that of an empty cache.
+func TestReviewR3WarmAnswerIsCold(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".claude", "improve", "runs")
+	report := filepath.Join(root, "2026-10-01", "report.md")
+	write(t, report, "needle one\n")
+	warm := filepath.Join(t.TempDir(), "warm")
+	change := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
+		name string
+		do   func()
+	}{
+		{"first", func() {}},
+		{"unchanged", func() {}},
+		{"contents cut", func() { change(os.Truncate(cachePath(runContentName), 3)) }},
+		{"contents gone", func() { change(os.Remove(cachePath(runContentName))) }},
+		{"root is a file", func() {
+			change(os.RemoveAll(root))
+			write(t, root, "needle in a file\n")
+		}},
+		{"root is gone", func() { change(os.Remove(root)) }},
+		{"root is back", func() { write(t, report, "needle two\n") }},
+		{"report is a directory", func() {
+			change(os.Remove(report))
+			write(t, filepath.Join(report, "nested.md"), "needle three\n")
+		}},
+	} {
+		t.Setenv("AKIT_PRIOR_CACHE_DIR", warm)
+		step.do()
+		var got bytes.Buffer
+		run(mustQuery(t, "needle"), home, &got)
+		want := runPrior(t, home, "needle")
+		if got.String() != want {
+			t.Errorf("%s: warm\n%s\ncold\n%s", step.name, got.String(), want)
+		}
+		noReport := step.name == "root is a file" || step.name == "root is gone"
+		if found := strings.Contains(want, "needle"); found == noReport {
+			t.Errorf("%s: found %t\n%s", step.name, found, want)
+		}
 	}
 }
