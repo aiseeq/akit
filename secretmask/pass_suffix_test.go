@@ -100,3 +100,12 @@ func TestStatusSlugQuotedValueHidden(t *testing.T) {
 		}
 	}
 }
+
+// The status-slug rule needs the colon: after = the status word is hidden as before.
+func TestStatusSlugNeedsColon(t *testing.T) {
+	for _, line := range []string{"audit-db-pass=FAIL", "audit-db-pass=FAIL more"} {
+		if got, _ := Mask(line); strings.Contains(got, "FAIL") {
+			t.Errorf("Mask(%q) = %q, want FAIL hidden", line, got)
+		}
+	}
+}
