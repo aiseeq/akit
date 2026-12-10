@@ -1771,8 +1771,24 @@ func TestReleaseReturnsInProgressTicketToOpen(t *testing.T) {
 	}
 }
 
+func TestReleaseReturnsWaitingTicketToOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "20260101-1000-MED-waiting.md")
+	journal := "- 2026-01-02 10:00 ждёт — owner — 2026-01-10 10:00: answer\n"
+	body := "# Waiting\n\nСтатус: ждёт\nЖдёт: 2026-01-10 10:00: answer\nИсполнитель: owner\n\n## Приёмка\n- check\n\n## Журнал\n" + journal
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := transition(task{path: path, slug: "waiting", status: "ждёт", body: body}, options{cmd: "release", by: "another", why: "no answer needed"}, &out, &errOut)
+	updated, err := os.ReadFile(path)
+	want := "# Waiting\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n" + journal
+	if code != 0 || err != nil || !strings.HasPrefix(string(updated), want) || !strings.Contains(string(updated), "открыт — another — no answer needed") {
+		t.Fatalf("release result=%d body=%q err=%v stderr=%q", code, updated, err, errOut.String())
+	}
+}
+
 func TestReleaseRejectsOtherStatusesWithoutWriting(t *testing.T) {
-	for _, status := range []string{"открыт", "ждёт", "на проверке", "готово"} {
+	for _, status := range []string{"открыт", "на проверке", "готово"} {
 		t.Run(status, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "20260101-1000-MED-task.md")
 			body := "# Task\n\nСтатус: " + status + "\nИсполнитель: worker\n\n## Журнал\n"

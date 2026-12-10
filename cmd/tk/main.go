@@ -3996,8 +3996,8 @@ func transition(t task, o options, out, errout io.Writer) int {
 			return code
 		}
 	}
-	if o.cmd == "release" && t.status != "в работе" {
-		fmt.Fprintf(errout, "tk: release requires status в работе; ticket is %s\n", t.status)
+	if o.cmd == "release" && t.status != "в работе" && t.status != "ждёт" {
+		fmt.Fprintf(errout, "tk: release requires status в работе or ждёт; ticket is %s\n", t.status)
 		return exitNone
 	}
 	if code, handled := guardStart(t, o, out, errout); handled {
@@ -4195,7 +4195,7 @@ func transitionBody(body string, o *options, next string, _ io.Writer) (string, 
 		body = setExecutor(body, o.by)
 	}
 	if o.cmd == "release" {
-		body = removeExecutor(body)
+		body = removeWaiting(removeExecutor(body))
 	}
 	if o.cmd == "wait" {
 		if invalidWaitRangeEnd(o.until) {

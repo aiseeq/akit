@@ -115,8 +115,9 @@ func hint(title string, target *url.URL) string {
 	if title == "" {
 		title = slug(target)
 	}
-	return fmt.Sprintf("WebSearch for «%s» to find a copy; in an interactive session open the page in the user's "+
-		"Chrome through the extension; otherwise tell the user the page is unavailable", title)
+	return fmt.Sprintf("WebSearch for «%s»: the same fact on another site of the same level (another wiki or database, "+
+		"another language version) or a copy, read with webtext; only if that fails, in an interactive session open the "+
+		"page in the user's Chrome through the extension; otherwise tell the user the page is unavailable", title)
 }
 
 // slug — последний кусок пути словами: заголовок, когда сама страница его не дала.
