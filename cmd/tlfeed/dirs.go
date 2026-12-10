@@ -48,6 +48,25 @@ func (d *dirs) watch(dir string) {
 	}
 }
 
+func (d *dirs) forget(dir string) {
+	sep := string(filepath.Separator)
+	under := func(p string) bool { return p == dir || strings.HasPrefix(p, dir+sep) }
+	for p := range d.on {
+		if under(p) {
+			d.w.remove(p)
+			delete(d.on, p)
+		}
+	}
+	for p := range d.known {
+		if under(p) {
+			delete(d.known, p)
+			delete(d.recent, p)
+		}
+	}
+	d.order = slices.DeleteFunc(d.order, under)
+	d.polled = slices.DeleteFunc(d.polled, under)
+}
+
 // activate watches the session folders of the worker task of a transcript that changed lately: its folder and
 // those above it up to codex/sessions, so a session on a new day or month of the task is seen at once. Below a
 // Codex root outside worker, the folders up to its base are watched the same way.
@@ -249,6 +268,9 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 	if err != nil {
 		d.failed(err)
 		delete(d.recent, dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			d.forget(dir)
+		}
 		return nil
 	}
 	if !st.IsDir() {
@@ -306,6 +328,10 @@ func (d *dirs) appeared(dir string, now time.Time) []string {
 // event turns one inotify event into transcripts to look at.
 func (d *dirs) event(e watchEvent, now time.Time) []string {
 	p := filepath.Join(e.dir, e.name)
+	if e.gone {
+		d.forget(p)
+		return nil
+	}
 	full, prefix := d.match(p)
 	if e.isDir {
 		if _, ok := d.known[p]; prefix && !ok {
