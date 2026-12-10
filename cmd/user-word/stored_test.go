@@ -120,6 +120,28 @@ func TestStoredBadLineSimple(t *testing.T) {
 	mustHave(t, "предупреждение", out, "skipped 1 malformed transcript lines (line 3:", "и проверь")
 }
 
+func TestSearchUnreadableGrowthWarnsWithoutFileFallback(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", "growth-search", human("2026-10-31T09:00:00Z", "older phrase"))
+	fakeCorpusDB(t, e)
+	appendLines(t, p, time.Now(), human("2026-10-31T10:00:00Z", "new needle phrase"))
+	opens := 0
+	oldOpen := openTranscript
+	openTranscript = func(path string) (*os.File, error) {
+		if path == p {
+			opens++
+			return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return oldOpen(path)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	code, out, stderr := runUW(t, e, "--search", "needle phrase")
+	if code != exitUsage || strings.Contains(out, "new needle phrase") || !strings.Contains(stderr, p) || strings.Contains(stderr, "reading files instead") || opens != 1 {
+		t.Fatalf("unreadable growth: code %d, opens %d, stdout %q, stderr %q", code, opens, out, stderr)
+	}
+}
+
 func TestStoredBadLineSearch(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T09:01:00Z", "слово раз"), human("2026-10-31T09:02:00Z", "иное"), `{"broken слово`)

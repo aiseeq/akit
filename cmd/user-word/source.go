@@ -22,6 +22,8 @@ type transcriptFile struct {
 	stream func() (io.ReadCloser, error) // байты с начала до size
 }
 
+var openTranscript = os.Open
+
 // withTranscript — fn на байтах транскрипта: из базы, а если база не отдаёт его целиком (его нет, файл усечён или
 // переписан, в raw пропуск) или чтение из неё оборвалось — из файла; fn тогда вызывается второй раз.
 func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, error) {
@@ -46,7 +48,7 @@ func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, 
 			return none, err
 		}
 	}
-	disk, err := os.Open(path)
+	disk, err := openTranscript(path)
 	if err != nil {
 		return none, fmt.Errorf("transcript: %w", err)
 	}
@@ -166,7 +168,7 @@ func (s *storedTranscript) load(off int64) error {
 // openTail открывает файл, выросший за строки базы. Усечён или переписан (последние загруженные байты уже не те) —
 // errReadFile.
 func openTail(f transcriptdb.File) (*os.File, error) {
-	disk, err := os.Open(f.Path)
+	disk, err := openTranscript(f.Path)
 	if err != nil {
 		return nil, fmt.Errorf("transcript: %w", err)
 	}

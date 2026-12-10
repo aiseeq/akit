@@ -352,7 +352,7 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 		return nil, nil, err
 	}
 	keep := hitKeep(opts.frag)
-	read, tails := searchTails(paths, known, keep)
+	read, tails, tailErrors := searchTails(paths, known, keep)
 	params := map[string]string{"roles": userWordRoles}
 	filter := ""
 	// Кусок prefilterBest есть в lowerUTF8 реплики при любом регистре и «ё»; без него - все реплики окна.
@@ -394,26 +394,43 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 		}
 		found[c.path] = append(found[c.path], c.line)
 	}
-	return hitsIn(paths, opts, e, func(path string, keep func([]byte) bool) ([]line, error) {
+	hits, warnings, err := hitsIn(paths, opts, e, func(path string, keep func([]byte) bool) ([]line, error) {
 		if read[path] {
 			return readLines(path, keep)
 		}
 		return append(found[path], tails[path]...), nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, path := range paths {
+		if err := tailErrors[path]; err != nil {
+			warnings = append(warnings, line{warning: fmt.Sprintf("read transcript tail %s: %v", path, err), warningError: true})
+		}
+	}
+	return hits, warnings, nil
 }
 
 // searchTails — транскрипты paths, которых events не дают целиком (read), и хвосты остальных, выросших на диске.
-func searchTails(paths []string, known map[string]transcriptdb.File, keep func([]byte) bool) (read map[string]bool, tails map[string][]line) {
-	read, tails = make(map[string]bool), make(map[string][]line)
+func searchTails(paths []string, known map[string]transcriptdb.File, keep func([]byte) bool) (read map[string]bool, tails map[string][]line, tailErrors map[string]error) {
+	read, tails, tailErrors = make(map[string]bool), make(map[string][]line), make(map[string]error)
 	for _, path := range paths {
 		f, ok := known[path]
 		st, err := os.Stat(path)
 		if err == nil && ok && st.Size() > int64(f.Ingested) {
 			tails[path], err = tailLines(f, keep)
+			if err != nil {
+				var pathErr *os.PathError
+				if errors.As(err, &pathErr) {
+					tailErrors[path] = err
+					read[path] = false
+					continue
+				}
+			}
 		}
 		read[path] = err != nil || !ok || !f.EventsWhole(st.Size())
 	}
-	return read, tails
+	return read, tails, tailErrors
 }
 
 // sessionFiles — транскрипты Claude, которые знает база, по пути.

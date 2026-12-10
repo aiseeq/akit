@@ -34,6 +34,7 @@ type line struct {
 	text         string
 	match        string
 	warning      string
+	warningError bool
 	contextHuman bool
 	moreLater    int
 }
@@ -818,12 +819,17 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "user-word: %v\n", err)
 		return exitUsage
 	}
-	if len(hits) == 0 {
+	if hasWarningError(warnings) || len(hits) == 0 {
 		writeWarnings(stderr, warnings)
+	}
+	if len(hits) == 0 {
 		fmt.Fprintf(stderr, "user-word: no user line with %q\n", opts.frag)
+		if hasWarningError(warnings) {
+			return exitUsage
+		}
 		return exitNone
 	}
-	if len(hits) <= fullHits {
+	if len(hits) <= fullHits && !hasWarningError(warnings) {
 		for _, h := range hits {
 			if err := showHit(stdout, h, opts.mins, e.loc); err != nil {
 				fmt.Fprintf(stderr, "user-word: %v\n", err)
@@ -839,6 +845,9 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, "open one: user-word TRANSCRIPT.jsonl 'FRAGMENT' (the last hit in the file; for an earlier one, a longer fragment);")
 	fmt.Fprintln(stdout, "narrow: --since YYYY-MM-DD, --project S, a longer fragment")
+	if hasWarningError(warnings) {
+		return exitUsage
+	}
 	return 0
 }
 
@@ -913,6 +922,15 @@ func writeWarnings(w io.Writer, lines []line) {
 			fmt.Fprintf(w, "user-word: warning: %s\n", l.warning)
 		}
 	}
+}
+
+func hasWarningError(lines []line) bool {
+	for _, l := range lines {
+		if l.warningError {
+			return true
+		}
+	}
+	return false
 }
 
 // showHit — совпадение целиком: файл перечитывается полностью, ради ответа агента перед репликой.
@@ -1134,7 +1152,21 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	results = append(results, scanBriefTranscriptPaths(append(missing, unindexed...), filters, foldBriefQuotes(fragments), until, e.loc)...)
+	scanPaths := append(missing, unindexed...)
+	scanResults := scanBriefTranscriptPaths(scanPaths, filters, foldBriefQuotes(fragments), until, e.loc)
+	for i := range scanResults {
+		if scanResults[i].path == "" {
+			scanResults[i].path = scanPaths[i]
+			scanResults[i].warnings = append(scanResults[i].warnings, line{warning: fmt.Sprintf("read transcript %s: %v", scanPaths[i], fs.ErrNotExist), warningError: true})
+		}
+	}
+	results = append(results, scanResults...)
+	for i := range results {
+		if results[i].err != nil {
+			results[i].warnings = append(results[i].warnings, line{warning: fmt.Sprintf("read transcript %s: %v", results[i].path, results[i].err), warningError: true})
+			results[i].err = nil
+		}
+	}
 	slices.SortStableFunc(results, func(a, b briefQuoteScanResult) int { return strings.Compare(a.path, b.path) })
 	hits, scanned, warnings, err := mergeBriefQuoteResults(results, len(fragments), e.loc)
 	if err != nil {
@@ -1461,6 +1493,13 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 	}
 
 	fmt.Fprintf(stdout, "brief: %d user words: %d found, %d ambiguous, %d not found\n", len(words), found, ambiguous, missing)
+	return briefReportExit(missing, warnings)
+}
+
+func briefReportExit(missing int, warnings []line) int {
+	if hasWarningError(warnings) {
+		return exitUsage
+	}
 	if missing > 0 {
 		return exitNone
 	}

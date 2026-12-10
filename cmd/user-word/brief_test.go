@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"os"
 	"path/filepath"
@@ -53,6 +54,28 @@ func mustLack(t *testing.T, name, out string, bad ...string) {
 }
 
 // №2: бриф ссылается на половину реплики — проверяющему нужна вся.
+func TestBriefUnreadableTranscriptWarnsAndKeepsDatabaseResult(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", "growth-brief",
+		human("2026-10-31T09:00:00Z", "ранняя реплика"))
+	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»).\n")
+	fakeCorpusDB(t, e)
+	appendLines(t, p, time.Now(), human("2026-10-31T10:00:00Z", "оставь кэш сборки"))
+	oldOpen := openTranscript
+	openTranscript = func(path string) (*os.File, error) {
+		if path == p {
+			return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return oldOpen(path)
+	}
+	t.Cleanup(func() { openTranscript = oldOpen })
+	code, out, stderr := runUW(t, e, "--brief", b, "--until", "2026-10-31 11:00")
+	if code != exitUsage || !strings.Contains(out, "not found:") || !strings.Contains(stderr, p) || strings.Contains(stderr, "reading files instead") {
+		t.Fatalf("unreadable brief file: code %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestAcceptBriefLinkWholeLine(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-home-x-proj", "aaaa1111-0000",
