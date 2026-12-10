@@ -328,6 +328,9 @@ func keyOf(r *rand.Rand, from []string) string {
 // For random keys and events of every kind the key search of the files finds all that reading every line finds —
 // so no prefilter finds more — and the database answers the same.
 func TestWorktimeKeySearchProperty(t *testing.T) {
+	if testing.Short() {
+		t.Skip("property check runs in graft test-heavy")
+	}
 	const seed = 20261025
 	files, matches := 4000, 0
 	dir := t.TempDir()

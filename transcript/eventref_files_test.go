@@ -289,7 +289,7 @@ func TestRawEventsFromDBCancelDuringLargeRow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan struct{})
-	large := `{"type":"progress","padding":"` + strings.Repeat("x", 8<<20) + `"}`
+	large := `{"type":"progress","padding":"` + strings.Repeat("x", 64<<20) + `"}`
 	client := eventDBStreamFunc(func(_ context.Context, _ transcriptdb.Query, fn func([]string) error) error {
 		if err := fn([]string{"1", `{"type":"progress"}`}); err != nil {
 			return err

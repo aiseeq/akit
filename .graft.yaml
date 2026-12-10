@@ -14,6 +14,14 @@ tasks:
     remote: true
     run:
       - go test -timeout 0 -short -p {threads} -json {args} ./...
+  test-heavy:
+    desc: медленные проверки защиты; запускать перед release, также выполняется при install
+    tests: go
+    heavy: true
+    remote: true
+    run:
+      - go test -timeout 0 -p {threads} -json ./cmd/page-shot
+      - go test -timeout 0 -p {threads} -run '^(TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
   build:
     desc: собрать утилиты в bin/
     heavy: true
@@ -23,7 +31,7 @@ tasks:
   install:
     desc: поставить утилиты из bin/ в bin_dir (~/bin), только закоммиченное
     heavy: true
-    deps: [build]
+    deps: [build, test-heavy]
     run:
       - {install: bin/*}
   glint:

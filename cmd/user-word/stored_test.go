@@ -912,6 +912,9 @@ func TestStoredLongBrief(t *testing.T) {
 // Свойство: случайный транскрипт, загруженный частью, а потом выросший или усечённый, — база и файлы дают одинаковые
 // stdout и код.
 func TestStoredSameAsFilesRandom(t *testing.T) {
+	if testing.Short() {
+		t.Skip("random transcript equivalence check runs in graft test-heavy")
+	}
 	for seed := range uint64(200) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) { storedRandom(t, rand.New(rand.NewPCG(seed, 7))) })
 	}

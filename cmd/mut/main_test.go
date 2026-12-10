@@ -346,6 +346,9 @@ func TestHelpExitsZero(t *testing.T) {
 }
 
 func TestInterruptRestores(t *testing.T) {
+	if testing.Short() {
+		t.Skip("interrupt restoration check runs in graft test-heavy")
+	}
 	test := `package calc
 import("os";"time";"testing")
 func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}

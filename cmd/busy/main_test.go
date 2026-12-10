@@ -322,6 +322,9 @@ func TestParseArgsUnknownLastFlag(t *testing.T) {
 }
 
 func TestRushSetReplaceOffAndClosedStatus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("rush replacement check runs in graft test-heavy")
+	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home := t.TempDir()

@@ -1230,6 +1230,9 @@ func TestInotifyOverflowRebuildsSubscriptions(t *testing.T) {
 }
 
 func TestInotifyOverflowRebuildsWatchForRenamedFile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("kernel queue overflow check runs in graft test-heavy")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")
 	target := filepath.Join(dir, "original")

@@ -77,6 +77,9 @@ func newTestAllocator(t *testing.T) context.Context {
 
 func newLayoutTestBrowser(t *testing.T) context.Context {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("browser checks run in graft test-heavy")
+	}
 	newTestAllocator(t)
 	return sharedTestBrowser
 }
