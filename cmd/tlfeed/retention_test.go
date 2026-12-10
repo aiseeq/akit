@@ -171,7 +171,7 @@ func checkHarness(t *testing.T, home, path string, data []byte, events []retenti
 			if delay > 0 {
 				time.Sleep(delay)
 			}
-			fmt.Fprintf(w, "1\t%d\n", count)
+			fmt.Fprintf(w, "1\tclaude\t%d\n", count)
 		default:
 			t.Errorf("unexpected query: %s", q)
 			http.Error(w, "unexpected query", http.StatusBadRequest)
@@ -183,6 +183,45 @@ func checkHarness(t *testing.T, home, path string, data []byte, events []retenti
 		t.Fatal(err)
 	}
 	return &checker{srv: srv, db: "synthetic", home: home, out: &out}, ts
+}
+
+func TestRunCheckUsesStoredEventKindAfterRename(t *testing.T) {
+	old := time.Now().UTC().Truncate(time.Second).Add(-91 * 24 * time.Hour)
+	data := fmt.Appendf(nil, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":%q,"message":{"role":"user","content":"old"}}`+"\n", old.Format("2006-01-02T15:04:05.000Z"))
+	home := t.TempDir()
+	path := claudePath(home)
+	write(t, path, data)
+	events := []retentionEvent{{at: old, kind: "claude", role: "user"}}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		switch {
+		case strings.Contains(string(q), ".files FINAL"):
+			fmt.Fprintf(w, "%s\t1\t%d\t1\t0\t1\tcodex\n", path, len(data))
+		case strings.Contains(string(q), ".raw GROUP BY file_id"):
+			fmt.Fprintln(w, "1\t1\t1\t1")
+		case strings.Contains(string(q), ".events") && strings.Contains(string(q), "GROUP BY file_id"):
+			count, err := countRetainedSQL(string(q), events)
+			if err != nil {
+				t.Errorf("events query is not understood by synthetic server: %v", err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			fmt.Fprintf(w, "1\tclaude\t%d\n", count)
+		default:
+			t.Errorf("unexpected query: %s", q)
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--url", ts.URL, "--db", "synthetic", "--home", home, "--check"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 || stdout.String() != "check: 1 transcripts: ok=1 problems=0\n" {
+		t.Fatalf("run --check: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
 }
 
 func TestCheckFileWithExpiredEvents(t *testing.T) {
@@ -232,7 +271,7 @@ func TestCheckUsesTranscriptKind(t *testing.T) {
 	write(t, path, data)
 	c := &checker{out: io.Discard}
 	r := []string{path, "1", strconv.Itoa(len(data)), "1", "0", "1", "codex"}
-	if err := c.checkFile(path, r, [2]string{"1", "1"}, "0", now); err != nil {
+	if err := c.checkFile(path, r, [2]string{"1", "1"}, "0", "codex", now); err != nil {
 		t.Fatal(err)
 	}
 	if c.bad != 0 {
