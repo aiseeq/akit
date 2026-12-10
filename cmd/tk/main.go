@@ -2272,6 +2272,9 @@ func loadCachedTasks(dir string) ([]task, error) {
 		return loadTasks(dir, true)
 	}
 	cache, previous := readParseCacheEntries(cachePath, binary)
+	cacheNow := parseCacheNow()
+	markParseCacheUsed(cachePath, cacheNow)
+	pruneParseCache(filepath.Dir(cachePath), cacheNow)
 	var tasks []task
 	seen := make(map[string]bool)
 	for _, entry := range entries {

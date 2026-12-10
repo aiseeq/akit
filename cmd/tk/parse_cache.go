@@ -21,12 +21,19 @@ import (
 const parseCacheVersion = 6
 const parseCacheRacyWindow = 2 * time.Second
 
+// parseCacheRetention drops a cache nobody read for a week. A cache is keyed by the absolute ticket directory, so a
+// caller that lists tickets through a fresh temporary root leaves a new file on every run; a week bounds those, and a
+// project left longer only parses its tickets once more.
+const parseCacheRetention = 7 * 24 * time.Hour
+const parseCacheCleanupInterval = 24 * time.Hour
+
 var parseCacheAfterStat func(string)
 var parseCacheBeforeRead func(string)
 var parseCacheBeforeFileRead func(string)
 var parseCacheBeforeFileWrite func(string)
 var parseCacheBeforePath func()
 var parseCacheBeforeLinkedFind func()
+var parseCacheBeforeCleanupWalk func(string)
 var parseCacheNow = time.Now
 var parseCacheExecutableInfo = executableFileInfo
 var parseCacheCTime = func(info os.FileInfo) int64 {
@@ -108,6 +115,49 @@ func parseCachePathFor(dir, ticket string) (string, string, error) {
 	digest := sha256.Sum256([]byte(absDir))
 	path := filepath.Join(base, "tk", "parse", hex.EncodeToString(digest[:])+".gz")
 	return path, absTicket, nil
+}
+
+// pruneParseCache removes inactive per-directory caches; their source tickets may have changed or vanished.
+// A marker limits the directory walk to once per day, and every failure is optional cache maintenance.
+func pruneParseCache(dir string, now time.Time) {
+	marker := filepath.Join(dir, ".cleanup-day")
+	if info, err := os.Stat(marker); err == nil && now.Sub(info.ModTime()) < parseCacheCleanupInterval {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	markerFile, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_ = markerFile.Close()
+	if err := os.Chtimes(marker, now, now); err != nil {
+		return
+	}
+	if parseCacheBeforeCleanupWalk != nil {
+		parseCacheBeforeCleanupWalk(dir)
+	}
+	files, err := os.ReadDir(dir) // ReadDir returns names and metadata without opening cache contents.
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-parseCacheRetention)
+	for _, file := range files {
+		if file.IsDir() || filepath.Ext(file.Name()) != ".gz" {
+			continue
+		}
+		info, err := file.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, file.Name()))
+		}
+	}
+}
+
+func markParseCacheUsed(path string, now time.Time) {
+	if _, err := os.Stat(path); err == nil {
+		_ = os.Chtimes(path, now, now)
+	}
 }
 
 func cacheStat(info os.FileInfo) (int64, int64, string) {
