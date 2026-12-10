@@ -155,7 +155,7 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.commands(q, body.String(), f, row)
 		case "wait-completions":
 			s.completions(body.String(), f, row)
-		case "wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-records":
+		case "wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-completed-mark", "wait-completed-old", "wait-completed-marked", "wait-completed-raw", "wait-records":
 		default:
 			s.t.Errorf("unknown query %s", name)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -281,25 +282,35 @@ func (d *dbPath) waitSides(q chQuery) (map[uint64][4]waitSide, error) {
 // completion sends the rollout to its lines.
 func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, rest []waitFile, err error) {
 	var ask []waitFile
-	var first []uint64
+	firstByID := make(map[uint64]uint64)
 	for i := range files {
 		if waitrec.IsRollout(files[i].src.Path) {
-			ask, first = append(ask, files[i].waitFile), append(first, files[i].first)
+			ask = append(ask, files[i].waitFile)
+			firstByID[files[i].row.ID] = files[i].first
 		}
 	}
 	if len(ask) == 0 {
 		return files, nil, nil
 	}
 	params := d.waitParams(ask)
+	first := make([]uint64, len(ask))
+	for i := range ask {
+		first[i] = firstByID[ask[i].row.ID]
+	}
 	params["first"] = chUints(first)
 	covered := "file_id IN (SELECT file_id FROM wait_complete_files FINAL WHERE parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0)))"
-	retained := "toDateTime(ts) >= {retained:DateTime64(3, 'UTC')}"
 	params["retained"] = chTime(transcript.EventRetentionBoundary(d.e.now))
-	sides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
-		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND NOT (` + covered + " AND toDateTime(fromUnixTimestamp64Milli(JSONExtractInt(raw, 'payload', 'completed_at_ms'), 'UTC')) >= {retained:DateTime64(3, 'UTC')})" +
-		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND " + retained + " AND (" + covered + ")" +
-		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
-		") GROUP BY file_id, side", Params: params, Settings: rawSettings})
+	// Separate the ordinary marked files from the raw fallback before building either data query. In particular,
+	// the SQL for a current mark contains no reference to raw, so ClickHouse cannot open its parts speculatively.
+	markedIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed-mark", SQL: waitCompletedMarkSQL(), Params: params})
+	if err != nil {
+		return nil, nil, err
+	}
+	oldIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed-old", SQL: waitCompletedOldSQL(), Params: params})
+	if err != nil {
+		return nil, nil, err
+	}
+	sides, err := d.waitCompletedSides(ask, firstByID, markedIDs, oldIDs, params["retained"], covered)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -316,6 +327,85 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 		complete = append(complete, f)
 	}
 	return complete, rest, nil
+}
+
+func (d *dbPath) waitCompletedIDs(query chQuery) (map[uint64]bool, error) {
+	rows, err := d.waitQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[uint64]bool, len(rows))
+	for _, row := range rows {
+		if len(row) != 1 {
+			return nil, fmt.Errorf("%s: got %d fields, want 1", query.Name, len(row))
+		}
+		p := fields{row: row}
+		id := p.uint(0)
+		if p.err != nil {
+			return nil, p.err
+		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+func (d *dbPath) waitCompletedSides(ask []waitFile, firstByID map[uint64]uint64, markedIDs, oldIDs map[uint64]bool, retained, covered string) (map[uint64][4]waitSide, error) {
+	var active, fallback []waitFile
+	var activeFirst, fallbackFirst []uint64
+	for i := range ask {
+		f := &ask[i]
+		if markedIDs[f.row.ID] && !oldIDs[f.row.ID] {
+			active, activeFirst = append(active, *f), append(activeFirst, firstByID[f.row.ID])
+		} else {
+			fallback, fallbackFirst = append(fallback, *f), append(fallbackFirst, firstByID[f.row.ID])
+		}
+	}
+	var sides map[uint64][4]waitSide
+	if len(active) > 0 {
+		params := d.waitParams(active)
+		params["first"], params["retained"] = chUints(activeFirst), retained
+		var err error
+		sides, err = d.waitSides(chQuery{Name: "wait-completed-marked", SQL: waitCompletedMarkedSQL(), Params: params})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(fallback) > 0 {
+		params := d.waitParams(fallback)
+		params["first"], params["retained"] = chUints(fallbackFirst), retained
+		fallbackSides, err := d.waitSides(chQuery{Name: "wait-completed-raw", SQL: waitCompletedRawSQL(covered), Params: params, Settings: rawSettings})
+		if err != nil {
+			return nil, err
+		}
+		if sides == nil {
+			sides = make(map[uint64][4]waitSide)
+		}
+		maps.Copy(sides, fallbackSides)
+	}
+	return sides, nil
+}
+
+func waitCompletedMarkedSQL() string {
+	return "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
+		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) >= {retained:DateTime64(3, 'UTC')}" +
+		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
+		") GROUP BY file_id, side"
+}
+
+func waitCompletedMarkSQL() string {
+	return "SELECT file_id FROM wait_complete_files FINAL WHERE file_id IN {files:Array(UInt64)} AND parser_ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND lines >= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+}
+
+func waitCompletedOldSQL() string {
+	return "SELECT file_id FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id UNION DISTINCT SELECT file_id FROM events WHERE role = 'cmd' AND " + waitLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id"
+}
+
+func waitCompletedRawSQL(covered string) string {
+	return "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
+		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND (NOT (` + covered + ") OR (file_id, line) IN (SELECT file_id, line FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} UNION DISTINCT SELECT file_id, line FROM events WHERE role = 'cmd' AND " + waitLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')}))" +
+		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) >= {retained:DateTime64(3, 'UTC')} AND (" + covered + ")" +
+		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
+		") GROUP BY file_id, side"
 }
 
 func (d *dbPath) waitTellRaw(path, why string) {

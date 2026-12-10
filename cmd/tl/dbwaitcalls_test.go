@@ -98,7 +98,7 @@ const (
 		"FROM wait_calls WHERE " + wantWaitRows + " AND (rec = 'done' AND " + wantWaitFirst + " OR rec IN ('cmd', 'out') AND " + wantTaken + ") ORDER BY file_id, line, seq, rec FORMAT TabSeparated"
 )
 
-var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-records"}
+var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-completed-mark", "wait-completed-old", "wait-completed-marked", "wait-completed-raw", "wait-records"}
 
 // waitIDsRe is the pattern of waitIDs in the SQL.
 var waitIDsRe = regexp.MustCompile(`"(?:id|call_id)":\s*"([^"]+)"`)
@@ -106,7 +106,7 @@ var waitIDsRe = regexp.MustCompile(`"(?:id|call_id)":\s*"([^"]+)"`)
 // waitCalls answers the queries of wait_calls; false — it answered that there is no such table.
 func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.ResponseWriter, row func(...any)) bool {
 	whole := name == "wait-covered" && sql == wantCoveredWhole || name == "wait-early"
-	if want := map[string]string{"wait-recorded": wantRecorded, "wait-covered": wantCovered, "wait-early": wantEarly, "wait-completed": wantCompleted, "wait-records": wantRecords}[name]; name != "wait-completed" && sql != want && !(whole && name == "wait-covered") {
+	if want := map[string]string{"wait-recorded": wantRecorded, "wait-covered": wantCovered, "wait-completed-mark": waitCompletedMarkSQL() + " FORMAT TabSeparated", "wait-completed-old": waitCompletedOldSQL() + " FORMAT TabSeparated", "wait-completed-marked": waitCompletedMarkedSQL() + " FORMAT TabSeparated", "wait-completed-raw": waitCompletedRawSQL(wantWaitCoveredFiles) + " FORMAT TabSeparated", "wait-records": wantRecords}[name]; name != "wait-completed" && sql != want && !whole {
 		s.t.Errorf("%s:\n%s\nwant %s", name, sql, want)
 	}
 	// a query of raw holds long texts: it goes with the small blocks of rawSettings
@@ -130,6 +130,34 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		last, err := strconv.Atoi(lines[at])
 		if err != nil {
 			s.t.Error(err)
+		}
+		if name == "wait-completed-mark" {
+			if mark, ok := s.coverage[f.id]; ok && mark.gen == waitGen && mark.lines >= last && mark.parserVersion == waitrec.Version && q.Get("param_ver") == strconv.Itoa(mark.parserVersion) {
+				row(f.id)
+			}
+			continue
+		}
+		if name == "wait-completed-old" {
+			boundary := chParseTime(s.t, q.Get("param_retained"))
+			old := false
+			for _, r := range s.waits[f.id] {
+				if r.rec == "done" && r.record.Line >= firstFromQuery(q, at) && r.record.Time.Before(boundary) {
+					old = true
+				}
+			}
+			for _, e := range f.events {
+				if e.ev.Role == transcript.Cmd && e.ev.Line <= last && e.ev.Line >= firstFromQuery(q, at) && e.ev.Time.Before(boundary) {
+					old = true
+				}
+			}
+			if old {
+				row(f.id)
+			}
+			continue
+		}
+		if name == "wait-completed-marked" || name == "wait-completed-raw" {
+			s.waitCompletedSides(name, f, last, firstFromQuery(q, at), q, row)
+			continue
 		}
 		took := func(r waitCallRow) bool {
 			return strconv.Itoa(r.ver) == q.Get("param_ver") && strconv.FormatUint(r.gen, 10) == gens[at] && r.record.Line <= last
@@ -351,6 +379,77 @@ func (s *waitCH) waitCalls(name string, q url.Values, sql string, w http.Respons
 		}
 	}
 	return true
+}
+
+func firstFromQuery(q url.Values, at int) int {
+	values := chArray(q.Get("param_first"))
+	if at < 0 || at >= len(values) {
+		return 1
+	}
+	n, _ := strconv.Atoi(values[at])
+	return n
+}
+
+func (s *waitCH) waitCompletedSides(name string, f *chFile, last, first int, q url.Values, row func(...any)) {
+	boundary := chParseTime(s.t, q.Get("param_retained"))
+	mark, ok := s.coverage[f.id]
+	covered := ok && mark.gen == waitGen && mark.lines >= last && mark.parserVersion == waitrec.Version && q.Get("param_ver") == strconv.Itoa(mark.parserVersion)
+	type total struct{ count, hash, bytes uint64 }
+	var linesSide, callsSide total
+	add := func(side *total, line int, bytes int) {
+		side.count++
+		side.hash ^= uint64(line)
+		side.bytes += uint64(bytes)
+	}
+	if name == "wait-completed-raw" {
+		results, err := transcript.CodexCommandResults(f.path)
+		if err != nil {
+			s.t.Errorf("raw completion timestamps: %v", err)
+		}
+		times := map[int]time.Time{}
+		for _, result := range results {
+			times[result.Line] = result.Completed
+		}
+		readRaw := false
+		for i, raw := range f.raw[:min(last, len(f.raw))] {
+			line := i + 1
+			if line < first || !strings.Contains(raw, `"CommandExecution"`) || strings.Contains(raw, `"exit_code":-`) {
+				continue
+			}
+			if covered && !times[line].Before(boundary) {
+				continue
+			}
+			add(&linesSide, line, 0)
+			readRaw = true
+		}
+		if readRaw {
+			s.mu.Lock()
+			s.rawChecked = append(s.rawChecked, f.path)
+			s.mu.Unlock()
+		}
+	}
+	for _, r := range s.waits[f.id] {
+		if r.rec != "done" || r.record.Line < first || r.record.Line > last {
+			continue
+		}
+		if name == "wait-completed-marked" {
+			add(&callsSide, r.record.Line, len(r.record.Command))
+			if !r.record.Time.Before(boundary) {
+				add(&linesSide, r.record.Line, 0)
+			}
+		} else {
+			add(&callsSide, r.record.Line, len(r.record.Command))
+			if covered && !r.record.Time.Before(boundary) {
+				add(&linesSide, r.record.Line, 0)
+			}
+		}
+	}
+	if linesSide.count > 0 {
+		row(f.id, "lines", linesSide.count, linesSide.hash, linesSide.bytes, 0, linesSide.count, 0)
+	}
+	if callsSide.count > 0 {
+		row(f.id, "calls", callsSide.count, callsSide.hash, callsSide.bytes, 0, callsSide.count, 0)
+	}
 }
 
 // Fully loaded rollouts have a coverage mark, so wait-completed reads no raw lines for them.
@@ -604,14 +703,14 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 			w.Header().Set("X-ClickHouse-Exception-Code", "241")
 			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
 		}},
-		{"completions refused", "wait-completed", "code 241", func(w http.ResponseWriter) {
+		{"completions refused", "wait-completed-mark", "code 241", func(w http.ResponseWriter) {
 			w.Header().Set("X-ClickHouse-Exception-Code", "241")
 			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
 		}},
 		{"fields", "wait-covered", "wait-covered: 4 fields in a row", row("1", "events", "2", "3")},
 		{"id", "wait-covered", `"x"`, row("x", "events", "2", "3", "4", "5", "6", "7")},
 		{"number", "wait-covered", `"x"`, row("1", "calls", "2", "3", "4", "5", "6", "x")},
-		{"completion fields", "wait-completed", "wait-completed: 4 fields in a row", row("1", "lines", "2", "3")},
+		{"completion fields", "wait-completed-marked", "wait-completed-marked: 4 fields in a row", row("1", "lines", "2", "3")},
 		{"record fields", "wait-records", "2 fields in a row", row("1", "2")},
 		{"record id", "wait-records", `"x"`, record(0, "x")},
 		{"record line", "wait-records", `"x"`, record(1, "x")},
