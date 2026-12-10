@@ -403,13 +403,13 @@ func (l *loader) visit(path string) error {
 		l.logf("%v", err)
 		return nil
 	}
-	if st.Size() == f.size && st.ModTime().Unix() == f.mtime.Unix() && transcript.Inode(st) == f.inode && f.complete <= f.ingested && f.evLines >= f.lines && !f.stale {
+	if st.Size() == f.size && st.ModTime().UnixMilli() == f.mtime.UnixMilli() && transcript.Inode(st) == f.inode && f.complete <= f.ingested && f.evLines >= f.lines && !f.stale {
 		return nil
 	}
 	if err := l.checkTail(f, st.Size()); err != nil {
 		return err
 	}
-	changed := f.inode != transcript.Inode(st) || f.mtime.Unix() != st.ModTime().Unix() || f.size != st.Size()
+	changed := f.inode != transcript.Inode(st) || f.mtime.UnixMilli() != st.ModTime().UnixMilli() || f.size != st.Size()
 	f.size, f.mtime, f.inode = st.Size(), st.ModTime(), transcript.Inode(st)
 	if changed && l.now().Sub(f.mtime) < recentTask {
 		l.dirs.activate(path) // a worker task written to again: its session folders are watched from now

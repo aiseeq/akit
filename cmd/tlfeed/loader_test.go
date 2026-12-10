@@ -1775,3 +1775,37 @@ func TestStoreFilesManyFitsURI(t *testing.T) {
 		t.Fatalf("files rows %d, want %d", got, n)
 	}
 }
+
+// A transcript rewritten at the same size within the second of its load is read again, by a loader that goes on and by
+// one started anew; one that stayed as it was is not.
+func TestRewriteOfSameSizeWithinSecond(t *testing.T) {
+	at := time.Now().Truncate(time.Second).Add(-time.Minute)
+	line := func(text string) []byte {
+		return []byte(`{"type":"user","timestamp":"2026-10-31T10:00:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n")
+	}
+	for _, restarted := range []bool{false, true} {
+		h := newHarness(t)
+		path := claudePath(h.home)
+		save := func(text string, mtime time.Time) {
+			write(t, path, line(text))
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save("first", at.Add(10*time.Millisecond+300*time.Microsecond))
+		l := h.loader(nil)
+		gen := h.same(l, path).gen
+		if restarted {
+			l = h.loader(nil)
+		}
+		h.pass(l)
+		if f := h.same(l, path); f.gen != gen {
+			t.Errorf("restarted %t: gen %d of the same file, was %d", restarted, f.gen, gen)
+		}
+		save("other", at.Add(20*time.Millisecond))
+		h.pass(l)
+		if f := h.same(l, path); f.gen == gen {
+			t.Errorf("restarted %t: the rewrite was not seen", restarted)
+		}
+	}
+}
