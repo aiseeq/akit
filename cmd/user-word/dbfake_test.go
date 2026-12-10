@@ -250,42 +250,66 @@ func (c fakeCorpus) answer(sql string, params map[string]string) ([][]string, er
 		return c.candidates(sql, params)
 	case strings.Contains(sql, "countIf("):
 		return c.counts(sql, params)
+	case strings.Contains(sql, "FROM events INNER JOIN files FINAL USING (file_id) WHERE files.path IN {paths:Array(String)}"):
+		if !strings.Contains(sql, "events.ts >= {from:DateTime64(3, 'UTC')}") ||
+			!strings.Contains(sql, "events.ts <= {until:DateTime64(3, 'UTC')}") {
+			return nil, fmt.Errorf("brief query is missing its time bounds")
+		}
+		return c.briefRows(params)
 	case sql == search.String()+" ORDER BY events.ts, files.path, events.line", sql == fakeLinesSQL:
 		return c.eventRows(sql, params)
-	case sql == fakeBriefSQL:
-		paths, err := arrayParam(params["paths"])
-		if err != nil {
-			return nil, err
-		}
-		from, err1 := timeParam(params["from"])
-		until, err2 := timeParam(params["until"])
-		if err1 != nil || err2 != nil {
-			return nil, fmt.Errorf("brief line times %v", params)
-		}
-		var selected []fakeEvent
-		agentFrom, agentErr := timeParam(params["agent_from"])
-		if agentErr != nil {
-			return nil, fmt.Errorf("brief agent time %v", params)
-		}
-		for _, ev := range c.events {
-			inWindow := slices.Contains([]string{"user", "ask"}, ev.role) && !ev.ts.Before(from) || ev.role == "agent" && !ev.ts.Before(agentFrom)
-			if slices.Contains(paths, ev.path) && inWindow && !ev.ts.After(until) && ev.line <= c.evLines[ev.path] {
-				selected = append(selected, ev)
-			}
-		}
-		slices.SortStableFunc(selected, func(a, b fakeEvent) int {
-			if d := strings.Compare(a.path, b.path); d != 0 {
-				return d
-			}
-			return a.line - b.line
-		})
-		var rows [][]string
-		for _, ev := range selected {
-			rows = append(rows, []string{ev.path, strconv.FormatUint(ev.fileID, 10), strconv.Itoa(ev.line), strconv.FormatInt(ev.ts.UnixMilli(), 10), ev.role, ev.text, strconv.Itoa(ev.images), strconv.Itoa(c.bad[ev.path]), strconv.Itoa(c.evLines[ev.path]), strconv.FormatInt(c.ingested[ev.path], 10), strconv.FormatInt(c.sizes[ev.path], 10), strconv.Itoa(c.lines[ev.path])})
-		}
-		return rows, nil
 	}
 	return nil, fmt.Errorf("unknown query")
+}
+
+func TestFakeBriefQueryRequiresBothTimeBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{name: "from", sql: strings.Replace(fakeBriefSQL, "events.ts >= {from:DateTime64(3, 'UTC')}", "events.ts >= {until:DateTime64(3, 'UTC')}", 1)},
+		{name: "until", sql: strings.Replace(fakeBriefSQL, " AND events.ts <= {until:DateTime64(3, 'UTC')}", "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := (fakeCorpus{}).answer(tc.sql, map[string]string{}); err == nil {
+				t.Fatal("fake accepted brief query without the expected time bound")
+			}
+		})
+	}
+}
+
+func (c fakeCorpus) briefRows(params map[string]string) ([][]string, error) {
+	paths, err := arrayParam(params["paths"])
+	if err != nil {
+		return nil, err
+	}
+	from, err1 := timeParam(params["from"])
+	until, err2 := timeParam(params["until"])
+	if err1 != nil || err2 != nil {
+		return nil, fmt.Errorf("brief line times %v", params)
+	}
+	var selected []fakeEvent
+	agentFrom, agentErr := timeParam(params["agent_from"])
+	if agentErr != nil {
+		return nil, fmt.Errorf("brief agent time %v", params)
+	}
+	for _, ev := range c.events {
+		inWindow := slices.Contains([]string{"user", "ask"}, ev.role) && !ev.ts.Before(from) || ev.role == "agent" && !ev.ts.Before(agentFrom)
+		if slices.Contains(paths, ev.path) && inWindow && !ev.ts.After(until) && ev.line <= c.evLines[ev.path] {
+			selected = append(selected, ev)
+		}
+	}
+	slices.SortStableFunc(selected, func(a, b fakeEvent) int {
+		if d := strings.Compare(a.path, b.path); d != 0 {
+			return d
+		}
+		return a.line - b.line
+	})
+	var rows [][]string
+	for _, ev := range selected {
+		rows = append(rows, []string{ev.path, strconv.FormatUint(ev.fileID, 10), strconv.Itoa(ev.line), strconv.FormatInt(ev.ts.UnixMilli(), 10), ev.role, ev.text, strconv.Itoa(ev.images), strconv.Itoa(c.bad[ev.path]), strconv.Itoa(c.evLines[ev.path]), strconv.FormatInt(c.ingested[ev.path], 10), strconv.FormatInt(c.sizes[ev.path], 10), strconv.Itoa(c.lines[ev.path])})
+	}
+	return rows, nil
 }
 
 // eventRows — the rows of the lines and search queries.

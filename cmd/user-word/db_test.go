@@ -389,3 +389,57 @@ func failingRaw(t *testing.T) *httptest.Server {
 	t.Setenv("TL_CLICKHOUSE_URL", server.URL)
 	return server
 }
+
+func TestBriefDatabaseFailureAfterHitAndRemovedTranscript(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", "brief-gone-after-hit", human("2026-10-31T10:00:00Z", "needle phrase"))
+	brief := writeBrief(t, t.TempDir(), "Ссылка `user-word "+p+" 'needle'`.\n")
+	corpus := loadFakeCorpus(t, e.home)
+	healthyLoader(t, e.home, time.Now())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		sql := string(body)
+		params := map[string]string{"log_comment": r.URL.Query().Get("log_comment")}
+		for name, values := range r.URL.Query() {
+			if after, ok := strings.CutPrefix(name, "param_"); ok {
+				params[after] = values[0]
+			}
+		}
+		if strings.HasPrefix(sql, "SELECT toString(events.file_id)") {
+			if err := os.Remove(p); err != nil {
+				t.Error(err)
+			}
+			http.Error(w, "synthetic unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if answer, ok := corpus.stream(sql, params); ok {
+			_, _ = fmt.Fprint(w, answer)
+			return
+		}
+		rows, err := corpus.answer(strings.TrimSuffix(sql, " FORMAT TabSeparated"), params)
+		if err != nil {
+			t.Errorf("fake database: %v in %s", err, sql)
+			return
+		}
+		for _, row := range rows {
+			for i, field := range row {
+				if i > 0 {
+					_, _ = fmt.Fprint(w, "\t")
+				}
+				_, _ = fmt.Fprint(w, transcriptdb.TSVEscape(field))
+			}
+			_, _ = fmt.Fprint(w, "\n")
+		}
+	}))
+	defer server.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", server.URL)
+	t.Setenv("TL_BACKEND", "db")
+	code, _, stderr := runUW(t, e, "--brief", brief, "--until", "2026-10-31 11:00")
+	if code == 0 || !strings.Contains(stderr, "database did not answer") || !strings.Contains(stderr, p) {
+		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+}
