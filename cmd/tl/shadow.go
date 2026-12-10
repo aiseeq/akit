@@ -1101,8 +1101,13 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		}
 		keys := answerKeysWithin(fileAnswer, opts, spec.Cutoff, spec.Limits)
 		rec.FilesS, rec.FilesCode, rec.FilesKeys = round3(time.Since(start).Seconds()), code, len(keys)
-		rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keys, spec.Keys)
-		if code != spec.PrimaryCode {
+		dbKeys, removed := keepKeysWithFiles(spec.Keys)
+		if spec.Limits != nil {
+			dbKeys = filterShadowLines(dbKeys, spec.Limits)
+		}
+		rec.DBKeys = len(dbKeys)
+		rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keys, dbKeys)
+		if code != spec.PrimaryCode && (!removed || rec.Diff != 0) {
 			rec.Error = fmt.Sprintf("exit %d through files, %d through database", code, spec.PrimaryCode)
 		}
 		return rec
@@ -1113,13 +1118,41 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		return rec
 	}
 	keys := answerKeysWithin(a, opts, spec.Cutoff, a.limits)
-	spec.Keys = filterShadowLines(spec.Keys, a.limits)
+	dbKeys, removed := keepKeysWithFiles(keys)
 	rec.DBKeys = len(keys)
-	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(spec.Keys, keys)
-	if code != spec.PrimaryCode {
+	// spec.Keys are the primary filesystem answer; only the repeated database keys are filtered.
+	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(spec.Keys, dbKeys)
+	if code != spec.PrimaryCode && (!removed || rec.Diff != 0) {
 		rec.Error = fmt.Sprintf("exit %d through the database, %d through files", code, spec.PrimaryCode)
 	}
 	return rec
+}
+
+var shadowStat = os.Stat
+
+// keepKeysWithFiles drops database keys for paths that no longer exist. A stat error such as permission denied
+// keeps the key: an unreadable transcript is still present and remains a real shadow difference.
+func keepKeysWithFiles(keys []string) ([]string, bool) {
+	kept := make([]string, 0, len(keys))
+	removed := false
+	for _, key := range keys {
+		at := strings.LastIndexByte(key, ':')
+		if at < 0 {
+			kept = append(kept, key)
+			continue
+		}
+		line := key[at+1:]
+		if line == "" || strings.Trim(line, "0123456789") != "" {
+			kept = append(kept, key)
+			continue
+		}
+		if _, err := shadowStat(key[:at]); errors.Is(err, os.ErrNotExist) {
+			removed = true
+			continue
+		}
+		kept = append(kept, key)
+	}
+	return kept, removed
 }
 
 func filterShadowLines(keys []string, limits map[string]int) []string {

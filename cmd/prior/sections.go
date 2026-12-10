@@ -641,6 +641,36 @@ func (f *replyLineFilter) mayMatch(lineAt int) bool {
 	return f.candidate == lineAt
 }
 
+func addDatabaseReplyTranscripts(hits []replyHit, transcripts map[string][]string) {
+	if activePriorDB == nil {
+		return
+	}
+	var missing []string
+	seen := make(map[string]struct{})
+	for _, h := range hits {
+		m := replyHeader.FindStringSubmatch(h.head)
+		if m == nil || len(transcripts[m[2]]) != 0 {
+			continue
+		}
+		if _, ok := seen[m[2]]; !ok {
+			seen[m[2]] = struct{}{}
+			missing = append(missing, m[2])
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	paths, err := activePriorDB.replyPaths(missing)
+	if err != nil {
+		fmt.Fprintf(activePriorDB.stderr, "prior: database: %v; reading files instead\n", err)
+		activePriorDB = nil
+		return
+	}
+	for id, path := range paths {
+		transcripts[id] = append(transcripts[id], path...)
+	}
+}
+
 // replies — реплики пользователя из журнала, который дописывает программа разбора daydigest: заголовок блока, «в ответ на»
 // (последняя фраза агента) и сама строка.
 func replies(w io.Writer, q query, s paths) {
@@ -652,10 +682,6 @@ func replies(w io.Writer, q query, s paths) {
 		fmt.Fprintf(w, "(нет журнала: %v)\n", err)
 		return
 	}
-	transcripts := indexTranscripts(s.projects)
-	if activePriorDB == nil && full != nil {
-		prewarmReplyTranscripts(s.replies, string(full), transcripts)
-	}
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
 		if activePriorDB != nil {
@@ -666,6 +692,11 @@ func replies(w io.Writer, q query, s paths) {
 	if len(hits) > maxReplies {
 		fmt.Fprintf(w, "(совпадений %d, ниже %d с наибольшим числом слов темы в блоке (вопрос агента и ответ), при равенстве - свежие: нужного нет - сузьте слова)\n", len(hits), maxReplies)
 		hits = topReplies(hits)
+	}
+	transcripts := indexTranscripts(s.projects)
+	addDatabaseReplyTranscripts(hits, transcripts)
+	if activePriorDB == nil && full != nil {
+		prewarmReplyTranscripts(s.replies, string(full), transcripts)
 	}
 	refs := make(map[string]string)
 	needlesByPath := make(map[string]map[string]struct{})

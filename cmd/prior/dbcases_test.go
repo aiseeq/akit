@@ -36,8 +36,10 @@ type priorFakeFile struct {
 // parameters it evaluates in Go. Any other statement gets an error, which prior takes for a failed database and
 // reads the files instead.
 type priorFakeCH struct {
-	t     *testing.T
-	files []*priorFakeFile
+	t       *testing.T
+	files   []*priorFakeFile
+	queries []string
+	ids     []string
 }
 
 const priorReplyEventsSQL = "SELECT toString(f.file_id), f.path, toString(toUnixTimestamp64Milli(e.ts)), toString(min(e.line)) " +
@@ -68,6 +70,10 @@ func newPriorFakeCH(t *testing.T, paths []string, unconfirmed map[string]int) *p
 
 func (s *priorFakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	s.queries = append(s.queries, q.Get("log_comment"))
+	if q.Get("log_comment") == "prior:reply_paths" {
+		s.ids = append(s.ids, q.Get("param_ids"))
+	}
 	body, _ := io.ReadAll(r.Body)
 	if r.Method != http.MethodPost || q.Get("readonly") != "1" {
 		s.t.Errorf("not a read-only POST: %s %v", r.Method, q)
@@ -75,6 +81,8 @@ func (s *priorFakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var answer bytes.Buffer
 	ok := false
 	switch q.Get("log_comment") {
+	case "prior:reply_paths":
+		ok = s.replyPaths(q, string(body), &answer)
 	case "prior:reply_events":
 		ok = s.replyEvents(q, string(body), &answer)
 	case "prior:reply_lines":
@@ -84,10 +92,34 @@ func (s *priorFakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "synthetic: unknown statement", http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Encoding", "gzip")
-	compressed := gzip.NewWriter(w)
-	_, _ = compressed.Write(answer.Bytes())
-	_ = compressed.Close()
+	if r.Header.Get("Accept-Encoding") == "gzip" {
+		w.Header().Set("Content-Encoding", "gzip")
+		compressed := gzip.NewWriter(w)
+		_, _ = compressed.Write(answer.Bytes())
+		_ = compressed.Close()
+	} else {
+		_, _ = w.Write(answer.Bytes())
+	}
+}
+
+func (s *priorFakeCH) replyPaths(q map[string][]string, sql string, answer io.Writer) bool {
+	if sql != "SELECT session, path FROM files FINAL WHERE kind = 'claude' AND session IN {ids:Array(String)} FORMAT TabSeparated" {
+		return false
+	}
+	ids := strings.Trim(first(q, "param_ids"), "[]")
+	wanted := make(map[string]struct{})
+	for _, id := range strings.Split(ids, ",") {
+		wanted[strings.Trim(id, "'")] = struct{}{}
+	}
+	for _, f := range s.files {
+		name := strings.TrimSuffix(filepath.Base(f.path), ".jsonl")
+		if len(name) >= 8 {
+			if _, ok := wanted[name[:8]]; ok {
+				_, _ = fmt.Fprintf(answer, "%s\t%s\n", name[:8], transcriptdb.TSVEscape(f.path))
+			}
+		}
+	}
+	return true
 }
 
 // replyEvents is reply_events: for each asked transcript and time, the first line of its confirmed events with

@@ -122,6 +122,113 @@ func TestPriorReplyLinesFromDatabase(t *testing.T) {
 	}
 }
 
+func TestPriorReplyLinesFromDatabaseWithoutTranscriptFile(t *testing.T) {
+	home, path := dbHome(t)
+	ch := newPriorFakeCH(t, []string{path}, nil)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	var stderr bytes.Buffer
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	defer func() { activePriorDB = nil }()
+	out := runPrior(t, home, "ключслово")
+	heads := replyHeads(out)
+	want := []string{
+		" · tl 1234abcd:2", " · tl 1234abcd:3", " · tl 1234abcd:4",
+	}
+	if len(heads) != len(want) {
+		t.Fatalf("reply heads = %q, want %d\n%s", heads, len(want), out)
+	}
+	for i, suffix := range want {
+		if !strings.HasSuffix(heads[i], suffix) {
+			t.Errorf("reply %d = %q, want suffix %q", i, heads[i], suffix)
+		}
+	}
+	if strings.Contains(out, "транскриптов сессии") || strings.Contains(stderr.String(), "reading files instead") {
+		t.Fatalf("removed transcript did not resolve cleanly: stdout=%s stderr=%s", out, stderr.String())
+	}
+	if strings.Count(strings.Join(ch.queries, ","), "prior:reply_paths") != 1 || len(ch.ids) != 1 || ch.ids[0] != "['1234abcd']" {
+		t.Fatalf("reply path lookup = queries %v ids %v", ch.queries, ch.ids)
+	}
+}
+
+func TestPriorReplyPathsReturnsEveryDatabasePath(t *testing.T) {
+	home, path := dbHome(t)
+	second := filepath.Join(home, ".claude/projects/-other", "1234abcd-ffff-ffff-ffff-ffffffffffff.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, second, string(data))
+	ch := newPriorFakeCH(t, []string{path, second}, nil)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	var stderr bytes.Buffer
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	defer func() { activePriorDB = nil }()
+	out := runPrior(t, home, "ключслово")
+	if !strings.Contains(out, "транскриптов сессии 1234abcd найдено 2") {
+		t.Fatalf("multiple database paths were not retained: %s", out)
+	}
+	if len(ch.ids) != 1 || ch.ids[0] != "['1234abcd']" {
+		t.Fatalf("reply path lookup ids = %v", ch.ids)
+	}
+}
+
+func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
+	home := t.TempDir()
+	projects := filepath.Join(home, ".claude/projects")
+	var journal strings.Builder
+	var ids []string
+	for i := 0; i < maxReplies+2; i++ {
+		id := fmt.Sprintf("%08x-0000-0000-0000-%012x", i+1, i+1)
+		ids = append(ids, id[:8])
+		path := filepath.Join(projects, fmt.Sprintf("-p%d", i), id+".jsonl")
+		stamp := time.Date(2026, 10, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339Nano)
+		write(t, path, fmt.Sprintf("{\"type\":\"user\",\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":\"ключслово\"}}\n", stamp))
+		journal.WriteString(fmt.Sprintf("### %s (01.10 03:00 CEST) · ~/x · claude %s\n  ключслово\n", stamp, id))
+	}
+	write(t, filepath.Join(home, ".claude/user-replies.md"), journal.String())
+	var paths []string
+	for i := range ids {
+		paths = append(paths, filepath.Join(projects, fmt.Sprintf("-p%d", i), fmt.Sprintf("%s-0000-0000-0000-%012x.jsonl", ids[i], i+1)))
+	}
+	ch := newPriorFakeCH(t, paths, nil)
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	var stderr bytes.Buffer
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	defer func() { activePriorDB = nil }()
+	out := runPrior(t, home, "ключслово")
+	var printed []string
+	for _, head := range replyHeads(out) {
+		head, _, _ = strings.Cut(head, " · tl")
+		m := replyHeader.FindStringSubmatch(head)
+		if m != nil {
+			printed = append(printed, m[2])
+		}
+	}
+	if len(printed) != maxReplies {
+		t.Fatalf("printed replies = %d, want %d; queries=%v", len(printed), maxReplies, ch.queries)
+	}
+	if len(ch.ids) != 1 || ch.ids[0] != transcriptdb.Strings(printed) {
+		t.Fatalf("lookup requests ids=%v, printed ids=%v; queries=%v", ch.ids, printed, ch.queries)
+	}
+}
+
 // Сервер отвечает ошибкой - предупреждение в stderr и строки из файлов: выдача та же, что без базы.
 func TestPriorDatabaseServerFailureFallsBackToFiles(t *testing.T) {
 	home, _ := dbHome(t)
@@ -139,6 +246,9 @@ func TestPriorDatabaseServerFailureFallsBackToFiles(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "reading files instead") || strings.Contains(stderr.String(), "данные актуальны") {
 		t.Errorf("stderr %q", stderr.String())
+	}
+	if got := strings.Count(stderr.String(), "reading files instead"); got != 1 {
+		t.Errorf("fallback warnings = %d, stderr %q", got, stderr.String())
 	}
 	if activePriorDB != nil {
 		t.Error("backend kept after a failed query")

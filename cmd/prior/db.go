@@ -47,6 +47,34 @@ type replyWindow struct {
 	last   int
 }
 
+// replyPaths finds database paths for the short session ids in the reply journal.
+func (d *priorDB) replyPaths(ids []string) (map[string][]string, error) {
+	paths := make(map[string][]string)
+	if len(ids) == 0 {
+		return paths, nil
+	}
+	rows, err := d.client.SelectTSV(context.Background(), transcriptdb.Query{Name: "reply_paths",
+		SQL:    "SELECT session, path FROM files FINAL WHERE kind = 'claude' AND session IN {ids:Array(String)}",
+		Params: map[string]string{"ids": transcriptdb.Strings(ids)}})
+	if err != nil {
+		return nil, err
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	for _, row := range rows {
+		if len(row) != 2 {
+			return nil, fmt.Errorf("reply paths: malformed row %q", row)
+		}
+		if _, ok := wanted[row[0]]; !ok {
+			return nil, fmt.Errorf("reply paths: unexpected session %q", row[0])
+		}
+		paths[row[0]] = append(paths[row[0]], row[1])
+	}
+	return paths, nil
+}
+
 func (w replyWindow) first() int { return max(1, w.last-replyLineWindow) }
 
 // timestampLines — для каждого транскрипта и иголки `"timestamp":"…"` номер первой строки (с 1), где она есть, как
