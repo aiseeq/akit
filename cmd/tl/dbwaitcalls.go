@@ -628,11 +628,10 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	}
 	start = time.Now()
 	complete, unsure, err := d.waitCompleted(covered)
-	if err != nil {
-		// Without the completion marks nothing is known to be complete, so the selection by stored commands may leave
-		// out a transcript whose calls are not stored: every transcript is read, whatever the query failed on.
-		d.waitReadAll = true
-	}
+	// Without the completion marks nothing is known to be complete, so the selection by stored commands may leave
+	// out a transcript whose calls are not stored: every transcript is read, whatever the query failed on. The error
+	// itself goes to waitRaw below.
+	d.waitReadAll = d.waitReadAll || err != nil
 	if err == nil {
 		d.tracef("wait completed", start, len(complete))
 		start = time.Now()
