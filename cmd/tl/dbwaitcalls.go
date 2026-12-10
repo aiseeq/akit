@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -629,7 +629,7 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	}
 	start = time.Now()
 	complete, unsure, err := d.waitCompleted(covered)
-	if err != nil && strings.Contains(err.Error(), "wait_complete_files") {
+	if server := (*chServerError)(nil); errors.As(err, &server) && server.UnknownTable() {
 		d.waitReadAll = true
 	}
 	if err == nil {

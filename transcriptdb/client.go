@@ -129,10 +129,14 @@ func (e *ServerError) Busy() bool { return e.code == tooManyQueries }
 // UnknownColumn reports whether the query names a column the table does not have.
 func (e *ServerError) UnknownColumn() bool { return e.code == unknownIdentifier }
 
-// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES, unknownIdentifier UNKNOWN_IDENTIFIER.
+// UnknownTable reports whether the query names a table that does not exist.
+func (e *ServerError) UnknownTable() bool { return e.code == unknownTable }
+
+// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES, unknownIdentifier UNKNOWN_IDENTIFIER, and unknownTable UNKNOWN_TABLE.
 const (
 	tooManyQueries    = "202"
 	unknownIdentifier = "47"
+	unknownTable      = "60"
 )
 
 // Query is one read: the statement with typed parameters, their values and the settings of this query.
