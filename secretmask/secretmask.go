@@ -2093,7 +2093,7 @@ func nameMatchAt(text string, ix []int) (contextMatch, bool) {
 }
 
 func namedValueIsSecret(text string, nameAt int, name, kind, delimiter string, value contextValue) bool {
-	if passIdentifierLabel(name, delimiter, text[value.start:value.end]) {
+	if !value.quoted && passIdentifierLabel(name, delimiter, text[value.start:value.end]) {
 		return false
 	}
 	shortValue := strings.TrimRight(text[value.start:value.end], ",;")

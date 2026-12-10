@@ -90,3 +90,13 @@ func TestPassRussianValueHiddenOutsideProse(t *testing.T) {
 		}
 	}
 }
+
+// A quoted value after a status-slug label is hidden whole, as without the slug rule: only the bare status word of
+// a ticket line is left in place, the rest of the line is masked as before.
+func TestStatusSlugQuotedValueHidden(t *testing.T) {
+	for _, line := range []string{`my-db-pass: "PASS xY9secret"`, `prod-db-pass: 'FAIL s3cr3tq'`} {
+		if got, _ := Mask(line); strings.Contains(got, "xY9secret") || strings.Contains(got, "s3cr3tq") {
+			t.Errorf("Mask(%q) = %q, want the quoted value hidden", line, got)
+		}
+	}
+}
