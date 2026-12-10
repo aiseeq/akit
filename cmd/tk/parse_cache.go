@@ -121,8 +121,11 @@ func parseCachePathFor(dir, ticket string) (string, string, error) {
 // A marker limits the directory walk to once per day, and every failure is optional cache maintenance.
 func pruneParseCache(dir string, now time.Time) {
 	marker := filepath.Join(dir, ".cleanup-day")
-	if info, err := os.Stat(marker); err == nil && now.Sub(info.ModTime()) < parseCacheCleanupInterval {
-		return
+	if info, err := os.Stat(marker); err == nil {
+		// A marker from the future (the clock went back) does not hold the walk off.
+		if age := now.Sub(info.ModTime()); age >= 0 && age < parseCacheCleanupInterval {
+			return
+		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
@@ -144,7 +147,7 @@ func pruneParseCache(dir string, now time.Time) {
 	}
 	cutoff := now.Add(-parseCacheRetention)
 	for _, file := range files {
-		if file.IsDir() || filepath.Ext(file.Name()) != ".gz" {
+		if file.IsDir() || !isParseCacheName(file.Name()) {
 			continue
 		}
 		info, err := file.Info()
@@ -152,6 +155,13 @@ func pruneParseCache(dir string, now time.Time) {
 			_ = os.Remove(filepath.Join(dir, file.Name()))
 		}
 	}
+}
+
+// isParseCacheName reports whether the name is one parseCachePathFor makes: the hex SHA-256 of a ticket directory.
+func isParseCacheName(name string) bool {
+	digest, gz := strings.CutSuffix(name, ".gz")
+	decoded, err := hex.DecodeString(digest)
+	return gz && err == nil && len(decoded) == sha256.Size
 }
 
 func markParseCacheUsed(path string, now time.Time) {

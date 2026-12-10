@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,12 +31,15 @@ func TestParseCacheRetentionAndDailyCleanupThroughRunMain(t *testing.T) {
 	if err := os.Chtimes(cachePath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	stalePath := filepath.Join(cacheDir, "stale.gz")
-	if err := os.WriteFile(stalePath, []byte("stale"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(stalePath, old, old); err != nil {
-		t.Fatal(err)
+	stalePath := filepath.Join(cacheDir, strings.Repeat("ab", 32)+".gz")
+	foreignPath := filepath.Join(cacheDir, "backup.gz") // not a name of the cache: it stays whatever its age
+	for _, path := range []string{stalePath, foreignPath} {
+		if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	freshPath := filepath.Join(cacheDir, "fresh.gz")
 	if err := os.WriteFile(freshPath, []byte("fresh"), 0o600); err != nil {
@@ -71,7 +75,7 @@ func TestParseCacheRetentionAndDailyCleanupThroughRunMain(t *testing.T) {
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Fatalf("stale cache remains, stat error = %v", err)
 	}
-	for _, path := range []string{cachePath, freshPath} {
+	for _, path := range []string{cachePath, freshPath, foreignPath} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("freshly used cache %s: %v", path, err)
 		}
@@ -83,5 +87,13 @@ func TestParseCacheRetentionAndDailyCleanupThroughRunMain(t *testing.T) {
 	run()
 	if walks != 1 {
 		t.Fatalf("cleanup directory walks after same-day run = %d, want 1", walks)
+	}
+	future := now.Add(48 * time.Hour) // the clock went back: the marker does not hold the walk off
+	if err := os.Chtimes(marker, future, future); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if walks != 2 {
+		t.Fatalf("cleanup directory walks with a future marker = %d, want 2", walks)
 	}
 }
