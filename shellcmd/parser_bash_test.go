@@ -130,6 +130,34 @@ func TestPrefixedDeclarationIsCall(t *testing.T) {
 	}
 }
 
+// The prefix of a declaration may stay in the shell: in POSIX mode, or when the declaration names the variable.
+func TestPrefixOfArrayDeclarationIsWrite(t *testing.T) {
+	for _, src := range []string{
+		`X=echo; X=rm export X A=(1); "$X" -rf /target`,
+		`set -o posix; X=echo; X=rm readonly A=(1); "$X" -rf /target`,
+		`X=echo; f() { X=rm export X A=(1); }; f; "$X" -rf /target`,
+	} {
+		calls, err := Calls(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last := calls[len(calls)-1]; last.Name != "$X" {
+			t.Errorf("%s: the last call is %q, want it unknown", src, last.Name)
+		}
+		// A command word that is not known would make every name Unknown.
+		src = strings.Replace(src, `"$X" -rf`, `echo "$X"`, 1)
+		assigns, err := Assigns(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range assigns {
+			if a.Name == "X" && !a.Unknown {
+				t.Errorf("%s: X is known to be %q", src, a.Value)
+			}
+		}
+	}
+}
+
 func TestPrefixedDeclarationOfArray(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
