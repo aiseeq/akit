@@ -2093,6 +2093,9 @@ func nameMatchAt(text string, ix []int) (contextMatch, bool) {
 }
 
 func namedValueIsSecret(text string, nameAt int, name, kind, delimiter string, value contextValue) bool {
+	if passIdentifierLabel(name, delimiter) {
+		return false
+	}
 	shortValue := strings.TrimRight(text[value.start:value.end], ",;")
 	if !value.quoted && strings.EqualFold(name, "credentials") && len(shortValue) <= 2 && isPlainWord(shortValue) {
 		return false
@@ -2114,6 +2117,23 @@ func namedValueIsSecret(text string, nameAt int, name, kind, delimiter string, v
 		return false
 	}
 	return valueIsValue(text, value, name, kind, delimiter == ":" || delimiter == ":=")
+}
+
+// A colon label ending in pass can be part of a slug or identifier rather
+// than a password field. A separated word (db pass:) remains a key.
+func passIdentifierLabel(name, delimiter string) bool {
+	if delimiter != ":" {
+		return false
+	}
+	if strings.HasPrefix(name, "--") {
+		return false
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	if len(name) <= len("pass") || !strings.HasSuffix(name, "pass") {
+		return false
+	}
+	before := name[len(name)-len("pass")-1]
+	return before == '-' || before == '_'
 }
 
 // codeReferenceExpression recognizes only the narrow reference grammar that

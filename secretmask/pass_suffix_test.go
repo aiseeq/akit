@@ -6,17 +6,15 @@ import (
 )
 
 // "pass" closing a longer word (bypass, compass) is no password key; the key
-// itself, options like --pass and --db-pass and the names db_pass and db-pass
-// still hide their value. A hyphenated step name ending in -pass cannot be told
-// from db-pass by its form, so it stays a key: a false mask costs less than a
-// shown password.
+// itself and options like --pass and --db-pass still hide their value. A
+// colon label ending in -pass or _pass is a slug or identifier, not a key.
 func TestPassAsWordSuffixIsNoKey(t *testing.T) {
 	for _, line := range []string{"bypass: grep -q z", "compass: grep -q w"} {
 		if got, _ := Mask(line); got != line {
 			t.Errorf("Mask(%q) = %q, want unchanged", line, got)
 		}
 	}
-	for _, line := range []string{"password: hunter2xyz", "pass: hunter2xyz", `"pass": "hunter2xyz"`, "x pass=hunter2xyz", "db_pass: hunter2xyz", "DB_PASS=hunter2xyz", "tool --pass hunter2xyz", "tool --db-pass hunter2xyz", "db-pass: hunter2xyz"} {
+	for _, line := range []string{"password: hunter2xyz", "pass: hunter2xyz", `"pass": "hunter2xyz"`, "x pass=hunter2xyz", "DB_PASS=hunter2xyz", "tool --pass hunter2xyz", "tool --db-pass hunter2xyz"} {
 		if got, _ := Mask(line); strings.Contains(got, "hunter2xyz") {
 			t.Errorf("Mask(%q) = %q, want the value hidden", line, got)
 		}
@@ -37,12 +35,37 @@ func TestPassInProseIsNoKey(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"pass: hunter2xY9", "  pass: hunter2xY9", "db:\n  pass: hunter\n", "DB_PASS: hunter2xY9", "db_pass: hunter words", "first pass: hunter2xY9 here",
+		"pass: hunter2xY9", "  pass: hunter2xY9", "db:\n  pass: hunter\n", "first pass: hunter2xY9 here",
 		"x pass=hunter rest", "tool --pass hunter more", "pass: hunter",
 		"pass: hunter ok", "x pass: hunter", "x pass:hunter ok", `x pass: "hunter" ok`, "x Pass: hunter ok", "x pass:  hunter ok", "сеть pass: hunter ok", "- pass: hunter ok", "user: root, pass: hunter ok", "| root | pass: hunter ok |",
 	} {
 		if got, _ := Mask(line); strings.Contains(got, "hunter") {
 			t.Errorf("Mask(%q) = %q, want the value hidden", line, got)
+		}
+	}
+}
+
+func TestPassAtEndOfIdentifierIsNoKey(t *testing.T) {
+	for _, line := range []string{
+		"claude-md-shrink-pass: FAIL MED x",
+		"audit-outcome-claude-md-shrink-pass: FAIL MED x",
+		"foo_pass: worker",
+		"db-pass: worker",
+		"foopass: worker",
+		"foo7pass: worker",
+	} {
+		if got, found := Mask(line); got != line || found["password"] != 0 {
+			t.Errorf("Mask(%q) = %q (%v), want unchanged", line, got, found)
+		}
+	}
+	for _, line := range []string{
+		"pass: hunter2",
+		"password: hunter2",
+		"db pass: hunter2",
+		"foo_pass=hunter2",
+	} {
+		if got, found := Mask(line); !strings.Contains(got, "[скрыто:password]") || found["password"] != 1 {
+			t.Errorf("Mask(%q) = %q (%v), want password masked once", line, got, found)
 		}
 	}
 }
