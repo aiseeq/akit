@@ -59,11 +59,16 @@ func TestAppServerHelper(t *testing.T) {
 		`{"method":"initialized"}`,
 	}
 	r := bufio.NewReader(os.Stdin)
-	for _, expected := range want {
+	for i, expected := range want {
 		got, err := r.ReadString('\n')
 		if err != nil || strings.TrimSuffix(got, "\n") != expected {
 			fmt.Fprintf(os.Stderr, "unexpected request %q (error %v), want %q\n", got, err, expected)
 			os.Exit(3)
+		}
+		if i == 0 && os.Getenv("CODEXLIMIT_FIRST_REQUEST_MARKER") != "" {
+			if err := os.WriteFile(os.Getenv("CODEXLIMIT_FIRST_REQUEST_MARKER"), []byte("read"), 0600); err != nil {
+				os.Exit(8)
+			}
 		}
 	}
 	request, err := r.ReadString('\n')
@@ -211,6 +216,37 @@ func TestReadStartError(t *testing.T) {
 	}
 }
 
+func TestReadWithStartedBeforeFirstRequest(t *testing.T) {
+	cmd := helperCommand(t, "answer", fullAnswer)
+	marker := filepath.Join(t.TempDir(), "first-request-read")
+	cmd.Env = append(cmd.Env, "CODEXLIMIT_FIRST_REQUEST_MARKER="+marker)
+	var calls int
+	got, err := ReadWith(context.Background(), cmd, Options{Started: func(pid int) {
+		calls++
+		if pid != cmd.Process.Pid {
+			t.Errorf("Started pid = %d, want %d", pid, cmd.Process.Pid)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("first request was already read when Started ran (stat error: %v)", err)
+		}
+	}})
+	if err != nil || got.AccountID != "synthetic-account" {
+		t.Fatalf("ReadWith = %+v, %v", got, err)
+	}
+	if calls != 1 {
+		t.Fatalf("Started called %d times, want 1", calls)
+	}
+}
+
+func TestReadWithStartedNotCalledOnStartError(t *testing.T) {
+	cmd := exec.Command(filepath.Join(t.TempDir(), "missing-codex"))
+	calls := 0
+	got, err := ReadWith(context.Background(), cmd, Options{Started: func(int) { calls++ }})
+	if err == nil || !strings.Contains(err.Error(), "codexlimit: start") || !reflect.DeepEqual(got, Limits{}) || calls != 0 {
+		t.Fatalf("ReadWith = %+v, %v; Started calls = %d", got, err, calls)
+	}
+}
+
 func TestReadContextDeadlineKillsServer(t *testing.T) {
 	cmd := helperCommand(t, "deadline", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -256,6 +292,37 @@ func TestConsumeOutcomes(t *testing.T) {
 				t.Fatalf("Consume = %q, %v; want %q", got, err, outcome)
 			}
 		})
+	}
+}
+
+func TestConsumeWithStartedBeforeFirstRequest(t *testing.T) {
+	cmd := consumeCommand(t, `{"id":2,"result":{"outcome":"reset"}}`, "synthetic-key", "")
+	marker := filepath.Join(t.TempDir(), "first-request-read")
+	cmd.Env = append(cmd.Env, "CODEXLIMIT_FIRST_REQUEST_MARKER="+marker)
+	var calls int
+	got, err := ConsumeWith(context.Background(), cmd, "synthetic-key", "", Options{Started: func(pid int) {
+		calls++
+		if pid != cmd.Process.Pid {
+			t.Errorf("Started pid = %d, want %d", pid, cmd.Process.Pid)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("first request was already read when Started ran (stat error: %v)", err)
+		}
+	}})
+	if err != nil || got != OutcomeReset {
+		t.Fatalf("ConsumeWith = %q, %v", got, err)
+	}
+	if calls != 1 {
+		t.Fatalf("Started called %d times, want 1", calls)
+	}
+}
+
+func TestConsumeWithStartedNotCalledOnStartError(t *testing.T) {
+	cmd := exec.Command(filepath.Join(t.TempDir(), "missing-codex"))
+	calls := 0
+	got, err := ConsumeWith(context.Background(), cmd, "synthetic-key", "", Options{Started: func(int) { calls++ }})
+	if err == nil || !strings.Contains(err.Error(), "codexlimit: start") || got != "" || calls != 0 {
+		t.Fatalf("ConsumeWith = %q, %v; Started calls = %d", got, err, calls)
 	}
 }
 

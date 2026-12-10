@@ -38,6 +38,13 @@ type Limits struct {
 	Resets               Resets
 }
 
+// Options configures optional hooks for a codexlimit request.
+type Options struct {
+	// Started is called once with cmd.Process.Pid immediately after cmd.Start succeeds,
+	// in the same goroutine and before the first request. It is not called if Start fails.
+	Started func(pid int)
+}
+
 // answer is the JSON-RPC envelope; each request decodes its own result, so a field
 // of one method's result never affects the parsing of another.
 type answer struct {
@@ -71,7 +78,12 @@ const StopWaitDelay = time.Second
 
 // Read starts cmd, reads the weekly account limits, and stops the app server.
 func Read(ctx context.Context, cmd *exec.Cmd) (Limits, error) {
-	raw, err := exchange(ctx, cmd, `{"id":2,"method":"account/rateLimits/read"}`)
+	return ReadWith(ctx, cmd, Options{})
+}
+
+// ReadWith is Read with options: opts.Started receives the PID of the started app server.
+func ReadWith(ctx context.Context, cmd *exec.Cmd, opts Options) (Limits, error) {
+	raw, err := exchange(ctx, cmd, `{"id":2,"method":"account/rateLimits/read"}`, opts)
 	if err != nil {
 		return Limits{}, err
 	}
@@ -87,7 +99,7 @@ func Read(ctx context.Context, cmd *exec.Cmd) (Limits, error) {
 //
 // An answer read before the context ended is returned even if stopping the server
 // outlives the context: for a consume request that answer means the credit is spent.
-func exchange(ctx context.Context, cmd *exec.Cmd, request string) (response json.RawMessage, retErr error) {
+func exchange(ctx context.Context, cmd *exec.Cmd, request string, opts Options) (response json.RawMessage, retErr error) {
 	// A context that has already ended never starts the server, so no request is sent.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("codexlimit: context ended before start: %w", err)
@@ -127,6 +139,10 @@ func exchange(ctx context.Context, cmd *exec.Cmd, request string) (response json
 			}
 		}
 	}()
+	// After the deferred stop, so a hook that panics still leaves no server running.
+	if opts.Started != nil {
+		opts.Started(cmd.Process.Pid)
+	}
 
 	// The write runs aside: a server that does not read stdin would otherwise block it
 	// past the context, and stop would never run. Closing stdin in stop ends a blocked write.
