@@ -2702,9 +2702,23 @@ func setWaiting(s, value string) string {
 	ls := strings.Split(s, "\n")
 	for i, line := range ls {
 		if strings.HasPrefix(line, "Статус: ") {
-			if i+1 < len(ls) && strings.HasPrefix(ls[i+1], "Ждёт: ") {
-				ls[i+1] = "Ждёт: " + value
-			} else {
+			found := false
+			for j := i + 1; j < len(ls); j++ {
+				if strings.HasPrefix(ls[j], "## ") {
+					break
+				}
+				if !strings.HasPrefix(ls[j], "Ждёт: ") {
+					continue
+				}
+				if !found {
+					ls[j] = "Ждёт: " + value
+					found = true
+					continue
+				}
+				ls = append(ls[:j], ls[j+1:]...)
+				j--
+			}
+			if !found {
 				ls = append(ls[:i+1], append([]string{"Ждёт: " + value}, ls[i+1:]...)...)
 			}
 			return strings.Join(ls, "\n")

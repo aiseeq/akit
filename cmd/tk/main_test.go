@@ -918,6 +918,59 @@ func TestWaitReplaceAndStartClearsWait(t *testing.T) {
 	}
 }
 
+func TestWaitReplacesFieldAfterBlockerThroughRunMain(t *testing.T) {
+	_, dir := testRunMainRoot(t)
+	writeRunMainTask(t, dir, "20261210-0900-MED-blk.md", "# Blocker\n\nСтатус: открыт\n\n## Журнал\n")
+	waitPath := writeRunMainTask(t, dir, "20261210-0901-MED-wt.md", "# Waiting\n\nСтатус: открыт\n\n## Журнал\nЖдёт: запись журнала\n")
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.Local)
+	run := func(args ...string) {
+		t.Helper()
+		var out, errout bytes.Buffer
+		if code := runMain(args, now, &out, &errout); code != 0 {
+			t.Fatalf("tk %v: code=%d stdout=%q stderr=%q", args, code, out.String(), errout.String())
+		}
+	}
+	run("wait", "wt", "--until", "2026-12-20 10:00: первое", "--by", "tester")
+	run("set", "blk", "--blocks", "wt", "--by", "tester")
+	data, err := os.ReadFile(waitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withDuplicate := strings.Replace(string(data), "Заблокирован: blk\n", "Заблокирован: blk\nЖдёт: 2026-12-19 10:00: старая копия\n", 1)
+	if withDuplicate == string(data) {
+		t.Fatalf("tk set --blocks did not add blocker field:\n%s", data)
+	}
+	if err := os.WriteFile(waitPath, []byte(withDuplicate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withoutWaitingFields := func(header string) string {
+		var kept []string
+		for _, line := range strings.Split(header, "\n") {
+			if !strings.HasPrefix(line, "Ждёт: ") {
+				kept = append(kept, line)
+			}
+		}
+		return strings.Join(kept, "\n")
+	}
+	headerBeforeRepeat := strings.SplitN(withDuplicate, "## Журнал\n", 2)[0]
+	run("wait", "wt", "--until", "2026-12-21 10:00: второе", "--by", "tester")
+	data, err = os.ReadFile(waitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	header, journal, hasJournal := strings.Cut(body, "## Журнал\n")
+	if got := strings.Count(header, "Ждёт:"); got != 1 || !strings.Contains(header, "Ждёт: 2026-12-21 10:00: второе") {
+		t.Fatalf("tk wait left %d waiting fields in header or wrong value:\n%s", got, body)
+	}
+	if !hasJournal || !strings.Contains(journal, "Ждёт: запись журнала") {
+		t.Fatalf("tk wait changed content after the header:\n%s", body)
+	}
+	if withoutWaitingFields(header) != withoutWaitingFields(headerBeforeRepeat) {
+		t.Fatalf("tk wait changed unrelated header content:\n%s", body)
+	}
+}
+
 func TestDoneGlintBlocksAndDebtAllows(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
