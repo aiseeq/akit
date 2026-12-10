@@ -160,7 +160,6 @@ func (c *checker) check() (bool, error) {
 	for _, r := range events {
 		evOf[r[0]] = r[1]
 	}
-	type suspect struct{ path, problem string }
 	var suspects []suspect
 	gone := 0
 	for _, s := range srcs {
@@ -180,20 +179,11 @@ func (c *checker) check() (bool, error) {
 			suspects = append(suspects, suspect{s.Path, problem})
 		}
 	}
-	waits := recheckWaits
-	for i, s := range suspects {
-		if i < recheckFiles {
-			s.problem, err = c.recheck(s.path, s.problem, &waits, now)
-		}
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			gone++
-		case err != nil:
-			return false, err
-		case s.problem != "":
-			c.problem("%s", s.problem)
-		}
+	goneSince, err := c.recheckAll(suspects, now)
+	if err != nil {
+		return false, err
 	}
+	gone += goneSince
 	fmt.Fprintf(c.out, "check: %d transcripts: ok=%d problems=%d", len(srcs), len(srcs)-c.bad-gone, c.bad)
 	if gone > 0 {
 		fmt.Fprintf(c.out, " gone=%d", gone)
@@ -203,6 +193,28 @@ func (c *checker) check() (bool, error) {
 	}
 	fmt.Fprintln(c.out)
 	return c.bad == 0, nil
+}
+
+// suspect is a transcript whose first look found a problem.
+type suspect struct{ path, problem string }
+
+// recheckAll reports the problems that stay after a second look and returns how many of the files have gone from disk.
+func (c *checker) recheckAll(suspects []suspect, now time.Time) (gone int, err error) {
+	waits := recheckWaits
+	for i, s := range suspects {
+		if i < recheckFiles {
+			s.problem, err = c.recheck(s.path, s.problem, &waits, now)
+		}
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			gone++
+		case err != nil:
+			return 0, err
+		case s.problem != "":
+			c.problem("%s", s.problem)
+		}
+	}
+	return gone, nil
 }
 
 // recheck looks again at a transcript with a problem and returns the problem that stays, "" for none. The end of the
