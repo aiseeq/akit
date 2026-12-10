@@ -522,11 +522,12 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 		f.gone = false
 		l.files[path] = f
 		l.dirs.addFileDir(path, f.mtime)
-		l.batch.touch(f)
 		if f.kind != oldKind {
-			if err := l.reloadEvents(f); err != nil {
+			if err := l.reloadEventsForKindChange(f); err != nil {
 				return nil, err
 			}
+		} else {
+			l.batch.touch(f)
 		}
 		return f, nil
 	}
@@ -568,6 +569,22 @@ func (l *loader) reloadEvents(f *file) error {
 	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
 	f.reloaded()
 	return l.truncate(f, "message events appeared", false)
+}
+
+// reloadEventsForKindChange persists the renamed path and kind under a dirty row before purging events. If the
+// loader stops during the purge, loadKnown sees that row and rebuilds the events with the new kind on its next start.
+func (l *loader) reloadEventsForKindChange(f *file) error {
+	if err := l.flush(); err != nil {
+		return err
+	}
+	f.evLines, f.follow, f.parsed, f.first, f.last, f.badBase = 0, nil, 0, time.Time{}, time.Time{}, 0
+	f.reloaded()
+	was := f.gen
+	f.gen = l.nextGen()
+	if err := l.storeFiles([]*file{f}, true, []uint64{was}); err != nil {
+		return err
+	}
+	return l.purge(f, "file kind changed", false)
 }
 
 // truncate makes the tables hold the file up to its lines (raw) and evLines (events) and no more. The rows past

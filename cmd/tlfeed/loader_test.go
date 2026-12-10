@@ -386,6 +386,64 @@ func TestRenameReloadsEventsWhenKindChanges(t *testing.T) {
 	}
 }
 
+// A stop after the renamed files row but before truncation leaves a dirty row with the new path and kind;
+// the next loader then deletes and rebuilds the old events under the new kind.
+func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
+	h := newHarness(t)
+	data := sample(t, "codex.jsonl")
+	oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
+		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
+	newPath := claudePath(h.home)
+	write(t, oldPath, data)
+	stop := make(chan struct{})
+	l := h.loader(stop)
+	id := h.same(l, oldPath).id
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.set(func(f *fakeCH) { f.failAfterFiles = true })
+	go func() {
+		<-h.fake.failedNext
+		close(stop)
+	}()
+	if err := l.pass(false); err != errStopped {
+		t.Fatalf("first run: %v, want errStopped", err)
+	}
+	var row []string
+	for _, candidate := range h.fake.latestFiles() {
+		if candidate[fileCol["file_id"]] == strconv.FormatUint(id, 10) {
+			row = candidate
+			break
+		}
+	}
+	if row == nil || row[fileCol["dirty"]] != "1" || row[fileCol["path"]] != newPath || row[fileCol["kind"]] != "claude" {
+		if row == nil {
+			t.Fatal("no stored files row after stop")
+		}
+		t.Fatalf("stored row after stop: dirty=%s path=%s kind=%s", row[fileCol["dirty"]], row[fileCol["path"]], row[fileCol["kind"]])
+	}
+
+	l2 := h.loader(nil)
+	f := h.same(l2, newPath)
+	if f.id != id || f.kind != "claude" {
+		t.Fatalf("recovered file id=%d kind=%q, want id=%d kind=claude", f.id, f.kind, id)
+	}
+	wantEvents := readEvents(t, newPath, f.evLines)
+	if got := h.fake.events(id); !slices.Equal(got, wantEvents) {
+		t.Fatalf("recovered events:\n%v\ntranscript.Read:\n%v", got, wantEvents)
+	}
+	var out bytes.Buffer
+	if ok, err := (&checker{srv: h.srv, db: "tq", home: h.home, out: &out}).check(); err != nil || !ok {
+		t.Fatalf("check: %v %s", err, out.String())
+	}
+	if !strings.Contains(h.log.String(), "file kind changed") {
+		t.Fatalf("log %q, want kind-change reason", h.log.String())
+	}
+}
+
 // The server applied an insert but its answer was lost, then it was down: the loader sends the same rows with
 // the same token until it gets an answer, and the rows are not doubled; the error is in the state meanwhile.
 func TestRetryKeepsToken(t *testing.T) {

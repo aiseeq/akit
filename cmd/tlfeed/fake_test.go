@@ -28,13 +28,16 @@ type fakeCH struct {
 	// lose: the next inserts are applied but the answer is an error (the answer was lost)
 	fail, lose map[string]int
 	// pass: inserts into these tables let through before fail applies; tried: inserts refused by fail
-	pass, tried map[string]int
-	down        bool
-	refuseRaw   bool   // selects of raw lines fail
-	kills       int    // KILL QUERY statements
-	logSeq      uint64 // what SELECT max(seq) FROM usage_log answers
-	maxURI      int    // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
-	maxQuery    int    // a query longer than this is refused as the server does (max_query_size)
+	pass, tried    map[string]int
+	down           bool
+	failAfterFiles bool
+	failNext       bool
+	failedNext     chan struct{}
+	refuseRaw      bool   // selects of raw lines fail
+	kills          int    // KILL QUERY statements
+	logSeq         uint64 // what SELECT max(seq) FROM usage_log answers
+	maxURI         int    // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	maxQuery       int    // a query longer than this is refused as the server does (max_query_size)
 	// unknown closes at the first statement the fake does not know: the test fails then, and harness.started stops its
 	// loader, which would send it again and again
 	unknown      chan struct{}
@@ -76,7 +79,7 @@ type sent struct {
 
 func newFake(t *testing.T) (*fakeCH, *server) {
 	f := &fakeCH{rows: map[string][][]string{}, tokens: map[string]map[string]bool{}, fail: map[string]int{}, lose: map[string]int{},
-		pass: map[string]int{}, tried: map[string]int{}, hold: map[string]int{}, maxQuery: 262144, unknown: make(chan struct{}), t: t}
+		pass: map[string]int{}, tried: map[string]int{}, hold: map[string]int{}, maxQuery: 262144, unknown: make(chan struct{}), failedNext: make(chan struct{}), t: t}
 	ts := httptest.NewServer(f)
 	t.Cleanup(ts.Close)
 	srv, err := newServer(ts.URL)
@@ -137,6 +140,14 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Code: 210. connection refused", http.StatusServiceUnavailable)
 		return
 	}
+	if f.failNext {
+		f.failNext = false
+		if f.failedNext != nil {
+			close(f.failedNext)
+		}
+		http.Error(w, "Code: 999. refused next request", http.StatusServiceUnavailable)
+		return
+	}
 	switch {
 	case insertRe.MatchString(q):
 		table := insertRe.FindStringSubmatch(q)[1]
@@ -190,6 +201,10 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if tok == "" || !f.tokens[table][tok] {
 			f.tokens[table][tok] = true
 			f.rows[table] = append(f.rows[table], rows...)
+		}
+		if table == "files" && f.failAfterFiles {
+			f.failAfterFiles = false
+			f.failNext = true
 		}
 		if f.lose[table] > 0 {
 			f.lose[table]--
@@ -266,6 +281,36 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, k := range keys {
 			fmt.Fprintf(w, "%s\t%s\t%d\n", k[0], k[1], n[k])
+		}
+	case strings.HasPrefix(q, "SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM "):
+		for _, row := range f.latestFiles() {
+			fmt.Fprintln(w, escapeRow([]string{row[fileCol["path"]], row[fileCol["file_id"]], row[fileCol["ingested"]],
+				row[fileCol["lines"]], row[fileCol["dirty"]], row[fileCol["ev_lines"]], row[fileCol["kind"]]}))
+		}
+	case strings.HasPrefix(q, "SELECT file_id, count(), max(line), uniqExact(line) FROM "):
+		type rawCount struct{ n, max, unique int }
+		counts := map[string]*rawCount{}
+		for _, row := range f.rows["raw"] {
+			c := counts[row[0]]
+			if c == nil {
+				c = &rawCount{}
+				counts[row[0]] = c
+			}
+			line, _ := strconv.Atoi(row[1])
+			c.n++
+			c.max = max(c.max, line)
+			c.unique++
+		}
+		for id, c := range counts {
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\n", id, c.n, c.max, c.unique)
+		}
+	case strings.HasPrefix(q, "SELECT file_id, count() FROM ") && strings.Contains(q, ".events WHERE "):
+		counts := map[string]int{}
+		for _, row := range f.rows["events"] {
+			counts[row[1]]++
+		}
+		for id, n := range counts {
+			fmt.Fprintf(w, "%s\t%d\n", id, n)
 		}
 	case adoptDeleteRe.MatchString(q):
 		// the guard holds file by file, as file_id IN (SELECT ...) does on the server; without it every file goes
