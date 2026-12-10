@@ -374,17 +374,22 @@ func shoot(browserCtx context.Context, target, dir string, vp viewport, moments 
 	if err != nil {
 		return layout{}, err
 	}
-	if !needsDark {
-		if err := reportHoverWarnings(tabCtx, dir, vp, "light"); err != nil {
+	var hoverFonts *fontResult
+	if needsDark {
+		dark, err := shootDarkTheme(browserCtx, target, dir, vp, moments)
+		if err != nil {
 			return layout{}, err
 		}
-		return combined, nil
+		combined.themes = append(combined.themes, dark)
+	} else if hoverFonts, err = reportHoverWarnings(tabCtx, dir, vp, "light"); err != nil {
+		return layout{}, err
 	}
-	dark, err := shootDarkTheme(browserCtx, target, dir, vp, moments)
+	// Last in this tab: the resize may change the page, and no frame is to show that.
+	fullFonts, err := checkFontsAtHeightOf(tabCtx, vp, filepath.Join(dir, vp.name()+"-full.png"))
 	if err != nil {
 		return layout{}, err
 	}
-	combined.themes = append(combined.themes, dark)
+	combined.themes[0].fonts = mergeFontResults(light.fonts, hoverFonts, fullFonts)
 	return combined, nil
 }
 
@@ -469,9 +474,11 @@ func shootDarkTheme(browserCtx context.Context, target, dir string, vp viewport,
 	if err != nil {
 		return themeLayout{}, err
 	}
-	if err := reportHoverWarnings(darkCtx, dir, vp, "dark"); err != nil {
+	hoverFonts, err := reportHoverWarnings(darkCtx, dir, vp, "dark")
+	if err != nil {
 		return themeLayout{}, err
 	}
+	dark.fonts = mergeFontResults(dark.fonts, hoverFonts)
 	return dark, nil
 }
 
@@ -621,13 +628,13 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string, fon
 	if lay.align, err = checkAlign(ctx); err != nil {
 		return themeLayout{}, nil, err
 	}
-	fullFonts, titles, fullFrame, err := finishThemeInspections(ctx, theme, checkTitles, func(ctx context.Context) ([]byte, *fontResult, error) {
-		return fullScreenshotAndFonts(ctx, vp)
+	titles, fullFrame, err := finishThemeInspections(ctx, theme, checkTitles, func(ctx context.Context) ([]byte, error) {
+		return chromedp.Run(ctx, chromedp.FullScreenshot(100))
 	})
 	if err != nil {
 		return themeLayout{}, nil, err
 	}
-	lay.fonts = mergeFontResults(fonts, fullFonts)
+	lay.fonts = fonts
 	if theme == "light" {
 		if err := save(ctx, filepath.Join(dir, vp.name()+"-full.png"), fullFrame); err != nil {
 			return themeLayout{}, nil, err
@@ -640,51 +647,39 @@ func finishThemeInspections(
 	ctx context.Context,
 	theme string,
 	titlesCheck func(context.Context) (*titleTips, error),
-	fullScreenshot func(context.Context) ([]byte, *fontResult, error),
-) (*fontResult, *titleTips, []byte, error) {
-	var titles *titleTips
-	var fonts *fontResult
-	var err error
-	var frame []byte
-	if theme == "light" {
-		titles, err = titlesCheck(ctx)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		frame, fonts, err = fullScreenshot(ctx)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("кадр полной высоты: %w", err)
-		}
-	} else {
-		return nil, nil, nil, nil
+	fullScreenshot func(context.Context) ([]byte, error),
+) (*titleTips, []byte, error) {
+	if theme != "light" {
+		return nil, nil, nil
 	}
-	return fonts, titles, frame, nil
-}
-
-// fullScreenshotAndFonts takes the full-height frame and checks the fonts of the page as the frame shows it: the
-// browser makes the window as high as the page only while it captures, so the check gives the window that height again.
-// The frame itself is taken first, from the window of vp.
-func fullScreenshotAndFonts(ctx context.Context, vp viewport) (frame []byte, fonts *fontResult, err error) {
-	frame, err = chromedp.Run(ctx, chromedp.FullScreenshot(100))
+	titles, err := titlesCheck(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	size, err := png.DecodeConfig(bytes.NewReader(frame))
+	frame, err := fullScreenshot(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("размер кадра: %w", err)
+		return nil, nil, fmt.Errorf("кадр полной высоты: %w", err)
+	}
+	return titles, frame, nil
+}
+
+// checkFontsAtHeightOf checks the fonts of the page as its full-height frame shows it: the browser makes the window
+// as high as the page only while it captures, so the check gives the window that height again.
+func checkFontsAtHeightOf(ctx context.Context, vp viewport, framePath string) (*fontResult, error) {
+	frame, err := os.Open(framePath)
+	if err != nil {
+		return nil, fmt.Errorf("размер кадра: %w", err)
+	}
+	defer frame.Close()
+	size, err := png.DecodeConfig(frame)
+	if err != nil {
+		return nil, fmt.Errorf("размер кадра: %w", err)
 	}
 	height := max(vp.height, int64(math.Round(float64(size.Height)/vp.scale)))
 	if err := chromedp.Do(ctx, chromedp.EmulateViewport(vp.width, height, chromedp.EmulateScale(vp.scale))); err != nil {
-		return nil, nil, fmt.Errorf("высота окна по кадру: %w", err)
+		return nil, fmt.Errorf("высота окна по кадру: %w", err)
 	}
-	fonts, err = checkFonts(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := chromedp.Do(ctx, chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))); err != nil {
-		return nil, nil, fmt.Errorf("прежняя высота окна: %w", err)
-	}
-	return frame, fonts, nil
+	return checkFonts(ctx)
 }
 
 // mergeFontResults joins what the states of one page show. An element seen in several states counts once: of equal
@@ -710,22 +705,23 @@ func mergeFontResults(results ...*fontResult) *fontResult {
 	return merged
 }
 
-func reportHoverWarnings(ctx context.Context, dir string, vp viewport, theme string) error {
+// reportHoverWarnings prints the warnings about hover bubbles and returns what the fonts of their frames show.
+func reportHoverWarnings(ctx context.Context, dir string, vp viewport, theme string) (*fontResult, error) {
 	if vp.width != 1440 && vp.width != 390 {
-		return nil
+		return &fontResult{}, nil // no hover frames in this window
 	}
 	frameBase := vp.name()
 	if theme == "dark" {
 		frameBase += "-dark"
 	}
-	warnings, err := checkHoverBubbles(ctx, theme, float64(vp.height), filepath.Join(dir, frameBase+"-hover.png"))
+	warnings, fonts, err := checkHoverBubbles(ctx, theme, float64(vp.height), filepath.Join(dir, frameBase+"-hover.png"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range warnings {
 		printErr(ctx, warnings[i].report())
 	}
-	return nil
+	return fonts, nil
 }
 
 func checkGazette(ctx context.Context) (bool, error) {

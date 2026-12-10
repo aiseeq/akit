@@ -156,16 +156,17 @@ func setColorScheme(ctx context.Context, scheme string) error {
 	}))
 }
 
-func checkHoverBubbles(ctx context.Context, theme string, viewport float64, frame string) ([]hoverWarning, error) {
+// checkHoverBubbles returns the warnings about hover bubbles and the fonts of the frames saved for them.
+func checkHoverBubbles(ctx context.Context, theme string, viewport float64, frame string) ([]hoverWarning, *fontResult, error) {
 	if err := setColorScheme(ctx, theme); err != nil {
-		return nil, fmt.Errorf("тема %s: %w", theme, err)
+		return nil, nil, fmt.Errorf("тема %s: %w", theme, err)
 	}
 	prepareJS := strings.ReplaceAll(hoverPrepareJS, "__MAX_HOVER_CANDIDATES__", strconv.Itoa(maxHoverCandidates))
 	prepareJS = strings.ReplaceAll(prepareJS, "__QUICK_WAIT_MS__", strconv.FormatInt((25*time.Millisecond).Milliseconds(), 10))
 	prepareJS = strings.ReplaceAll(prepareJS, "__MAX_WAIT_MS__", strconv.FormatInt(hoverWaitLimit.Milliseconds(), 10))
 	prepare, err := chromedp.Run(ctx, chromedp.Evaluate[[]hoverCandidate](prepareJS, chromedp.EvalWithCommandLineAPI))
 	if err != nil {
-		return nil, fmt.Errorf("поиск кандидатов наведения: %w", err)
+		return nil, nil, fmt.Errorf("поиск кандидатов наведения: %w", err)
 	}
 	return scanHoverCandidates(ctx, theme, viewport, frame, prepare)
 }
@@ -220,7 +221,8 @@ func hoverKinds(bubble hoverBubble, viewport float64) []string {
 	return kinds
 }
 
-func scanHoverCandidates(ctx context.Context, theme string, viewport float64, frame string, prepare []hoverCandidate) ([]hoverWarning, error) {
+func scanHoverCandidates(ctx context.Context, theme string, viewport float64, frame string, prepare []hoverCandidate) ([]hoverWarning, *fontResult, error) {
+	var fonts *fontResult
 	findings := hoverFindings{warnings: make([]hoverWarning, 0), nodes: make(map[hoverNodeKind]bool), first: make(map[hoverSelectorKind]int)}
 	maxWait := strconv.FormatInt(hoverWaitLimit.Milliseconds(), 10)
 	for _, candidate := range prepare {
@@ -233,25 +235,25 @@ func scanHoverCandidates(ctx context.Context, theme string, viewport float64, fr
 			_, err := chromedp.Evaluate[bool](scrollJS, chromedp.EvalAwaitPromise)(ctx, target)
 			return err
 		})); err != nil {
-			return nil, fmt.Errorf("прокрутка к кандидату: %w", err)
+			return nil, nil, fmt.Errorf("прокрутка к кандидату: %w", err)
 		}
 		beforeJS := strings.ReplaceAll(hoverSnapshotBeforeJS, "__CANDIDATE_INDEX__", index)
 		point, err := chromedp.Run(ctx, chromedp.Evaluate[*mousePoint](beforeJS))
 		if err != nil {
-			return nil, fmt.Errorf("снимок до наведения: %w", err)
+			return nil, nil, fmt.Errorf("снимок до наведения: %w", err)
 		}
 		if point == nil {
 			continue
 		}
 		if err := chromedp.Do(ctx, chromedp.MouseEvent(chromedp.MouseMoved, point.X, point.Y)); err != nil {
-			return nil, fmt.Errorf("наведение мыши: %w", err)
+			return nil, nil, fmt.Errorf("наведение мыши: %w", err)
 		}
 		waitJS := strings.ReplaceAll(hoverAwaitJS, "__COLLECT_JS__", hoverCollectJS)
 		waitJS = strings.ReplaceAll(waitJS, "__WAIT_MS__", strconv.Itoa(candidate.WaitMS))
 		waitJS = strings.ReplaceAll(waitJS, "__MAX_WAIT_MS__", maxWait)
 		bubbles, err := chromedp.Run(ctx, chromedp.Evaluate[[]hoverBubble](waitJS, chromedp.EvalAwaitPromise))
 		if err != nil {
-			return nil, fmt.Errorf("ожидание пузыря: %w", err)
+			return nil, nil, fmt.Errorf("ожидание пузыря: %w", err)
 		}
 		framePath, captured := hoverFramePath(frame, candidate.Index+1), false
 		frameNumber := fmt.Sprintf("%02d", candidate.Index+1)
@@ -262,16 +264,21 @@ func scanHoverCandidates(ctx context.Context, theme string, viewport float64, fr
 				}
 				buf, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
 				if err != nil {
-					return nil, fmt.Errorf("кадр при наведении: %w", err)
+					return nil, nil, fmt.Errorf("кадр при наведении: %w", err)
 				}
 				if err := save(ctx, framePath, buf); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
+				found, err := checkFonts(ctx)
+				if err != nil {
+					return nil, nil, err
+				}
+				fonts = mergeFontResults(fonts, found)
 				captured = true
 			}
 		}
 	}
-	return findings.warnings, nil
+	return findings.warnings, fonts, nil
 }
 
 type mousePoint struct {

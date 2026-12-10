@@ -18,7 +18,7 @@ func TestElementNames(t *testing.T) {
 }
 
 // Карточки: вторая выше окна 860 и ниже первого экрана, у третьей нет id, скрытая не снимается.
-const cards = `<!doctype html><body style="margin:0;font:16px 'Golos Text',sans-serif">
+const cards = `<!doctype html><body style="margin:0;font:16px sans-serif">
 <div style="height:1200px">шапка</div>
 <div id="list">
 <article class="note" id="first" style="width:300px;height:100px">первая</article>

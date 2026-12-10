@@ -12,7 +12,7 @@ import (
 func runInTmpdir(t *testing.T, n int) []string {
 	t.Helper()
 	page := filepath.Join(t.TempDir(), "p.html")
-	if err := os.WriteFile(page, []byte("<!doctype html><p style=\"font-family:'Golos Text'\">x</p>\n"), 0o644); err != nil {
+	if err := os.WriteFile(page, []byte("<!doctype html><p>x</p>\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()

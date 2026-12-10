@@ -20,7 +20,7 @@ func TestGazetteDocumentPointeroverTooltipWaitsForDisplay(t *testing.T) {
 	path := writeLayoutTestPage(t, "gazette-delay", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestHoverCountsMixedFontRunsAsVisualRows(t *testing.T) {
 	path := writeLayoutTestPage(t, "mixed-lines", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestScrollRevealIsNotHoverBubble(t *testing.T) {
 	path := writeLayoutTestPage(t, "scroll-reveal", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestOpenShadowRootTooltipIsDetected(t *testing.T) {
 	path := writeLayoutTestPage(t, "shadow", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestRepeatedTooltipDoesNotHideLaterCandidate(t *testing.T) {
 	path := writeLayoutTestPage(t, "repeat-stop", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestSharedTooltipNodeIsCheckedOnEveryShow(t *testing.T) {
 	path := writeLayoutTestPage(t, "shared-node", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ trigger.addEventListener('pointermove',()=>{bubble.textContent=Array.from({lengt
 	path := writeLayoutTestPage(t, "twenty-lines", page)
 	for _, theme := range []string{"light", "dark"} {
 		ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
-		warnings, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"))
+		warnings, _, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"))
 		cancel()
 		if err != nil {
 			t.Fatal(err)
@@ -305,7 +305,7 @@ func TestHoverWarningsCountSoftWrappedText(t *testing.T) {
 	path := writeLayoutTestPage(t, "wrapped-lines", page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 900)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 900, filepath.Join(t.TempDir(), "wrapped.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 900, filepath.Join(t.TempDir(), "wrapped.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestHoverWarningsIgnoreShortThemeColoredBubble(t *testing.T) {
 	path := writeLayoutTestPage(t, "short-theme-bubble", page)
 	for _, theme := range []string{"light", "dark"} {
 		ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
-		warnings, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "short.png"))
+		warnings, _, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "short.png"))
 		cancel()
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +356,7 @@ func TestHoverCandidateMechanismsAndOffscreenScroll(t *testing.T) {
 			path := writeLayoutTestPage(t, tc.name, tc.html)
 			ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 			defer cancel()
-			warnings, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "probe.png"))
+			warnings, _, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "probe.png"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -374,7 +374,7 @@ func TestHoverWarningsUseInnerSurfaceAndDeduplicateStickyBubble(t *testing.T) {
 	path := writeLayoutTestPage(t, "wrapper", wrapper)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "wrapper.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "wrapper.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestHoverWarningsUseInnerSurfaceAndDeduplicateStickyBubble(t *testing.T) {
 	path = writeLayoutTestPage(t, "sticky", sticky)
 	ctx, cancel = newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err = checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "sticky.png"))
+	warnings, _, err = checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "sticky.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestHoverCandidateScanIgnoresClosedDetailsAndTimedRerender(t *testing.T) {
 	if err := chromedp.Do(ctx, chromedp.Sleep(120*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	warnings, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "none.png"))
+	warnings, _, err := checkHoverBubbles(ctx, "light", 600, filepath.Join(t.TempDir(), "none.png"))
 	if err != nil {
 		t.Fatal(err)
 	}

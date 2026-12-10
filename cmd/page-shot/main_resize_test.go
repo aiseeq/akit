@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,9 +19,10 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 		args []string
 	}{
 		{
-			name: "later --at moment",
-			page: `<!doctype html><meta charset=utf-8><style>body{font-family:"Golos Text",sans-serif}@media(prefers-color-scheme:dark){body{color-scheme:dark}}</style><p id=late>late moment</p><script>window.Gazette={};setTimeout(()=>{if(matchMedia("(prefers-color-scheme: dark)").matches)document.getElementById("late").style.fontFamily="Georgia"},350);setTimeout(()=>document.getElementById("late").style.fontFamily='"Golos Text",sans-serif',750)</script>`,
-			args: []string{"--at", "0s,500ms,1s"},
+			// The font is gone 4s after the page starts: the first moment sees it on a slow machine too, the last never.
+			name: "earlier --at moment",
+			page: `<!doctype html><meta charset=utf-8><style>body{font-family:"Golos Text",sans-serif}</style><p id=early style="font-family:Georgia">early moment</p><script>window.Gazette={};setTimeout(()=>{early.style.fontFamily='"Golos Text"'},4000)</script>`,
+			args: []string{"--at", "0s,4500ms"},
 		},
 		{
 			name: "full height, min-height query",
@@ -38,9 +40,14 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 			args: []string{"--at", "0s"},
 		},
 		{
-			name: "element frame",
-			page: `<!doctype html><meta charset=utf-8><script>window.Gazette={}</script><p id=element style="font-family:Georgia">element only</p>`,
-			args: []string{"--element", "#element", "--at", "0s"},
+			name: "hover bubble",
+			page: `<!doctype html><meta charset=utf-8><style>body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
+			args: []string{"--at", "0s"},
+		},
+		{
+			name: "hover bubble in the dark theme",
+			page: `<!doctype html><meta charset=utf-8><style>@media(prefers-color-scheme:dark){body{color-scheme:dark}}body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
+			args: []string{"--at", "0s"},
 		},
 	}
 
@@ -66,6 +73,33 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 				t.Fatalf("missing font finding in stderr: %q", stderr.String())
 			}
 		})
+	}
+}
+
+// The fonts of the full-height state are checked in a taller window, which no frame is to show.
+func TestPageShotHoverFrameKeepsWindowHeight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.html")
+	page := `<!doctype html><meta charset=utf-8><style>body{min-height:1400px}body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`
+	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPageShotHelperProcess$")
+	cmd.Env = append(os.Environ(), "PAGE_SHOT_HELPER_ARGS="+strings.Join([]string{"--at", "0s", "--out", out, path}, "\n"))
+	if text, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("page-shot: %v: %s", err, text)
+	}
+	frame, err := os.Open(filepath.Join(out, "1440x900-hover-01.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer frame.Close()
+	size, err := png.DecodeConfig(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size.Height != 900 {
+		t.Errorf("hover frame is %d px high, want the window's 900", size.Height)
 	}
 }
 

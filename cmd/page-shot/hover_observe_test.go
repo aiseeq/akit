@@ -15,7 +15,7 @@ func checkHoverPage(t *testing.T, name, page, theme string) []hoverWarning {
 	path := writeLayoutTestPage(t, name, page)
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
-	warnings, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"))
+	warnings, _, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"))
 	if err != nil {
 		t.Fatal(err)
 	}
