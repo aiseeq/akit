@@ -76,7 +76,8 @@ func TestBriefUnreadableTranscriptWarnsAndKeepsDatabaseResult(t *testing.T) {
 	}
 }
 
-func TestBriefMissingBetweenStatAndOpenIsSilent(t *testing.T) {
+// The transcript leaves the disk between the look at it and the reading: its quote comes from the database.
+func TestBriefMissingBetweenStatAndOpenComesFromDatabase(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-home-x-proj", "vanishing-brief", human("2026-10-31T10:00:00Z", "оставь кэш сборки"))
@@ -86,13 +87,8 @@ func TestBriefMissingBetweenStatAndOpenIsSilent(t *testing.T) {
 	opens := removeOnFirstOpen(t, p)
 	args := []string{"--brief", b, "--until", "2026-10-31 11:00"}
 	code, out, stderr := runUW(t, e, args...)
-	if code != exitNone || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || *opens != 1 {
-		t.Fatalf("missing brief file: code %d, opens %d, stderr %q", code, *opens, stderr)
-	}
-	t.Setenv("TL_BACKEND", "files")
-	filesCode, filesOut, filesStderr := runUW(t, e, args...)
-	if code != filesCode || withoutFreshness(stderr) != filesStderr {
-		t.Fatalf("database and files differ for disappeared brief transcript\nfiles: code %d, stdout %q, stderr %q\ndatabase: code %d, stdout %q, stderr %q", filesCode, filesOut, filesStderr, code, out, stderr)
+	if code != 0 || !strings.Contains(out, "оставь кэш сборки") || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || *opens != 1 {
+		t.Fatalf("missing brief file: code %d, opens %d, stdout %q, stderr %q", code, *opens, out, stderr)
 	}
 }
 

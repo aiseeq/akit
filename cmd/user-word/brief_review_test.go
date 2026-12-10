@@ -100,8 +100,11 @@ func TestReviewDeletedTranscript(t *testing.T) {
 	codeD, outD, errD := runUW(t, e, "--brief", b, "--until", "2026-10-31 11:00")
 	t.Setenv("TL_BACKEND", "files")
 	codeF, outF, _ := runUW(t, e, "--brief", b, "--until", "2026-10-31 11:00")
-	if codeF != codeD || outF != outD {
-		t.Errorf("DIFF files code %d / db code %d\n--- files:\n%s--- db:\n%s%s", codeF, codeD, outF, outD, errD)
+	if codeD != 0 || !strings.Contains(outD, "found, 0 ambiguous, 0 not found") {
+		t.Errorf("database did not use deleted transcript: code %d\n%s%s", codeD, outD, errD)
+	}
+	if codeF == codeD && outF == outD {
+		t.Errorf("files unexpectedly found quotes from deleted transcript:\n%s", outF)
 	}
 }
 

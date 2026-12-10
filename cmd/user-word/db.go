@@ -106,6 +106,9 @@ func (d *wordDB) lines(path string) ([]line, error) {
 		}
 		out = append(out, l)
 	}
+	if len(out) > 0 && out[0].t.Before(transcript.EventRetentionBoundary(time.Now())) {
+		return nil, errReadFile // ответов агента старше этого срока в events нет, в raw они есть
+	}
 	raws, err := d.rawLinesPresent(asks)
 	if err != nil {
 		return nil, err
@@ -341,7 +344,8 @@ func (d *wordDB) briefLines(paths []string, from, until time.Time) ([][]string, 
 }
 
 // dbFindHits — findHitsUsing по базе: реплики пользователя с куском из транскриптов сессий, которые выбрал бы
-// transcripts (путь вида проекты/*/*.jsonl, --project - подстрокой пути, файл есть на диске), в том же порядке.
+// transcripts (путь вида проекты/*/*.jsonl, --project - подстрокой пути), в том же порядке, за ними - из тех, которых
+// на диске уже нет: запись, что есть и там и там, показывается из файла на диске.
 func dbFindHits(opts options, e env) ([]hit, []line, error) {
 	known, err := activeWordDB.sessionFiles()
 	if err != nil {
@@ -350,6 +354,11 @@ func dbFindHits(opts options, e env) ([]hit, []line, error) {
 	paths, err := transcripts(e.home, "", opts.project, e.loc)
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, path := range activeWordDB.removed() {
+		if inProject(path, opts.project) {
+			paths = append(paths, path)
+		}
 	}
 	keep := hitKeep(opts.frag)
 	read, tails, tailErrors := searchTails(paths, known, keep)
@@ -427,15 +436,19 @@ func searchTails(paths []string, known map[string]transcriptdb.File, keep func([
 	read, tails, tailErrors = make(map[string]bool), make(map[string][]line), make(map[string]error)
 	for _, path := range paths {
 		f, ok := known[path]
-		st, err := os.Stat(path)
-		if err == nil && ok && st.Size() > int64(f.Ingested) {
+		size := int64(f.Ingested)
+		if st, err := os.Stat(path); err == nil {
+			size = st.Size()
+		}
+		var err error
+		if ok && size > int64(f.Ingested) {
 			tails[path], err = tailLines(f, keep)
 			if isTranscriptFileError(err) {
 				tailErrors[path] = err
 				continue
 			}
 		}
-		read[path] = err != nil || !ok || !f.EventsWhole(st.Size())
+		read[path] = err != nil || !ok || !f.EventsWhole(size)
 	}
 	return read, tails, tailErrors
 }
@@ -452,6 +465,17 @@ func (d *wordDB) sessionFiles() (map[string]transcriptdb.File, error) {
 		d.known[files[i].Path] = files[i]
 	}
 	return d.known, nil
+}
+
+// removed — транскрипты сессий из базы, файлов которых на диске уже нет, по пути. До него - sessionFiles.
+func (d *wordDB) removed() []string {
+	var out []string
+	for _, path := range slices.Sorted(maps.Keys(d.known)) {
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			out = append(out, path)
+		}
+	}
+	return out
 }
 
 // file — транскрипт path в базе; errReadFile — его там нет.
@@ -525,17 +549,6 @@ func (c *searchCandidate) keptRaw(raw []byte, keep func([]byte) bool, frag strin
 // inProject — путь в проекте --project, как у transcripts: подстрока пути или папки проекта.
 func inProject(path, project string) bool {
 	return project == "" || strings.Contains(path, project) || strings.Contains(path, notAlnum.ReplaceAllString(project, "-"))
-}
-
-// fileOnDisk — есть ли файл: транскрипт, удалённый с диска, в базе остаётся, а файлы его уже не видят.
-func fileOnDisk(known map[string]bool, path string) bool {
-	exists, ok := known[path]
-	if !ok {
-		_, err := os.Stat(path)
-		exists = err == nil
-		known[path] = exists
-	}
-	return exists
 }
 
 // setWordFreshnessFailure снимает запуск с базы; файла нет или он не читается - не отказ базы.

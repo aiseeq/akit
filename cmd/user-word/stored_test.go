@@ -206,7 +206,8 @@ func TestSearchUnreadableHitKeepsOtherHits(t *testing.T) {
 	}
 }
 
-func TestSearchMissingBetweenStatAndOpenIsSilent(t *testing.T) {
+// The transcript leaves the disk between the look at it and the reading: its line comes from the database.
+func TestSearchMissingBetweenStatAndOpenComesFromDatabase(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-home-x-proj", "vanishing", human("2026-10-31T10:00:00Z", "needle phrase"))
@@ -214,13 +215,8 @@ func TestSearchMissingBetweenStatAndOpenIsSilent(t *testing.T) {
 	appendLines(t, p, time.Now(), human("2026-10-31T10:01:00Z", "later line"))
 	opens := removeOnFirstOpen(t, p)
 	code, out, stderr := runUW(t, e, "--search", "needle phrase")
-	if code != exitNone || out != "" || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || strings.Contains(stderr, "reading files instead") || *opens != 1 {
+	if code != 0 || !strings.Contains(out, "needle phrase") || strings.Contains(stderr, p) || strings.Contains(stderr, "warning:") || strings.Contains(stderr, "reading files instead") || *opens != 1 {
 		t.Fatalf("missing file: code %d, opens %d, stdout %q, stderr %q", code, *opens, out, stderr)
-	}
-	t.Setenv("TL_BACKEND", "files")
-	filesCode, filesOut, filesStderr := runUW(t, e, "--search", "needle phrase")
-	if code != filesCode || out != filesOut || withoutFreshness(stderr) != filesStderr {
-		t.Fatalf("database and files differ for disappeared transcript\nfiles: code %d, stdout %q, stderr %q\ndatabase: code %d, stdout %q, stderr %q", filesCode, filesOut, filesStderr, code, out, stderr)
 	}
 }
 
@@ -864,7 +860,7 @@ func TestStoredTailChangedWhileRead(t *testing.T) {
 	}
 }
 
-// Файл удалён между поиском и показом: находка названа, код не об ошибке.
+// Файл удалён между поиском и показом: реплика показана из базы.
 func TestStoredDeletedBeforeShow(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T09:01:00Z", "needle two words"), `{"broken needle`)
@@ -880,7 +876,7 @@ func TestStoredDeletedBeforeShow(t *testing.T) {
 		_, _ = w.Write(b)
 	})
 	code, out, errOut := runUW(t, e, "--search", "needle two")
-	if code != 0 || !strings.Contains(out, "(line 1 changed since the search)") {
+	if code != 0 || !strings.Contains(out, "\nneedle two words\n") {
 		t.Errorf("code %d\n%s%s", code, out, errOut)
 	}
 }

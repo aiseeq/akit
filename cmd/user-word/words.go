@@ -1124,15 +1124,12 @@ func dbBriefQuotes(fragments map[string][]string, recordWindows map[string]marke
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// The files backend only sees transcripts that still exist in the session inventory.
-	onDisk := make(map[string]bool, len(paths))
-	kept := paths[:0]
-	for _, path := range paths {
-		if fileOnDisk(onDisk, path) {
-			kept = append(kept, path)
+	// The candidates are picked by events; a transcript that left the disk and is not whole there is read from raw.
+	for _, path := range activeWordDB.removed() {
+		if f := activeWordDB.known[path]; !f.EventsWhole(int64(f.Ingested)) && !slices.Contains(paths, path) {
+			paths = append(paths, path)
 		}
 	}
-	paths = kept
 	rows, err := activeWordDB.briefLines(paths, filters.from.Add(-transcriptStampSlack), until)
 	if err != nil {
 		return nil, nil, nil, err
@@ -3799,11 +3796,7 @@ func briefLinkHitsUntil(word briefWord, e env, contexts map[string][]line, until
 		return nil, fmt.Sprintf("transcript path matches %d files", len(matches)), nil
 	}
 	path = matches[0]
-	_, err = os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "transcript not found", nil
-	}
-	if err != nil {
+	if _, err = os.Stat(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, "", fmt.Errorf("stat transcript %s: %w", path, err)
 	}
 	lines, err := contextLines(path, contexts)
@@ -3826,7 +3819,28 @@ func briefPathMatches(path string) ([]string, error) {
 	if !strings.Contains(path, "…") {
 		return []string{path}, nil
 	}
-	return filepath.Glob(strings.ReplaceAll(path, "…", "*"))
+	pattern := strings.ReplaceAll(path, "…", "*")
+	matches, err := filepath.Glob(pattern)
+	db := workingWordDB()
+	if err != nil || db == nil {
+		return matches, err
+	}
+	if db.known == nil {
+		if _, err := db.sessionFiles(); err != nil {
+			setWordFreshnessFailure(err)
+			return matches, nil
+		}
+	}
+	for _, p := range db.removed() {
+		ok, err := filepath.Match(pattern, p)
+		if err != nil {
+			return nil, fmt.Errorf("match %s: %w", pattern, err)
+		}
+		if ok {
+			matches = append(matches, p)
+		}
+	}
+	return matches, nil
 }
 
 func lastBriefLinkHit(path string, lines []line, fragment string) ([]hit, string, error) {

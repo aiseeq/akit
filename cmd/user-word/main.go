@@ -199,11 +199,16 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 	if opts.search {
 		return search(opts, e, stdout, stderr)
 	}
-	if _, err := os.Stat(opts.path); err != nil {
-		fmt.Fprintf(stderr, "user-word: transcript %s: %v\n", opts.path, err)
+	_, statErr := os.Stat(opts.path)
+	var lines []line
+	err := statErr
+	if statErr == nil || errors.Is(statErr, os.ErrNotExist) { // файла уже нет - строки может дать база
+		lines, err = readLines(opts.path, nil)
+	}
+	if statErr != nil && err != nil {
+		fmt.Fprintf(stderr, "user-word: transcript %s: %v\n", opts.path, statErr)
 		return exitUsage
 	}
-	lines, err := readLines(opts.path, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "user-word: %v\n", err)
 		return exitUsage

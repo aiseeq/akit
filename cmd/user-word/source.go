@@ -102,6 +102,9 @@ func (d *wordDB) openStored(path string) (*storedTranscript, error) {
 		return nil, err
 	}
 	st, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &storedTranscript{client: d.client, file: file, size: int64(file.Ingested)}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
