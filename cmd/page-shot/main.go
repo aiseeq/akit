@@ -427,10 +427,11 @@ func openTab(browserCtx context.Context) (context.Context, context.CancelFunc, e
 }
 
 func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []time.Duration, theme string) (*fontResult, error) {
-	var elapsed time.Duration
+	var elapsed, checking time.Duration
 	var fonts *fontResult
 	for i, m := range moments {
-		if err := chromedp.Do(ctx, chromedp.Sleep(m-elapsed)); err != nil {
+		// The font check between two moments is part of the wait: the next frame shows the page at its own moment.
+		if err := chromedp.Do(ctx, chromedp.Sleep(max(0, m-elapsed-checking))); err != nil {
 			return nil, fmt.Errorf("ожидание до %s: %w", m, err)
 		}
 		elapsed = m
@@ -441,10 +442,12 @@ func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []
 		if err := save(ctx, filepath.Join(dir, frameName(vp, moments, i, theme)), frame); err != nil {
 			return nil, err
 		}
+		checkStart := time.Now()
 		found, err := checkFonts(ctx)
 		if err != nil {
 			return nil, err
 		}
+		checking = time.Since(checkStart)
 		fonts = mergeFontResults(fonts, found)
 	}
 	return fonts, nil
