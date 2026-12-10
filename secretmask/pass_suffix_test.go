@@ -6,8 +6,7 @@ import (
 )
 
 // "pass" closing a longer word (bypass, compass) is no password key; the key
-// itself and options like --pass and --db-pass still hide their value. A
-// colon label ending in -pass or _pass is a slug or identifier, not a key.
+// itself and options like --pass and --db-pass still hide their value.
 func TestPassAsWordSuffixIsNoKey(t *testing.T) {
 	for _, line := range []string{"bypass: grep -q z", "compass: grep -q w"} {
 		if got, _ := Mask(line); got != line {
@@ -46,23 +45,31 @@ func TestPassInProseIsNoKey(t *testing.T) {
 }
 
 func TestPassAtEndOfIdentifierIsNoKey(t *testing.T) {
+	line := "- audit-outcome-claude-md-shrink-pass: FAIL MED хронический, тикет x - y"
+	if got, found := Mask(line); got != line || found["password"] != 0 {
+		t.Errorf("Mask(%q) = %q (%v), want unchanged", line, got, found)
+	}
 	for _, line := range []string{
-		"claude-md-shrink-pass: FAIL MED x",
-		"audit-outcome-claude-md-shrink-pass: FAIL MED x",
+		"DB_PASS: s3cret",
+		"smtp_pass: s3cret",
+		"mysql-pass: s3cret",
+		`REDIS_PASS: "s3cret"`,
 		"foo_pass: worker",
-		"db-pass: worker",
-		"foopass: worker",
-		"foo7pass: worker",
+		"my-db-pass: hunter2",
+		"pass: x",
+		"password: x",
+		"db pass: hunter2",
 	} {
-		if got, found := Mask(line); got != line || found["password"] != 0 {
-			t.Errorf("Mask(%q) = %q (%v), want unchanged", line, got, found)
+		if got, found := Mask(line); !strings.Contains(got, "[скрыто:password]") || found["password"] != 1 {
+			t.Errorf("Mask(%q) = %q (%v), want password masked once", line, got, found)
 		}
 	}
 	for _, line := range []string{
-		"pass: hunter2",
-		"password: hunter2",
-		"db pass: hunter2",
-		"foo_pass=hunter2",
+		"my-pass: FAIL MED x",
+		"My-db-pass: FAIL MED x",
+		"audit-outcome-pass: worker",
+		"audit-outcome-pass: failure MED x",
+		"audit-outcome-pass: FAILURE MED x",
 	} {
 		if got, found := Mask(line); !strings.Contains(got, "[скрыто:password]") || found["password"] != 1 {
 			t.Errorf("Mask(%q) = %q (%v), want password masked once", line, got, found)

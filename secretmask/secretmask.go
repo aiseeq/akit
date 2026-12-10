@@ -2093,7 +2093,7 @@ func nameMatchAt(text string, ix []int) (contextMatch, bool) {
 }
 
 func namedValueIsSecret(text string, nameAt int, name, kind, delimiter string, value contextValue) bool {
-	if passIdentifierLabel(name, delimiter) {
+	if passIdentifierLabel(name, delimiter, text[value.start:value.end]) {
 		return false
 	}
 	shortValue := strings.TrimRight(text[value.start:value.end], ",;")
@@ -2119,21 +2119,36 @@ func namedValueIsSecret(text string, nameAt int, name, kind, delimiter string, v
 	return valueIsValue(text, value, name, kind, delimiter == ":" || delimiter == ":=")
 }
 
-// A colon label ending in pass can be part of a slug or identifier rather
-// than a password field. A separated word (db pass:) remains a key.
-func passIdentifierLabel(name, delimiter string) bool {
-	if delimiter != ":" {
+// A lowercase slug label ending in pass is not a password key only when its
+// value starts with a standalone uppercase status word.
+func passIdentifierLabel(name, delimiter, value string) bool {
+	if delimiter != ":" || !lowercasePassSlug(name) {
 		return false
 	}
-	if strings.HasPrefix(name, "--") {
+	for _, status := range [...]string{"FAIL", "PASS", "OK", "SKIP", "WARN", "ERROR"} {
+		if strings.HasPrefix(value, status) && (len(value) == len(status) || value[len(status)] == ' ') {
+			return true
+		}
+	}
+	return false
+}
+
+func lowercasePassSlug(name string) bool {
+	words := strings.Split(name, "-")
+	if len(words) < 3 || words[len(words)-1] != "pass" {
 		return false
 	}
-	name = strings.ToLower(strings.TrimSpace(name))
-	if len(name) <= len("pass") || !strings.HasSuffix(name, "pass") {
-		return false
+	for _, word := range words {
+		if word == "" {
+			return false
+		}
+		for i := 0; i < len(word); i++ {
+			if word[i] < 'a' || word[i] > 'z' {
+				return false
+			}
+		}
 	}
-	before := name[len(name)-len("pass")-1]
-	return before == '-' || before == '_'
+	return true
 }
 
 // codeReferenceExpression recognizes only the narrow reference grammar that
