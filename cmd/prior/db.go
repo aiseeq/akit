@@ -56,16 +56,9 @@ func (d *priorDB) replyPaths(ids []string) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	wanted := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		wanted[id] = struct{}{}
-	}
 	for _, row := range rows {
 		if len(row) != 2 {
 			return nil, fmt.Errorf("reply paths: malformed row %q", row)
-		}
-		if _, ok := wanted[row[0]]; !ok {
-			return nil, fmt.Errorf("reply paths: unexpected session %q", row[0])
 		}
 		paths[row[0]] = append(paths[row[0]], row[1])
 	}

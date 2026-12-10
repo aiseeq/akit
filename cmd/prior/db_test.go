@@ -229,6 +229,24 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 	}
 }
 
+func TestPriorReplyPathsFailureFallsBackToFiles(t *testing.T) {
+	home, path := dbHome(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "synthetic failure", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	var stderr bytes.Buffer
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	defer func() { activePriorDB = nil }()
+	out := runPrior(t, home, "ключслово")
+	if len(replyHeads(out)) != 3 || !strings.Contains(stderr.String(), "reading files instead") || activePriorDB != nil {
+		t.Fatalf("stdout %s\nstderr %q", out, stderr.String())
+	}
+}
+
 // Сервер отвечает ошибкой - предупреждение в stderr и строки из файлов: выдача та же, что без базы.
 func TestPriorDatabaseServerFailureFallsBackToFiles(t *testing.T) {
 	home, _ := dbHome(t)

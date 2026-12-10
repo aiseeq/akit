@@ -90,26 +90,40 @@ func TestShadowRemovedTranscriptIsNoDifference(t *testing.T) {
 	forms := [][]string{
 		{"--role", "all", "--max", "0", id},
 		{"--grep", "no such text", id},
+		{"--grep", "no such text"}, // the current session
 		{id + ":2"},
 		{"--all", "--role", "all", "--max", "0"},
-		{"--all", "--grep", "простое решение", "--max", "0"},
+		{"--all", "--grep", "PROJ-1234 и костыль", "--max", "0"},
 	}
 	for _, args := range forms {
-		for _, when := range []string{"before the answer", "after the answer"} {
+		for _, when := range []string{"before the answer", "after the answer", "during the repeat"} {
 			for _, backend := range []string{backendDB, backendFiles} {
-				if backend == backendFiles && when == "before the answer" {
+				if backend == backendFiles && when == "during the repeat" {
+					continue // the repeat reads no files
+				}
+				if backend == backendFiles && when == "before the answer" && args[0] != "--all" {
 					continue // the files give no answer to repeat
 				}
 				t.Run(strings.Join(args, " ")+" "+when+" through "+backend, func(t *testing.T) {
 					e, paths, unloaded := dbCorpus(t)
 					srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
 					defer srv.Close()
+					t.Setenv("CLAUDE_CODE_SESSION_ID", dbOtherSession)
 					if when == "before the answer" {
 						mustDo(t, os.Remove(paths[1]))
 					}
 					spec, _ := shadowAnswer(t, e, srv.URL, backend, args)
 					if when == "after the answer" {
 						mustDo(t, os.Remove(paths[1]))
+					}
+					if when == "during the repeat" {
+						run := shadowRunFiles
+						t.Cleanup(func() { shadowRunFiles = run })
+						shadowRunFiles = func(opts options, e env, stdout, stderr io.Writer) int {
+							code := run(opts, e, stdout, stderr)
+							mustDo(t, os.Remove(paths[1]))
+							return code
+						}
 					}
 					if rec := shadowRepeat(spec, e.home); rec.Error != "" || rec.Diff != 0 {
 						t.Fatalf("a removed transcript is a difference: %+v", rec)
@@ -155,6 +169,17 @@ func TestShadowExitCodeDifference(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unreadable beside a removed one", func(t *testing.T) {
+		e, paths, unloaded := dbCorpus(t)
+		srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+		defer srv.Close()
+		mustDo(t, os.Remove(paths[1]))
+		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--grep", "PROJ-1234 и костыль", "--max", "0"})
+		mustDo(t, os.Chmod(paths[0], 0))
+		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 2 ") {
+			t.Fatalf("the removed transcript hides the failed read: %+v", rec)
+		}
+	})
 	t.Run("unreadable", func(t *testing.T) {
 		e, paths, unloaded := dbCorpus(t)
 		srv := httptest.NewServer(newFakeCH(t, paths, unloaded))

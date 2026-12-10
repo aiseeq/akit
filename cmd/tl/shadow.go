@@ -1107,9 +1107,15 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		}
 		keys := answerKeysWithin(fileAnswer, opts, spec.Cutoff, spec.Limits)
 		rec.FilesS, rec.FilesCode, rec.FilesKeys = round3(time.Since(start).Seconds()), code, len(keys)
-		dbKeys, removed := keepPresent(spec.Keys, spec.Paths)
-		rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keys, dbKeys)
-		if code != spec.PrimaryCode && !removed {
+		dbKeys := keysOnDisk(spec.Keys)
+		rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keysOnDisk(keys), dbKeys)
+		want := spec.PrimaryCode
+		if slices.ContainsFunc(spec.Paths, goneFromDisk) {
+			want = exitUsage
+		} else if len(dbKeys) < len(spec.Keys) {
+			want = exitNone
+		}
+		if code != spec.PrimaryCode && code != want {
 			rec.Error = fmt.Sprintf("exit %d through files, %d through database", code, spec.PrimaryCode)
 		}
 		return rec
@@ -1122,41 +1128,35 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 	keys := answerKeysWithin(a, opts, spec.Cutoff, a.limits)
 	spec.Keys = filterShadowLines(spec.Keys, a.limits)
 	rec.DBKeys = len(keys)
-	fileKeys, _ := keepPresent(spec.Keys, nil)
-	dbKeys, removed := keepPresent(keys, nil)
-	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(fileKeys, dbKeys)
-	if code != spec.PrimaryCode && !removed {
+	dbKeys := keysOnDisk(keys)
+	rec.Diff, rec.OnlyFiles, rec.OnlyDB = keyDiff(keysOnDisk(spec.Keys), dbKeys)
+	if code != spec.PrimaryCode && len(dbKeys) == len(keys) {
 		rec.Error = fmt.Sprintf("exit %d through the database, %d through files", code, spec.PrimaryCode)
 	}
 	return rec
 }
 
-// keepPresent returns the path:line keys of the transcripts on disk, and whether one among the keys or the named
-// paths is gone: the database alone has its events, so neither they nor the exit code they decide are a
-// difference. A file that cannot be examined counts as there.
-func keepPresent(keys, named []string) ([]string, bool) {
-	removed := false
-	present := func(path string) bool {
-		_, err := os.Stat(path)
-		gone := errors.Is(err, os.ErrNotExist)
-		removed = removed || gone
-		return !gone
-	}
-	for _, path := range named {
-		present(path)
-	}
-	there := map[string]bool{}
+// keysOnDisk returns the path:line keys of the transcripts whose files are there: the database alone has the events
+// of a removed one, so they are no difference, nor is the exit code a backend gives for want of them.
+func keysOnDisk(keys []string) []string {
+	gone := map[string]bool{}
 	var kept []string
 	for _, key := range keys {
 		path, _, _ := strings.Cut(key, ":")
-		if _, known := there[path]; !known {
-			there[path] = present(path)
+		if _, known := gone[path]; !known {
+			gone[path] = goneFromDisk(path)
 		}
-		if there[path] {
+		if !gone[path] {
 			kept = append(kept, key)
 		}
 	}
-	return kept, removed
+	return kept
+}
+
+// goneFromDisk: there is no such file. A file that cannot be examined counts as there.
+func goneFromDisk(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func filterShadowLines(keys []string, limits map[string]int) []string {
