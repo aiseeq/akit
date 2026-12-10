@@ -2272,9 +2272,7 @@ func loadCachedTasks(dir string) ([]task, error) {
 		return loadTasks(dir, true)
 	}
 	cache, previous := readParseCacheEntries(cachePath, binary)
-	cacheNow := parseCacheNow()
-	markParseCacheUsed(cachePath, cacheNow)
-	pruneParseCache(filepath.Dir(cachePath), cacheNow)
+	_ = maintainParseCache(cachePath, parseCacheNow()) //nolint:ignored-error // Cache upkeep is optional: its failure does not change the answer of the command.
 	var tasks []task
 	seen := make(map[string]bool)
 	for _, entry := range entries {

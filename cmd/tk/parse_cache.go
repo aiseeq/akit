@@ -118,33 +118,36 @@ func parseCachePathFor(dir, ticket string) (string, string, error) {
 }
 
 // pruneParseCache removes inactive per-directory caches; their source tickets may have changed or vanished.
-// A marker limits the directory walk to once per day, and every failure is optional cache maintenance.
-func pruneParseCache(dir string, now time.Time) {
+// A marker limits the directory walk to once per day.
+func pruneParseCache(dir string, now time.Time) error {
 	marker := filepath.Join(dir, ".cleanup-day")
 	if info, err := os.Stat(marker); err == nil {
 		// A marker from the future (the clock went back) does not hold the walk off.
 		if age := now.Sub(info.ModTime()); age >= 0 && age < parseCacheCleanupInterval {
-			return
+			return nil
 		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
+		return fmt.Errorf("create parse cache directory: %w", err)
 	}
 	markerFile, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return fmt.Errorf("open parse cache cleanup marker: %w", err)
 	}
-	_ = markerFile.Close()
+	if err := markerFile.Close(); err != nil {
+		return fmt.Errorf("close parse cache cleanup marker: %w", err)
+	}
 	if err := os.Chtimes(marker, now, now); err != nil {
-		return
+		return fmt.Errorf("date parse cache cleanup marker: %w", err)
 	}
 	if parseCacheBeforeCleanupWalk != nil {
 		parseCacheBeforeCleanupWalk(dir)
 	}
 	files, err := os.ReadDir(dir) // ReadDir returns names and metadata without opening cache contents.
 	if err != nil {
-		return
+		return fmt.Errorf("list parse cache: %w", err)
 	}
+	var failed error
 	cutoff := now.Add(-parseCacheRetention)
 	for _, file := range files {
 		if file.IsDir() || !isParseCacheName(file.Name()) {
@@ -152,9 +155,13 @@ func pruneParseCache(dir string, now time.Time) {
 		}
 		info, err := file.Info()
 		if err == nil && info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, file.Name()))
+			err = os.Remove(filepath.Join(dir, file.Name()))
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // another tk may have removed it first
+			failed = errors.Join(failed, fmt.Errorf("drop parse cache: %w", err))
 		}
 	}
+	return failed
 }
 
 // isParseCacheName reports whether the name is one parseCachePathFor makes: the hex SHA-256 of a ticket directory.
@@ -164,10 +171,13 @@ func isParseCacheName(name string) bool {
 	return gz && err == nil && len(decoded) == sha256.Size
 }
 
-func markParseCacheUsed(path string, now time.Time) {
-	if _, err := os.Stat(path); err == nil {
-		_ = os.Chtimes(path, now, now)
+// maintainParseCache marks the cache as used now and drops the ones nobody uses.
+func maintainParseCache(path string, now time.Time) error {
+	err := os.Chtimes(path, now, now)
+	if errors.Is(err, os.ErrNotExist) { // the first listing of the directory has no cache yet
+		err = nil
 	}
+	return errors.Join(err, pruneParseCache(filepath.Dir(path), now))
 }
 
 func cacheStat(info os.FileInfo) (int64, int64, string) {
