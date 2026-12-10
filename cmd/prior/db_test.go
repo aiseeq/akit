@@ -188,7 +188,7 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 	projects := filepath.Join(home, ".claude/projects")
 	var journal strings.Builder
 	var ids []string
-	for i := 0; i < maxReplies+2; i++ {
+	for i := range maxReplies + 2 {
 		id := fmt.Sprintf("%08x-0000-0000-0000-%012x", i+1, i+1)
 		ids = append(ids, id[:8])
 		path := filepath.Join(projects, fmt.Sprintf("-p%d", i), id+".jsonl")

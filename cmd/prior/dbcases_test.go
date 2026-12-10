@@ -108,7 +108,7 @@ func (s *priorFakeCH) replyPaths(q map[string][]string, sql string, answer io.Wr
 	}
 	ids := strings.Trim(first(q, "param_ids"), "[]")
 	wanted := make(map[string]struct{})
-	for _, id := range strings.Split(ids, ",") {
+	for id := range strings.SplitSeq(ids, ",") {
 		wanted[strings.Trim(id, "'")] = struct{}{}
 	}
 	for _, f := range s.files {
