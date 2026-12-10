@@ -443,81 +443,49 @@ func TestWaitLoopExclusionsReportedForFilesAndDB(t *testing.T) {
 	}
 }
 
-func TestDBWaitMissingCompletionTableReadsUnselectedRollout(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
-	writeWorkFile(t, files["rollout-ran"], rows)
-	ch := waitServer(t, files)
-	ch.storeWaits(t)
-	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
-		switch name {
-		case "wait-completed-mark":
-			w.Header().Set("X-ClickHouse-Exception-Code", "60")
-			http.Error(w, "Code: 60. DB::Exception: Unknown table wait_complete_files", http.StatusNotFound)
-			return true
-		case "wait-commands", "wait-completions":
-			return true // the stored events do not identify this synthetic rollout
-		default:
-			return false
-		}
-	})
-	want := waitAnswer(t, e, backendFiles, waitForms[0]...)
-	got := waitAnswer(t, e, backendDB, waitForms[0]...)
-	if got != want {
-		t.Errorf("without wait_complete_files:\nfiles: %s\ndb: %s", want, got)
-	}
-}
-
-func TestDBWaitMissingCompletionTableCodeOnlyReadsUnselectedRollout(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
-	writeWorkFile(t, files["rollout-ran"], rows)
-	ch := waitServer(t, files)
-	ch.storeWaits(t)
-	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
-		switch name {
-		case "wait-completed-mark":
-			w.Header().Set("X-ClickHouse-Exception-Code", "60")
-			http.Error(w, "Code: 60. DB::Exception: Unknown table", http.StatusNotFound)
-			return true
-		case "wait-commands", "wait-completions":
-			return true // the stored events do not identify this synthetic rollout
-		default:
-			return false
-		}
-	})
-	want := waitAnswer(t, e, backendFiles, waitForms[0]...)
-	got := waitAnswer(t, e, backendDB, waitForms[0]...)
-	if got != want {
-		t.Errorf("without wait_complete_files:\nfiles: %s\ndb: %s", want, got)
-	}
-}
-
-func TestDBWaitOtherCompletionErrorNamingTableKeepsSelection(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
-	writeWorkFile(t, files["rollout-ran"], rows)
-	ch := waitServer(t, files)
-	ch.storeWaits(t)
-	selected := false
-	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
-		switch name {
-		case "wait-completed-mark":
-			w.Header().Set("X-ClickHouse-Exception-Code", "241")
-			http.Error(w, "Code: 241. Memory limit exceeded while reading wait_complete_files", http.StatusInternalServerError)
-			return true
-		case "wait-commands":
-			selected = true
-			return true
-		case "wait-completions":
-			return true
-		default:
-			return false
-		}
-	})
-	_ = waitAnswer(t, e, backendDB, waitForms[0]...)
-	if !selected {
-		t.Error("code 241 with table name disabled selection and read every file")
+// A completion query that fails for any reason leaves the wait reading every transcript, so a rollout whose calls the
+// stored events do not select is still found.
+func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
+	for _, tc := range []struct{ name, code, message string }{
+		{"missing table", "60", "Code: 60. DB::Exception: Unknown table wait_complete_files"},
+		{"missing table, code only", "60", "Code: 60. DB::Exception: Unknown table"},
+		{"other table", "60", "Code: 60. DB::Exception: Unknown table other_table"},
+		{"database", "81", "Code: 81. DB::Exception: Unknown database"},
+		{"memory", "241", "Code: 241. Memory limit exceeded while reading wait_complete_files"},
+		{"disconnect", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
+			writeWorkFile(t, files["rollout-ran"], rows)
+			ch := waitServer(t, files)
+			ch.storeWaits(t)
+			ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+				switch name {
+				case "wait-completed-mark":
+					if tc.code == "" {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Fatal(err)
+						}
+						_ = conn.Close()
+						return true
+					}
+					w.Header().Set("X-ClickHouse-Exception-Code", tc.code)
+					http.Error(w, tc.message, http.StatusInternalServerError)
+					return true
+				case "wait-commands", "wait-completions":
+					return true // the stored events do not identify this synthetic rollout
+				default:
+					return false
+				}
+			})
+			want := waitAnswer(t, e, backendFiles, waitForms[0]...)
+			got := waitAnswer(t, e, backendDB, waitForms[0]...)
+			if got != want {
+				t.Errorf("files: %s\ndb: %s", want, got)
+			}
+		})
 	}
 }
 

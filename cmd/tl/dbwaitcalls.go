@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -629,7 +628,9 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	}
 	start = time.Now()
 	complete, unsure, err := d.waitCompleted(covered)
-	if server := (*chServerError)(nil); errors.As(err, &server) && server.UnknownTable() {
+	if err != nil {
+		// Without the completion marks nothing is known to be complete, so the selection by stored commands may leave
+		// out a transcript whose calls are not stored: every transcript is read, whatever the query failed on.
 		d.waitReadAll = true
 	}
 	if err == nil {

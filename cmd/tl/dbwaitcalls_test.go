@@ -706,6 +706,9 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 		return row(fields...)
 	}
 	slices.Sort(keep)
+	all := slices.Sorted(maps.Keys(files))
+	// without completion marks the selection by stored commands is not trusted either
+	readAll := map[string]bool{"completions refused": true, "completion fields": true}
 	for _, tc := range []struct {
 		name, query, want string
 		answer            func(http.ResponseWriter)
@@ -755,8 +758,12 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 		if !strings.Contains(e.fallback.lines, tc.want) || len(e.fallback.lines) > 310 || e.fallback.reason != "" {
 			t.Errorf("%s: reason %q, of the fallback %q", tc.name, e.fallback.lines, e.fallback.reason)
 		}
-		if read := ch.readNames(files); !slices.Equal(read, keep) {
-			t.Errorf("%s: read %v\nwant %v", tc.name, read, keep)
+		wantRead := keep
+		if readAll[tc.name] {
+			wantRead = all
+		}
+		if read := ch.readNames(files); !slices.Equal(read, wantRead) {
+			t.Errorf("%s: read %v\nwant %v", tc.name, read, wantRead)
 		}
 	}
 	// the reason of a call that ends with a fallback is told besides the reason of the fallback
