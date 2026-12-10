@@ -76,6 +76,7 @@ var (
 	errAlign    = errors.New("значки не выровнены с текстом")
 	errFonts    = errors.New("шрифты вне набора страницы")
 	errGazette  = errors.New("нет разметки Gazette (скилл web-page, gazette.js)")
+	errUsage    = errors.New("ошибка использования page-shot")
 )
 
 func main() {
@@ -99,7 +100,7 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if errors.Is(err, errOverflow) || errors.Is(err, errOverlap) || errors.Is(err, errAlign) || errors.Is(err, errFonts) || errors.Is(err, errGazette) {
+	if errors.Is(err, errUsage) || errors.Is(err, errOverflow) || errors.Is(err, errOverlap) || errors.Is(err, errAlign) || errors.Is(err, errFonts) || errors.Is(err, errGazette) {
 		return exitLayout
 	}
 	return exitError
@@ -112,6 +113,8 @@ func run() error {
 	out := fs.String("out", "", "папка кадров (по умолчанию <файл>-shots рядом со страницей)")
 	timeout := fs.Duration("timeout", 2*time.Minute, "общий таймаут")
 	selector := fs.String("element", "", "CSS-селектор: снять каждый подходящий элемент отдельным png в последний момент --at")
+	polished := fs.String("polished", "", "записать итог полировки: число косяков; требует --by")
+	by := fs.String("by", "", "имя автора итога полировки")
 	// flag останавливается на первом позиционном аргументе, а флаги пишут и после файла.
 	var positional []string
 	for args := os.Args[1:]; ; {
@@ -129,6 +132,15 @@ func run() error {
 	if len(positional) != 1 {
 		fs.Usage()
 		return errors.New("нужен ровно один файл или URL")
+	}
+	if flagWasSet(fs, "polished") {
+		if err := validatePolishFlags(fs); err != nil {
+			return err
+		}
+		return recordPolish(positional[0], *polished, *by)
+	}
+	if flagWasSet(fs, "by") {
+		return fmt.Errorf("%w: --by используется только с --polished", errUsage)
 	}
 	moments, err := parseMoments(*at)
 	if err != nil {
@@ -155,6 +167,29 @@ func run() error {
 		return shootElements(allocCtx, target, dir, *selector, moments[len(moments)-1])
 	}
 	return shootViewports(allocCtx, target, dir, moments)
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
+func validatePolishFlags(fs *flag.FlagSet) error {
+	var bad string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "polished" && f.Name != "by" && bad == "" {
+			bad = f.Name
+		}
+	})
+	if bad != "" {
+		return fmt.Errorf("%w: --%s нельзя использовать с --polished", errUsage, bad)
+	}
+	return nil
 }
 
 // chromeSocketTail is what Chrome appends to its temp folder for the singleton socket: com.google.Chrome.XXXXXX/
@@ -970,6 +1005,7 @@ func (o *overflow) report(name string) string {
 // printUsage печатает справку page-shot -h в fs.Output().
 func printUsage(fs *flag.FlagSet) {
 	fmt.Fprintln(fs.Output(), "usage: page-shot [--at 2s,6s] [--out DIR] [--element CSS] <file.html|URL>")
+	fmt.Fprintln(fs.Output(), "       page-shot --polished N --by ИМЯ <file.html|URL> — записать итог полировки и подсказать, можно ли пропустить следующую.")
 	fmt.Fprintln(fs.Output(), "Проверяет разметку Gazette; с --element проверки раскладки и Gazette не выполняются.")
 	fs.PrintDefaults()
 	fmt.Fprintln(fs.Output(), windowsHelp())
