@@ -187,6 +187,38 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 	}
 }
 
+// A program named only in a heredoc body or in a quoted argument is data, not a call: the wait goes to the program
+// that reads it, on the path that parses each command as it reads the lines and on the one that parses a command
+// only when its call needs it, with the command taken from a Codex completion as for a rollout.
+func TestWaitDoesNotCountHeredocBodyOrQuotedProgramText(t *testing.T) {
+	at := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
+	for _, command := range []string{
+		"python3 - <<'PY'\np='source.go'\ns=open(p).read().replace('{\"ambiguous-only\",', '{\"background\",[]string{\"glint rules & glint rules\"}},\\n  {\"ambiguous-only\",')\nopen(p,'w').write(s)\nPY",
+		"python3 -c 'glint rules'",
+	} {
+		records := []waitrec.Record{
+			{Role: transcript.Cmd, CallID: "a", Line: 1, Time: at, Who: "exec_command", Command: command},
+			{Role: transcript.Out, CallID: "a", Line: 3, Time: at.Add(time.Second)},
+		}
+		results := []transcript.CodexCommandResult{{Line: 2, Started: at, Completed: at.Add(200 * time.Millisecond), Command: command}}
+		for _, parse := range []func(string) ([]cachedShellCall, bool){parseWaitCalls, nil} {
+			all := newWaitTracker(options{waitAll: true})
+			glint := newWaitTracker(options{waitProg: "glint", waitSub: "rules"})
+			for _, tracker := range []*waitTracker{all, glint} {
+				tracker.parse = parseWaitCalls
+				for _, event := range waitEventsOf(records, results, parse) {
+					tracker.cachedEvent(event)
+				}
+			}
+			want := []waitSample{{At: at, Program: "python3", Sub: "-", Duration: 200 * time.Millisecond}}
+			if !slices.Equal(all.waitRows, want) || len(glint.waits) != 0 {
+				t.Errorf("parse at read %v, %q: --wait-all rows %+v, want %+v; --wait glint rules waits %v, want none",
+					parse != nil, command, all.waitRows, want, glint.waits)
+			}
+		}
+	}
+}
+
 func TestWaitAllUsesFirstWrapperWhenCommandHasNoProgram(t *testing.T) {
 	for _, command := range []string{"head -n 1 f", "cat f | head"} {
 		calls, invalid := parseWaitCalls(command)
