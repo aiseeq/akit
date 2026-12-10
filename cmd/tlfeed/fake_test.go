@@ -93,6 +93,7 @@ func newFake(t *testing.T) (*fakeCH, *server) {
 
 var (
 	insertRe      = regexp.MustCompile(`^INSERT INTO \w+\.(\w+) \(`)
+	inputRe       = regexp.MustCompile(`^INSERT INTO \w+\.\w+ \(([^)]*)\) SELECT \* FROM input\(\)`)
 	deleteRe      = regexp.MustCompile(`^DELETE FROM \w+\.(\w+) WHERE file_id = (\d+)(?: AND line > (\d+))?(?: AND .*)?$`)
 	fenceRe       = regexp.MustCompile(`\(file_id, gen\) IN \(((?:\(\d+,\d+\),?)+)\)`)
 	pairRe        = regexp.MustCompile(`\((\d+),(\d+)\)`)
@@ -178,6 +179,15 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			settings[k] = r.URL.Query().Get(k)
 		}
 		rows := tsvRows(body)
+		if m := inputRe.FindStringSubmatch(q); m != nil {
+			columns := strings.Count(m[1], ",") + 1
+			for i, row := range rows {
+				if len(row) != columns {
+					http.Error(w, fmt.Sprintf("Code: 27. Cannot parse input: row %d of %s has %d fields, the insert names %d columns", i+1, table, len(row), columns), http.StatusBadRequest)
+					return
+				}
+			}
+		}
 		if table == "wait_calls" && adoptCopyRe.MatchString(q) {
 			var err error
 			if rows, err = f.adoptRows(q); err != nil {

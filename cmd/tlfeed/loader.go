@@ -1119,8 +1119,7 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 		r.num(f.gen)
 		r.num(uint64(f.lines))
 		r.num(uint64(waitrec.Version))
-		r.num(coverageVer)
-		r.end()
+		r.last(strconv.FormatUint(coverageVer, 10))
 		coverageRows++
 	}
 	if coverageRows == 0 {
