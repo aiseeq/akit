@@ -357,10 +357,11 @@ func shoot(browserCtx context.Context, target, dir string, vp viewport, moments 
 	if err := chromedp.Do(tabCtx, emulate, chromedp.Navigate(target)); err != nil {
 		return layout{}, fmt.Errorf("открыть страницу: %w", err)
 	}
-	if err := captureThemeFrames(tabCtx, dir, vp, moments, "light"); err != nil {
+	fonts, err := captureThemeFrames(tabCtx, dir, vp, moments, "light")
+	if err != nil {
 		return layout{}, err
 	}
-	light, titles, err := finishTheme(tabCtx, dir, vp, "light")
+	light, titles, err := finishTheme(tabCtx, dir, vp, "light", fonts)
 	if err != nil {
 		return layout{}, err
 	}
@@ -418,22 +419,28 @@ func openTab(browserCtx context.Context) (context.Context, context.CancelFunc, e
 	return tabCtx, func() { cancelTab(); dispose() }, nil
 }
 
-func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []time.Duration, theme string) error {
+func captureThemeFrames(ctx context.Context, dir string, vp viewport, moments []time.Duration, theme string) (*fontResult, error) {
 	var elapsed time.Duration
+	var fonts *fontResult
 	for i, m := range moments {
 		if err := chromedp.Do(ctx, chromedp.Sleep(m-elapsed)); err != nil {
-			return fmt.Errorf("ожидание до %s: %w", m, err)
+			return nil, fmt.Errorf("ожидание до %s: %w", m, err)
 		}
 		elapsed = m
 		frame, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
 		if err != nil {
-			return fmt.Errorf("кадр %s: %w", m, err)
+			return nil, fmt.Errorf("кадр %s: %w", m, err)
 		}
 		if err := save(ctx, filepath.Join(dir, frameName(vp, moments, i, theme)), frame); err != nil {
-			return err
+			return nil, err
 		}
+		found, err := checkFonts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		fonts = mergeFontResults(fonts, found)
 	}
-	return nil
+	return fonts, nil
 }
 
 func shootDarkTheme(browserCtx context.Context, target, dir string, vp viewport, moments []time.Duration) (themeLayout, error) {
@@ -452,10 +459,11 @@ func shootDarkTheme(browserCtx context.Context, target, dir string, vp viewport,
 	if err := chromedp.Do(darkCtx, chromedp.Navigate(target)); err != nil {
 		return themeLayout{}, fmt.Errorf("открыть страницу в тёмной теме: %w", err)
 	}
-	if err := captureThemeFrames(darkCtx, dir, vp, moments, "dark"); err != nil {
+	fonts, err := captureThemeFrames(darkCtx, dir, vp, moments, "dark")
+	if err != nil {
 		return themeLayout{}, err
 	}
-	dark, _, err := finishTheme(darkCtx, dir, vp, "dark")
+	dark, _, err := finishTheme(darkCtx, dir, vp, "dark", fonts)
 	if err != nil {
 		return themeLayout{}, err
 	}
@@ -594,7 +602,7 @@ func frameName(vp viewport, moments []time.Duration, index int, theme string) st
 	return vp.name() + suffix + ".png"
 }
 
-func finishTheme(ctx context.Context, dir string, vp viewport, theme string) (themeLayout, *titleTips, error) {
+func finishTheme(ctx context.Context, dir string, vp viewport, theme string, fonts *fontResult) (themeLayout, *titleTips, error) {
 	lay := themeLayout{theme: theme}
 	var err error
 	if theme == "light" {
@@ -611,13 +619,13 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string) (th
 	if lay.align, err = checkAlign(ctx); err != nil {
 		return themeLayout{}, nil, err
 	}
-	fonts, titles, fullFrame, err := finishThemeInspections(ctx, theme, checkFonts, checkTitles, func(ctx context.Context) ([]byte, error) {
-		return chromedp.Run(ctx, chromedp.FullScreenshot(100))
+	fullFonts, titles, fullFrame, err := finishThemeInspections(ctx, theme, checkTitles, func(ctx context.Context) ([]byte, *fontResult, error) {
+		return fullHeightScreenshotAndFonts(ctx, vp)
 	})
 	if err != nil {
 		return themeLayout{}, nil, err
 	}
-	lay.fonts = fonts
+	lay.fonts = mergeFontResults(fonts, fullFonts)
 	if theme == "light" {
 		if err := save(ctx, filepath.Join(dir, vp.name()+"-full.png"), fullFrame); err != nil {
 			return themeLayout{}, nil, err
@@ -629,27 +637,67 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string) (th
 func finishThemeInspections(
 	ctx context.Context,
 	theme string,
-	fontsCheck func(context.Context) (*fontResult, error),
 	titlesCheck func(context.Context) (*titleTips, error),
-	fullScreenshot func(context.Context) ([]byte, error),
+	fullScreenshot func(context.Context) ([]byte, *fontResult, error),
 ) (*fontResult, *titleTips, []byte, error) {
-	fonts, err := fontsCheck(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	var titles *titleTips
+	var fonts *fontResult
+	var err error
 	var frame []byte
 	if theme == "light" {
 		titles, err = titlesCheck(ctx)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		frame, err = fullScreenshot(ctx)
+		frame, fonts, err = fullScreenshot(ctx)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("кадр полной высоты: %w", err)
 		}
+	} else {
+		return nil, nil, nil, nil
 	}
 	return fonts, titles, frame, nil
+}
+
+func fullHeightScreenshotAndFonts(ctx context.Context, vp viewport) (frame []byte, fonts *fontResult, err error) {
+	height, err := chromedp.Run(ctx, chromedp.Evaluate[int64](`Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0, innerHeight)`))
+	if err != nil {
+		return nil, nil, fmt.Errorf("высота страницы: %w", err)
+	}
+	if height < vp.height {
+		height = vp.height
+	}
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(vp.width, height, chromedp.EmulateScale(vp.scale))); err != nil {
+		return nil, nil, fmt.Errorf("полная высота окна: %w", err)
+	}
+	defer func() {
+		if _, restoreErr := chromedp.Run(ctx, chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))); err == nil && restoreErr != nil {
+			err = fmt.Errorf("восстановить высоту окна: %w", restoreErr)
+		}
+	}()
+	frame, err = chromedp.Run(ctx, chromedp.FullScreenshot(100))
+	if err != nil {
+		return nil, nil, err
+	}
+	fonts, err = checkFonts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return frame, fonts, nil
+}
+
+func mergeFontResults(results ...*fontResult) *fontResult {
+	var merged *fontResult
+	for _, result := range results {
+		if result == nil || len(result.Violations) == 0 {
+			continue
+		}
+		if merged == nil {
+			merged = &fontResult{}
+		}
+		merged.Violations = append(merged.Violations, result.Violations...)
+	}
+	return merged
 }
 
 func reportHoverWarnings(ctx context.Context, dir string, vp viewport, theme string) error {
