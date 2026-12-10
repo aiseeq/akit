@@ -1106,6 +1106,8 @@ func (l *loader) flush() error {
 	return nil
 }
 
+// storeWaitCoverage marks the files whose waits are all in wait_calls. tl only reads faster by the marks, so an insert
+// the server refuses for good is left out: the tables it answers from go on loading.
 func (l *loader) storeWaitCoverage(b *batch) error {
 	var coverage bytes.Buffer
 	coverageRows := 0
@@ -1125,8 +1127,19 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 	if coverageRows == 0 {
 		return nil
 	}
-	return l.insert("wait_complete_files", "file_id, gen, lines, parser_ver, ver", &coverage, coverageRows,
+	err := l.insert("wait_complete_files", "file_id, gen, lines, parser_ver, ver", &coverage, coverageRows,
 		fmt.Sprintf("wait-complete:v%d", coverageVer), l.genIs(b.touched...))
+	var refused *chError
+	if !errors.As(err, &refused) {
+		if err == nil {
+			l.st.setWaitError("")
+		}
+		return err
+	}
+	if l.st.setWaitError(refused.Error()) {
+		l.logf("insert wait_complete_files: %v (left out)", refused)
+	}
+	return nil
 }
 
 // insert sends rows in TSV under a dedup token; the server keeps only the rows where holds (genIs, filesHeld): a
@@ -1143,13 +1156,21 @@ func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok
 	}
 	data := body.Bytes()
 	var written int64
+	var refused error
 	if err := l.retry("insert "+table, func() error {
 		settings.Set("query_id", l.queryID())
 		var err error
 		written, err = l.srv.insert(context.Background(), q, bytes.NewReader(data), settings, 10*time.Minute)
+		var answer *chError
+		if table == "wait_complete_files" && errors.As(err, &answer) && answer.status/100 == 4 {
+			refused, err = err, nil
+		}
 		return err
 	}); err != nil {
 		return err
+	}
+	if refused != nil {
+		return refused
 	}
 	// written_rows counts the rows the materialized views write too: only events has them
 	if table != "events" && written != int64(rows) {

@@ -18,6 +18,7 @@ type stateFile struct {
 	LagBytes  int64  `json:"lag_bytes"`   // bytes of complete lines in known files the server has not confirmed
 	Files     int    `json:"files"`       // files followed
 	Error     string `json:"error"`       // the last error, empty when the last attempt succeeded
+	WaitError string `json:"wait_error"`  // the last refusal of an insert into wait_complete_files, empty when it goes in
 	PID       int    `json:"pid"`
 }
 
@@ -32,6 +33,7 @@ type status struct {
 	lag       int64
 	files     int
 	err       string
+	waitErr   string
 	dbThrough time.Time
 	home      string
 }
@@ -62,6 +64,15 @@ func (s *status) setError(text string) {
 	s.mu.Lock()
 	s.err = text
 	s.mu.Unlock()
+}
+
+// setWaitError reports whether the text is a new one.
+func (s *status) setWaitError(text string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := s.waitErr != text
+	s.waitErr = text
+	return changed
 }
 
 func (s *status) forHome(home string) {
@@ -107,7 +118,7 @@ func (s *status) write(now time.Time) error {
 		return nil
 	}
 	s.mu.Lock()
-	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, PID: s.pid}
+	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, WaitError: s.waitErr, PID: s.pid}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)
 	if err != nil {

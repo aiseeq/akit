@@ -587,6 +587,35 @@ func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
 	}
 }
 
+// An insert of the coverage the server refuses for good does not hold the transcripts up, and is seen in the state.
+func TestWaitCoverageRefused(t *testing.T) {
+	h := newHarness(t)
+	path := rolloutPath(h.home)
+	write(t, path, waitRollout(waitBase))
+	more := []byte(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}` + "\n")
+	h.fake.set(func(f *fakeCH) { f.refuse["wait_complete_files"] = 2 })
+	l := h.loader(nil)
+	appendTo(t, path, more)
+	h.pass(l)
+	h.same(l, path)
+	if n := h.fake.tried["wait_complete_files"]; n != 2 {
+		t.Errorf("%d inserts of the coverage, want one a pass", n)
+	}
+	if l.st.err != "" || !strings.Contains(l.st.waitErr, "HTTP 400") {
+		t.Errorf("state error %q, wait error %q", l.st.err, l.st.waitErr)
+	}
+	if n := strings.Count(h.log.String(), "left out"); n != 1 {
+		t.Errorf("the refusal logged %d times\n%s", n, h.log.String())
+	}
+	// a server that is down is waited for, and so is a refusal of any other table
+	h.fake.set(func(f *fakeCH) { f.fail["wait_complete_files"], f.refuse["raw"] = 2, 2 })
+	appendTo(t, path, more)
+	h.pass(l)
+	if l.st.waitErr != "" || len(h.fake.rows["wait_complete_files"]) != 1 {
+		t.Errorf("after the refusals: wait error %q, coverage %v", l.st.waitErr, h.fake.rows["wait_complete_files"])
+	}
+}
+
 // verifyWaits sees what is in wait_calls but not in raw and the reverse, and takes what forward loading leaves out for
 // no problem.
 func TestVerifyWaits(t *testing.T) {

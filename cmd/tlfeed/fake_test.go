@@ -27,6 +27,7 @@ type fakeCH struct {
 	// fail: the next inserts into these tables are refused before they are applied (the server is down);
 	// lose: the next inserts are applied but the answer is an error (the answer was lost)
 	fail, lose map[string]int
+	refuse     map[string]int // as fail, and the answer is that the insert itself is wrong
 	// pass: inserts into these tables let through before fail applies; tried: inserts refused by fail
 	pass, tried    map[string]int
 	down           bool
@@ -81,7 +82,7 @@ type sent struct {
 }
 
 func newFake(t *testing.T) (*fakeCH, *server) {
-	f := &fakeCH{rows: map[string][][]string{}, tokens: map[string]map[string]bool{}, fail: map[string]int{}, lose: map[string]int{},
+	f := &fakeCH{rows: map[string][][]string{}, tokens: map[string]map[string]bool{}, fail: map[string]int{}, lose: map[string]int{}, refuse: map[string]int{},
 		pass: map[string]int{}, tried: map[string]int{}, hold: map[string]int{}, maxQuery: 262144, unknown: make(chan struct{}), failedNext: make(chan struct{}), t: t}
 	ts := httptest.NewServer(f)
 	t.Cleanup(ts.Close)
@@ -174,6 +175,11 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.pass[table] > 0 {
 			f.pass[table]--
+		} else if f.refuse[table] > 0 {
+			f.refuse[table]--
+			f.tried[table]++
+			http.Error(w, "Code: 27. Cannot parse input", http.StatusBadRequest)
+			return
 		} else if f.fail[table] > 0 {
 			f.fail[table]--
 			f.tried[table]++
