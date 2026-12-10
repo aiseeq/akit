@@ -238,6 +238,20 @@ func sourceFullID(src source) string {
 var transcriptPaths = listTranscriptPaths
 
 func listTranscriptPaths(home string) ([]string, error) {
+	projects := session.ProjectsDir(home)
+	entries, err := os.ReadDir(projects)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read projects directory %s: %w", projects, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		project := filepath.Join(projects, entry.Name())
+		if _, err := os.ReadDir(project); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read project directory %s: %w", project, err)
+		}
+	}
 	var paths []string
 	for _, pattern := range transcriptPatterns(home) {
 		matches, err := filepath.Glob(pattern)
@@ -267,7 +281,10 @@ func liveSessionNames(home string) (map[string]bool, error) {
 	for name := range alive {
 		names[name] = true
 	}
-	return names, err
+	if err != nil {
+		return names, fmt.Errorf("read live session registry %s: %w", session.ForHome(home).Dir, err)
+	}
+	return names, nil
 }
 
 // sourceLinkIDs assigns each selected path the shortest prefix unique in find's full search area.

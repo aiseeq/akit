@@ -217,6 +217,101 @@ func TestUnhealthyDBStateFallsBackToFiles(t *testing.T) {
 	}
 }
 
+func TestReadFailureExitCodes(t *testing.T) {
+	for _, backend := range []string{backendFiles, backendDB} {
+		for _, tc := range []struct {
+			name string
+			arg  string
+			path func(env) string
+			code int
+		}{
+			{"transcript", sessionID, func(e env) string {
+				return filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
+			}, exitRead},
+			{"projects", sessionID, func(e env) string { return filepath.Join(e.home, ".claude", "projects") }, exitRead},
+			{"registry", sessionID, func(e env) string { return filepath.Join(e.home, ".claude", "sessions") }, exitRead},
+			{"no session", "no-such-session", nil, exitUsage},
+			{"no reference", "deadbeef:1", nil, exitUsage},
+			{"missing transcript path", "~/.claude/projects/missing/missing.jsonl", nil, exitUsage},
+			{"no row", sessionID, nil, exitNone},
+		} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				if os.Geteuid() == 0 && tc.path != nil {
+					t.Skip("permission checks do not restrict root")
+				}
+				e := fakeHome(t)
+				t.Setenv("HOME", e.home)
+				t.Setenv("TL_BACKEND", backend)
+				if backend == backendDB {
+					t.Setenv("TL_CLICKHOUSE_URL", "")
+				}
+				if tc.path != nil {
+					path := tc.path(e)
+					if tc.name == "registry" {
+						if err := os.MkdirAll(path, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.Chmod(path, 0); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+				}
+				args := []string{tc.arg}
+				if tc.name == "no row" {
+					args = []string{"--grep", "not-in-fixture", tc.arg}
+				}
+				var stdout, stderr bytes.Buffer
+				code := start(args, e.now, &stdout, &stderr)
+				if code != tc.code {
+					t.Fatalf("exit code = %d, want %d; stdout=%q stderr=%q", code, tc.code, stdout.String(), stderr.String())
+				}
+				if tc.name == "projects" || tc.name == "registry" {
+					message := stdout.String() + stderr.String()
+					if !strings.Contains(message, tc.path(e)) || !strings.Contains(message, "permission denied") {
+						t.Fatalf("error lacks path or cause: %q", message)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestUnreadableTranscriptWithHitsKeepsSuccessCode(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not restrict root")
+	}
+	for _, backend := range []string{backendFiles, backendDB} {
+		t.Run(backend, func(t *testing.T) {
+			e := fakeHome(t)
+			t.Setenv("HOME", e.home)
+			t.Setenv("TL_BACKEND", backend)
+			if backend == backendDB {
+				t.Setenv("TL_CLICKHOUSE_URL", "")
+			}
+			dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
+			bad := filepath.Join(dir, sessionID+".jsonl")
+			data, err := os.ReadFile(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			goodID := "9a2b3c4d-0000-4000-8000-000000000001"
+			if err := os.WriteFile(filepath.Join(dir, goodID+".jsonl"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(bad, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+			var stdout, stderr bytes.Buffer
+			code := start([]string{"--all", "--since", "2020-01-01"}, e.now, &stdout, &stderr)
+			if code != 0 || !strings.Contains(stdout.String(), "event(s)") {
+				t.Fatalf("partial read: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func TestParseArgsErrors(t *testing.T) {
 	now := time.Now()
 	for _, args := range [][]string{

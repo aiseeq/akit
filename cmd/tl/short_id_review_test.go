@@ -529,7 +529,8 @@ func TestSubagentSourceMetadataErrorIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runTL(t, e, "eeee2222:1")
-	if code != exitUsage || !strings.Contains(stderr, "metadata") {
+	// The metadata file could not be read, so report a read failure rather than a usage error.
+	if code != exitRead || !strings.Contains(stderr, "metadata") {
 		t.Fatalf("subagent source metadata error was ignored: code %d, stderr %q", code, stderr)
 	}
 }
@@ -540,11 +541,12 @@ func TestPartialSessionRegistryKeepsTranscriptsReadable(t *testing.T) {
 	path := writeReviewClaude(t, e, "synthetic", id, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X marker"}}`)
 	writeWorkFile(t, filepath.Join(e.home, ".claude", "sessions", "12345.json"), []string{"{"})
 	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
-	if code != 0 || !strings.Contains(out, "X marker") || !strings.Contains(out, "live session names partly read") {
+	// A partial registry read keeps transcript output but reports the read failure.
+	if code != exitRead || !strings.Contains(out, "X marker") || !strings.Contains(out, "live session names partly read") {
 		t.Fatalf("search failed on a registry record being written: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
 	code, out, stderr = runTL(t, e, path)
-	if code != 0 || !strings.Contains(out, "X marker") {
+	if code != exitRead || !strings.Contains(out, "X marker") {
 		t.Fatalf("reading a transcript by path failed on a registry record being written: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
 }

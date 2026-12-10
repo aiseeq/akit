@@ -184,7 +184,7 @@ func TestShadowExitCodeDifference(t *testing.T) {
 		mustDo(t, os.Remove(paths[1]))
 		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--grep", "PROJ-1234 и костыль", "--max", "0"})
 		mustDo(t, os.Chmod(paths[0], 0))
-		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 2 ") {
+		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 3 ") {
 			t.Fatalf("the removed transcript hides the failed read: %+v", rec)
 		}
 	})
@@ -196,7 +196,7 @@ func TestShadowExitCodeDifference(t *testing.T) {
 		dir := filepath.Dir(paths[1])
 		mustDo(t, os.Chmod(dir, 0))
 		t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
-		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") || rec.Diff == 0 {
+		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 3 ") || rec.Diff == 0 {
 			t.Fatalf("an unreadable transcript counts as removed: %+v", rec)
 		}
 	})

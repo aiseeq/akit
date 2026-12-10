@@ -166,9 +166,17 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.usage {
-		return reportUsage(res, sources, opts, e, stdout), nil
+		code := reportUsage(res, sources, opts, e, stdout)
+		if res.liveErr != nil {
+			return exitRead, nil
+		}
+		return code, nil
 	}
-	return report(res, opts, e, stdout), nil
+	code := report(res, opts, e, stdout)
+	if res.liveErr != nil {
+		return exitRead, nil
+	}
+	return code, nil
 }
 
 func dbFormRetentionOptions(opts options) options {
@@ -1536,7 +1544,7 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 		fileSrc, _, fileEvents, fileErr := transcript.FindEvents(fullRef, transcript.EventRootsForHome(d.e.home))
 		if fileErr != nil {
-			return exitUsage, fileErr
+			return readErrorCode(fileErr), fileErr
 		}
 		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
 		src, events = fileSrc, fileEvents

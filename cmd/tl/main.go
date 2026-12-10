@@ -2,7 +2,7 @@
 // вывод, письма сессий, ответы в окне вопроса), поиск по одной сессии или по всем проектам. Строка события несёт
 // ссылку id:строка, полный текст — `tl id:строка`. Вбирает user-word и поиск реплик из prior.
 //
-// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова или чтения.
+// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова, 3 — ошибка чтения.
 package main
 
 import (
@@ -148,12 +148,13 @@ TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
 repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
 time of each query.
-Exit: 0 found, 1 none, 2 usage/IO error.
+Exit: 0 found, 1 none, 2 usage or no such session, 3 read error.
 `
 
 const (
 	exitNone  = 1
 	exitUsage = 2
+	exitRead  = 3
 )
 
 type options struct {
@@ -199,7 +200,7 @@ var shadowValueFlags = []string{"--role", "--since", "--until", "--gap", "--key-
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), shadowValueFlags...)
-	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters")
+	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 read error.")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
@@ -877,7 +878,7 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 	sources, err := resolve(opts, e)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return readErrorCode(err)
 	}
 	if opts.waitProg != "" || opts.waitAll {
 		opts.waitCache = newWaitCache(stderr)
@@ -905,7 +906,7 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 	res, err := scan(sources, opts, e.home)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return exitRead
 	}
 	if opts.waitProg != "" || opts.waitAll {
 		return reportWaitOutput(res, sources, opts, stdout, stderr)
@@ -914,9 +915,25 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 		e.collect.res, e.collect.filled = &res, true
 	}
 	if opts.usage {
-		return reportUsage(res, sources, opts, e, stdout)
+		code := reportUsage(res, sources, opts, e, stdout)
+		if res.liveErr != nil {
+			return exitRead
+		}
+		return code
 	}
-	return report(res, opts, e, stdout)
+	code = report(res, opts, e, stdout)
+	if res.liveErr != nil {
+		return exitRead
+	}
+	return code
+}
+
+func readErrorCode(err error) int {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && !errors.Is(err, os.ErrNotExist) {
+		return exitRead
+	}
+	return exitUsage
 }
 
 func reportWaitOutput(res result, sources []source, opts options, stdout, stderr io.Writer) int {

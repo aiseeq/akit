@@ -1065,7 +1065,7 @@ func report(res result, opts options, e env, w io.Writer) int {
 	if len(hits) == 0 {
 		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(), res.problems())
 		if len(res.errs) > 0 {
-			return exitUsage
+			return exitRead
 		}
 		return exitNone
 	}
@@ -1368,7 +1368,7 @@ func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
 	src, _, events, err := transcript.FindEvents(fullRef, roots)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return readErrorCode(err)
 	}
 	e.collect.pin(ref, e.home, src.Path)
 	found := make([]sortedHit, len(events))
