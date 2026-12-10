@@ -30,3 +30,31 @@ func TestEvalSelfReference(t *testing.T) {
 		t.Fatalf("missing sudo ls call: %+v", calls)
 	}
 }
+
+func TestAssignmentOnlyCallsExpandAndApplyAssignmentsInOrder(t *testing.T) {
+	t.Run("later assignment sees previous assignment", func(t *testing.T) {
+		calls, err := Calls(`a=1 b=$(eval "$a")`)
+		if err != nil {
+			t.Fatalf("Calls returned error: %v", err)
+		}
+		for _, call := range calls {
+			if call.Name == "1" && reflect.DeepEqual(call.Via, []string{"eval"}) {
+				return
+			}
+		}
+		t.Fatalf("eval did not see a=1: %+v", calls)
+	})
+
+	t.Run("each assignment applies before the next value expands", func(t *testing.T) {
+		calls, err := Calls(`a='echo ok'; a='kill 1' b=$(eval "$a") c=$c`)
+		if err != nil {
+			t.Fatalf("Calls returned error: %v", err)
+		}
+		for _, call := range calls {
+			if call.Name == "kill" {
+				return
+			}
+		}
+		t.Fatalf("missing kill call: %+v", calls)
+	})
+}

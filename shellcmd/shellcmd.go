@@ -4660,11 +4660,8 @@ func (w *callWalker) visit(node syntax.Node) bool {
 				return true
 			}
 		}
-		if len(call.Args) == 0 && assignmentReferencesItself(call) {
-			// An assignment takes effect after its value is expanded. Walk command
-			// substitutions first so they see the value from before the assignment.
-			w.walkChildren(call)
-			w.visitAssignments(call)
+		if len(call.Args) == 0 {
+			w.visitAssignmentsInOrder(call)
 			return false
 		}
 		written, writesAll := w.visitCall(call)
@@ -5687,25 +5684,30 @@ func (w *callWalker) visitAssignments(call *syntax.CallExpr) {
 	collectAssignments(call, w.src, w.vars)
 }
 
-func assignmentReferencesItself(call *syntax.CallExpr) bool {
+// visitAssignmentsInOrder expands each assignment value before making that assignment visible
+// to later values, as Bash does for a command made only of assignments.
+func (w *callWalker) visitAssignmentsInOrder(call *syntax.CallExpr) {
+	if w.budget.trackWork {
+		// The ordinary scope walk counts the call root as it descends; this path
+		// expands assignments individually instead of walking the call as a whole.
+		w.budget.visitedNodes += 2
+	}
 	for _, assign := range call.Assigns {
+		if assign == nil {
+			continue
+		}
+		if nodeWrites(assign, w.src, false, walkerSink{w}) {
+			w.forgetAll()
+		}
+		w.walkChildren(assign)
 		if assign.Name == nil || assign.Value == nil {
 			continue
 		}
-		selfReference := false
-		syntax.Walk(assign.Value, func(node syntax.Node) bool {
-			param, ok := node.(*syntax.ParamExp)
-			if ok && param.Param != nil && param.Param.Value == assign.Name.Value {
-				selfReference = true
-				return false
-			}
-			return !selfReference
-		})
-		if selfReference {
-			return true
+		if w.scopes > 0 && !w.budget.inNewShell() {
+			w.save(assign.Name.Value)
 		}
+		w.vars[assign.Name.Value] = assignValue(assign, w.src)
 	}
-	return false
 }
 
 // expandEvalArgs gives each non-literal argument of eval the script its expanded text makes.
