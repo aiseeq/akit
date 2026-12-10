@@ -209,6 +209,16 @@ func TestShadowAnswerKeysStopAtCallTime(t *testing.T) {
 	}
 }
 
+func TestDatabaseShadowREFIgnoresUntil(t *testing.T) {
+	cutoff := time.Date(2026, 10, 25, 10, 10, 4, 0, time.UTC)
+	a := &answer{refs: []hit{{src: source{Path: "/p/session.jsonl"}, ev: transcript.Event{Line: 3, Time: cutoff.Add(time.Second)}}}}
+	keys := answerKeysThrough(a, options{until: cutoff}, cutoff)
+	diff, onlyFiles, onlyDB := keyDiff(keys, answerKeys(a, options{until: cutoff}))
+	if len(keys) != 1 || diff != 0 || len(onlyFiles) != 0 || len(onlyDB) != 0 {
+		t.Fatalf("REF with --until should retain the requested event in the shadow keys: keys=%v diff=%d only_files=%v only_db=%v", keys, diff, onlyFiles, onlyDB)
+	}
+}
+
 func TestShadowDropsFileKeysPastStoredLines(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)

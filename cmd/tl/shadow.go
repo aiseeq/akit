@@ -257,25 +257,21 @@ func answerKeysThrough(a *answer, opts options, cutoff time.Time) []string {
 	if a == nil {
 		return nil
 	}
+	// REF answers always print the requested event in full, regardless of --until.
+	if a.res == nil {
+		return answerKeys(a, opts)
+	}
 	if cutoff.IsZero() {
 		return answerKeys(a, opts)
 	}
 	filtered := &answer{filled: a.filled}
-	if a.res == nil {
-		for i := range a.refs {
-			if !a.refs[i].ev.Time.After(cutoff) {
-				filtered.refs = append(filtered.refs, a.refs[i])
-			}
+	res := &result{}
+	for i := range a.res.hits {
+		if !a.res.hits[i].ev.Time.After(cutoff) {
+			res.hits = append(res.hits, a.res.hits[i])
 		}
-	} else {
-		res := &result{}
-		for i := range a.res.hits {
-			if !a.res.hits[i].ev.Time.After(cutoff) {
-				res.hits = append(res.hits, a.res.hits[i])
-			}
-		}
-		filtered.res = res
 	}
+	filtered.res = res
 	return answerKeys(filtered, opts)
 }
 

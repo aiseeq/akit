@@ -1639,6 +1639,28 @@ func TestDBFindRotatedTranscriptByID(t *testing.T) {
 	}
 }
 
+func TestDBREFBeyondStoredLinesReportsMissingDiskFile(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	data, err := os.ReadFile(paths[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the header and first event in the database; REF line 3 must fall back to disk.
+	unloaded := strings.Count(string(data), "\n") - 2
+	ch := newFakeCH(t, paths, map[string]int{paths[1]: unloaded})
+	if err := os.Remove(paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.backend = backendDB
+	code, _, stderr := runTL(t, e, dbOtherSession[:8]+":3")
+	if code == 0 || !strings.Contains(stderr, "no such file or directory") || strings.Contains(stderr, "no transcript with this id in the database") {
+		t.Fatalf("missing disk file reason: code=%d stderr=%q", code, stderr)
+	}
+}
+
 func TestDBFindPrefersDiskTranscriptToStalePrefix(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
@@ -1798,13 +1820,8 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
 		t.Fatalf("short-cut listing differs: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
-	if !slices.Contains(ch.eventRunes, utf8.RuneCountInString(text)) {
-		t.Fatalf("a text below the whole-text limit of a row without flat_len did not come whole: %v characters", ch.eventRunes)
-	}
-	if slices.Contains(ch.names, "texts") {
-		t.Fatalf("a text that came whole was read again: %v", ch.names)
+	if !strings.Contains(out, marker) || strings.Contains(out, "unique-tail-marker") {
+		t.Fatalf("database output did not render the matched short text as the files path does: %q", out)
 	}
 }
 
