@@ -46,6 +46,7 @@ type fakeCH struct {
 	unknownOnce  sync.Once
 	allowUnknown bool     // a statement it does not know is only refused
 	statements   []string // every statement as it came
+	onQuery      func(string) bool
 	t            testing.TB
 	// hold: inserts into these tables are kept unapplied and refused, to be sent again later (late)
 	hold map[string]int
@@ -118,7 +119,13 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.statements = append(f.statements, q)
+	onQuery := f.onQuery
 	f.mu.Unlock()
+	if onQuery != nil && onQuery(q) {
+		f.mu.Lock()
+		f.onQuery = nil
+		f.mu.Unlock()
+	}
 	if len(q) > maxQuery {
 		http.Error(w, fmt.Sprintf("Code: 62. Syntax error: Max query size exceeded (%d bytes)", len(q)), http.StatusBadRequest)
 		return
@@ -260,6 +267,41 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			fmt.Fprintln(w, escapeRow(got))
 		}
+	case strings.HasPrefix(q, "SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM ") && strings.Contains(q, " WHERE path = "):
+		path := strings.SplitN(strings.SplitN(q, " WHERE path = '", 2)[1], "'", 2)[0]
+		for _, row := range f.latestFiles() {
+			if row[fileCol["path"]] == path {
+				fmt.Fprintln(w, escapeRow([]string{row[fileCol["path"]], row[fileCol["file_id"]], row[fileCol["ingested"]], row[fileCol["lines"]], row[fileCol["dirty"]], row[fileCol["ev_lines"]], row[fileCol["kind"]]}))
+			}
+		}
+	case strings.HasPrefix(q, "SELECT count(), max(line) FROM "):
+		m := regexp.MustCompile(`file_id = (\d+) AND line <= (\d+)`).FindStringSubmatch(q)
+		count, maxLine := 0, 0
+		for _, row := range f.fileRaw(m[1]) {
+			line, _ := strconv.Atoi(row[1])
+			if line <= atoi(m[2]) {
+				count++
+				maxLine = max(maxLine, line)
+			}
+		}
+		fmt.Fprintf(w, "%d\t%d\n", count, maxLine)
+	case strings.HasPrefix(q, "SELECT count() FROM ") && strings.Contains(q, ".events WHERE file_id = "):
+		m := regexp.MustCompile(`file_id = (\d+) AND line <= (\d+)`).FindStringSubmatch(q)
+		n := 0
+		for _, row := range f.rows["events"] {
+			line, _ := strconv.Atoi(row[eventCol("line")])
+			if row[1] == m[1] && line <= atoi(m[2]) {
+				kept, err := retainedByRetentionSQL(q, mustParseFakeTime(row[0]), row[eventCol("kind")], row[eventCol("role")])
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				if kept {
+					n++
+				}
+			}
+		}
+		fmt.Fprintln(w, n)
 	case rawHeadRe.MatchString(q):
 		m := rawHeadRe.FindStringSubmatch(q)
 		last, _ := strconv.Atoi(m[2])
@@ -506,6 +548,20 @@ func (f *fakeCH) adoptRows(q string) ([][]string, error) {
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
+}
+
+func eventCol(name string) int {
+	for i, col := range strings.Split(eventColumns, ",") {
+		if strings.TrimSpace(col) == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func mustParseFakeTime(s string) time.Time {
+	t, _ := time.Parse("2006-01-02 15:04:05.000", s)
+	return t
 }
 
 var genSelRe = regexp.MustCompile(`^SELECT count\(\) FROM \w+\.files FINAL WHERE file_id = (\d+) AND gen = (\d+)$`)

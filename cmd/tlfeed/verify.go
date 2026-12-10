@@ -14,10 +14,18 @@ import (
 
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/transcriptdb"
 )
 
 // shownProblems — how many problem lines a check prints before it only counts them.
 const shownProblems = 20
+
+// The files a check finds wrong are looked at again, up to recheckFiles of them: a transcript grows and goes while
+// the check walks the others. The loader is given recheckWaits seconds in all to catch up with them.
+const (
+	recheckFiles = 200
+	recheckWaits = 60
+)
 
 type checker struct {
 	srv   *server
@@ -25,6 +33,7 @@ type checker struct {
 	home  string
 	out   io.Writer
 	now   func() time.Time
+	sleep func(time.Duration) // nil — time.Sleep
 	shown int
 	bad   int
 }
@@ -151,18 +160,96 @@ func (c *checker) check() (bool, error) {
 	for _, r := range events {
 		evOf[r[0]] = r[1]
 	}
+	type suspect struct{ path, problem string }
+	var suspects []suspect
+	gone := 0
 	for _, s := range srcs {
-		r, ok := byPath[s.Path]
-		if !ok {
-			c.problem("missing\t%s", s.Path)
-			continue
+		problem := ""
+		if r, ok := byPath[s.Path]; ok {
+			problem, err = checkFile(s.Path, r, rawOf[r[1]], evOf[r[1]], now)
+		} else {
+			problem = "missing\t" + s.Path
+			_, err = os.Stat(s.Path)
 		}
-		if err := c.checkFile(s.Path, r, rawOf[r[1]], evOf[r[1]], now); err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			gone++
+		case err != nil:
 			return false, err
+		case problem != "":
+			suspects = append(suspects, suspect{s.Path, problem})
 		}
 	}
-	fmt.Fprintf(c.out, "check: %d transcripts: ok=%d problems=%d\n", len(srcs), len(srcs)-c.bad, c.bad)
+	waits := recheckWaits
+	for i, s := range suspects {
+		if i < recheckFiles {
+			s.problem, err = c.recheck(s.path, s.problem, &waits, now)
+		}
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			gone++
+		case err != nil:
+			return false, err
+		case s.problem != "":
+			c.problem("%s", s.problem)
+		}
+	}
+	fmt.Fprintf(c.out, "check: %d transcripts: ok=%d problems=%d", len(srcs), len(srcs)-c.bad-gone, c.bad)
+	if gone > 0 {
+		fmt.Fprintf(c.out, " gone=%d", gone)
+	}
+	if n := len(suspects) - recheckFiles; n > 0 {
+		fmt.Fprintf(c.out, " not-rechecked=%d", n)
+	}
+	fmt.Fprintln(c.out)
 	return c.bad == 0, nil
+}
+
+// recheck looks again at a transcript with a problem and returns the problem that stays, "" for none. The end of the
+// file is taken before its files row, and raw and events only up to the lines of the row: neither a line written nor
+// one loaded meanwhile makes a difference.
+func (c *checker) recheck(path, problem string, waits *int, now time.Time) (string, error) {
+	for {
+		end, err := lastLineEnd(path)
+		if err != nil {
+			return unreadable(path, err)
+		}
+		files, err := c.rows("SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM " + c.db + ".files FINAL WHERE path = " +
+			transcriptdb.Quote(path) + " FORMAT TabSeparated")
+		if err != nil {
+			return "", err
+		}
+		if len(files) == 1 && stateProblem(path, files[0], end) == "" {
+			r := files[0]
+			lines := " WHERE file_id = " + r[1] + " AND line <= " + r[3]
+			raw, err := c.rows("SELECT count(), max(line) FROM " + c.db + ".raw" + lines + " FORMAT TabSeparated")
+			if err != nil {
+				return "", err
+			}
+			events, err := c.rows("SELECT count() FROM " + c.db + ".events" + lines + " AND " + eventRetentionPredicateAt("ts", now) + " FORMAT TabSeparated")
+			if err != nil {
+				return "", err
+			}
+			return contentProblem(path, r, [2]string{raw[0][0], raw[0][1]}, events[0][0], now)
+		}
+		if *waits == 0 {
+			return problem, nil
+		}
+		*waits--
+		if c.sleep != nil {
+			c.sleep(time.Second)
+		} else {
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+// unreadable is the problem of a file that cannot be read; a file gone from disk is an error instead.
+func unreadable(path string, err error) (string, error) {
+	if errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return fmt.Sprintf("unreadable\t%s: %v", path, err), nil
 }
 
 // lastLineEnd — the offset after the last '\n' of the file, read from its end.
@@ -216,30 +303,42 @@ func (c *checker) materialize() error {
 	return nil
 }
 
-// checkFile — one transcript against its files row r, its raw rows (count, max line) and its event count.
-func (c *checker) checkFile(path string, r []string, raw [2]string, events string, now time.Time) error {
-	ingested := r[2]
-	p := &fields{row: r}
-	lines, dirty, evLines := p.int(3), p.int(4), p.int(5)
-	if p.err != nil {
-		return fmt.Errorf("files: %w", p.err)
-	}
-	if dirty != 0 || evLines < lines {
-		c.problem("state\t%s\tdirty %d, events loaded up to line %d of %d", path, dirty, evLines, lines)
-		return nil
-	}
+// checkFile — one transcript against its files row r, its raw rows (count, max line) and its event count: its problem,
+// "" for none, or os.ErrNotExist when its file is gone.
+func checkFile(path string, r []string, raw [2]string, events string, now time.Time) (string, error) {
 	end, err := lastLineEnd(path)
 	if err != nil {
-		c.problem("unreadable\t%s: %v", path, err)
-		return nil
+		return unreadable(path, err)
 	}
-	if strconv.FormatInt(end, 10) != ingested {
-		c.problem("ingested\t%s\tfiles %s, complete lines end at %d", path, ingested, end)
-		return nil
+	if problem := stateProblem(path, r, end); problem != "" {
+		return problem, nil
+	}
+	return contentProblem(path, r, raw, events, now)
+}
+
+// stateProblem — what the files row r lacks of the transcript whose last complete line ends at end.
+func stateProblem(path string, r []string, end int64) string {
+	p := &fields{row: r}
+	lines, dirty, evLines := p.int(3), p.int(4), p.int(5)
+	switch {
+	case p.err != nil:
+		return fmt.Sprintf("state\t%s\tfiles: %v", path, p.err)
+	case dirty != 0 || evLines < lines:
+		return fmt.Sprintf("state\t%s\tdirty %d, events loaded up to line %d of %d", path, dirty, evLines, lines)
+	case strconv.FormatInt(end, 10) != r[2]:
+		return fmt.Sprintf("ingested\t%s\tfiles %s, complete lines end at %d", path, r[2], end)
+	}
+	return ""
+}
+
+// contentProblem compares the raw rows and the events of the lines the files row r counts with the transcript.
+func contentProblem(path string, r []string, raw [2]string, events string, now time.Time) (string, error) {
+	lines, err := strconv.Atoi(r[3])
+	if err != nil {
+		return "", fmt.Errorf("files: %w", err)
 	}
 	if lines > 0 && raw != [2]string{r[3], r[3]} {
-		c.problem("raw\t%s\t%d lines, raw has %s rows up to line %s", path, lines, raw[0], raw[1])
-		return nil
+		return fmt.Sprintf("raw\t%s\t%d lines, raw has %s rows up to line %s", path, lines, raw[0], raw[1]), nil
 	}
 	n := 0
 	if _, err := transcript.Read(path, nil, func(e transcript.Event) {
@@ -247,14 +346,13 @@ func (c *checker) checkFile(path string, r []string, raw [2]string, events strin
 			n++
 		}
 	}); err != nil {
-		c.problem("unreadable\t%s: %v", path, err)
-		return nil
+		return unreadable(path, err)
 	}
 	if events == "" {
 		events = "0"
 	}
 	if events != strconv.Itoa(n) {
-		c.problem("events\t%s\tevents %s, transcript.Read %d", path, events, n)
+		return fmt.Sprintf("events\t%s\tevents %s, transcript.Read %d", path, events, n), nil
 	}
-	return nil
+	return "", nil
 }
