@@ -945,7 +945,7 @@ func TestWaitReplacesFieldAfterBlockerThroughRunMain(t *testing.T) {
 	}
 	withoutWaitingFields := func(header string) string {
 		var kept []string
-		for _, line := range strings.Split(header, "\n") {
+		for line := range strings.SplitSeq(header, "\n") {
 			if !strings.HasPrefix(line, "Ждёт: ") {
 				kept = append(kept, line)
 			}
