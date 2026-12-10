@@ -3983,16 +3983,11 @@ func transition(t task, o options, out, errout io.Writer) int {
 	if o.cmd == "set" {
 		return setTask(t, o, out, errout)
 	}
-	if o.cmd == "start" {
-		if code, handled := guardClosedTransition(t, o, errout); handled {
-			return code
-		}
-		if code := refuseFrozenStart(o, errout); code != 0 {
-			return code
-		}
+	if code, handled := guardClosedTransition(t, o, errout); handled {
+		return code
 	}
-	if o.cmd != "start" {
-		if code, handled := guardClosedTransition(t, o, errout); handled {
+	if o.cmd == "start" {
+		if code := refuseFrozenStart(o, errout); code != 0 {
 			return code
 		}
 	}
