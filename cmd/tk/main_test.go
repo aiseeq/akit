@@ -971,6 +971,27 @@ func TestWaitReplacesFieldAfterBlockerThroughRunMain(t *testing.T) {
 	}
 }
 
+func TestWaitReplacesFieldAboveStatusThroughRunMain(t *testing.T) {
+	_, dir := testRunMainRoot(t)
+	path := writeRunMainTask(t, dir, "20261210-0902-MED-up.md", "# Up\n\nЖдёт: 2026-12-19 10:00: старое\nСтатус: ждёт\n\n## Журнал\nЖдёт: запись журнала\n")
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.Local)
+	var out, errout bytes.Buffer
+	if code := runMain([]string{"wait", "up", "--until", "2026-12-21 10:00: новое", "--by", "tester"}, now, &out, &errout); code != 0 {
+		t.Fatalf("tk wait: code=%d stdout=%q stderr=%q", code, out.String(), errout.String())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, journal, _ := strings.Cut(string(data), "## Журнал\n")
+	if strings.Count(header, "Ждёт:") != 1 || !strings.Contains(header, "Ждёт: 2026-12-21 10:00: новое") {
+		t.Fatalf("header keeps the field above Статус or lost the new one:\n%s", data)
+	}
+	if !strings.Contains(journal, "Ждёт: запись журнала") {
+		t.Fatalf("journal line changed:\n%s", data)
+	}
+}
+
 func TestDoneGlintBlocksAndDebtAllows(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")

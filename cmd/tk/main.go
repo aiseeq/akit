@@ -2698,33 +2698,29 @@ func waitTimeDeadline(value string, now time.Time) (time.Time, bool) {
 	return timearg.Deadline(deadlineText, now)
 }
 
+// setWaiting leaves one Ждёт field in the header (the lines before the first section), right under Статус,
+// wherever the earlier ones stood; a ticket without Статус is left as it is.
 func setWaiting(s, value string) string {
 	ls := strings.Split(s, "\n")
-	for i, line := range ls {
-		if strings.HasPrefix(line, "Статус: ") {
-			found := false
-			for j := i + 1; j < len(ls); j++ {
-				if strings.HasPrefix(ls[j], "## ") {
-					break
-				}
-				if !strings.HasPrefix(ls[j], "Ждёт: ") {
-					continue
-				}
-				if !found {
-					ls[j] = "Ждёт: " + value
-					found = true
-					continue
-				}
-				ls = append(ls[:j], ls[j+1:]...)
-				j--
-			}
-			if !found {
-				ls = append(ls[:i+1], append([]string{"Ждёт: " + value}, ls[i+1:]...)...)
-			}
-			return strings.Join(ls, "\n")
+	out := make([]string, 0, len(ls)+1)
+	header, status := true, false
+	for _, line := range ls {
+		if strings.HasPrefix(line, "## ") {
+			header = false
+		}
+		if header && strings.HasPrefix(line, "Ждёт: ") {
+			continue
+		}
+		out = append(out, line)
+		if header && strings.HasPrefix(line, "Статус: ") {
+			status = true
+			out = append(out, "Ждёт: "+value)
 		}
 	}
-	return s
+	if !status {
+		return s
+	}
+	return strings.Join(out, "\n")
 }
 
 func removeWaiting(s string) string {
