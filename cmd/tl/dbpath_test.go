@@ -42,6 +42,7 @@ type fakeCH struct {
 	eventWhole   []string // whole-text limits used by the event listing
 	eventSQL     []string // event projections, for the text-preservation contract
 	eventRunes   []int    // the characters of each event text the listing answers carried, in order
+	eventFlatLen int      // rows for which the event listing computes flat_len
 	contextFiles [][]string
 	usageSQL     []string
 	gate         chan struct{} // when set, requests wait for it to close
@@ -395,6 +396,11 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					stored := e.flatLen
 					if s.noFlatLen {
 						stored = 0
+					}
+					if stored == 0 && utf8.RuneCountInString(text) > cut && utf8.RuneCountInString(text) > whole {
+						s.mu.Lock()
+						s.eventFlatLen++
+						s.mu.Unlock()
 					}
 					text, flat = eventText(text, stored, cut, whole)
 				} else if !strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, text, 0, _part") {
@@ -1793,8 +1799,7 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 	}
 }
 
-// A row loaded before flat_len, with 0 there, is read as before the column: a text up to wholeText comes whole
-// and is cut here, though it is longer than the cut.
+// A row without flat_len and shorter than wholeText is returned whole, without computing its flattened length.
 func TestDBShortCutReadsWholeText(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	marker := " unique-tail-marker"
@@ -1822,6 +1827,11 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 	}
 	if !strings.Contains(wantOut, sessionID[:8]+":15 user") {
 		t.Fatalf("files output did not include the event matched after the short cut: %q", wantOut)
+	}
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if ch.eventFlatLen != 0 {
+		t.Fatalf("server computed flat_len for %d event rows, want 0", ch.eventFlatLen)
 	}
 }
 
