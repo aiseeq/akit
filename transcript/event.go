@@ -187,7 +187,8 @@ func Read(path string, keep func(raw []byte) bool, fn func(Event)) (Meta, error)
 	return read(path, keep, nil, fn, nil)
 }
 
-// ReadReader reads events from r with the same line numbering, filtering, and metadata as Read.
+// ReadReader reads events from r with the same line numbering, filtering, and metadata as Read. If r implements
+// io.Seeker, a seek of it must really move.
 // Codex needs a preliminary pass to distinguish TUI messages from response_item duplicates. A non-seekable Codex
 // stream is spooled to an unlinked file in os.TempDir (the TMPDIR environment variable on Unix), limited to 2 GiB;
 // larger streams fail with an error. Set TMPDIR before calling to choose the spool directory. Seekable sources are
@@ -283,7 +284,7 @@ func ReadReaderCalls(name string, r io.Reader, fn func(Event), commandFn func(Co
 	return rd.lines(name, bufio.NewReaderSize(r, 1<<20))
 }
 
-const maxReaderSpool = int64(2 << 30)
+var maxReaderSpool = int64(2 << 30)
 
 func readReader(name string, source io.Reader, keep func([]byte) bool, keepWithTools func([]byte, ToolNames) bool, fn func(Event), commandFn func(CodexCommandResult)) (meta Meta, retErr error) {
 	if source == nil {
@@ -295,11 +296,8 @@ func readReader(name string, source io.Reader, keep func([]byte) bool, keepWithT
 			return readStream(name, source, start, keep, keepWithTools, fn, commandFn)
 		}
 	}
-	input := bufio.NewReaderSize(source, 1<<20)
-	head, err := input.Peek(codexHead)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Meta{}, fmt.Errorf("transcript %s: %w", name, err)
-	}
+	input := bufio.NewReaderSize(&stickyReader{r: source}, 1<<20)
+	head, _ := input.Peek(codexHead) // reading on gives its error again, after the bytes before it
 	if !bytes.Contains(head, []byte(`"type":"session_meta"`)) {
 		return readStream(name, input, 0, keep, keepWithTools, fn, commandFn)
 	}
@@ -329,31 +327,43 @@ func readReader(name string, source io.Reader, keep func([]byte) bool, keepWithT
 	return readStream(name, spool, 0, keep, keepWithTools, fn, commandFn)
 }
 
+// stickyReader gives the error of r again on every read after it: bufio.Reader forgets one that Peek has met.
+type stickyReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *stickyReader) Read(p []byte) (n int, err error) {
+	if s.err == nil {
+		n, s.err = s.r.Read(p)
+	}
+	return n, s.err
+}
+
 func readStream(name string, source io.Reader, start int64, keep func([]byte) bool, keepWithTools func([]byte, ToolNames) bool, fn func(Event), commandFn func(CodexCommandResult)) (Meta, error) {
-	r := bufio.NewReaderSize(source, 1<<20)
+	r := bufio.NewReaderSize(&stickyReader{r: source}, 1<<20)
 	rd := reader{claude: newClaudeParser(), codex: newCodexParser(), keep: keep, keepWithTools: keepWithTools, fn: fn, commandFn: commandFn}
 	if keepWithTools != nil {
 		rd.toolNames = make(map[string]struct{})
 	}
-	head, err := r.Peek(codexHead)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Meta{}, fmt.Errorf("transcript %s: %w", name, err)
-	}
+	head, _ := r.Peek(codexHead)
 	if bytes.Contains(head, []byte(`"type":"session_meta"`)) {
+		// user_message and agent_message appear only in TUI rollouts; response_item duplicates them with wrappers about a millisecond later.
 		seeker, ok := source.(io.Seeker)
 		if !ok {
 			return Meta{}, fmt.Errorf("transcript %s: Codex prepass requires a seekable spool", name)
 		}
-		if _, err = seeker.Seek(start, io.SeekStart); err != nil {
-			return Meta{}, fmt.Errorf("transcript %s: rewind spool: %w", name, err)
+		if _, err := seeker.Seek(start, io.SeekStart); err != nil {
+			return Meta{}, fmt.Errorf("transcript %s: rewind source: %w", name, err)
 		}
 		r.Reset(source)
+		var err error
 		rd.codex.eventUser, rd.codex.eventAgent, err = codexMessagesReader(r)
 		if err != nil {
 			return Meta{}, fmt.Errorf("transcript %s: %w", name, err)
 		}
 		if _, err = seeker.Seek(start, io.SeekStart); err != nil {
-			return Meta{}, fmt.Errorf("transcript %s: rewind spool: %w", name, err)
+			return Meta{}, fmt.Errorf("transcript %s: rewind source: %w", name, err)
 		}
 		r.Reset(source)
 	}
@@ -373,6 +383,7 @@ func (rd *reader) lines(name string, r *bufio.Reader) (Meta, error) {
 		if len(raw) > 0 {
 			rd.line(raw)
 		} else if err == nil {
+			// A blank line is still a line of the file: numbers match sed -n.
 			rd.lineNo++
 		}
 		if err != nil {

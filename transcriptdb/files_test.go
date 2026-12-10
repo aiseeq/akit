@@ -51,7 +51,7 @@ func TestFilesUsesPostBodyAndBoundParameters(t *testing.T) {
 		if r.URL.Query().Has("query") || strings.Contains(string(body), injected) {
 			t.Errorf("SQL or a value out of place: %s %s", r.URL.RawQuery, body)
 		}
-		if !strings.Contains(string(body), "{prefix:String}") || !strings.Contains(string(body), "FROM tr.files FINAL") || !strings.Contains(string(body), "toUnixTimestamp64Milli(mtime)") || !strings.Contains(string(body), "parent, description,") {
+		if !strings.Contains(string(body), "{prefix:String}") || !strings.Contains(string(body), "FROM tr.files FINAL") || !strings.Contains(string(body), "toUnixTimestamp64Milli(toDateTime64(mtime, 3))") || !strings.Contains(string(body), "parent, description,") {
 			t.Errorf("query without the parameter or the newest version: %s", body)
 		}
 		if got := r.URL.Query().Get("param_prefix"); got != injected {
@@ -403,7 +403,7 @@ func TestModifiedNotBeforeMillisecondPrecision(t *testing.T) {
 	if !f.MTime().Equal(time.UnixMilli(100_123)) || !f.ModifiedNotBefore(time.UnixMilli(100_123).Add(500*time.Microsecond)) {
 		t.Fatalf("millisecond timestamp was not retained: %v", f.MTime())
 	}
-	if f.ModifiedNotBefore(time.UnixMilli(101_123)) {
+	if f.ModifiedNotBefore(time.UnixMilli(100_124).Add(time.Nanosecond)) {
 		t.Fatal("file at least one millisecond old should be excluded")
 	}
 }

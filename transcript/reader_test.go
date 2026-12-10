@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +77,128 @@ func TestReadReaderFixtures(t *testing.T) {
 	if seen == 0 {
 		t.Fatal("stream error happened before the buffered record was parsed")
 	}
+}
+
+func TestReadReaderClaudeEarlyError(t *testing.T) {
+	boom := errors.New("stream broke")
+	for _, size := range []int{255, 256} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			prefix := `{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"`
+			suffix := `"}}` + "\n"
+			line := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+			var events []Event
+			meta, err := ReadReader("broken", &errorReader{data: []byte(line), err: boom}, nil, func(e Event) { events = append(events, e) })
+			if !errors.Is(err, boom) || len(events) != 1 || events[0].Line != 1 || meta.Bad != 0 {
+				t.Fatalf("meta=%+v events=%+v err=%v", meta, events, err)
+			}
+		})
+	}
+}
+
+// An error the source gives only once is not lost, at whatever byte and with or without the bytes before it.
+func TestReadReaderKeepsErrorGivenOnce(t *testing.T) {
+	boom := errors.New("stream broke")
+	for _, line := range []string{
+		`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n",
+		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"c1"}}` + "\n",
+	} {
+		for _, size := range []int{0, 10, 60, len(line)} {
+			for _, with := range []bool{false, true} {
+				parts := []func([]byte) (int, error){
+					func(p []byte) (int, error) {
+						if with {
+							return copy(p, line[:size]), boom
+						}
+						return copy(p, line[:size]), nil
+					},
+				}
+				if !with {
+					parts = append(parts, func([]byte) (int, error) { return 0, boom })
+				}
+				if _, err := ReadReader("once", &partsReader{parts}, nil, func(Event) {}); !errors.Is(err, boom) {
+					t.Errorf("%d bytes of %.20s, error with them %t: err=%v", size, line, with, err)
+				}
+			}
+		}
+	}
+}
+
+func TestReadReaderKeepsErrorGivenOnceByFile(t *testing.T) {
+	boom := errors.New("bad sector")
+	r := struct {
+		io.Reader
+		io.Seeker
+	}{&partsReader{[]func([]byte) (int, error){func(p []byte) (int, error) { return copy(p, "{}\n"), boom }}}, strings.NewReader("")}
+	if _, err := ReadReader("once", r, nil, func(Event) {}); !errors.Is(err, boom) {
+		t.Errorf("err=%v", err)
+	}
+}
+
+// partsReader gives its parts, one for each read, then the end.
+type partsReader struct{ parts []func([]byte) (int, error) }
+
+func (r *partsReader) Read(p []byte) (int, error) {
+	if len(r.parts) == 0 {
+		return 0, io.EOF
+	}
+	part := r.parts[0]
+	r.parts = r.parts[1:]
+	return part(p)
+}
+
+func TestReadReaderSpoolLimit(t *testing.T) {
+	oldLimit := maxReaderSpool
+	maxReaderSpool = 300
+	t.Cleanup(func() { maxReaderSpool = oldLimit })
+	t.Setenv("TMPDIR", t.TempDir())
+	input := `{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"c1"}}` + "\n" + strings.Repeat("x", 3<<20)
+	r := &countReader{r: strings.NewReader(input)}
+	_, err := ReadReader("oversized", r, nil, func(Event) {})
+	if err == nil || !strings.Contains(err.Error(), "spool limit") {
+		t.Fatalf("err=%v, want spool limit", err)
+	}
+	if int64(r.n) > 1<<20+maxReaderSpool+1 {
+		t.Fatalf("read %d bytes past the spool bound", r.n)
+	}
+}
+
+func TestReadReaderCodexSeekFailureNamesSource(t *testing.T) {
+	input := `{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"c1"}}` + "\n" +
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}` + "\n"
+	for fail := range 2 {
+		r := &seekReader{Reader: strings.NewReader(input), left: fail}
+		var events []Event
+		_, err := ReadReader("source", r, nil, func(e Event) { events = append(events, e) })
+		if err == nil || !strings.Contains(err.Error(), "source: rewind source: no absolute seek") || len(events) != 0 {
+			t.Fatalf("seek %d: events=%d err=%v", fail, len(events), err)
+		}
+	}
+}
+
+type countReader struct {
+	r io.Reader
+	n int
+}
+
+func (r *countReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.n += n
+	return n, err
+}
+
+// seekReader moves left times to an absolute position, then fails.
+type seekReader struct {
+	*strings.Reader
+	left int
+}
+
+func (r *seekReader) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		if r.left--; r.left < 0 {
+			return 0, errors.New("no absolute seek")
+		}
+	}
+	return r.Reader.Seek(offset, whence)
 }
 
 // ReadReaderCalls gives the calls and outputs of the two-pass reader from a stream, without a temporary file.
