@@ -302,11 +302,11 @@ func (d *dbPath) waitCompleted(files []storedWaits) (complete []storedWaits, res
 	params["retained"] = chTime(transcript.EventRetentionBoundary(d.e.now))
 	// Separate the ordinary marked files from the raw fallback before building either data query. In particular,
 	// the SQL for a current mark contains no reference to raw, so ClickHouse cannot open its parts speculatively.
-	markedIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed-mark", SQL: waitCompletedMarkSQL(), Params: params})
+	markedIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed", SQL: waitCompletedMarkSQL(), Params: params})
 	if err != nil {
 		return nil, nil, err
 	}
-	oldIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed-old", SQL: waitCompletedOldSQL(), Params: params})
+	oldIDs, err := d.waitCompletedIDs(chQuery{Name: "wait-completed", SQL: waitCompletedOldSQL(), Params: params})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -365,7 +365,7 @@ func (d *dbPath) waitCompletedSides(ask []waitFile, firstByID map[uint64]uint64,
 		params := d.waitParams(active)
 		params["first"], params["retained"] = chUints(activeFirst), retained
 		var err error
-		sides, err = d.waitSides(chQuery{Name: "wait-completed-marked", SQL: waitCompletedMarkedSQL(), Params: params})
+		sides, err = d.waitSides(chQuery{Name: "wait-completed", SQL: waitCompletedMarkedSQL(), Params: params})
 		if err != nil {
 			return nil, err
 		}
@@ -373,7 +373,7 @@ func (d *dbPath) waitCompletedSides(ask []waitFile, firstByID map[uint64]uint64,
 	if len(fallback) > 0 {
 		params := d.waitParams(fallback)
 		params["first"], params["retained"] = chUints(fallbackFirst), retained
-		fallbackSides, err := d.waitSides(chQuery{Name: "wait-completed-raw", SQL: waitCompletedRawSQL(covered), Params: params, Settings: rawSettings})
+		fallbackSides, err := d.waitSides(chQuery{Name: "wait-completed", SQL: waitCompletedRawSQL(covered), Params: params, Settings: rawSettings})
 		if err != nil {
 			return nil, err
 		}

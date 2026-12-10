@@ -294,7 +294,12 @@ func (d *dbPath) waitUnchanged(files []waitFile) error {
 }
 
 // waitQuery is query that asks a busy server again.
-func (d *dbPath) waitQuery(q chQuery) ([][]string, error) { return d.waitQueryIn(d.ctx, q) }
+func (d *dbPath) waitQuery(q chQuery) ([][]string, error) {
+	if d.waitQueryTest != nil {
+		return d.waitQueryTest(q)
+	}
+	return d.waitQueryIn(d.ctx, q)
+}
 
 func (d *dbPath) waitQueryIn(ctx context.Context, q chQuery) (rows [][]string, err error) {
 	err = whileBusy(ctx, func() (err error) {

@@ -67,6 +67,14 @@ type waitCoverageRow struct {
 func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	name := strings.TrimPrefix(q.Get("log_comment"), "tl:")
+	var body bytes.Buffer
+	readBody := name == "wait-completed"
+	if name == "wait-completed" {
+		if _, err := body.ReadFrom(r.Body); err != nil {
+			s.t.Error(err)
+		}
+		name = waitCallKind(name, body.String())
+	}
 	if name != "files" && name != "raw" && name != "raw_count" && !strings.HasPrefix(name, "wait-") {
 		s.fakeCH.ServeHTTP(w, r)
 		return
@@ -97,9 +105,10 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fakeCH.ServeHTTP(w, r)
 		return
 	}
-	var body bytes.Buffer
-	if _, err := body.ReadFrom(r.Body); err != nil {
-		s.t.Error(err)
+	if !readBody {
+		if _, err := body.ReadFrom(r.Body); err != nil {
+			s.t.Error(err)
+		}
 	}
 	var out bytes.Buffer
 	row := func(values ...any) {

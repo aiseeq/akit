@@ -89,8 +89,9 @@ type dbPath struct {
 	files         map[string]*dbFile
 	answerSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
-	rawLines *transcriptdb.Table
-	trace    io.Writer
+	rawLines      *transcriptdb.Table
+	trace         io.Writer
+	waitQueryTest func(chQuery) ([][]string, error)
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }

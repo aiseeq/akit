@@ -100,6 +100,22 @@ const (
 
 var waitCallQueries = []string{"wait-recorded", "wait-covered", "wait-early", "wait-completed", "wait-completed-mark", "wait-completed-old", "wait-completed-marked", "wait-completed-raw", "wait-records"}
 
+func waitCallKind(name, sql string) string {
+	if name != "wait-completed" {
+		return name
+	}
+	switch {
+	case strings.Contains(sql, "FROM raw PREWHERE"):
+		return "wait-completed-raw"
+	case strings.Contains(sql, "SELECT file_id FROM wait_complete_files FINAL WHERE file_id IN"):
+		return "wait-completed-mark"
+	case strings.Contains(sql, "UNION DISTINCT SELECT file_id FROM events"):
+		return "wait-completed-old"
+	default:
+		return "wait-completed-marked"
+	}
+}
+
 // waitIDsRe is the pattern of waitIDs in the SQL.
 var waitIDsRe = regexp.MustCompile(`"(?:id|call_id)":\s*"([^"]+)"`)
 
@@ -710,7 +726,7 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 		{"fields", "wait-covered", "wait-covered: 4 fields in a row", row("1", "events", "2", "3")},
 		{"id", "wait-covered", `"x"`, row("x", "events", "2", "3", "4", "5", "6", "7")},
 		{"number", "wait-covered", `"x"`, row("1", "calls", "2", "3", "4", "5", "6", "x")},
-		{"completion fields", "wait-completed-marked", "wait-completed-marked: 4 fields in a row", row("1", "lines", "2", "3")},
+		{"completion fields", "wait-completed-marked", "wait-completed: 4 fields in a row", row("1", "lines", "2", "3")},
 		{"record fields", "wait-records", "2 fields in a row", row("1", "2")},
 		{"record id", "wait-records", `"x"`, record(0, "x")},
 		{"record line", "wait-records", `"x"`, record(1, "x")},
