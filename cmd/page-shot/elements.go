@@ -103,6 +103,7 @@ func shootElements(allocCtx context.Context, target, dir, selector string, momen
 		fmt.Fprint(os.Stderr, tips.report())
 	}
 	shot := 0
+	var fonts *fontResult
 	for i, name := range elementNames(els) {
 		if els[i].Width == 0 || els[i].Height == 0 {
 			fmt.Fprintf(os.Stderr, "page-shot: %s: элемент нулевого размера, не снят\n", name)
@@ -115,10 +116,19 @@ func shootElements(allocCtx context.Context, target, dir, selector string, momen
 		if err := save(tabCtx, filepath.Join(dir, name), buf); err != nil {
 			return err
 		}
+		found, err := checkFonts(tabCtx)
+		if err != nil {
+			return err
+		}
+		fonts = mergeFontResults(fonts, found)
 		shot++
 	}
 	if shot == 0 {
 		return errors.New("--element: все найденные элементы нулевого размера")
+	}
+	if fonts != nil {
+		fmt.Fprint(os.Stderr, fonts.report("--element"))
+		return errFonts
 	}
 	return nil
 }

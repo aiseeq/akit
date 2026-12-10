@@ -11,7 +11,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image/png"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/signal"
@@ -620,7 +622,7 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string, fon
 		return themeLayout{}, nil, err
 	}
 	fullFonts, titles, fullFrame, err := finishThemeInspections(ctx, theme, checkTitles, func(ctx context.Context) ([]byte, *fontResult, error) {
-		return fullHeightScreenshotAndFonts(ctx, vp)
+		return fullScreenshotAndFonts(ctx, vp)
 	})
 	if err != nil {
 		return themeLayout{}, nil, err
@@ -659,35 +661,37 @@ func finishThemeInspections(
 	return fonts, titles, frame, nil
 }
 
-func fullHeightScreenshotAndFonts(ctx context.Context, vp viewport) (frame []byte, fonts *fontResult, err error) {
-	height, err := chromedp.Run(ctx, chromedp.Evaluate[int64](`Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0, innerHeight)`))
-	if err != nil {
-		return nil, nil, fmt.Errorf("высота страницы: %w", err)
-	}
-	if height < vp.height {
-		height = vp.height
-	}
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(vp.width, height, chromedp.EmulateScale(vp.scale))); err != nil {
-		return nil, nil, fmt.Errorf("полная высота окна: %w", err)
-	}
-	defer func() {
-		if _, restoreErr := chromedp.Run(ctx, chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))); err == nil && restoreErr != nil {
-			err = fmt.Errorf("восстановить высоту окна: %w", restoreErr)
-		}
-	}()
+// fullScreenshotAndFonts takes the full-height frame and checks the fonts of the page as the frame shows it: the
+// browser makes the window as high as the page only while it captures, so the check gives the window that height again.
+// The frame itself is taken first, from the window of vp.
+func fullScreenshotAndFonts(ctx context.Context, vp viewport) (frame []byte, fonts *fontResult, err error) {
 	frame, err = chromedp.Run(ctx, chromedp.FullScreenshot(100))
 	if err != nil {
 		return nil, nil, err
+	}
+	size, err := png.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		return nil, nil, fmt.Errorf("размер кадра: %w", err)
+	}
+	height := max(vp.height, int64(math.Round(float64(size.Height)/vp.scale)))
+	if err := chromedp.Do(ctx, chromedp.EmulateViewport(vp.width, height, chromedp.EmulateScale(vp.scale))); err != nil {
+		return nil, nil, fmt.Errorf("высота окна по кадру: %w", err)
 	}
 	fonts, err = checkFonts(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := chromedp.Do(ctx, chromedp.EmulateViewport(vp.width, vp.height, chromedp.EmulateScale(vp.scale))); err != nil {
+		return nil, nil, fmt.Errorf("прежняя высота окна: %w", err)
+	}
 	return frame, fonts, nil
 }
 
+// mergeFontResults joins what the states of one page show. An element seen in several states counts once: of equal
+// violations the merged result holds as many as the state with the most of them.
 func mergeFontResults(results ...*fontResult) *fontResult {
 	var merged *fontResult
+	kept := make(map[fontViolation]int)
 	for _, result := range results {
 		if result == nil || len(result.Violations) == 0 {
 			continue
@@ -695,7 +699,13 @@ func mergeFontResults(results ...*fontResult) *fontResult {
 		if merged == nil {
 			merged = &fontResult{}
 		}
-		merged.Violations = append(merged.Violations, result.Violations...)
+		seen := make(map[fontViolation]int)
+		for _, v := range result.Violations {
+			if seen[v]++; seen[v] > kept[v] {
+				kept[v] = seen[v]
+				merged.Violations = append(merged.Violations, v)
+			}
+		}
 	}
 	return merged
 }
