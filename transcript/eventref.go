@@ -202,10 +202,14 @@ func eventFileCandidates(files []transcriptdb.File) ([]Source, []Source, []Sourc
 }
 
 func rawEventsFromDB(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32) ([]Event, error) {
+	return rawEventsFromDBWithReadHook(ctx, client, fileID, line, totalLines, nil)
+}
+
+func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, readStarted func()) ([]Event, error) {
 	pr, pw := io.Pipe()
 	writerDone := make(chan rawRowsResult, 1)
 	var targetFound bool
-	reader := &rawLinePipeReader{reader: bufio.NewReaderSize(pr, 64<<10), pipe: pr, target: line, found: &targetFound}
+	reader := &rawLinePipeReader{reader: bufio.NewReaderSize(pr, 64<<10), pipe: pr, target: line, found: &targetFound, readStarted: readStarted}
 	cancelCloseErr := make(chan error, 1)
 	cancelDone := make(chan struct{})
 	stopCancel := context.AfterFunc(ctx, func() {
@@ -315,13 +319,14 @@ var errRawStreamStopped = errors.New("raw stream stopped after requested event")
 
 // rawLinePipeReader preserves line boundaries so the parser can emit an event before the next row is read.
 type rawLinePipeReader struct {
-	reader  *bufio.Reader
-	pipe    *io.PipeReader
-	target  int
-	line    int
-	found   *bool
-	pending []byte
-	lineEnd bool
+	reader      *bufio.Reader
+	pipe        *io.PipeReader
+	target      int
+	line        int
+	found       *bool
+	pending     []byte
+	lineEnd     bool
+	readStarted func()
 }
 
 func (r *rawLinePipeReader) Read(p []byte) (int, error) {
@@ -329,6 +334,11 @@ func (r *rawLinePipeReader) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if len(r.pending) == 0 {
+		if r.line == 1 && r.readStarted != nil {
+			started := r.readStarted
+			r.readStarted = nil
+			started()
+		}
 		part, err := r.reader.ReadSlice('\n')
 		if len(part) > 0 {
 			r.pending = part

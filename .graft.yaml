@@ -22,6 +22,7 @@ tasks:
     run:
       - go test -timeout 0 -p {threads} -json ./cmd/page-shot
       - go test -timeout 0 -p {threads} -run '^(TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
+      - go test -timeout 0 -p {threads} -run '^TestStopChildGroupCancelRaceStress$' -json ./proc
   build:
     desc: собрать утилиты в bin/
     heavy: true

@@ -289,22 +289,25 @@ func TestRawEventsFromDBCancelDuringLargeRow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan struct{})
-	large := `{"type":"progress","padding":"` + strings.Repeat("x", 64<<20) + `"}`
+	resumeRead := make(chan struct{})
+	large := `{"type":"progress","padding":"` + strings.Repeat("x", 8<<20) + `"}`
 	client := eventDBStreamFunc(func(_ context.Context, _ transcriptdb.Query, fn func([]string) error) error {
 		if err := fn([]string{"1", `{"type":"progress"}`}); err != nil {
 			return err
 		}
-		close(started)
 		return fn([]string{"2", large})
 	})
 	done := make(chan error, 1)
 	go func() {
-		_, err := rawEventsFromDB(ctx, client, 73, 10, 2)
+		_, err := rawEventsFromDBWithReadHook(ctx, client, 73, 10, 2, func() {
+			close(started)
+			<-resumeRead
+		})
 		done <- err
 	}()
 	<-started
-	time.Sleep(5 * time.Millisecond)
 	cancel()
+	close(resumeRead)
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
