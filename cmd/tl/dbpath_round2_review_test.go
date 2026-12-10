@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,9 +64,15 @@ func TestDBShortLinksUseNamesOutsideFilteredFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantNames := append(slices.Clone(paths), extra, extra2)
+	slices.Sort(wantNames)
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("link names = %v, want both colliding names %v", names, wantNames)
+	}
 	want := sourceLinkIDs([]source{{Path: extra, ID: "01a20453"}}, names, e.home, nil)[extra]
-	if want == "01a20453:" || !strings.Contains(want, "-") {
-		t.Fatalf("link id %q did not disambiguate with the full database names", want)
+	withoutExtra2 := sourceLinkIDs([]source{{Path: extra, ID: "01a20453"}}, []string{extra}, e.home, nil)[extra]
+	if want == "01a20453:" || !strings.Contains(want, "-") || want == withoutExtra2 {
+		t.Fatalf("link id %q did not use both full database names (without second name: %q)", want, withoutExtra2)
 	}
 }
 

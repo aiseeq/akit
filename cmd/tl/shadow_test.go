@@ -203,19 +203,52 @@ func TestShadowAnswerKeysStopAtCallTime(t *testing.T) {
 		{src: source{Path: path}, ev: transcript.Event{Line: 1, Time: cutoff.Add(-time.Second)}},
 		{src: source{Path: path}, ev: transcript.Event{Line: 2, Time: cutoff.Add(time.Second)}},
 	}}}
-	got := answerKeysThrough(a, options{}, cutoff)
+	got := answerKeysWithin(a, options{}, cutoff, nil)
 	if len(got) != 1 || got[0] != path+":1" {
 		t.Fatalf("shadow keys through call time = %v", got)
 	}
 }
 
-func TestDatabaseShadowREFIgnoresUntil(t *testing.T) {
-	cutoff := time.Date(2026, 10, 25, 10, 10, 4, 0, time.UTC)
-	a := &answer{refs: []hit{{src: source{Path: "/p/session.jsonl"}, ev: transcript.Event{Line: 3, Time: cutoff.Add(time.Second)}}}}
-	keys := answerKeysThrough(a, options{until: cutoff}, cutoff)
-	diff, onlyFiles, onlyDB := keyDiff(keys, answerKeys(a, options{until: cutoff}))
-	if len(keys) != 1 || diff != 0 || len(onlyFiles) != 0 || len(onlyDB) != 0 {
-		t.Fatalf("REF with --until should retain the requested event in the shadow keys: keys=%v diff=%d only_files=%v only_db=%v", keys, diff, onlyFiles, onlyDB)
+func TestTLShadowREFWithUntilKeepsKeys(t *testing.T) {
+	keepMask(t)
+	e, paths, unloaded := dbCorpus(t)
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	cutoff := time.Date(2020, 10, 25, 10, 0, 0, 0, time.UTC)
+	e.now = cutoff.Add(time.Hour)
+	t.Setenv("HOME", e.home)
+	t.Setenv("TL_BACKEND", backendFiles)
+	t.Setenv("TL_SHADOW_RATE", "1")
+	journal := filepath.Join(t.TempDir(), "shadow.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	previousSpawner := shadowSpawner
+	shadowSpawner = func(specPath, _, _ string) error {
+		go func() { _ = runShadowChild(specPath) }()
+		return nil
+	}
+	t.Cleanup(func() { shadowSpawner = previousSpawner })
+
+	if len(ch.files[0].events) == 0 {
+		t.Fatal("fixture has no REF events")
+	}
+	ref := ch.files[0].events[0].ev.Line
+	args := []string{sessionID[:8] + ":" + strconv.Itoa(ref), "--until", cutoff.Format(time.RFC3339)}
+	if code := start(args, e.now, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("tl REF invocation exit = %d", code)
+	}
+	waitFor(t, "REF shadow journal", func() bool { return countLines(t, journal) == 1 })
+	data, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec shadowRecord
+	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Error != "" || rec.FilesKeys != 1 || rec.DBKeys != 1 || rec.Diff != 0 {
+		t.Fatalf("tl REF --until shadow record = %+v, want one key on both paths and no diff", rec)
 	}
 }
 

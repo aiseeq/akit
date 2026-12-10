@@ -253,35 +253,15 @@ func answerKeys(a *answer, opts options) []string {
 	return keys
 }
 
-func answerKeysThrough(a *answer, opts options, cutoff time.Time) []string {
-	if a == nil {
-		return nil
-	}
-	// REF answers always print the requested event in full, regardless of --until.
-	if a.res == nil {
-		return answerKeys(a, opts)
-	}
-	if cutoff.IsZero() {
-		return answerKeys(a, opts)
-	}
-	filtered := &answer{filled: a.filled}
-	res := &result{}
-	for i := range a.res.hits {
-		if !a.res.hits[i].ev.Time.After(cutoff) {
-			res.hits = append(res.hits, a.res.hits[i])
-		}
-	}
-	filtered.res = res
-	return answerKeys(filtered, opts)
-}
-
 func answerKeysWithin(a *answer, opts options, cutoff time.Time, limits map[string]int) []string {
 	if a == nil {
 		return nil
 	}
 	filtered := &answer{filled: a.filled}
 	keep := func(h hit) bool {
-		if !cutoff.IsZero() && h.ev.Time.After(cutoff) {
+		// REF output names the requested event directly and ignores --until. Keep its files keys
+		// consistent with the database path, while still respecting the captured line limits.
+		if a.res != nil && !cutoff.IsZero() && h.ev.Time.After(cutoff) {
 			return false
 		}
 		if limits == nil {

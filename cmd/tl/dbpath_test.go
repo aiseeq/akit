@@ -1797,12 +1797,12 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 // and is cut here, though it is longer than the cut.
 func TestDBShortCutReadsWholeText(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
-	marker := "whole-text-fixture "
+	marker := " unique-tail-marker"
 	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := marker + strings.Repeat("x", 5000) + " unique-tail-marker"
+	text := strings.Repeat("x", textCut(80)+100) + marker
 	_, writeErr := fmt.Fprintln(f, userRecord("2026-10-25T11:00:00Z", text))
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		t.Fatal(err)
@@ -1820,8 +1820,8 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
 		t.Fatalf("short-cut listing differs: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
 	}
-	if !strings.Contains(out, marker) || strings.Contains(out, "unique-tail-marker") {
-		t.Fatalf("database output did not render the matched short text as the files path does: %q", out)
+	if !strings.Contains(wantOut, sessionID[:8]+":15 user") {
+		t.Fatalf("files output did not include the event matched after the short cut: %q", wantOut)
 	}
 }
 
