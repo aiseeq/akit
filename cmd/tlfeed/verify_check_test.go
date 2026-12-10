@@ -50,6 +50,42 @@ func TestCheckRecheckAppendCaughtUp(t *testing.T) {
 	}
 }
 
+// The loader writes new lines between the look at the files row and at the raw rows.
+func TestCheckRecheckWhileLoading(t *testing.T) {
+	h := newHarness(t)
+	path := claudePath(h.home)
+	write(t, path, sample(t, "claude.jsonl"))
+	l := h.loader(nil)
+	appended := false
+	h.fake.mu.Lock()
+	h.fake.onQuery = func(q string) bool {
+		if strings.Contains(q, ".events WHERE ") && strings.Contains(q, "GROUP BY file_id") {
+			appendTo(t, path, sample(t, "claude.jsonl"))
+			appended = true
+			return false
+		}
+		if appended && strings.Contains(q, " WHERE path = '") {
+			appended = false
+			if err := l.pass(false); err != nil {
+				t.Errorf("load appended transcript: %v", err)
+			}
+			return false
+		}
+		if !strings.HasPrefix(q, "SELECT count(), max(line) FROM ") {
+			return false
+		}
+		appendTo(t, path, sample(t, "claude.jsonl"))
+		if err := l.pass(false); err != nil {
+			t.Errorf("load appended transcript: %v", err)
+		}
+		return true
+	}
+	h.fake.mu.Unlock()
+	if ok, out := checkHarnessResult(t, h); !ok || out != "check: 1 transcripts: ok=1 problems=0\n" {
+		t.Fatalf("check while loading: ok=%t\n%s", ok, out)
+	}
+}
+
 func TestCheckAppendNotCaughtUpKeepsOriginalProblem(t *testing.T) {
 	h := newHarness(t)
 	path := claudePath(h.home)
@@ -85,7 +121,7 @@ func TestCheckDeletedAfterSnapshotIsGone(t *testing.T) {
 				return true
 			}
 			h.fake.mu.Unlock()
-			if ok, out := checkHarnessResult(t, h); !ok || !strings.Contains(out, "gone=1") || strings.Contains(out, "unreadable") {
+			if ok, out := checkHarnessResult(t, h); !ok || out != "check: 1 transcripts: ok=0 problems=0 gone=1\n" {
 				t.Fatalf("check after delete: ok=%t\n%s", ok, out)
 			}
 		})
