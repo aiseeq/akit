@@ -25,6 +25,45 @@ func TestAssignsOrderValuesAndOffsets(t *testing.T) {
 	}
 }
 
+func TestAssignsDeclPrefixSpecialBuiltin(t *testing.T) {
+	tests := []struct {
+		name, src string
+		want      string
+	}{
+		{"ordinary shell unset", `HOME=/tmp/x export A; echo "$HOME"`, ""},
+		{"posix shell unset", `set -o posix; HOME=/tmp/x export A; echo "$HOME"`, "<unknown>"},
+		{"posix declaration clause", `set -o posix; HOME=/tmp/x export A=(1); echo "$HOME"`, "<unknown>"},
+		{"ordinary shell", `HOME=/old; HOME=/tmp/x export A; echo "$HOME"`, "/old"},
+		{"posix shell", `set -o posix; HOME=/old; HOME=/tmp/x export A; echo "$HOME"`, "<unknown>"},
+		{"command wrapper", `HOME=/old; HOME=/tmp/x command export HOME; echo "$HOME"`, "/old"},
+		{"builtin wrapper", `HOME=/old; HOME=/tmp/x builtin export HOME; echo "$HOME"`, "/old"},
+		{"posix command wrapper", `set -o posix; HOME=/old; HOME=/tmp/x command export HOME; echo "$HOME"`, "/old"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assigns, err := Assigns(tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := strings.LastIndex(tc.src, `"$`)
+			name := "HOME"
+			value := ""
+			for _, a := range assigns {
+				if a.Name == name && a.VisibleAt(ref) {
+					if a.Unknown {
+						value = "<unknown>"
+					} else {
+						value = a.Value
+					}
+				}
+			}
+			if value != tc.want {
+				t.Errorf("Assigns(%q) %s at reference = %q, want %q; assignments=%+v", tc.src, name, value, tc.want, assigns)
+			}
+		})
+	}
+}
+
 func TestAssignsArithmeticAndConditionalWrites(t *testing.T) {
 	for _, src := range []string{
 		`S=/clean; (( S=1 )); echo "$S"`,

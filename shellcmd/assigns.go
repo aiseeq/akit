@@ -333,6 +333,7 @@ func (s *suspiciousAssignScan) call(call *syntax.CallExpr) {
 		s.all = true
 		return
 	}
+	wrapped := name == "command" || name == "builtin"
 	args := make([]string, len(call.Args))
 	for i, word := range call.Args {
 		args[i], _ = wordValue(word)
@@ -340,12 +341,8 @@ func (s *suspiciousAssignScan) call(call *syntax.CallExpr) {
 	name, args = unwrapBuiltinCommand(name, args)
 	s.callEffects(name, args, call)
 	s.nestedShellInput(call)
-	if len(call.Assigns) > 0 && (s.specialBuiltin(name) || strings.Contains(" declare local typeset ", " "+name+" ")) {
-		for _, assign := range call.Assigns {
-			if assign.Name != nil {
-				s.markWriteName(assign.Name.Value)
-			}
-		}
+	if len(call.Assigns) > 0 {
+		markRelevantPrefixWrites(s, call.Assigns, args, wrapped)
 	}
 }
 
@@ -441,7 +438,9 @@ func nodeWrites(node syntax.Node, src string, inFunction bool, sink nameSink) bo
 		if n.Variant == nil {
 			return false
 		}
+		s.posix = strings.Contains(src, "posix") || strings.Contains(src, "POSIX")
 		s.declarationWrites(n.Variant.Value, declarationArgs(n, src), inFunction)
+		markRelevantPrefixWrites(s, n.Assigns, []string{n.Variant.Value}, false)
 	case *syntax.ForClause:
 		if words, ok := n.Loop.(*syntax.WordIter); ok && words.Name != nil {
 			s.markName(words.Name.Value)
@@ -491,6 +490,10 @@ var writingBuiltins = map[string]bool{
 // callWrites is nodeWrites for a simple command whose words resolve to args. Eval is left out: its script is
 // walked as commands of its own.
 func callWrites(call *syntax.CallExpr, src string, args []string, inFunction bool) (map[string]bool, bool) {
+	if len(args) == 0 {
+		return nil, false
+	}
+	wrapped := len(args) > 0 && (args[0] == "command" || args[0] == "builtin")
 	name, args := unwrapBuiltinCommand(args[0], args)
 	if !writingBuiltins[name] && (len(call.Assigns) == 0 || !posixPrefixAffectsShell(name)) {
 		return nil, false
@@ -508,12 +511,8 @@ func callWrites(call *syntax.CallExpr, src string, args []string, inFunction boo
 	case name != "eval":
 		s.callEffects(name, args, call)
 	}
-	if len(call.Assigns) > 0 && (s.specialBuiltin(name) || strings.Contains(" declare local typeset ", " "+name+" ")) {
-		for _, assign := range call.Assigns {
-			if assign.Name != nil {
-				s.markWriteName(assign.Name.Value)
-			}
-		}
+	if len(call.Assigns) > 0 {
+		markRelevantPrefixWrites(s, call.Assigns, args, wrapped)
 	}
 	return s.written()
 }
@@ -829,6 +828,9 @@ func (s *suspiciousAssignScan) declaration(decl *syntax.DeclClause) {
 		return
 	}
 	cmd := decl.Variant.Value
+	if len(decl.Assigns) > 0 {
+		markRelevantPrefixWrites(s, decl.Assigns, declarationArgs(decl, s.src), false)
+	}
 	// Only the option words: the text of the whole clause holds nested values, and matching it at every nested
 	// declaration was quadratic.
 	declText := declOptions(decl)
@@ -838,6 +840,28 @@ func (s *suspiciousAssignScan) declaration(decl *syntax.DeclClause) {
 		s.all = true
 	}
 	s.declarationArgs(decl, integer, attribute)
+}
+
+func prefixPersists(s *suspiciousAssignScan, name string) bool {
+	return s.posix && s.specialBuiltin(name)
+}
+
+func markRelevantPrefixWrites(s *suspiciousAssignScan, assigns []*syntax.Assign, args []string, wrapped bool) {
+	for _, assign := range assigns {
+		if assign.Name == nil {
+			continue
+		}
+		if !wrapped && (prefixPersists(s, firstCommandArg(args)) || slices.Contains(args, assign.Name.Value)) {
+			s.markWriteName(assign.Name.Value)
+		}
+	}
+}
+
+func firstCommandArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
 }
 
 // declOptions — the literal option words of a declaration (-i, -n, -u, ...) joined by spaces.
@@ -1261,12 +1285,25 @@ func assignmentsForNode(node syntax.Node, full string, ctx assignContext) []Assi
 		if len(n.Args) == 0 {
 			return assignmentsFromSyntax(n.Assigns, full, ctx, false)
 		}
+		if len(n.Assigns) > 0 && len(n.Args) > 0 {
+			args, _, _ := wordValues(n.Args, full, nil, false)
+			if len(args) == 0 {
+				return nil
+			}
+			name, _ := unwrapBuiltinCommand(args[0], args)
+			if args[0] != "command" && args[0] != "builtin" {
+				return persistentPrefixAssignments(n.Assigns, name, full, ctx)
+			}
+		}
 	case *syntax.DeclClause:
 		declOff := int(n.Pos().Offset())
 		if n.Variant.Value == "local" && !ctx.functionIndex.contains(declOff) && !insideAny(ctx.funsubs, declOff) {
 			return nil
 		}
 		assignments := assignmentsFromSyntax(n.Args, full, ctx, declHasGlobal(n))
+		if n.Variant != nil {
+			assignments = append(assignments, persistentPrefixAssignments(n.Assigns, n.Variant.Value, full, ctx)...)
+		}
 		// A prefix assignment to the same name takes the declared value away with it.
 		if ctx.uncertainDecls[n] || len(n.Assigns) > 0 {
 			for i := range assignments {
@@ -1279,6 +1316,34 @@ func assignmentsForNode(node syntax.Node, full string, ctx assignContext) []Assi
 		return assignments
 	}
 	return nil
+}
+
+func persistentPrefixAssignments(prefix []*syntax.Assign, command, full string, ctx assignContext) []Assign {
+	if len(prefix) == 0 || !posixPrefixAffectsShell(command) {
+		return nil
+	}
+	posixTransition := slices.ContainsFunc(prefix, func(a *syntax.Assign) bool {
+		return a.Name != nil && a.Name.Value == "POSIXLY_CORRECT"
+	})
+	var out []Assign
+	for _, a := range prefix {
+		if a.Name == nil {
+			continue
+		}
+		mode := ctx.assignmentModes[a]
+		if !mode.posix && !mode.posixUnknown && !posixTransition {
+			continue
+		}
+		assignments := assignmentsFromSyntax([]*syntax.Assign{a}, full, ctx, false)
+		for i := range assignments {
+			assignments[i].Value = ""
+			assignments[i].Tilde = 0
+			assignments[i].Append = false
+			assignments[i].Unknown = true
+		}
+		out = append(out, assignments...)
+	}
+	return out
 }
 
 func assignmentsFromSyntax(assigns []*syntax.Assign, full string, ctx assignContext, forceGlobal bool) []Assign {
