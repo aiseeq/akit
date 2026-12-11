@@ -48,7 +48,12 @@ func (d *dirs) watch(dir string) {
 	}
 }
 
+// forget drops a folder that is gone, with those below it. Every pass polls folders that were never there (the
+// subagents of a session that has none): they must cost no walk over all the known ones.
 func (d *dirs) forget(dir string) {
+	if _, known := d.known[dir]; !known && !d.on[dir] {
+		return
+	}
 	sep := string(filepath.Separator)
 	under := func(p string) bool { return p == dir || strings.HasPrefix(p, dir+sep) }
 	for p := range d.on {

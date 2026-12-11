@@ -152,3 +152,23 @@ func TestSweepPollsFoldersNextToGoneOnes(t *testing.T) {
 		}
 	}
 }
+
+// Every pass polls the folder of subagents of each open session, which most sessions do not have: a poll of a folder
+// that was never there costs no walk over the known folders.
+func TestPollOfFoldersThatWereNeverThereIsCheap(t *testing.T) {
+	base := t.TempDir()
+	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
+	for i := range 40_000 {
+		dir := filepath.Join(base, strconv.Itoa(i))
+		d.set(dir, time.Time{})
+		d.watch(dir)
+	}
+	const polls = 3000 // each took milliseconds when it walked
+	start := time.Now()
+	for range polls {
+		d.poll(filepath.Join(base, "0", "subagents"), start)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("%d polls of a folder that was never there take %s", polls, took)
+	}
+}
