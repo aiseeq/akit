@@ -28,31 +28,60 @@ func (call cachedShellCall) wrapper() bool {
 }
 
 var (
-	jqTwoWords    = regexp.MustCompile(`^--(arg|argjson|slurpfile|rawfile)$`)
-	jqNoFiles     = regexp.MustCompile(`^(-n|--null-input|--args|--jsonargs)$`)
-	recursiveGrep = regexp.MustCompile(`^(-\w*[rR]\w*|--(dereference-)?recursive)$`)
+	jqFile        = regexp.MustCompile(`^--(slurp|raw)file$`)
+	jqNoFiles     = regexp.MustCompile(`^(-[a-zA-Z]*n[a-zA-Z]*|--null-input)$`)
+	jqValue       = regexp.MustCompile(`^(-[a-zA-Z]*L|--library-path|--indent)$`)
+	jqNoMoreFiles = regexp.MustCompile(`^--(json)?args$`)
+	jqTwoValues   = regexp.MustCompile(`^--arg(json)?$`)
+	grepRecursive = regexp.MustCompile(`^(-[^-efmdDABC]*[rR].*|--(dereference-)?recursive)$`)
+	grepValue     = regexp.MustCompile(`^-[^-efmdDABC]*[efmdDABC]$`)
 )
 
 // readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
 // these may take more time than the program beside them.
 func readsFiles(call *shellcmd.Call) bool {
-	operands := 0
 	switch call.Name {
 	case "jq":
-		for i := 0; i < len(call.Args); i++ {
-			switch arg := call.Args[i]; {
-			case jqNoFiles.MatchString(arg):
-				return false
-			case jqTwoWords.MatchString(arg):
-				i += 2
-			case !strings.HasPrefix(arg, "-"):
-				operands++
-			}
-		}
+		return jqReadsFiles(call.Args)
 	case "grep":
-		return slices.ContainsFunc(call.Args, recursiveGrep.MatchString)
+		return grepReadsFiles(call.Args)
 	}
-	return operands > 1 // the first is the program of jq
+	return false
+}
+
+func jqReadsFiles(args []string) bool {
+	operands := 0 // the first is the program
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case jqFile.MatchString(arg):
+			return true
+		case jqNoFiles.MatchString(arg):
+			return false
+		case jqValue.MatchString(arg):
+			i++
+		case jqTwoValues.MatchString(arg):
+			i += 2
+		case jqNoMoreFiles.MatchString(arg):
+			return operands > 1
+		case arg == "--":
+			return operands+len(args)-i-1 > 1
+		case !strings.HasPrefix(arg, "-"):
+			operands++
+		}
+	}
+	return operands > 1
+}
+
+func grepReadsFiles(args []string) bool {
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		switch {
+		case grepRecursive.MatchString(args[i]):
+			return true
+		case grepValue.MatchString(args[i]):
+			i++
+		}
+	}
+	return false
 }
 
 type waitCall struct {

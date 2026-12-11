@@ -1447,23 +1447,39 @@ func TestWaitInvalidCommandIsNoWait(t *testing.T) {
 func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
 	for _, tc := range []struct{ command, program string }{
 		{"glint rules | grep -c x", "glint"},
-		{"cat f | cut -c1-9; date; J=f; jq -r .a $J | tail | cut -c1-9; glint rules | grep -c x", "-"},
-		{"jq .a f; glint rules", "-"},
-		{"jq --arg a b .a f; glint rules", "-"},
-		{"jq -f prog f; glint rules", "-"},
-		{"grep -rn x .; glint rules", "-"},
-		{"grep -R x .; glint rules", "-"},
-		{"grep --recursive x .; glint rules", "-"},
-		{"grep --dereference-recursive x .; glint rules", "-"},
+		{"cat f | cut -c1-9; date; J=f; jq -r .a $J | tail | cut -c1-9; glint rules | grep -c x", ""},
+		{"jq .a f; glint rules", ""},
+		{"jq --arg a b .a f; glint rules", ""},
+		{"jq -f prog f; glint rules", ""},
+		{"jq .a f --args x; glint rules", ""},
+		{"jq .a -- -f; glint rules", ""},
+		{"jq -- .a f; glint rules", ""},
+		{"glint rules | jq --slurpfile x f .a", ""},
+		{"glint rules | jq --rawfile x f .a", ""},
+		{"jq --argjson a 1 .a f; glint rules", ""},
+		{"grep -rn x .; glint rules", ""},
+		{"grep -nr x .; glint rules", ""},
+		{"grep -R x .; glint rules", ""},
+		{"grep --recursive x .; glint rules", ""},
+		{"grep --dereference-recursive x .; glint rules", ""},
 		// they read what is given to them
 		{"glint rules | jq .a", "glint"},
-		{"glint rules | jq -r --arg a b --argjson c 1 --slurpfile d e --rawfile f g .a", "glint"},
+		{"glint rules | jq -r --arg a b --argjson c 1 .a", "glint"},
+		{"glint rules | jq -L lib --indent 2 .a", "glint"},
+		{"glint rules | jq -rL lib .a", "glint"},
+		{"glint rules | jq --library-path lib .a", "glint"},
+		{"glint rules | jq -r -- .a", "glint"},
 		{"glint rules | jq -f prog", "glint"},
 		{"jq -n .a f; glint rules", "glint"},
 		{"jq --null-input .a f; glint rules", "glint"},
 		{"jq .a --args f; glint rules", "glint"},
 		{"jq .a --jsonargs 1; glint rules", "glint"},
+		{"jq -nr .a f; glint rules", "glint"},
 		{"glint rules | grep -v --color=never error", "glint"},
+		{"glint rules | grep -eerror", "glint"},
+		{"glint rules | grep -ve -r", "glint"},
+		{"glint rules | grep -v -- -r", "glint"},
+		{"glint rules | grep -m 1 -r", ""},
 		{"glint rules > out; grep -n error out; tail -3 out", "glint"},
 		// alone
 		{"cd /x && jq .a f", "jq"},
@@ -1473,7 +1489,7 @@ func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
 		calls, invalid := parseWaitCalls(tc.command)
 		program, _, ok := waitCallDataIdentity(calls, invalid, "", "")
 		if !ok {
-			program = "-"
+			program = "" // no row: the command has two programs
 		}
 		if program != tc.program {
 			t.Errorf("%s: %s, want %s", tc.command, program, tc.program)
