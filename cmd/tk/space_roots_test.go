@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func TestSpaceRootReferencesThroughRunMain(t *testing.T) {
 			t.Fatal(err)
 		}
 		linked, err := find(targetDir, targetID)
-		if err != nil || !slicesContains(headerLinks(linked.body, blockedPrefix), tc.reverse) {
+		if err != nil || !slices.Contains(headerLinks(linked.body, blockedPrefix), tc.reverse) {
 			t.Fatalf("reverse link for %s: %v, body %q", tc.target, err, linked.body)
 		}
 		stdout.Reset()
@@ -433,13 +434,4 @@ func TestSpaceRootWorkWaitReferenceIsListedAndBlocks(t *testing.T) {
 	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "условие наступило") || !strings.Contains(out.String(), "после work/blocker") {
 		t.Fatalf("work wait did not wake: code %d stdout %q stderr %q", code, out.String(), stderr.String())
 	}
-}
-
-func slicesContains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

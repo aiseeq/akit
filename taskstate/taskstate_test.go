@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,5 +154,16 @@ func TestFindByCreationStampRejectsUnrelatedSingleCandidate(t *testing.T) {
 	}
 	if _, err := FindByCreationStamp(project, "20261201-1842", "saved-slug"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("FindByCreationStamp error = %v, want ticket not found", err)
+	}
+}
+
+func TestFilenamePartsTakesADateThatDoesNotExist(t *testing.T) {
+	name := "20260230-1200-MED-slug.md"
+	parts := FilenameParts(name)
+	if want := []string{name, "20260230", "1200", "MED", "", "slug"}; !slices.Equal(parts, want) {
+		t.Fatalf("FilenameParts(%q) = %q, want %q", name, parts, want)
+	}
+	if _, _, err := ParseFilename(name); err == nil {
+		t.Fatalf("ParseFilename(%q) takes a date that does not exist", name)
 	}
 }

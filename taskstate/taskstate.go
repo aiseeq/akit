@@ -153,6 +153,9 @@ func Find(dir, id string) (Ticket, error) {
 		if err != nil {
 			return Ticket{}, fmt.Errorf("read task %s: %w", path, err)
 		}
+		if _, err := Status(string(body)); err != nil {
+			return Ticket{}, fmt.Errorf("%s: %w", path, err)
+		}
 		if !MatchesID(entry.Name(), slug, id, historyFilenames(string(body))) {
 			continue
 		}
