@@ -63,8 +63,19 @@ func (d *dirs) forget(dir string) {
 			delete(d.recent, p)
 		}
 	}
-	d.order = slices.DeleteFunc(d.order, under)
-	d.polled = slices.DeleteFunc(d.polled, under)
+	d.order, d.next = sweepWithout(d.order, d.next, under)
+	d.polled, d.pnext = sweepWithout(d.polled, d.pnext, under)
+}
+
+// sweepWithout takes the gone folders out of a sweep, which goes on with the folder that was to be next.
+func sweepWithout(order []string, at int, gone func(string) bool) ([]string, int) {
+	left := at
+	for i, dir := range order {
+		if i <= at && gone(dir) {
+			left--
+		}
+	}
+	return slices.DeleteFunc(order, gone), left
 }
 
 // activate watches the session folders of the worker task of a transcript that changed lately: its folder and
@@ -279,6 +290,9 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 	}
 	was, ok := d.known[dir]
 	d.set(dir, st.ModTime())
+	if d.isRoot(dir) {
+		d.watch(dir) // a root that was gone is back
+	}
 	if ok && was.Equal(st.ModTime()) || ok && was.IsZero() {
 		return nil
 	}

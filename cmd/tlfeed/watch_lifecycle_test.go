@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,5 +94,61 @@ func TestPollOtherStatErrorKeepsWatch(t *testing.T) {
 	d.poll(dir, time.Now())
 	if !d.on[dir] || !w.dirs[dir] {
 		t.Fatalf("non-ENOENT stat error removed watch: on=%v watcher=%v", d.on, w.dirs)
+	}
+}
+
+func TestPollWatchesRootMadeAgain(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := &lifecycleWatcher{dirs: map[string]bool{}}
+	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, roots: []string{root}, w: w}
+	d.poll(root, time.Now())
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	d.poll(root, time.Now())
+	if w.dirs[root] {
+		t.Error("a root that is gone stays watched")
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.poll(root, time.Now())
+	if !w.dirs[root] {
+		t.Error("a root made again is not watched")
+	}
+}
+
+// Folders that go while they are swept leave none of the others out.
+func TestSweepPollsFoldersNextToGoneOnes(t *testing.T) {
+	for _, gone := range [][]int{{1}, {0, 1}, {1, 2}, {0, 3}, {4}} {
+		for _, polled := range []bool{false, true} {
+			base := t.TempDir()
+			d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
+			for i := range 5 {
+				dir := filepath.Join(base, strconv.Itoa(i))
+				d.set(dir, time.Time{})
+				if slices.Contains(gone, i) {
+					continue
+				}
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sweep := d.sweep
+			if polled {
+				d.polled, sweep = slices.Clone(d.order), d.sweepPolled
+			}
+			for range 5 {
+				sweep(1, time.Now())
+			}
+			for dir, mt := range d.known {
+				if mt.IsZero() {
+					t.Errorf("gone %v, polled %t: %s left out", gone, polled, filepath.Base(dir))
+				}
+			}
+		}
 	}
 }
