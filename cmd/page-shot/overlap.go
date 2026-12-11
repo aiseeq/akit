@@ -86,10 +86,10 @@ const overlapJS = `(() => {
     const r = el.getBoundingClientRect();
     const svg = el.closest('svg');
     const sr = svg.getBoundingClientRect();
-    // рамка svg text выше букв на запас шрифта: по вертикали допуск - пятая часть кегля
-    const spare = em / 5;
+    // рамка svg text больше букв на запас шрифта: сверху и снизу до пятой части кегля, с боков до десятой
+    const spare = em / 5, side = em / 10;
     const clippedBySVG = getComputedStyle(svg).overflow !== 'visible' &&
-      (r.left < sr.left - 0.5 || r.right > sr.right + 0.5 || r.top < sr.top - spare || r.bottom > sr.bottom + spare);
+      (r.left < sr.left - side || r.right > sr.right + side || r.top < sr.top - spare || r.bottom > sr.bottom + spare);
     const scrolled = (() => {
       for (let p = svg.parentElement; p && p !== document.body; p = p.parentElement) {
         const cs = getComputedStyle(p);
@@ -97,9 +97,9 @@ const overlapJS = `(() => {
       }
       return false;
     })();
-    const clippedByWindow = !scrolled && (r.left < -0.5 || r.right > window.innerWidth + 0.5);
+    const clippedByWindow = !scrolled && (r.left < -side || r.right > window.innerWidth + side);
     if (clippedBySVG || clippedByWindow) {
-      findings.push({kind: 'обрезанный svg text', selector: describe(el), text: short(text)});
+      findings.push({kind: 'обрезанный svg text', selector: short(describe(el)), text: short(text)});
     }
     owner++;
     add(owner, el, text, r, em);
@@ -194,7 +194,7 @@ const overlapJS = `(() => {
       if (!boxes.some(b => intersects(b, near) && (intersects(b, item) || descenderHit(b, item)) &&
           !covered(el, {l:Math.max(b.l,item.l), t:b.t, r:Math.min(b.r,item.r), b:b.b}))) continue;
       const textStyle = getComputedStyle(item.el);
-      if (item.el === el || item.el.contains(el) || textBacked(item)) continue;
+      if (item.el === el || el.contains(item.el) || item.el.contains(el) || textBacked(item)) continue;
       const transform = textStyle.transform;
       if (transform !== 'none') {
         const m = transform.match(/^matrix\(([^)]+)\)$/);
@@ -211,7 +211,7 @@ const overlapJS = `(() => {
       const key = describe(el) + ':' + item.owner;
       if (!lineHitKeys.has(key)) {
         lineHitKeys.add(key);
-        lineHits.push({kind:'линия через текст', selector:describe(el), text:short(item.text)});
+        lineHits.push({kind:'линия через текст', selector:short(describe(el)), text:short(item.text)});
       }
     }
   };
