@@ -117,27 +117,36 @@ func twoPartReferenceProject(name string) (string, error) {
 	if !slices.Contains(rootNames, name) {
 		return destinationProject(name)
 	}
+	found, err := rootReferenceFolders(name)
+	if err != nil {
+		return "", err
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("%s has neither docs/tasks nor an archive", rootPath("~", name))
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("ticket reference %q is ambiguous among %s", name, strings.Join(found, ", "))
+}
+
+// rootReferenceFolders are the folders with tickets a name of rootNames may stand for.
+func rootReferenceFolders(name string) ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("determine ticket reference root: %w", err)
+		return nil, fmt.Errorf("determine ticket reference root: %w", err)
 	}
 	var found []string
 	for _, path := range []string{rootPath(home, name), filepath.Join(home, "git", name), filepath.Join(home, "work", name)} {
 		ok, err := hasTaskStore(path)
 		if err != nil {
-			return "", fmt.Errorf("inspect tickets of %s: %w", path, err)
+			return nil, fmt.Errorf("inspect tickets of %s: %w", path, err)
 		}
 		if ok {
 			found = append(found, path)
 		}
 	}
-	switch len(found) {
-	case 0:
-		return "", fmt.Errorf("ticket root %s has neither docs/tasks nor an archive", rootPath(home, name))
-	case 1:
-		return found[0], nil
-	}
-	return "", fmt.Errorf("ticket reference %q is ambiguous among %s", name, strings.Join(found, ", "))
+	return found, nil
 }
 
 // rootNames are the names of the folders with tickets of their own that are no project.

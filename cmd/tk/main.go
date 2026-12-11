@@ -5797,8 +5797,10 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 		var ok bool
 		var err error
 		if slices.Contains(rootNames, parts[0]) {
-			root, err = twoPartReferenceProject(parts[0])
-			ok = err == nil
+			var found []string
+			if found, err = rootReferenceFolders(parts[0]); len(found) == 1 {
+				root, ok = found[0], true
+			}
 		} else {
 			root, ok, err = resolve(parts[0])
 		}

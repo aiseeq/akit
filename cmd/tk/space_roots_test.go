@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,7 +273,7 @@ func TestSpaceRootReferenceWithoutTaskStoreFailsClearly(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runMain([]string{"set", "source-ticket", "--blocks", "home/missing-ticket", "--by", "tester"}, time.Now(), &stdout, &stderr)
 	after, readErr := os.ReadFile(source)
-	if code != exitUsage || !strings.Contains(stderr.String(), home) || !strings.Contains(stderr.String(), "neither docs/tasks nor an archive") || readErr != nil || !bytes.Equal(before, after) {
+	if code != exitUsage || !strings.Contains(stderr.String(), "~ has neither docs/tasks nor an archive") || readErr != nil || !bytes.Equal(before, after) {
 		t.Fatalf("missing root store: code %d stderr %q changed=%t readErr=%v", code, stderr.String(), !bytes.Equal(before, after), readErr)
 	}
 }
@@ -339,6 +340,32 @@ func TestSpaceRootWaitReferenceFindsArchivedRootTicket(t *testing.T) {
 	stderr.Reset()
 	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "условие наступило") || !strings.Contains(stdout.String(), "после home/blocker") {
 		t.Fatalf("archived root wait did not wake: code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// A wait on a root without tickets, or on one a project shares its name with, is of no known ticket: the rest of the
+// tickets can be worked on.
+func TestSpaceRootWaitWithoutTicketStopsNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "work", "current")
+	for _, dir := range []string{project, filepath.Join(home, "git"), filepath.Join(home, "git", "git")} {
+		if err := os.MkdirAll(filepath.Join(dir, "docs", "tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp := time.Now().Add(-time.Hour).Format("2006-01-02 15:04")
+	dir := filepath.Join(project, "docs", "tasks")
+	for i, ref := range []string{"home/missing", "git/missing"} {
+		writeRunMainTask(t, dir, fmt.Sprintf("20261201-110%d-HIGH-waiter-%d.md", i, i), "# Waiter\n\nСтатус: ждёт\nЖдёт: после "+ref+"\n\n## Приёмка\n- check\n\n## Журнал\n- "+stamp+" ждёт — tester — после "+ref+"\n")
+	}
+	writeRunMainTask(t, dir, "20261201-1200-HIGH-free.md", "# Free\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n- "+stamp+" открыт — tester\n")
+	t.Chdir(project)
+	for _, args := range [][]string{{"next", "--by", "tester"}, {"ls", "--all"}} {
+		var stdout, stderr bytes.Buffer
+		if code := runMain(args, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "free") {
+			t.Errorf("%v: code %d stdout %q stderr %q", args, code, stdout.String(), stderr.String())
+		}
 	}
 }
 
