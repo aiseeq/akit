@@ -1442,3 +1442,49 @@ func TestWaitInvalidCommandIsNoWait(t *testing.T) {
 		}
 	}
 }
+
+// jq and a recursive grep read files on their own: their time is not that of the program beside them.
+func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
+	for _, tc := range []struct{ command, program string }{
+		{"glint rules | grep -c x", "glint"},
+		{"cat f | cut -c1-9; date; J=f; jq -r .a $J | tail | cut -c1-9; glint rules | grep -c x", "-"},
+		{"jq .a f; glint rules", "-"},
+		{"jq --arg a b .a f; glint rules", "-"},
+		{"jq -f prog f; glint rules", "-"},
+		{"grep -rn x .; glint rules", "-"},
+		{"grep -R x .; glint rules", "-"},
+		{"grep --recursive x .; glint rules", "-"},
+		{"grep --dereference-recursive x .; glint rules", "-"},
+		// they read what is given to them
+		{"glint rules | jq .a", "glint"},
+		{"glint rules | jq -r --arg a b --argjson c 1 --slurpfile d e --rawfile f g .a", "glint"},
+		{"glint rules | jq -f prog", "glint"},
+		{"jq -n .a f; glint rules", "glint"},
+		{"jq --null-input .a f; glint rules", "glint"},
+		{"jq .a --args f; glint rules", "glint"},
+		{"jq .a --jsonargs 1; glint rules", "glint"},
+		{"glint rules | grep -v --color=never error", "glint"},
+		{"glint rules > out; grep -n error out; tail -3 out", "glint"},
+		// alone
+		{"cd /x && jq .a f", "jq"},
+		{"jq .a f | head", "jq"},
+		{"cd /x && grep -r x . | sort", "grep"},
+	} {
+		calls, invalid := parseWaitCalls(tc.command)
+		program, _, ok := waitCallDataIdentity(calls, invalid, "", "")
+		if !ok {
+			program = "-"
+		}
+		if program != tc.program {
+			t.Errorf("%s: %s, want %s", tc.command, program, tc.program)
+		}
+	}
+	for program, want := range map[string]bool{"jq": true, "glint": false} {
+		if got := matchedWaitCommand("jq .a f; "+program+" x", program, ""); got {
+			t.Errorf("--wait %s takes a command of two programs", program)
+		}
+		if got := matchedWaitCommand("jq .a f | head", program, ""); got != want {
+			t.Errorf("--wait %s of jq alone: %t", program, got)
+		}
+	}
+}

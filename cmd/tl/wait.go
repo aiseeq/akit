@@ -22,6 +22,39 @@ var waitWrappers = map[string]bool{
 	"cat": true, "printf": true, "tr": true, "column": true, "date": true,
 }
 
+// wrapper reports whether a call is beside the program of a command: the time of the command is not its own.
+func (call cachedShellCall) wrapper() bool {
+	return waitWrappers[call.Name] && !call.Reads
+}
+
+var (
+	jqTwoWords    = regexp.MustCompile(`^--(arg|argjson|slurpfile|rawfile)$`)
+	jqNoFiles     = regexp.MustCompile(`^(-n|--null-input|--args|--jsonargs)$`)
+	recursiveGrep = regexp.MustCompile(`^(-\w*[rR]\w*|--(dereference-)?recursive)$`)
+)
+
+// readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
+// these may take more time than the program beside them.
+func readsFiles(call *shellcmd.Call) bool {
+	operands := 0
+	switch call.Name {
+	case "jq":
+		for i := 0; i < len(call.Args); i++ {
+			switch arg := call.Args[i]; {
+			case jqNoFiles.MatchString(arg):
+				return false
+			case jqTwoWords.MatchString(arg):
+				i += 2
+			case !strings.HasPrefix(arg, "-"):
+				operands++
+			}
+		}
+	case "grep":
+		return slices.ContainsFunc(call.Args, recursiveGrep.MatchString)
+	}
+	return operands > 1 // the first is the program of jq
+}
+
 type waitCall struct {
 	command   string
 	at        time.Time
@@ -201,7 +234,7 @@ func sameCallInAndOutOfLoop(calls []cachedShellCall, withWrappers bool) bool {
 		}
 	}
 	for _, candidate := range calls {
-		if candidate.Loop || candidate.Background || !withWrappers && waitWrappers[candidate.Name] {
+		if candidate.Loop || candidate.Background || !withWrappers && candidate.wrapper() {
 			continue
 		}
 		if loopCalls[waitProgramCallKeyOf(candidate)] {
@@ -213,7 +246,7 @@ func sameCallInAndOutOfLoop(calls []cachedShellCall, withWrappers bool) bool {
 
 func onlyWaitWrappers(calls []cachedShellCall) bool {
 	for _, command := range calls {
-		if !waitWrappers[command.Name] {
+		if !command.wrapper() {
 			return false
 		}
 	}
@@ -413,7 +446,7 @@ func parseWaitCalls(command string) ([]cachedShellCall, bool) {
 	calls := make([]cachedShellCall, 0, len(found))
 	for i := range found {
 		call := &found[i]
-		c := cachedShellCall{Name: call.Name, Background: call.Background, Loop: call.Loop}
+		c := cachedShellCall{Name: call.Name, Background: call.Background, Loop: call.Loop, Reads: readsFiles(call)}
 		if len(call.Args) > 0 {
 			c.Arg0, c.HasArg = call.Args[0], true
 		}
@@ -463,7 +496,7 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 			program = call
 			continue
 		}
-		if !waitWrappers[call.Name] {
+		if !call.wrapper() {
 			return cachedShellCall{}
 		}
 	}
@@ -476,7 +509,7 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 	var program cachedShellCall
 	for _, call := range found {
-		if call.Loop || waitWrappers[call.Name] {
+		if call.Loop || call.wrapper() {
 			continue
 		}
 		if call.Background || program.Name != "" {
@@ -514,7 +547,7 @@ func selectWaitProgramCall(found []cachedShellCall, requested cachedShellCall) c
 			program = call
 			continue
 		}
-		if call.Loop || waitWrappers[call.Name] {
+		if call.Loop || call.wrapper() {
 			continue
 		}
 		return cachedShellCall{}

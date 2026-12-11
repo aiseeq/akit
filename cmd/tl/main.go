@@ -104,6 +104,7 @@ path (Claude Code or codex rollout).
                 (or the user cache directory); from the database the wait records of the loader are taken;
                 a transcript they do not cover has its stored lines parsed anew
   --wait-all    TSV per start day, program and subcommand; wrapper-only commands use their first program;
+                jq FILE and grep -r are programs, not wrappers; a command of several programs goes under -;
                 subcommand * is the row over all calls of the program that day
   --q N         percentile for --wait, from 1 to 99 (default 50); needs at least
                 3 events for --q 50 and below, 20 above
