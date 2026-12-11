@@ -1741,10 +1741,14 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	if code, _, stderr := runTL(t, e, "ffffff00:1"); code != exitUsage || !strings.Contains(stderr, "in the database") {
 		t.Errorf("a line of a missing session: code=%d stderr=%q", code, stderr)
 	}
+	dir := filepath.Dir(paths[1])
+	mustDo(t, os.Symlink(paths[1], filepath.Join(dir, "ffffff11-0000-4000-8000-000000000001.jsonl")))
+	if code, _, stderr := runTL(t, e, "ffffff11:1"); code != exitRead {
+		t.Errorf("a line of a session the database does not know: code=%d stderr=%q", code, stderr)
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("permission checks do not restrict root")
 	}
-	dir := filepath.Dir(paths[1])
 	mustDo(t, os.Chmod(dir, 0))
 	t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
 	for _, arg := range []string{"ffffff00", "ffffff00:1"} {

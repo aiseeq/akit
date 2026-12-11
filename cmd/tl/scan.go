@@ -1367,11 +1367,7 @@ func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
 	roots := transcript.EventRootsForHome(e.home)
 	src, _, events, err := transcript.FindEvents(fullRef, roots)
 	if err != nil {
-		if _, _, missing := transcript.ResolveEventRef(fullRef, roots); missing == nil {
-			err = readError{err}
-		} else {
-			err = searchError(ref, e.home, err)
-		}
+		err = refError(eventRef{id: ref, line: lineNo}, e.home, err)
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return failureCode(err)
 	}

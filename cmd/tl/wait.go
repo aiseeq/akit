@@ -325,7 +325,7 @@ func permissionRefusal(raw []byte) bool {
 // а медиане хватает трёх.
 func minWaitEvents(q int) int {
 	if q <= 50 {
-		return 3
+		return exitFew
 	}
 	return 20
 }
@@ -334,7 +334,7 @@ func reportWait(res result, opts options, stdout, stderr io.Writer) int {
 	waits := res.waits
 	if need := minWaitEvents(opts.q); len(waits) < need {
 		fmt.Fprintf(stderr, "tl: %d wait event(s); --q %d needs at least %d\n", len(waits), opts.q, need)
-		return 3
+		return exitFew
 	}
 	fmt.Fprintf(stderr, "tl: %d wait event(s)\n", len(waits))
 	fmt.Fprintln(stdout, nearestWaitRank(waits, opts.q).Milliseconds())

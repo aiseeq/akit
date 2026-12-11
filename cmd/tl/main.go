@@ -156,7 +156,8 @@ Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 const (
 	exitNone  = 1
 	exitUsage = 2
-	exitRead  = 4 // 3 is --wait with too few events
+	exitFew   = 3
+	exitRead  = 4
 )
 
 type options struct {
@@ -878,7 +879,7 @@ func reportRefs(refs []eventRef, opts options, e env, stdout, stderr io.Writer) 
 
 func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 	code := runSelectedSessions(opts, e, stdout, stderr)
-	if code == exitNone && opts.all {
+	if (code == exitNone || code == exitFew) && opts.all {
 		patterns, err := allPatterns(opts, e.home)
 		if err == nil {
 			err = unreadFolder(patterns)
@@ -952,7 +953,7 @@ func reportWaitOutput(res result, sources []source, opts options, stdout, stderr
 			reportWaitAll(res, stdout)
 			fmt.Fprintln(stderr, res.errs[0])
 			if waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
-				return 3
+				return exitFew
 			}
 			return 0
 		}
