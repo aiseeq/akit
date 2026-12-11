@@ -191,9 +191,7 @@ const overlapJS = `(() => {
     for (const item of items) {
       const near = {l:item.l, r:item.r, t:item.t - 1, b:item.b + item.em};
       if (!intersects(all, near)) continue;
-      // рамка самого текста и его предка: снизу у букв запас, она касается его без наложения
-      const own = el.contains(item.el);
-      if (!boxes.some(b => intersects(b, near) && (intersects(b, item) || (!own && descenderHit(b, item))) &&
+      if (!boxes.some(b => intersects(b, near) && (intersects(b, item) || descenderHit(b, item)) &&
           !covered(el, {l:Math.max(b.l,item.l), t:b.t, r:Math.min(b.r,item.r), b:b.b}))) continue;
       const textStyle = getComputedStyle(item.el);
       if (item.el === el || item.el.contains(el) || textBacked(item)) continue;
