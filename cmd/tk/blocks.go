@@ -82,8 +82,12 @@ func ticketRef(from, to, slug string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("determine project roots: %w", err)
 	}
-	for _, root := range []string{"git", "work"} {
-		base, err := normalizedRoot(filepath.Join(home, root))
+	for _, root := range []string{"home", "git", "work"} {
+		basePath := home
+		if root != "home" {
+			basePath = filepath.Join(home, root)
+		}
+		base, err := normalizedRoot(basePath)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return "", fmt.Errorf("resolve %s project root: %w", root, err)
@@ -94,12 +98,59 @@ func ticketRef(from, to, slug string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("relate project paths: %w", err)
 		}
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
 			continue
+		}
+		if root == "home" && rel != "." {
+			continue
+		}
+		if rel == "." {
+			return root + "/" + slug, nil
 		}
 		return root + "/" + filepath.ToSlash(rel) + "/" + slug, nil
 	}
 	return "", fmt.Errorf("target project %s must be a direct child of $HOME/git or $HOME/work", toRoot)
+}
+
+func twoPartReferenceProject(name string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("determine ticket reference root: %w", err)
+	}
+	var root string
+	switch name {
+	case "home":
+		root = home
+	case "git", "work":
+		root = filepath.Join(home, name)
+	default:
+		return destinationProject(name)
+	}
+	projectPath, projectErr := destinationProject(name)
+	rootTasks, rootErr := os.Stat(filepath.Join(root, "docs", "tasks"))
+	rootOK := rootErr == nil && rootTasks.IsDir()
+	if rootErr != nil && !errors.Is(rootErr, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect ticket root %s: %w", root, rootErr)
+	}
+	projectTasks := false
+	if projectErr == nil {
+		info, statErr := os.Stat(filepath.Join(projectPath, "docs", "tasks"))
+		if statErr == nil {
+			projectTasks = info.IsDir()
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect project tasks %s: %w", projectPath, statErr)
+		}
+	}
+	if rootOK && projectTasks {
+		return "", fmt.Errorf("ticket reference %q is ambiguous between %s and %s", name, root, projectPath)
+	}
+	if rootOK {
+		return root, nil
+	}
+	if projectErr == nil {
+		return projectPath, nil
+	}
+	return "", projectErr
 }
 
 func resolveBlockTarget(o options, raw string) (blockTarget, error) {
@@ -109,6 +160,10 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 	}
 	t, err := readTaskLocked(dir, id)
 	if err != nil {
+		parts := strings.Split(raw, "/")
+		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && (parts[0] == "home" || parts[0] == "git" || parts[0] == "work") {
+			return blockTarget{}, fmt.Errorf("ticket %q not found in %s", raw, dir)
+		}
 		return blockTarget{}, err
 	}
 	ref, err = ticketRef(currentProject(o), project, t.slug)
@@ -130,7 +185,7 @@ func resolveBlockLocation(o options, raw string) (string, string, string, string
 		project = filepath.Join(home, parts[0], name)
 		id = parts[2]
 	} else if len(parts) == 2 {
-		projectPath, err := destinationProject(parts[0])
+		projectPath, err := twoPartReferenceProject(parts[0])
 		if err != nil {
 			return "", "", "", "", err
 		}
@@ -185,7 +240,14 @@ func linkedPath(project, ref string) (string, string, error) {
 func referenceLocation(project, ref string) (string, string, error) {
 	parts := strings.Split(ref, "/")
 	id := ref
-	if len(parts) == 3 && (parts[0] == "git" || parts[0] == "work") {
+	if len(parts) == 2 && (parts[0] == "home" || parts[0] == "git" || parts[0] == "work") {
+		resolved, err := twoPartReferenceProject(parts[0])
+		if err != nil {
+			return "", "", err
+		}
+		project = resolved
+		id = parts[1]
+	} else if len(parts) == 3 && (parts[0] == "git" || parts[0] == "work") {
 		// Only the path forms that leave the root are refused: links already written name repositories freely.
 		if parts[1] == "" || parts[1] == "." || parts[1] == ".." {
 			return "", "", fmt.Errorf("invalid project reference %s", ref)
