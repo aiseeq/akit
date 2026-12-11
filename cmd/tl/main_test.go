@@ -257,6 +257,8 @@ func TestReadFailureExitCodes(t *testing.T) {
 		{name: "closed sessions of another agent among all", args: "--all --codex-ext --since 2020-01-01 --grep not-in-fixture", closed: filepath.Join(".codex", "sessions", "2026"), code: exitRead, says: "2026"},
 		{name: "work time of all that can be read", args: "--all --since 2020-01-01 --worktime --grep not-in-fixture", closed: filepath.Join(projects, "other"), code: exitRead, says: "other"},
 		{name: "waits of all that can be read", args: "--all --since 2020-01-01 --wait graft", closed: filepath.Join(projects, "other"), code: exitRead, says: "other"},
+		{name: "waits of a closed transcript", args: sessionID + " --wait graft", closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "all waits of a closed transcript", args: sessionID + " --wait-all", closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
 		{name: "few waits", args: "--all --since 2020-01-01 --wait graft", code: exitFew},
 		{name: "broken list of folders", args: unknown + ":3", broken: filepath.Join(".config", "akit", "codex-roots"), code: exitRead, says: "not an absolute path"},
 		{name: "session with a broken list of folders", args: unknown, broken: filepath.Join(".config", "akit", "codex-roots"), code: exitRead, says: "not an absolute path"},

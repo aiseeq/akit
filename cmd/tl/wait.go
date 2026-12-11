@@ -325,7 +325,7 @@ func permissionRefusal(raw []byte) bool {
 // а медиане хватает трёх.
 func minWaitEvents(q int) int {
 	if q <= 50 {
-		return exitFew
+		return 3
 	}
 	return 20
 }

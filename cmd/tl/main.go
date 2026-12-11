@@ -948,24 +948,24 @@ func reportWaitOutput(res result, sources []source, opts options, stdout, stderr
 	if excluded > 0 {
 		fmt.Fprintf(stderr, "tl: skipped %d wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n", excluded)
 	}
-	if opts.waitAll {
-		if len(res.errs) > 0 {
-			reportWaitAll(res, stdout)
-			fmt.Fprintln(stderr, res.errs[0])
-			if waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
-				return exitFew
-			}
-			return 0
-		}
-	}
-	if opts.waitCache != nil {
+	if opts.waitCache != nil && len(res.errs) == 0 {
 		if n := opts.waitCache.misses.Load(); n > 0 {
 			// Причина промаха — запись под этот код ещё не писалась или транскрипт после неё дописан.
 			fmt.Fprintf(stderr, "tl: wait cache: %d of %d transcript(s) read without cache (no usable entry: first read under this tl code, a changed transcript, or a missing or damaged entry)\n", n, len(sources))
 		}
 	}
+	var code int
 	if opts.waitAll {
-		return reportWaitAll(res, stdout)
+		code = reportWaitAll(res, stdout)
+	} else {
+		code = reportWait(res, opts, stdout, stderr)
 	}
-	return reportWait(res, opts, stdout, stderr)
+	if len(res.errs) == 0 {
+		return code
+	}
+	fmt.Fprintln(stderr, res.errs[0])
+	if code == exitFew || opts.waitAll && waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
+		return exitRead
+	}
+	return code
 }
