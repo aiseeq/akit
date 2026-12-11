@@ -2636,9 +2636,44 @@ func TestJournalTextMarksApproxFutureTime(t *testing.T) {
 		{now.Add(5*time.Minute).Format("15:04") + "\t-\t" + now.Add(10*time.Minute).Format("15:04") + " сдано", false},
 		{now.Format("02.01") + " " + now.Add(5*time.Minute).Format("15:04") + "\t-\t" + now.Add(10*time.Minute).Format("15:04") + " сдано", false},
 		{"ждёт до 03:00", false},
+
+		// the time after the name of the author is that of the note
+		{"tester 03:00 CET 02.11: сдано", true},
+		{"Tester: 02.11 03:00 сдано", true},
+		{" tester, 03:00 сдано", true},
+		{"tester 02:55 CET сдано", false},
+		{"tester 31.10 03:00 сдано", false},
+		{"tester 03:00-04:00 окно", false},
+		{"tester к 03:00 CET", false},
+		{"сдал tester 03:00", false},
+		{"тестер 03:00 сдано", false},
+		{"lead 03:00 сдано", false},
+		{"лид 03:00 сдано", false},
+
+		// so is the time of a fact, unless it is a plan
+		{"проверено на 03:00", true},
+		{"На 03:00 очередь пуста", true},
+		{"(на 02.11 03:00: ждёт)", true},
+		{"очередь на 03:00 CET 02.11 пуста", true},
+		{"на 2026-11-02 03:00 пусто", true},
+		{"на 03:09 пусто", true},
+		{"на 03:10 пусто", false},
+		{"на 03:11 пусто", false},
+		{"срок сдвигаю на 10:45", false},
+		{"на 02:55 пусто", false},
+		{"на 02:40 пусто", false},
+		{"на 31.10 03:00 было пусто", false},
+		{"на 03:00 CET 31.10 было пусто", false},
+		{"на 03:00 31.10 было пусто", false},
+		{"на 03:00-04:00 окно", false},
+		{"на 03:00 – 04:00 окно", false},
+		{"на 03:001", false},
+		{"метка «на 03:00» на глаз", false},
+		{"итого 2на 03:00", false},
+		{"луна 03:00", false},
 		{"03:001", false},
 	} {
-		got := futureApproxTime(c.text, now)
+		got := futureApproxTime(c.text, "tester", now)
 		if (got != "") != c.bad {
 			t.Errorf("%q: futureApproxTime = %q, want suspicious=%v", c.text, got, c.bad)
 		}
@@ -2657,16 +2692,24 @@ func TestJournalTextMarksApproxFutureTime(t *testing.T) {
 			t.Errorf("%q: unexpected hint %q", c.text, got)
 		}
 	}
+	for author, want := range map[string]string{"lead": "03:00", "akit": ""} {
+		if got := futureApproxTime("Лид 03:00 сдано", author, now); got != want {
+			t.Errorf("a note of %s: %q, want %q", author, got, want)
+		}
+	}
+	if got := futureApproxTime("очередь (на 03:00 пуста)", "", now); got != "на 03:00" {
+		t.Errorf("suspect = %q", got)
+	}
 	zone, err := time.LoadLocation("Europe/Belgrade")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// день перевода часов: 23 часа в сутках, «00:00» в 12:30 — по стене на 11:30 впереди
-	if futureApproxTime("00:00 проверка", time.Date(2026, 3, 29, 12, 30, 0, 0, zone)) == "" {
+	if futureApproxTime("00:00 проверка", "", time.Date(2026, 3, 29, 12, 30, 0, 0, zone)) == "" {
 		t.Error("00:00 at 12:30 on a clock-change day is ahead by wall clock")
 	}
 	late := time.Date(2026, 11, 2, 23, 58, 0, 0, time.Local)
-	if futureApproxTime("прошло ~00:05", late) == "" {
+	if futureApproxTime("прошло ~00:05", "", late) == "" {
 		t.Error("~00:05 at 23:58 is the next day, later than the entry")
 	}
 }
@@ -2733,7 +2776,7 @@ func TestGuessedTimeNoteSucceedsWithMarkerAndHint(t *testing.T) {
 		}
 	}
 	for _, note := range []string{now.Add(-10*time.Minute).Format("15:04") + " exact", "waiting until 23:59", "17:40-18:00 window"} {
-		if got := markedJournalText(options{timeNow: now}, note); got != note || futureApproxTime(note, now) != "" {
+		if got := markedJournalText(options{timeNow: now}, note); got != note || futureApproxTime(note, "", now) != "" {
 			t.Errorf("non-warning text %q got marked/hinted as %q", note, got)
 		}
 	}
