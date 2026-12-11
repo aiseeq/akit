@@ -620,8 +620,26 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 	if !ownSpec(specPath, logPath) {
 		return fmt.Errorf("shadow spec %s: not a spec-*.json of the shadow slots %s", specPath, filepath.Dir(logPath))
 	}
+	pruneShadowResults(filepath.Dir(logPath), time.Now())
 	err := launchShadow(specPath, logPath, primary)
 	return errors.Join(err, removeSpec(specPath))
+}
+
+func pruneShadowResults(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("result-*.lock", entry.Name()); !matched {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) <= 24*time.Hour {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, entry.Name()))
+	}
 }
 
 // ownSpec tells whether specPath is a spec the call wrote to the slots beside logPath.
@@ -849,7 +867,8 @@ func (w *graftLogWriter) Flush() error {
 }
 
 func graftServiceLine(line string) bool {
-	return strings.HasPrefix(line, "graft: waiting") ||
+	return strings.HasPrefix(line, "graft: exec: heavy, on this machine:") ||
+		strings.HasPrefix(line, "graft: waiting") ||
 		strings.HasPrefix(line, "graft: exec: waiting") || strings.HasPrefix(line, "graft: exec: ") && strings.Contains(line, ", waiting") ||
 		strings.HasPrefix(line, "graft: exec: heavy, admitted after ") ||
 		strings.Contains(line, "moved from ") && strings.HasPrefix(line, "graft: exec: ") ||
