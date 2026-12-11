@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -230,15 +232,24 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	if q.Compress {
 		params.Set("enable_http_compression", "1")
 	}
+	var tables []*Table
+	if q.Table != nil {
+		tables = append(tables, q.Table)
+	}
+	if t := longArrays(&q); t != nil {
+		tables = append(tables, t)
+	}
 	for name, value := range q.Params {
 		params.Set("param_"+name, value)
 	}
 	var body io.Reader = strings.NewReader(q.SQL)
 	contentType := ""
-	if q.Table != nil {
-		params.Set(q.Table.Name+"_structure", q.Table.Columns)
-		params.Set(q.Table.Name+"_format", "TabSeparated")
-		form, formType, err := tableForm(q)
+	if len(tables) > 0 {
+		for _, t := range tables {
+			params.Set(t.Name+"_structure", t.Columns)
+			params.Set(t.Name+"_format", "TabSeparated")
+		}
+		form, formType, err := tableForm(q.SQL, tables)
 		if err != nil {
 			return nil, fmt.Errorf("clickhouse request: %w", err)
 		}
@@ -273,22 +284,65 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	return resp, nil
 }
 
-// tableForm is the multipart body of a query with a table: the statement and the rows of the table as a file.
-func tableForm(q Query) (*bytes.Buffer, string, error) {
+// longArray is the length from which an array parameter goes as a table: the server reads it there several times as
+// fast, and the address of a request and the fields of a form have limits.
+const longArray = 32 << 10
+
+// arraysTable is the table of the array parameters that are too long: one row, a column each.
+const arraysTable = "akit_arrays"
+
+// rowEnds spells what ends a field or a row of a table, inside the strings of an array.
+var rowEnds = strings.NewReplacer("\t", `\t`, "\n", `\n`, "\r", `\r`)
+
+// longArrays takes the long array parameters out of q and makes a table of them, nil when there are none.
+func longArrays(q *Query) *Table {
+	var columns, values []string
+	params := maps.Clone(q.Params)
+	for _, name := range slices.Sorted(maps.Keys(q.Params)) {
+		value := q.Params[name]
+		if len(value) < longArray {
+			continue
+		}
+		param := regexp.MustCompile(`(IN )?\{` + regexp.QuoteMeta(name) + `:(Array\([^{}]+\))\}`)
+		kind := param.FindStringSubmatch(q.SQL)
+		if kind == nil {
+			continue
+		}
+		column := "p_" + name
+		q.SQL = param.ReplaceAllStringFunc(q.SQL, func(use string) string {
+			if strings.HasPrefix(use, "IN ") {
+				return "IN (SELECT arrayJoin(" + column + ") FROM " + arraysTable + ")"
+			}
+			return "(SELECT " + column + " FROM " + arraysTable + ")"
+		})
+		columns, values = append(columns, column+" "+kind[2]), append(values, rowEnds.Replace(value))
+		delete(params, name)
+	}
+	if columns == nil {
+		return nil
+	}
+	q.Params = params
+	return &Table{Name: arraysTable, Columns: strings.Join(columns, ", "), TSV: strings.Join(values, "\t") + "\n"}
+}
+
+// tableForm is the multipart body of a query with tables: the statement and the rows of each table as a file.
+func tableForm(sql string, tables []*Table) (*bytes.Buffer, string, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
-	if err := form.WriteField("query", q.SQL); err != nil {
+	if err := form.WriteField("query", sql); err != nil {
 		return nil, "", fmt.Errorf("query: %w", err)
 	}
-	rows, err := form.CreateFormFile(q.Table.Name, q.Table.Name)
-	if err != nil {
-		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
-	}
-	if _, err := io.WriteString(rows, q.Table.TSV); err != nil {
-		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
+	for _, t := range tables {
+		rows, err := form.CreateFormFile(t.Name, t.Name)
+		if err != nil {
+			return nil, "", fmt.Errorf("table %s: %w", t.Name, err)
+		}
+		if _, err := io.WriteString(rows, t.TSV); err != nil {
+			return nil, "", fmt.Errorf("table %s: %w", t.Name, err)
+		}
 	}
 	if err := form.Close(); err != nil {
-		return nil, "", fmt.Errorf("table %s: %w", q.Table.Name, err)
+		return nil, "", fmt.Errorf("form: %w", err)
 	}
 	return &body, form.FormDataContentType(), nil
 }
