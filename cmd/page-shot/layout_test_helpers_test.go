@@ -27,6 +27,7 @@ var (
 type layoutTestCase struct {
 	name, html string
 	pairs      int
+	findings   int
 	contains   string
 }
 
@@ -140,8 +141,8 @@ func testLayoutCases(t *testing.T, browserCtx context.Context, cases []layoutTes
 			if c.contains != "" && !strings.Contains(report, c.contains) {
 				t.Fatalf("отчёт не содержит %q: %s", c.contains, report)
 			}
-			if got != c.pairs {
-				t.Fatalf("%s: %d пар, ждали %d", failure, got, c.pairs)
+			if got != c.pairs+c.findings {
+				t.Fatalf("%s: %d результатов, ждали %d", failure, got, c.pairs+c.findings)
 			}
 		})
 	}
