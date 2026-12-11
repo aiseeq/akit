@@ -8485,8 +8485,9 @@ func programWord(w *syntax.Word, src string, vars map[string]string, braceExpand
 	}
 	if braceExpand && strings.Contains(nodeText(w, src), "{") {
 		if split, ok := splitBraces(w); ok {
-			_, name := braceWord(split.Parts, src)
-			return name, true
+			if _, name := braceWord(split.Parts, src); name != "" {
+				return name, true
+			}
 		}
 	}
 	return unquotedText(w, src), false

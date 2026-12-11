@@ -41,7 +41,7 @@ func TestCallsProgramWord(t *testing.T) {
 		{``, `{,x}{,}`, "x"},
 		{``, `{,kill,a}`, "kill"},
 		{``, `{,a}kill`, "kill"},
-		{``, `{,}`, ""},
+		{``, `{,}`, "{,}"},
 		{``, `k{,x}ill`, "kill"},
 		{``, `{k,x}ill`, "kill"},
 		{``, `k{i}ll`, "k{i}ll"},
