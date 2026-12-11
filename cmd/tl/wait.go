@@ -27,14 +27,12 @@ func (call cachedShellCall) wrapper() bool {
 	return waitWrappers[call.Name] && !call.Reads
 }
 
+// jqValues and grepValues are the options that take the arguments after them, with their number.
 var (
-	jqFile        = regexp.MustCompile(`^--(slurp|raw)file$`)
-	jqNoFiles     = regexp.MustCompile(`^(-[a-zA-Z]*n[a-zA-Z]*|--null-input)$`)
-	jqValue       = regexp.MustCompile(`^(-[a-zA-Z]*L|--library-path|--indent)$`)
-	jqNoMoreFiles = regexp.MustCompile(`^--(json)?args$`)
-	jqTwoValues   = regexp.MustCompile(`^--arg(json)?$`)
-	grepRecursive = regexp.MustCompile(`^(-[^-efmdDABC]*[rR].*|--(dereference-)?recursive)$`)
-	grepValue     = regexp.MustCompile(`^-[^-efmdDABC]*[efmdDABC]$`)
+	jqValues   = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2}
+	grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
+		"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
+		"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
 )
 
 // readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
@@ -44,44 +42,65 @@ func readsFiles(call *shellcmd.Call) bool {
 	case "jq":
 		return jqReadsFiles(call.Args)
 	case "grep":
-		return grepReadsFiles(call.Args)
+		options, _ := splitOptions(call.Args, grepValues)
+		return slices.ContainsFunc(options, func(o string) bool {
+			return o == "r" || o == "R" || o == "recursive" || o == "dereference-recursive"
+		})
 	}
 	return false
 }
+
+// jqStrings is the option of jq after which operands are not files.
+var jqStrings = regexp.MustCompile(`^--(json)?args(=|$)`)
 
 func jqReadsFiles(args []string) bool {
-	operands := 0 // the first is the program
-	for i := 0; i < len(args); i++ {
-		switch arg := args[i]; {
-		case jqFile.MatchString(arg):
-			return true
-		case jqNoFiles.MatchString(arg):
-			return false
-		case jqValue.MatchString(arg):
-			i++
-		case jqTwoValues.MatchString(arg):
-			i += 2
-		case jqNoMoreFiles.MatchString(arg):
-			return operands > 1
-		case arg == "--":
-			return operands+len(args)-i-1 > 1
-		case !strings.HasPrefix(arg, "-"):
-			operands++
-		}
+	options, operands := splitOptions(args, jqValues)
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(options, func(o string) bool { return slices.Contains(names, o) })
 	}
-	return operands > 1
+	if has("slurpfile", "rawfile") {
+		return true
+	}
+	if has("args", "jsonargs") { // what stands after it is not files
+		before := slices.IndexFunc(args, func(arg string) bool { return jqStrings.MatchString(arg) })
+		_, operands = splitOptions(args[:before], jqValues)
+	}
+	if len(operands) < 2 || operands[1] == "-" { // the first is the program
+		return false
+	}
+	return !has("n", "null-input") || has("f", "from-file") || strings.Contains(operands[0], "input")
 }
 
-func grepReadsFiles(args []string) bool {
-	for i := 0; i < len(args) && args[i] != "--"; i++ {
+// splitOptions tells the options of a call, without dashes and values, from its operands; a group of short options is
+// one by one.
+func splitOptions(args []string, values map[string]int) (options, operands []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
-		case grepRecursive.MatchString(args[i]):
-			return true
-		case grepValue.MatchString(args[i]):
-			i++
+		case arg == "--":
+			return options, append(operands, args[i+1:]...)
+		case strings.HasPrefix(arg, "--"):
+			name, _, attached := strings.Cut(arg[2:], "=")
+			options = append(options, name)
+			if !attached {
+				i += values[name]
+			}
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			for j, letter := range arg[1:] {
+				name := string(letter)
+				options = append(options, name)
+				if values[name] > 0 {
+					if j+2 == len(arg) {
+						i += values[name]
+					}
+					break
+				}
+			}
+		default:
+			operands = append(operands, arg)
 		}
 	}
-	return false
+	return options, operands
 }
 
 type waitCall struct {
