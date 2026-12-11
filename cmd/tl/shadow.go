@@ -620,8 +620,32 @@ func runShadowLauncher(specPath, logPath, primary string) error {
 	if !ownSpec(specPath, logPath) {
 		return fmt.Errorf("shadow spec %s: not a spec-*.json of the shadow slots %s", specPath, filepath.Dir(logPath))
 	}
+	pruneErr := pruneShadowResults(filepath.Dir(logPath), time.Now())
 	err := launchShadow(specPath, logPath, primary)
-	return errors.Join(err, removeSpec(specPath))
+	return errors.Join(pruneErr, err, removeSpec(specPath))
+}
+
+// pruneShadowResults removes result markers older than a day: both sides of a repeat are over long before that.
+func pruneShadowResults(dir string, now time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("old shadow results: %w", err)
+	}
+	var errs []error
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, "result-") || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && now.Sub(info.ModTime()) > 24*time.Hour {
+			err = os.Remove(filepath.Join(dir, name))
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("old shadow result: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ownSpec tells whether specPath is a spec the call wrote to the slots beside logPath.
@@ -849,7 +873,8 @@ func (w *graftLogWriter) Flush() error {
 }
 
 func graftServiceLine(line string) bool {
-	return strings.HasPrefix(line, "graft: waiting") ||
+	return strings.HasPrefix(line, "graft: exec: heavy, on this machine:") ||
+		strings.HasPrefix(line, "graft: waiting") ||
 		strings.HasPrefix(line, "graft: exec: waiting") || strings.HasPrefix(line, "graft: exec: ") && strings.Contains(line, ", waiting") ||
 		strings.HasPrefix(line, "graft: exec: heavy, admitted after ") ||
 		strings.Contains(line, "moved from ") && strings.HasPrefix(line, "graft: exec: ") ||
@@ -1102,7 +1127,7 @@ func shadowRepeat(spec shadowSpec, home string) shadowRecord {
 		select {
 		case code = <-done:
 		case <-ctx.Done():
-			rec.Error = "files repeat timed out after 30m"
+			rec.Error = fmt.Sprintf("files repeat stopped: %v", ctx.Err())
 			return rec
 		}
 		keys := answerKeysWithin(fileAnswer, opts, spec.Cutoff, spec.Limits)

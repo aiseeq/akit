@@ -405,6 +405,7 @@ func TestExpectedRetentionFallbackIsMarked(t *testing.T) {
 
 func TestGraftServiceLinesAreFiltered(t *testing.T) {
 	for _, line := range []string{
+		"graft: exec: heavy, on this machine: GRAFT_HEAVY=local (--local)\n",
 		"graft: exec: waiting for the heavy queue\n",
 		"graft: exec: load is above the limit, waiting\n",
 		"graft: exec: heavy, admitted after 214.228s\n",
@@ -418,6 +419,112 @@ func TestGraftServiceLinesAreFiltered(t *testing.T) {
 	}
 	if graftServiceLine("graft: exec failed\n") {
 		t.Fatal("graft error line was filtered")
+	}
+}
+
+func TestShadowLauncherPrunesOldResultLocks(t *testing.T) {
+	dir := t.TempDir()
+	slots := filepath.Join(dir, "slots")
+	if err := os.MkdirAll(slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(slots, "result-old.lock")
+	recent := filepath.Join(slots, "result-recent.lock")
+	other := filepath.Join(slots, "other-old.lock")
+	directory := filepath.Join(slots, "result-directory.lock")
+	for _, path := range []string{old, recent, other} {
+		if err := os.WriteFile(path, []byte("done"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(old, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(recent, now.Add(-23*time.Hour), now.Add(-23*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(directory, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ran")
+	oldCommand := shadowCommand
+	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", "echo ran > \"$1\"", "sh", marker)
+	}
+	t.Cleanup(func() { shadowCommand = oldCommand })
+	spec := shadowSpec{Args: []string{"--all"}, Slots: slots}
+	specPath, err := writeSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runShadowLauncher(specPath, filepath.Join(slots, shadowLogName), backendFiles); err != nil {
+		t.Fatalf("run shadow launcher: %v", err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("old result marker still exists: %v", err)
+	}
+	for _, path := range []string{recent, other, directory, marker} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("expected file %s to remain: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestShadowLauncherContinuesWhenResultPruneFails(t *testing.T) {
+	dir := t.TempDir()
+	slots := filepath.Join(dir, "slots")
+	if err := os.MkdirAll(slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(slots, "result-stale.lock")
+	if err := os.WriteFile(stale, []byte("done"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	spec := shadowSpec{Args: []string{"--all"}, Slots: slots}
+	for _, path := range []string{
+		filepath.Join(slots, "form-"+formSlot(spec.Args)+"-0.lock"),
+		filepath.Join(slots, "all-0.lock"),
+		filepath.Join(slots, shadowLogName),
+	} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	specPath, err := writeSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(slots, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(slots, 0o700) })
+	marker := filepath.Join(dir, "ran")
+	oldCommand := shadowCommand
+	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		if err := os.Chmod(slots, 0o700); err != nil {
+			t.Errorf("restore slots permissions: %v", err)
+		}
+		return exec.CommandContext(ctx, "/bin/sh", "-c", "echo ran > \"$1\"", "sh", marker)
+	}
+	t.Cleanup(func() { shadowCommand = oldCommand })
+	if err := runShadowLauncher(specPath, filepath.Join(slots, shadowLogName), backendFiles); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("run shadow launcher after prune error = %v, want the prune error", err)
+	}
+	for _, path := range []string{stale, marker} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("expected path %s to remain: %v", filepath.Base(path), err)
+		}
 	}
 }
 
@@ -474,7 +581,10 @@ func TestShadowLauncherWarnsAfterGraftAdmissionAndWaits(t *testing.T) {
 			}
 		}
 	}
-	waitForLog("on this machine")
+	waitForFile(routingMarker)
+	if got := readLog(); strings.Contains(got, "on this machine") {
+		t.Fatalf("graft routing line reached errors.log: %q", got)
+	}
 	waitForFile(queueMarker)
 	if got := readLog(); strings.Contains(got, "still running") {
 		t.Fatalf("routing notice or queue wait started warning timer: %q", got)
@@ -860,9 +970,28 @@ func TestSeenFormsLockWaitsWithoutStderrNoise(t *testing.T) {
 }
 
 func TestSeenFormsLockTimeoutSkipsSilently(t *testing.T) {
+	keepMask(t)
+	e, paths, unloaded := dbCorpus(t)
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("HOME", e.home)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	t.Setenv("TL_BACKEND", backendDB)
+	t.Setenv("TL_SHADOW_RATE", "1")
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
-	t.Setenv("HOME", t.TempDir())
+	statePath := filepath.Join(stateHome, "akit", "tlfeed", "state.json")
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stateData, err := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, stateData, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(stateHome, "akit", shadowSlotsDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -872,13 +1001,23 @@ func TestSeenFormsLockTimeoutSkipsSilently(t *testing.T) {
 		t.Fatalf("hold seen-forms lock: %v", err)
 	}
 	defer release()
-	start := time.Now()
-	unseen, err := rememberShadowForm("synthetic-form")
-	if err != nil || unseen {
-		t.Fatalf("contended rememberShadowForm = (%t, %v), want silent skip", unseen, err)
+	releaseTimer := time.AfterFunc(3*time.Second, release)
+	defer releaseTimer.Stop()
+	oldSpawner := shadowSpawner
+	shadowSpawner = func(string, string, string) error { return nil }
+	t.Cleanup(func() { shadowSpawner = oldSpawner })
+	startedAt := time.Now()
+	var stdout, stderr bytes.Buffer
+	code := start([]string{"--all", "--max", "0"}, e.now, &stdout, &stderr)
+	if code != 0 || stdout.Len() == 0 {
+		t.Fatalf("invocation with contended seen-forms lock = (%d,%q,%q)", code, stdout.String(), stderr.String())
 	}
-	if elapsed := time.Since(start); elapsed < 900*time.Millisecond || elapsed > 2*time.Second {
+	if elapsed := time.Since(startedAt); elapsed < 900*time.Millisecond || elapsed > 2*time.Second {
 		t.Fatalf("seen-forms lock timeout after %s, want about 1s", elapsed)
+	}
+	freshness := "tl: данные актуальны на " + freshnessIn(stderr.String()) + "\n"
+	if strings.ReplaceAll(stderr.String(), freshness, "") != "" {
+		t.Fatalf("contended seen-forms lock wrote to stderr: %q", stderr.String())
 	}
 }
 
