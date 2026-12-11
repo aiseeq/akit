@@ -53,6 +53,7 @@ const (
 const overlapJS = `(() => {
   const min = ` + overlapMinPxJS + `;
   ` + layoutCommonJS + `
+  const short = s => s.length > 40 ? s.slice(0, 40) + '…' : s;
   const items = [];
   const findings = [];
   const add = (owner, el, text, r, em, node = null) => {
@@ -85,20 +86,20 @@ const overlapJS = `(() => {
     const r = el.getBoundingClientRect();
     const svg = el.closest('svg');
     const sr = svg.getBoundingClientRect();
-    const overflow = getComputedStyle(svg).overflow;
-    const scrollClip = (() => {
-      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    // рамка svg text выше букв на запас шрифта: по вертикали допуск - пятая часть кегля
+    const spare = em / 5;
+    const clippedBySVG = getComputedStyle(svg).overflow !== 'visible' &&
+      (r.left < sr.left - 0.5 || r.right > sr.right + 0.5 || r.top < sr.top - spare || r.bottom > sr.bottom + spare);
+    const scrolled = (() => {
+      for (let p = svg.parentElement; p && p !== document.body; p = p.parentElement) {
         const cs = getComputedStyle(p);
         if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && p.scrollWidth > p.clientWidth) return true;
       }
       return false;
     })();
-    const clippedBySVG = !scrollClip && overflow !== 'visible' &&
-      (r.left < sr.left - 0.5 || r.right > sr.right + 0.5 || r.top < sr.top - 0.5 || r.bottom > sr.bottom + 0.5);
-    const clippedByWindow = !scrollClip &&
-      (r.left < -0.5 || r.right > window.innerWidth + 0.5);
+    const clippedByWindow = !scrolled && (r.left < -0.5 || r.right > window.innerWidth + 0.5);
     if (clippedBySVG || clippedByWindow) {
-      findings.push({kind: 'обрезанный svg text', selector: describe(el), text});
+      findings.push({kind: 'обрезанный svg text', selector: describe(el), text: short(text)});
     }
     owner++;
     add(owner, el, text, r, em);
@@ -117,8 +118,7 @@ const overlapJS = `(() => {
       const key = Math.min(a.owner, b.owner) + ':' + Math.max(a.owner, b.owner);
       if (seen.has(key)) continue;
       seen.add(key);
-      const t = s => s.length > 40 ? s.slice(0, 40) + '…' : s;
-      pairs.push({a: {text: t(a.text), selector: describe(a.el)}, b: {text: t(b.text), selector: describe(b.el)},
+      pairs.push({a: {text: short(a.text), selector: describe(a.el)}, b: {text: short(b.text), selector: describe(b.el)},
                   w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10, y: Math.round(Math.max(a.t, b.t) + window.scrollY)});
     }
   }
@@ -167,7 +167,20 @@ const overlapJS = `(() => {
     return false;
   };
   // addLine: boxes - куски одной линии; сначала отсев по охватывающей рамке, у графика кусков тысячи.
-  const addLine = (el, boxes, color) => {
+  const opaque = [...document.querySelectorAll('body *')].filter(e => {
+    const c = rgba(getComputedStyle(e).backgroundColor);
+    return c && c.a > 0.95 && visible(e);
+  });
+  // covered: между линией и глазом стоит непрозрачный элемент, нарисованный после неё
+  const covered = (el, box) => opaque.some(e => {
+    if (e === el || !(el.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+    const r = e.getBoundingClientRect();
+    return r.left <= box.l && r.top <= box.t && r.right >= box.r && r.bottom >= box.b;
+  });
+  const addLine = (el, parts, color) => {
+    const clip = clipOf(el);
+    const boxes = !clip ? parts : parts.map(b => ({l:Math.max(b.l,clip.l), t:Math.max(b.t,clip.t), r:Math.min(b.r,clip.r), b:Math.min(b.b,clip.b)}))
+      .filter(b => b.r > b.l && b.b > b.t);
     if (!boxes.length || !color || color.a < 0.95) return;
     const bg = background(el);
     if ((Math.max(luminance(color), luminance(bg)) + 0.05) / (Math.min(luminance(color), luminance(bg)) + 0.05) < 2) return;
@@ -178,9 +191,12 @@ const overlapJS = `(() => {
     for (const item of items) {
       const near = {l:item.l, r:item.r, t:item.t - 1, b:item.b + item.em};
       if (!intersects(all, near)) continue;
-      if (!boxes.some(b => intersects(b, near) && (intersects(b, item) || descenderHit(b, item)))) continue;
+      // рамка самого текста и его предка: снизу у букв запас, она касается его без наложения
+      const own = el.contains(item.el);
+      if (!boxes.some(b => intersects(b, near) && (intersects(b, item) || (!own && descenderHit(b, item))) &&
+          !covered(el, {l:Math.max(b.l,item.l), t:b.t, r:Math.min(b.r,item.r), b:b.b}))) continue;
       const textStyle = getComputedStyle(item.el);
-      if (item.el === el || el.contains(item.el) || item.el.contains(el) || textBacked(item)) continue;
+      if (item.el === el || item.el.contains(el) || textBacked(item)) continue;
       const transform = textStyle.transform;
       if (transform !== 'none') {
         const m = transform.match(/^matrix\(([^)]+)\)$/);
@@ -197,7 +213,7 @@ const overlapJS = `(() => {
       const key = describe(el) + ':' + item.owner;
       if (!lineHitKeys.has(key)) {
         lineHitKeys.add(key);
-        lineHits.push({kind:'линия через текст', selector:describe(el), text:item.text});
+        lineHits.push({kind:'линия через текст', selector:describe(el), text:short(item.text)});
       }
     }
   };

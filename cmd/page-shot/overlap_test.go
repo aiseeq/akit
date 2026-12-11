@@ -49,8 +49,8 @@ const (
 	backedText         = `<!doctype html><body style="font:16px sans-serif"><div style="position:relative;height:40px"><div style="position:absolute;left:0;top:15px;width:240px;border-top:2px solid #c00"></div><span style="position:absolute;left:20px;top:5px;background:white">Подложка под текстом</span></div></body>`
 	cleanLineStyles    = `<!doctype html><style>.zero{position:relative;height:40px}.zero::before{content:"";position:absolute;left:0;top:16px;width:240px;border-top:2px solid #c00;opacity:0}.zero span{position:absolute;left:20px;top:5px}</style><body style="font:16px sans-serif"><div style="text-decoration:underline">Подчёркнутый текст</div><del>Зачёркнутый текст</del><s>Старое значение</s><div style="position:relative;height:40px"><span style="position:absolute;left:20px;top:5px">Видимый текст</span><i style="position:absolute;left:0;top:16px;width:240px;border-top:2px solid white"></i><i style="position:absolute;left:0;top:16px;width:240px;border-top:2px solid #c00;opacity:0"></i><i style="position:absolute;left:0;top:24px;width:240px;border-top:2px solid #c00;display:none"></i></div><div class="zero"><span>Под прозрачным псевдоэлементом</span></div></body>`
 	svgVisible         = `<!doctype html><body><svg width="100" height="50" style="overflow:visible"><text x="90" y="25">Расширение</text></svg></body>`
-	scrollSVG          = `<!doctype html><body><div style="width:300px;overflow-x:auto"><svg width="1000" height="50"><text x="900" y="25">Текст в прокручиваемом графике</text></svg></div></body>`
-	scrollSVGClip      = `<!doctype html><body><div style="width:300px;overflow-x:auto"><svg width="1000" height="50" style="overflow:hidden"><text x="900" y="25">Текст в прокручиваемом графике</text></svg></div></body>`
+	scrollSVG          = `<!doctype html><body><div style="width:300px;overflow-x:auto"><svg width="1000" height="50"><text x="600" y="25">Текст в прокручиваемом графике</text></svg></div></body>`
+	scrollSVGClip      = `<!doctype html><body><div style="width:300px;overflow-x:auto"><svg width="1000" height="50" style="overflow:hidden"><text x="600" y="25">Текст в прокручиваемом графике</text></svg></div></body>`
 	transformedText    = `<!doctype html><body style="font:16px sans-serif"><div style="position:relative;height:60px"><span style="position:absolute;left:20px;top:8px;transform:rotate(-18deg)">Повернутая подпись</span><i style="position:absolute;left:0;top:16px;width:240px;border-top:2px solid #c00"></i></div></body>`
 	backgroundLine     = `<!doctype html><body style="font:16px sans-serif;background:#fff"><div style="position:relative;height:40px"><span style="position:absolute;left:20px;top:5px">Обычный текст</span><i style="position:absolute;left:0;top:16px;width:240px;border-top:2px solid white"></i></div></body>`
 	outlinedUnderlay   = `<!doctype html><body style="font:16px sans-serif"><svg width="300" height="60"><line x1="0" y1="23" x2="250" y2="23" stroke="#888" stroke-width="1"/><text x="20" y="28" fill="#222" stroke="white" stroke-width="3" paint-order="stroke">Подпись оси</text></svg></body>`
@@ -59,6 +59,13 @@ const (
 	descenderLine      = `<!doctype html><body><div style="position:relative;height:30px;font:15.2px/19.75px sans-serif"><span>регулярное выражение</span><i style="position:absolute;left:67px;top:17.75px;height:3px;border-left:2px dotted #c00"></i></div></body>`
 	noDescenderLine    = `<!doctype html><body><div style="position:relative;height:30px;font:15.2px/19.75px sans-serif"><span>метка текста</span><i style="position:absolute;left:30px;top:17.75px;height:3px;border-left:2px dotted #c00"></i></div></body>`
 	thinLine           = `<!doctype html><body style="font:16px sans-serif"><div style="position:relative;height:40px"><span style="position:absolute;left:20px;top:5px">Тонкая линия</span><i style="position:absolute;left:0;top:21px;width:240px;border-top:1px solid #c00"></i></div></body>`
+	scrollSVGCut       = `<!doctype html><body><div style="width:290px;overflow-x:auto"><svg width="300" height="50"><text x="285" y="25">Обрезано краем svg</text></svg></div></body>`
+	svgFontSpare       = `<!doctype html><body><svg width="200" height="60"><text x="10" y="12" font-family="sans-serif" font-size="16">hello</text></svg></body>`
+	svgCutTop          = `<!doctype html><body><svg width="200" height="60"><text x="10" y="6" font-family="sans-serif" font-size="16">hello</text></svg></body>`
+	hiddenLine         = `<!doctype html><body style="font:16px sans-serif"><div style="position:relative;height:50px"><div style="position:absolute;top:0;width:200px;height:5px;overflow:hidden"><i style="position:absolute;top:15px;width:200px;border-top:2px solid red"></i></div><span style="position:absolute;top:5px;left:20px">Линия не видна</span></div></body>`
+	coveredLine        = `<!doctype html><body style="font:16px sans-serif"><div style="position:relative;height:40px"><i style="position:absolute;left:0;top:16px;width:240px;border-top:2px solid #c00"></i><div style="position:absolute;left:0;top:0;width:400px;height:40px;background:white"></div><span style="position:absolute;left:20px;top:5px">Линия под плашкой</span></div></body>`
+	parentBorder       = `<!doctype html><body style="font:16px sans-serif"><div class="box" style="position:relative;margin-top:30px;width:200px;height:20px;border-top:3px solid red"><span style="position:absolute;top:-12px;left:20px">Подпись на рамке</span></div></body>`
+	tightBorders       = `<!doctype html><body style="font:16px/1 sans-serif"><div style="border:1px solid #333;width:200px">Без полей gjpq</div><p><button style="border:1px solid #333;padding:0;font:13px/1 sans-serif">Кнопка gjpq</button> <span style="border:1px solid #333;border-radius:9px">метка gjpq</span> <mark style="border-bottom:1px solid #333">слово gjpq</mark></p><div style="border-bottom:1px solid #333;width:200px"><b>Во вложенном gjpq</b></div></body>`
 )
 
 func TestCheckOverlap(t *testing.T) {
@@ -85,6 +92,13 @@ func TestCheckOverlap(t *testing.T) {
 		{name: "svg-overflow-visible", html: svgVisible, pairs: 0},
 		{name: "svg-scroll-container", html: scrollSVG, pairs: 0},
 		{name: "svg-scroll-container-clips", html: scrollSVGClip, pairs: 0},
+		{name: "svg-scroll-container-cut-by-svg", html: scrollSVGCut, findings: 1, contains: "svg text"},
+		{name: "svg-font-spare-over-the-edge", html: svgFontSpare, pairs: 0},
+		{name: "svg-cut-top", html: svgCutTop, findings: 1, contains: "svg text"},
+		{name: "line-hidden-by-overflow", html: hiddenLine, pairs: 0},
+		{name: "line-under-opaque", html: coveredLine, pairs: 0},
+		{name: "border-of-parent", html: parentBorder, findings: 1, contains: "div.box"},
+		{name: "borders-close-to-text", html: tightBorders, pairs: 0},
 		{name: "rotated-text", html: transformedText, pairs: 0},
 		{name: "line-matches-background", html: backgroundLine, pairs: 0},
 		{name: "outlined-text-over-grid", html: outlinedUnderlay, pairs: 0},
