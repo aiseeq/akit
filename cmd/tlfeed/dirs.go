@@ -54,8 +54,8 @@ func (d *dirs) forget(dir string) {
 	if _, known := d.known[dir]; !known && !d.on[dir] {
 		return
 	}
-	sep := string(filepath.Separator)
-	under := func(p string) bool { return p == dir || strings.HasPrefix(p, dir+sep) }
+	below := dir + string(filepath.Separator)
+	under := func(p string) bool { return p == dir || strings.HasPrefix(p, below) }
 	for p := range d.on {
 		if under(p) {
 			d.w.remove(p)
@@ -208,6 +208,9 @@ func (d *dirs) addFileDir(path string, mt time.Time) {
 		// the mtime now: a change after the listing that found the file is seen by the next poll; a folder that
 		// cannot be stat'ed stays zero and is listed by the first poll that can
 		st, err := os.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // the database keeps the transcripts of folders gone long ago; made again, it is seen in its parent
+		}
 		if err != nil {
 			d.failed(err)
 			d.set(dir, time.Time{})

@@ -172,3 +172,36 @@ func TestPollOfFoldersThatWereNeverThereIsCheap(t *testing.T) {
 		t.Errorf("%d polls of a folder that was never there take %s", polls, took)
 	}
 }
+
+// The database knows transcripts of folders gone long ago, thousands of them: they are not taken into the sweep,
+// which would drop them one at a time, and one made again is found by the poll of its parent.
+func TestFoldersGoneBeforeTheStartAreNotSwept(t *testing.T) {
+	home := t.TempDir()
+	d := newDirs(home, func(s string, args ...any) { t.Errorf(s, args...) })
+	d.w = noWatch{}
+	sessions := filepath.Join(home, ".local", "state", "worker", "job1", "codex", "sessions")
+	day := filepath.Join(sessions, "2026", "11", "21")
+	path := filepath.Join(day, "rollout-2026-11-21T23-52-00-01a172ac-0000-7000-8000-000000000001.jsonl")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.addFileDir(path, time.Now())
+	for _, dir := range []string{day, filepath.Dir(day), filepath.Join(sessions, "2026")} {
+		if _, ok := d.known[dir]; ok || d.on[dir] || slices.Contains(d.polled, dir) || slices.Contains(d.order, dir) {
+			t.Errorf("a folder that is gone is swept: %s", dir)
+		}
+	}
+	if _, ok := d.known[sessions]; !ok {
+		t.Fatal("the folder above them is not known")
+	}
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, nil)
+	if err := os.Chtimes(sessions, time.Time{}, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.poll(sessions, time.Now()); !slices.Equal(got, []string{path}) {
+		t.Errorf("after the folder is made again the poll gives %v", got)
+	}
+}
