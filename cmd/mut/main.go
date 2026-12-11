@@ -334,7 +334,7 @@ func testArgs(args []string, goFlags string) []string {
 	out := append([]string(nil), args...)
 	hasJSON, hasCount := false, false
 	timeout := "-timeout=0"
-	for _, f := range strings.Fields(goFlags) {
+	for f := range strings.FieldsSeq(goFlags) {
 		f = strings.Trim(f, `"'`)
 		name, value, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
 		if strings.HasPrefix(f, "-") && strings.TrimPrefix(name, "test.") == "timeout" {
