@@ -297,7 +297,7 @@ func readReader(name string, source io.Reader, keep func([]byte) bool, keepWithT
 		}
 	}
 	input := bufio.NewReaderSize(&stickyReader{r: source}, 1<<20)
-	head, _ := input.Peek(codexHead) // reading on gives its error again, after the bytes before it
+	head, _ := input.Peek(codexHead) //nolint:ignored-error // reading on gives its error again, after the bytes before it
 	if !bytes.Contains(head, []byte(`"type":"session_meta"`)) {
 		return readStream(name, input, 0, keep, keepWithTools, fn, commandFn)
 	}
@@ -346,7 +346,7 @@ func readStream(name string, source io.Reader, start int64, keep func([]byte) bo
 	if keepWithTools != nil {
 		rd.toolNames = make(map[string]struct{})
 	}
-	head, _ := r.Peek(codexHead)
+	head, _ := r.Peek(codexHead) //nolint:ignored-error // reading on gives its error again, after the bytes before it
 	if bytes.Contains(head, []byte(`"type":"session_meta"`)) {
 		// user_message and agent_message appear only in TUI rollouts; response_item duplicates them with wrappers about a millisecond later.
 		seeker, ok := source.(io.Seeker)

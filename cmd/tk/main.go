@@ -1068,7 +1068,7 @@ func enterProject(ref string) (string, error) {
 	name, id := filepath.Dir(ref), filepath.Base(ref)
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("home directory: %w", err)
 	}
 	project := filepath.Join(home, name)
 	if name != "git" && name != "work" && !strings.Contains(name, "/") {
