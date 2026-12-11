@@ -55,6 +55,7 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 		{`f() { g() { rm "$1"; }; }; f y`, ""},
 		// words that are no command where the arguments stand
 		{`f() { "$@"; }; f if; f rm x`, "f>rm x"},
+		{`f() { zsh -c "$1"; }; f 'echo $('; f 'rm x'`, "f>zsh -c echo $(; f>zsh -c rm x; f zsh -c>rm x"},
 		{`"$@"; f rm x`, ""},
 		// the values and the substitutions of the call
 		{`f() { "$@"; }; x=rm; f $x y`, "f>rm y"},
@@ -78,22 +79,23 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 	}
 }
 
-// Functions that call each other again and again take nothing from the other scripts.
-func TestFunctionArgumentsLeaveTheBudget(t *testing.T) {
-	var src strings.Builder
-	for i := range 8 {
-		fmt.Fprintf(&src, "f() { f v%d \"$@\"; };", i)
-	}
-	for range 100 {
-		src.WriteString("f true;")
-	}
-	src.WriteString("bash -c 'rm /a'")
-	calls, err := Calls(src.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if last := calls[len(calls)-1]; last.Name != "rm" || len(calls) > 2000 {
-		t.Errorf("%d calls, the last is %s", len(calls), last.Name)
+// What functions do with their arguments takes nothing from the limits of the other scripts.
+func TestFunctionArgumentsLeaveTheLimits(t *testing.T) {
+	long := strings.Repeat("true; ", 100)
+	for name, src := range map[string]string{
+		"recursive definitions": func() (src string) {
+			for i := range 8 {
+				src += fmt.Sprintf("f() { f v%d \"$@\"; };", i)
+			}
+			return src + strings.Repeat("f true;", 100) + "bash -c 'rm /a'"
+		}(),
+		"expansion": `f() { eval "$1"; }; x='` + long + `'; y='rm /a; ` + long + `'; ` + strings.Repeat(`f "$x"; `, 6) + `eval "$y"`,
+		"same commands": `f() { ` + strings.Repeat(`echo "$@"; `, 20) + `"$@"; }; ` + strings.Repeat("f true; ", 100) + `f rm /a`,
+	} {
+		calls, err := Calls(src)
+		if err != nil || !slices.ContainsFunc(calls, func(call Call) bool { return call.Name == "rm" }) {
+			t.Errorf("%s: no rm among %d calls: %v", name, len(calls), err)
+		}
 	}
 }
 

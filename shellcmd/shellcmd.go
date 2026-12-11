@@ -334,10 +334,16 @@ func Find(cmd string, names ...string) ([]Call, error) {
 	return calls, err
 }
 
+// parseSpent is what the reading of nested scripts has spent of its limits.
+type parseSpent struct {
+	used          int
+	expansionUsed int
+	uncertainWork int
+}
+
 type nestedParseBudget struct {
-	used                int
+	parseSpent
 	depth               int
-	expansionUsed       int
 	expansionLimit      int
 	limit               int
 	parsedBytes         int
@@ -345,7 +351,6 @@ type nestedParseBudget struct {
 	walkInfoNodes       int
 	stdinSteps          int
 	substSteps          int
-	uncertainWork       int
 	trackWork           bool
 	literalShell        string
 	initialPosix        bool
@@ -379,10 +384,10 @@ type nestedParseBudget struct {
 	newShell bool
 	shells   int
 	// functionCommands are the commands of the functions read so far that take the arguments of a call; functions
-	// are those whose call is being read, functionBytes the size of all commands read so.
+	// are those whose call is being read, functionSpent is what reading them has spent.
 	functionCommands map[string][]functionCommand
 	functions        []string
-	functionBytes    int
+	functionSpent    parseSpent
 }
 
 // enterShell marks the scripts parsed until the func it returns is called as run by a new shell process.

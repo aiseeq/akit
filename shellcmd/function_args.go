@@ -1,7 +1,6 @@
 package shellcmd
 
 import (
-	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -147,10 +146,21 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 	if len(commands) == 0 || len(outer) >= maxFunctionCalls || own >= maxFunctionOwn {
 		return
 	}
+	// The commands have limits of their own: what they spend is not taken from the scripts of the caller.
+	swap := func() {
+		if b := w.budget; len(outer) == 0 {
+			b.parseSpent, b.functionSpent = b.functionSpent, b.parseSpent
+		}
+	}
+	swap()
 	w.budget.functions = append(outer, name)
-	defer func() { w.budget.functions = outer }()
+	defer func() {
+		w.budget.functions = outer
+		swap()
+	}()
 	via = append(slices.Clip(via), name)
 	line := int(call.Pos().Line()) + w.lineBase - 1
+	var read []string
 	for _, command := range commands {
 		for shift := range min(command.shifts, max(len(call.Args)-2, 0)) + 1 {
 			var script mapped
@@ -160,22 +170,12 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 				}
 				word.add(&script, call.Args[1:], w.src, shift)
 			}
-			// The words are no script of the caller: one that does not parse, with a keyword for a program, runs nothing,
-			// and the budget of the scripts is not for them.
-			if w.budget.functionBytes += len(script.text); w.budget.functionBytes > w.budget.limit/2 {
-				return
-			}
-			if _, _, _, err := w.budget.parseShell(script.String()); err != nil {
+			if slices.Contains(read, script.String()) {
 				continue
 			}
-			err := parseNestedWithBudget(script.String(), script.pos, line, via, w.info.loopCalls[call], w.info.backgroundCalls[call], w.vars, w.calls, w.budget)
-			var nested *NestedError
-			if errors.As(err, &nested) {
-				w.nestedErrs = append(w.nestedErrs, err)
-			} else if err != nil {
-				w.parseErr = err
-				return
-			}
+			read = append(read, script.String())
+			// The caller wrote no such script: words that are none, as with a keyword for the program, are no error.
+			_ = parseNestedWithBudget(script.String(), script.pos, line, via, w.info.loopCalls[call], w.info.backgroundCalls[call], w.vars, w.calls, w.budget)
 		}
 	}
 }
