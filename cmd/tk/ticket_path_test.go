@@ -110,3 +110,26 @@ func TestTicketPathRefusalsDoNotWrite(t *testing.T) {
 		t.Fatalf("work ticket changed: read error %v", err)
 	}
 }
+
+func TestTicketPathTextIsReadWhereTheCallerIs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project, current := filepath.Join(home, "git", "alpha"), filepath.Join(home, "work", "current")
+	ticket := duplicateIDTicket(t, project, "path-ticket", "открыт", time.Now().Format("20060102-1504"))
+	if err := os.MkdirAll(filepath.Join(current, "docs", "tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for dir, text := range map[string]string{project: "text of the project", current: "text of the caller"} {
+		if err := os.WriteFile(filepath.Join(dir, "text.md"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(current)
+	var stdout, stderr bytes.Buffer
+	if code := runMain([]string{"note", "alpha/path-ticket", "--text", "text.md", "--by", "actor"}, time.Now(), &stdout, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if body, err := os.ReadFile(ticket); err != nil || !strings.Contains(string(body), "text of the caller") {
+		t.Errorf("note took another text: %v\n%s", err, body)
+	}
+}

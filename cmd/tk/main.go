@@ -85,7 +85,7 @@ Flags:
   --status S     ls: show only status S
   --slug PREFIX  ls: show only slugs starting with PREFIX (case-insensitive)
   --root DIR     ls/lint/archive: scan DIR and its first-level repositories
-  ID of another project: git/ID, work/ID, NAME/ID, git/NAME/ID or work/NAME/ID; the command is the one given there.
+  ID of another project: git/ID, work/ID, NAME/ID, git/NAME/ID or work/NAME/ID.
   TK_NO_PARSE_CACHE=1 disables the ls parse cache.
   --note TEXT    review: add a review note to the journal
   --check TEXT   done: describe independent verification (required)
@@ -1062,8 +1062,8 @@ func run(o options, out, errout io.Writer) int {
 	return runAtBase(root, dir, o, out, errout)
 }
 
-// enterProject goes to the project a ticket reference names and returns the ticket's ID: a command with such a
-// reference is the one given there.
+// enterProject goes to the project a ticket reference names and returns the ticket's ID: the command is the one given
+// there, but for the file of --text, read before from where the caller is.
 func enterProject(ref string) (string, error) {
 	name, id := filepath.Dir(ref), filepath.Base(ref)
 	home, err := os.UserHomeDir()
