@@ -274,8 +274,8 @@ type word struct {
 	static       bool
 	raw          string
 	sourceText   string // исходный текст слова, включая кавычки
-	name         string // unquotedText, используемый для имени команды
-	ansiQuoted   bool
+	name         string // программа, если слово — имя команды
+	named        bool   // name — не текст слова без кавычек, а то, что оболочка сделает из него
 	offset       int    // смещение в исходной команде; -1 — слово не литерал
 	script       string // текст, который выполнит оболочка, получив слово скриптом; "" — не виден до запуска
 	pos          []int  // pos[i] — смещение байта i текста script в исходной команде; -1 — такого байта нет
@@ -5760,7 +5760,7 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 	if !needsScripts {
 		needsScripts = mainShellArgIndex(args[1:]) >= 0
 	}
-	words, err := cmdWords(call.Args, w.src, needsScripts, literals)
+	words, err := cmdWords(call.Args, w.src, w.vars, needsScripts, w.info.mayExpandBraces(call), literals)
 	if err != nil {
 		w.parseErr = fmt.Errorf("shellcmd: expand command word: %w", err)
 		return
@@ -5821,6 +5821,7 @@ func markedCallWords(call *syntax.CallExpr, words []word, split int, src string,
 	if !ok {
 		braceExpand = true
 	}
+	mayExpandBraces := info.mayExpandBraces(call)
 	for i := 0; i < len(call.Args); i++ {
 		if i == 0 {
 			if strings.HasPrefix(words[i].sourceText, "~") {
@@ -5829,7 +5830,7 @@ func markedCallWords(call *syntax.CallExpr, words []word, split int, src string,
 		} else {
 			words[i].tilde = wordTildeWithMode(call.Args[i], src, false, true, posix, braceExpand, info.unknownPosix[call], info.unknownBrace[call])
 		}
-		words[i].static = staticShellWord(call.Args[i], words[i].sourceText, words[i].tilde, braceExpand || info.unknownBrace[call])
+		words[i].static = staticShellWord(call.Args[i], words[i].sourceText, words[i].tilde, mayExpandBraces)
 	}
 	ws := splitWords(words, split)
 	marks := make([]Tilde, len(ws)-1)
@@ -5843,6 +5844,12 @@ func markedCallWords(call *syntax.CallExpr, words []word, split int, src string,
 		marks = nil
 	}
 	return ws, marks
+}
+
+// mayExpandBraces tells that the words of the call may be expanded by braces.
+func (info *walkInfo) mayExpandBraces(call *syntax.CallExpr) bool {
+	braceExpand, known := info.braceCalls[call]
+	return braceExpand || !known || info.unknownBrace[call]
 }
 
 func staticShellWord(w *syntax.Word, source string, tilde Tilde, braceExpand bool) bool {
@@ -6903,11 +6910,10 @@ func commandName(name string) string {
 	return baseName(name)
 }
 
-// commandWordName uses the same unquoted word text as wordValues. An already
-// expanded value takes precedence, except for ANSI-C quotes, which are decoded
-// consistently regardless of the remaining arguments.
+// commandWordName is the name of the program the word is run as. An already expanded value takes precedence over
+// the text of the word, but not over what the shell makes of it.
 func commandWordName(value string, parsed word) string {
-	if parsed.sourceText == value || parsed.ansiQuoted {
+	if parsed.sourceText == value || parsed.named {
 		value = parsed.name
 	}
 	return commandName(value)
@@ -8466,16 +8472,51 @@ func heredocBodyLen(text, delim string) int {
 	return i + 1
 }
 
+// programWord is the program the shell runs when the word is the name of a command: the value of a known variable
+// or the first of the words braces make; any other word is its own unquoted text and false.
+func programWord(w *syntax.Word, src string, vars map[string]string, braceExpand bool) (string, bool) {
+	if name, ok := paramName(w); ok && vars[name] != "" {
+		if _, quoted := w.Parts[0].(*syntax.DblQuoted); quoted {
+			return vars[name], true
+		}
+		if fields := splitFields(vars[name]); len(fields) > 0 {
+			return fields[0], true
+		}
+	}
+	if braceExpand && strings.Contains(nodeText(w, src), "{") {
+		if split, ok := splitBraces(w); ok {
+			return unquotedText(&syntax.Word{Parts: firstBraceWord(nil, split.Parts)}, src), true
+		}
+	}
+	return unquotedText(w, src), false
+}
+
+// firstBraceWord appends to word the parts of the first word that brace expansion makes of parts.
+func firstBraceWord(word, parts []syntax.WordPart) []syntax.WordPart {
+	for _, part := range parts {
+		if group, ok := part.(*syntax.BraceExp); ok {
+			word = firstBraceWord(word, group.Elems[0].Parts)
+			continue
+		}
+		word = append(word, part)
+	}
+	return word
+}
+
 // cmdWords — место и текст скрипта каждого слова команды.
-func cmdWords(args []*syntax.Word, src string, scripts bool, literals []bool) ([]word, error) {
+func cmdWords(args []*syntax.Word, src string, vars map[string]string, scripts, braceExpand bool, literals []bool) ([]word, error) {
 	ws := make([]word, len(args))
 	for i, arg := range args {
 		ws[i].offset = -1
 		ws[i].singleQuoted = singleQuotedWord(arg)
 		ws[i].sourceText = nodeText(arg, src)
-		ws[i].name = unquotedText(arg, src)
+		if i == 0 || scripts { // the words of a command that runs no other are no programs
+			ws[i].name, ws[i].named = programWord(arg, src, vars, braceExpand)
+		} else {
+			ws[i].name = unquotedText(arg, src)
+		}
 		if len(arg.Parts) == 1 && isANSICQuoted(arg.Parts[0]) {
-			ws[i].ansiQuoted = true
+			ws[i].named = true
 			var err error
 			ws[i].name, _, err = wordScript(arg, src, false)
 			if err != nil {
@@ -8851,7 +8892,13 @@ func unquotedText(w *syntax.Word, src string) string {
 		case *syntax.Lit:
 			text.WriteString(unescapeBare(p.Value))
 		case *syntax.SglQuoted:
-			text.WriteString(p.Value)
+			value := p.Value
+			if isANSICQuoted(p) {
+				if decoded, err := decodeANSIQuoted(p); err == nil {
+					value = decoded
+				}
+			}
+			text.WriteString(value)
 		case *syntax.DblQuoted:
 			for _, inner := range p.Parts {
 				if lit, ok := inner.(*syntax.Lit); ok {
