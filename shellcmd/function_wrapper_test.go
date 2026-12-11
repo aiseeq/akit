@@ -49,7 +49,7 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 		{`f() { "$@"; }; f() { echo "$@"; }; f rm x`, "f>rm x; f>echo rm x"},
 		// words that are not arguments alone, and no arguments
 		{`f() { echo "$@"; }; f rm x`, "f>echo rm x"},
-		{`f() { "x$1"; echo "$1 y" "${@:1:2}" "${#}" "${1:-x}" "$0" "$v"; }; f rm`, ""},
+		{`f() { "x$1"; echo "$1 y" "${@:1:2}" "${#}" "${1:-x}" "${1:2}" "$0" "$v"; }; f rm`, ""},
 		{`f() { rm x; }; f y`, ""},
 		{`f() { echo "$1"x; }; f y`, ""},
 		{`f() { g() { rm "$1"; }; }; f y`, ""},

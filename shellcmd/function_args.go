@@ -144,23 +144,13 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 			own++
 		}
 	}
-	if len(commands) == 0 || len(outer) >= maxFunctionCalls || own >= maxFunctionOwn || w.budget.depth >= maxNestedScripts-maxFunctionCalls {
+	if len(commands) == 0 || len(outer) >= maxFunctionCalls || own >= maxFunctionOwn {
 		return
 	}
-	used := w.budget.used
-	if len(outer) == 0 {
-		w.budget.used = 0
-	}
 	w.budget.functions = append(outer, name)
-	defer func() {
-		w.budget.functions = outer
-		if len(outer) == 0 {
-			w.budget.used = used
-		}
-	}()
+	defer func() { w.budget.functions = outer }()
 	via = append(slices.Clip(via), name)
 	line := int(call.Pos().Line()) + w.lineBase - 1
-	var read []string
 	for _, command := range commands {
 		for shift := range min(command.shifts, max(len(call.Args)-2, 0)) + 1 {
 			var script mapped
@@ -170,10 +160,6 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 				}
 				word.add(&script, call.Args[1:], w.src, shift)
 			}
-			if slices.Contains(read, script.String()) {
-				continue
-			}
-			read = append(read, script.String())
 			// The words are no script of the caller: one that does not parse, with a keyword for a program, runs nothing,
 			// and the budget of the scripts is not for them.
 			if w.budget.functionBytes += len(script.text); w.budget.functionBytes > w.budget.limit/2 {
