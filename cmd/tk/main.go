@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -84,7 +85,7 @@ Flags:
   --status S     ls: show only status S
   --slug PREFIX  ls: show only slugs starting with PREFIX (case-insensitive)
   --root DIR     ls/lint/archive: scan DIR and its first-level repositories
-  show accepts git/NAME/ID and work/NAME/ID; unprefixed IDs are searched only in this repository.
+  ID of another project: git/ID, work/ID, NAME/ID, git/NAME/ID or work/NAME/ID.
   TK_NO_PARSE_CACHE=1 disables the ls parse cache.
   --note TEXT    review: add a review note to the journal
   --check TEXT   done: describe independent verification (required)
@@ -724,7 +725,7 @@ func validateNoteCommand(o *options, pos []string) error {
 	if o.text != "" && len(pos) != 1 {
 		return errors.New("note needs a ticket ID and text (TEXT or --text FILE|-)")
 	}
-	if !validID(pos[0]) {
+	if !validTicketReference(pos[0]) {
 		return errors.New("ID is the ticket slug (e.g. graft-hooks) or its file name")
 	}
 	o.id = pos[0]
@@ -793,7 +794,7 @@ func validateSimpleCommand(o *options, pos []string) error {
 }
 
 func validatePlanCommand(o *options, pos []string) error {
-	if len(pos) != 1 || !validID(pos[0]) {
+	if len(pos) != 1 || !validTicketReference(pos[0]) {
 		return errors.New("plan needs a ticket ID")
 	}
 	o.id = pos[0]
@@ -814,7 +815,7 @@ func validatePlanCommand(o *options, pos []string) error {
 }
 
 func validateSkipCommand(o *options, pos []string) error {
-	if len(pos) != 2 || !validID(pos[0]) {
+	if len(pos) != 2 || !validTicketReference(pos[0]) {
 		return fmt.Errorf("%s needs a ticket ID and plan name", o.cmd)
 	}
 	o.id, o.item = pos[0], pos[1]
@@ -883,17 +884,13 @@ func validateList(o *options, pos []string) error {
 }
 
 func validateTicketAction(o *options, pos []string) error {
-	valid := validID(o.id)
+	valid := validTicketReference(o.id)
 	jiraUnblock := o.cmd == "set" && jiraKeyRE.MatchString(o.id) && len(o.unblocks) > 0
 	if jiraUnblock {
 		valid = true
 		if o.prio != "" || o.diff != "" || o.why != "" || o.title != "" || o.back != "" || o.text != "" || o.journal || len(o.blocks) > 0 {
 			return errors.New("a Jira key can only be used with --unblocks")
 		}
-	}
-	if o.cmd == "show" && strings.Contains(o.id, "/") {
-		_, _, err := referenceLocation("", o.id)
-		valid = err == nil
 	}
 	if len(pos) != 1 || !valid {
 		return errors.New("ID is the ticket slug (e.g. graft-hooks) or its file name")
@@ -962,6 +959,14 @@ func validatePriorityOptions(o *options) error {
 func validID(id string) bool {
 	return slugRE.MatchString(id) || ticketIDRE.MatchString(id)
 }
+
+// validTicketReference: an ID, or one after a project: git, work, NAME, git/NAME or work/NAME.
+func validTicketReference(ref string) bool {
+	parts := strings.Split(ref, "/")
+	known := len(parts) < 3 || len(parts) == 3 && (parts[0] == "git" || parts[0] == "work")
+	return known && fs.ValidPath(ref) && validID(parts[len(parts)-1])
+}
+
 func normalizePrio(p string) string {
 	if p == "MEDIUM" {
 		return "MED"
@@ -1019,6 +1024,14 @@ func run(o options, out, errout io.Writer) int {
 	if (o.cmd == "ls" || o.cmd == "lint" || o.cmd == "archive") && o.root != "" {
 		return runRootScan(o, out, errout)
 	}
+	// show reads a ticket of another repository by its path, the archive too
+	if strings.Contains(o.id, "/") && (o.cmd != "show" || strings.Count(o.id, "/") < 2) {
+		id, err := enterProject(o.id)
+		if err != nil {
+			return fail(errout, err)
+		}
+		o.id = id
+	}
 	root, dir, main, found, err := resolveTaskBase()
 	if err != nil {
 		return fail(errout, err)
@@ -1047,6 +1060,28 @@ func run(o options, out, errout io.Writer) int {
 		root, dir = shared, filepath.Join(shared, "docs/tasks")
 	}
 	return runAtBase(root, dir, o, out, errout)
+}
+
+// enterProject goes to the project a ticket reference names and returns the ticket's ID: the command is the one given
+// there, but for the file of --text, read before from where the caller is.
+func enterProject(ref string) (string, error) {
+	name, id := filepath.Dir(ref), filepath.Base(ref)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	project := filepath.Join(home, name)
+	if name != "git" && name != "work" && !strings.Contains(name, "/") {
+		found, ok, err := resolveWaitProject(name)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("project %s: want one under git or work", name)
+		}
+		project = found
+	}
+	return id, os.Chdir(project)
 }
 
 const guideText = `Зависимости
