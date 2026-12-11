@@ -265,6 +265,8 @@ The table columns are `Место | Что | Откуда | Проверка | �
 ## tk
 
 `tk new` and `tk set` can link tickets with repeatable `--blocks` flags; `tk set --unblocks` removes a link. A ticket that blocks other work inherits at least its priority, so work hidden by queue gates can rise with the ticket it blocks. Links can point across projects under `$HOME/git` and `$HOME/work` using `git/PROJECT/SLUG` or `work/PROJECT/SLUG`.
+A ticket of another project is named after it: `git/SLUG`, `work/SLUG`, `NAME/SLUG`, `git/NAME/SLUG` or
+`work/NAME/SLUG`; the command is the one given there.
 
 Repository task files live in `docs/tasks/`; closed tickets can be moved to `docs/tasks-archive/`
 after an independent review.
