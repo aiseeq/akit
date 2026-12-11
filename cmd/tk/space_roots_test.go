@@ -100,16 +100,30 @@ func TestSpaceRootIDReferencesEnterProject(t *testing.T) {
 func TestSpaceRootReferencesRejectAmbiguityAndMissingTicketsWithoutWrites(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, root := range []string{home, filepath.Join(home, "git"), filepath.Join(home, "git", "home"), filepath.Join(home, "git", "git"), filepath.Join(home, "work", "current")} {
+	for _, root := range []string{home, filepath.Join(home, "git"), filepath.Join(home, "git", "home"), filepath.Join(home, "git", "git"), filepath.Join(home, "work", "home"), filepath.Join(home, "work", "current")} {
 		if err := os.MkdirAll(filepath.Join(root, "docs", "tasks"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	stamp := time.Now().Format("20060102-1504")
 	source := duplicateIDTicket(t, filepath.Join(home, "work", "current"), "source-ticket", "открыт", stamp)
-	for _, tc := range []struct{ ref, firstPath, secondPath string }{
-		{"home/absent-ticket", home, filepath.Join(home, "git", "home")},
-		{"git/absent-ticket", filepath.Join(home, "git"), filepath.Join(home, "git", "git")},
+	if _, err := destinationProject("home"); err == nil || !strings.Contains(err.Error(), " exists in both ") {
+		t.Fatalf("expected ambiguous destination project, got %v", err)
+	}
+	_, homeErr := twoPartReferenceProject("home")
+	if homeErr == nil {
+		t.Fatal("ambiguous home root unexpectedly resolved")
+	}
+	homePaths := []string{home, filepath.Join(home, "git", "home"), filepath.Join(home, "work", "home")}
+	if want := "ambiguous among " + strings.Join(homePaths, ", "); !strings.Contains(homeErr.Error(), want) {
+		t.Errorf("ambiguous home root paths: want %q in %v", want, homeErr)
+	}
+	for _, tc := range []struct {
+		ref   string
+		paths []string
+	}{
+		{"home/absent-ticket", []string{home, filepath.Join(home, "git", "home"), filepath.Join(home, "work", "home")}},
+		{"git/absent-ticket", []string{filepath.Join(home, "git"), filepath.Join(home, "git", "git")}},
 	} {
 		before, err := os.ReadFile(source)
 		if err != nil {
@@ -118,8 +132,11 @@ func TestSpaceRootReferencesRejectAmbiguityAndMissingTicketsWithoutWrites(t *tes
 		t.Chdir(filepath.Join(home, "work", "current"))
 		var stdout, stderr bytes.Buffer
 		code := runMain([]string{"set", "source-ticket", "--blocks", tc.ref, "--by", "tester"}, time.Now(), &stdout, &stderr)
-		if code != exitUsage || !strings.Contains(stderr.String(), tc.firstPath) || !strings.Contains(stderr.String(), tc.secondPath) {
+		if code != exitUsage {
 			t.Errorf("ambiguous ref %q: code %d, stderr %q", tc.ref, code, stderr.String())
+		}
+		if want := "ambiguous among " + strings.Join(tc.paths, ", "); !strings.Contains(stderr.String(), want) {
+			t.Errorf("ambiguous ref %q: want paths %q in stderr %q", tc.ref, want, stderr.String())
 		}
 		after, err := os.ReadFile(source)
 		if err != nil || !bytes.Equal(before, after) {
@@ -209,6 +226,149 @@ func TestSpaceRootWaitReferencesAreListedAndWake(t *testing.T) {
 				t.Fatalf("wait did not wake after %s: code %d stdout %q stderr %q", remove, code, out.String(), stderr.String())
 			}
 		})
+	}
+}
+
+func TestSpaceRootReferenceUsesSymlinkedHome(t *testing.T) {
+	parent := t.TempDir()
+	realHome := filepath.Join(parent, "real-home")
+	home := filepath.Join(parent, "home-link")
+	if err := os.MkdirAll(realHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	stamp := time.Now().Format("20060102-1504")
+	homeTask := duplicateIDTicket(t, home, "root-ticket", "открыт", stamp)
+	project := filepath.Join(home, "work", "sample")
+	projectTask := duplicateIDTicket(t, project, "project-ticket", "открыт", stamp)
+	t.Chdir(home)
+	var stdout, stderr bytes.Buffer
+	if code := runMain([]string{"set", "root-ticket", "--blocks", "work/sample/project-ticket", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 {
+		t.Fatalf("link from symlinked home: code %d stderr %q", code, stderr.String())
+	}
+	content, err := os.ReadFile(projectTask)
+	if err != nil || !strings.Contains(string(content), "Заблокирован: home/root-ticket") {
+		t.Fatalf("symlinked home reverse reference: %v %q", err, content)
+	}
+	content, err = os.ReadFile(homeTask)
+	if err != nil || !strings.Contains(string(content), "Блокирует: work/sample/project-ticket") {
+		t.Fatalf("symlinked home forward reference: %v %q", err, content)
+	}
+}
+
+func TestSpaceRootReferenceWithoutTaskStoreFailsClearly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "work", "sample")
+	source := duplicateIDTicket(t, project, "source-ticket", "открыт", time.Now().Format("20060102-1504"))
+	before, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	var stdout, stderr bytes.Buffer
+	code := runMain([]string{"set", "source-ticket", "--blocks", "home/missing-ticket", "--by", "tester"}, time.Now(), &stdout, &stderr)
+	after, readErr := os.ReadFile(source)
+	if code != exitUsage || !strings.Contains(stderr.String(), home) || !strings.Contains(stderr.String(), "neither docs/tasks nor an archive") || readErr != nil || !bytes.Equal(before, after) {
+		t.Fatalf("missing root store: code %d stderr %q changed=%t readErr=%v", code, stderr.String(), !bytes.Equal(before, after), readErr)
+	}
+}
+
+func TestSpaceRootReverseReferenceAmbiguityDoesNotWrite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	paths := []string{home, filepath.Join(home, "git", "home"), filepath.Join(home, "work", "home"), filepath.Join(home, "work", "sample")}
+	for _, root := range paths {
+		if err := os.MkdirAll(filepath.Join(root, "docs", "tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp := time.Now().Format("20060102-1504")
+	rootTask := duplicateIDTicket(t, home, "root-ticket", "открыт", stamp)
+	projectTask := duplicateIDTicket(t, filepath.Join(home, "work", "sample"), "project-ticket", "открыт", stamp)
+	rootBefore, err := os.ReadFile(rootTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectBefore, err := os.ReadFile(projectTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	var stdout, stderr bytes.Buffer
+	code := runMain([]string{"set", "root-ticket", "--blocks", "work/sample/project-ticket", "--by", "tester"}, time.Now(), &stdout, &stderr)
+	if code != exitUsage {
+		t.Fatalf("ambiguous reverse reference: code %d stderr %q", code, stderr.String())
+	}
+	for _, path := range paths[:3] {
+		if !strings.Contains(stderr.String(), path) {
+			t.Errorf("ambiguous reverse reference omitted %s: %q", path, stderr.String())
+		}
+	}
+	rootAfter, rootErr := os.ReadFile(rootTask)
+	projectAfter, projectErr := os.ReadFile(projectTask)
+	if rootErr != nil || projectErr != nil || !bytes.Equal(rootBefore, rootAfter) || !bytes.Equal(projectBefore, projectAfter) {
+		t.Fatalf("ambiguous reverse reference wrote files: rootErr=%v projectErr=%v", rootErr, projectErr)
+	}
+}
+
+func TestSpaceRootWaitReferenceFindsArchivedRootTicket(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	archive := filepath.Join(home, "docs", "tasks-archive")
+	workRoot := filepath.Join(home, "work")
+	workTasks := filepath.Join(workRoot, "docs", "tasks")
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workTasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(-time.Hour).Format("2006-01-02 15:04")
+	writeRunMainTask(t, archive, "20261201-1000-MED-blocker.md", "# Blocker\n\nСтатус: готово\n\n## Приёмка\n- check\n\n## Журнал\n- "+stamp+" открыт — tester\n- "+time.Now().Format("2006-01-02 15:04")+" готово — tester — done\n")
+	writeRunMainTask(t, workTasks, "20261201-1100-HIGH-waiter.md", "# Waiter\n\nСтатус: ждёт\nЖдёт: после home/blocker\n\n## Приёмка\n- check\n\n## Журнал\n- "+stamp+" ждёт — tester — после home/blocker\n")
+	t.Chdir(workRoot)
+	var stdout, stderr bytes.Buffer
+	if code := runMain([]string{"ls", "--all"}, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "после home/blocker") {
+		t.Fatalf("list archived root wait: code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "условие наступило") || !strings.Contains(stdout.String(), "после home/blocker") {
+		t.Fatalf("archived root wait did not wake: code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestSpaceRootArchiveAndProjectNameAmbiguity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	archive := filepath.Join(home, "docs", "tasks-archive")
+	project := filepath.Join(home, "git", "home")
+	caller := filepath.Join(home, "work", "caller")
+	for _, dir := range []string{archive, filepath.Join(project, "docs", "tasks"), filepath.Join(caller, "docs", "tasks")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp := time.Now().Format("20060102-1504")
+	source := duplicateIDTicket(t, caller, "source-ticket", "открыт", stamp)
+	writeRunMainTask(t, archive, "20261201-1000-MED-archived.md", "# Archived\n\nСтатус: готово\n\n## Приёмка\n- check\n\n## Журнал\n- "+stamp+" готово — tester\n")
+	before, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	var stdout, stderr bytes.Buffer
+	code := runMain([]string{"set", "source-ticket", "--blocks", "home/archived", "--by", "tester"}, time.Now(), &stdout, &stderr)
+	if code != exitUsage || !strings.Contains(stderr.String(), home) || !strings.Contains(stderr.String(), project) {
+		t.Fatalf("archive/project ambiguity: code %d stderr %q", code, stderr.String())
+	}
+	after, readErr := os.ReadFile(source)
+	if readErr != nil || !bytes.Equal(before, after) {
+		t.Fatalf("archive/project ambiguity changed source: %v", readErr)
 	}
 }
 

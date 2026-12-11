@@ -1099,7 +1099,7 @@ func enterProject(ref string) (string, error) {
 	}
 	project := filepath.Join(home, name)
 	if !strings.Contains(name, "/") {
-		if name == "home" || name == "git" || name == "work" {
+		if slices.Contains(rootNames, name) {
 			project, err = twoPartReferenceProject(name)
 			if err != nil {
 				return "", err
@@ -5796,7 +5796,7 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 		var root string
 		var ok bool
 		var err error
-		if parts[0] == "home" || parts[0] == "git" || parts[0] == "work" {
+		if slices.Contains(rootNames, parts[0]) {
 			root, err = twoPartReferenceProject(parts[0])
 			ok = err == nil
 		} else {
