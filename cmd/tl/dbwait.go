@@ -496,10 +496,33 @@ var (
 )
 
 // mayRunProgram is false only for a text that matchedWaitCommand refuses: a name there is a piece of the text without
-// its quotes and escapes, or is spelled by codes. It saves the parse of most commands.
+// its quotes and escapes, or is spelled by codes or braces. It saves the parse of most commands.
 func mayRunProgram(text, prog string) bool {
-	return strings.Contains(text, prog) || !plainProgram.MatchString(prog) || strings.Contains(nameParts.Replace(text), prog) ||
-		strings.Contains(text, `\`) && charCode.MatchString(text)
+	if strings.Contains(text, prog) || !plainProgram.MatchString(prog) {
+		return true
+	}
+	bare := nameParts.Replace(text)
+	return strings.Contains(bare, prog) || strings.Contains(text, `\`) && charCode.MatchString(text) || bracesMayMake(bare, prog)
+}
+
+// bracesMayMake is false only for a text whose braces make no such name: what the first of their words begins with is
+// a part of the name.
+func bracesMayMake(text, prog string) bool {
+	for {
+		_, rest, ok := strings.Cut(text, "{")
+		if !ok {
+			return false
+		}
+		end := strings.IndexAny(rest, ", \t{}")
+		if end < 0 {
+			return false
+		}
+		part := rest[:end]
+		if strings.Contains(part, "..") || rest[end] == ',' && strings.Contains(prog, part[strings.LastIndexByte(part, '/')+1:]) {
+			return true
+		}
+		text = rest
+	}
 }
 
 // waitSelectionEnv names the file with the selection of a call that went to the machine queue.

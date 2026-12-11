@@ -1408,7 +1408,7 @@ func TestMayRunProgramSkipsNoCall(t *testing.T) {
 	if programs < 5000 || skipped < 5000 {
 		t.Errorf("random commands run %d programs, %d are skipped", programs, skipped)
 	}
-	for _, text := range append([]string{`$'\164oolprog'`, `$'\u0074oolprog'`, `$'\U00000074oolprog'`, `$"tool"prog`, "tool\x00prog", "tool\\\x00\r\nprog", "p=to'ol'prog; $p x"}, waitComposed...) {
+	for _, text := range append([]string{`$'\164oolprog'`, `$'\u0074oolprog'`, `$'\U00000074oolprog'`, `$"tool"prog`, "{tool,x}prog", "tool{p,}rog", "{{/bin/to,x},y}olprog", "t{o{o,x},y}lprog", `t{"oo",x}lprog`, "{ echo a; }; tool{p..s}rog", "tool\x00prog", "tool\\\x00\r\nprog", "p=to'ol'prog; $p x"}, waitComposed...) {
 		if strings.Contains(text, waitProgram) || !matchedWaitCommand(text, waitProgram, "") {
 			t.Errorf("%q does not compose %s", text, waitProgram)
 		}
@@ -1416,7 +1416,7 @@ func TestMayRunProgramSkipsNoCall(t *testing.T) {
 			t.Errorf("%q is skipped", text)
 		}
 	}
-	for _, text := range []string{"otherprog run", "grep -rn 'tool' \"$HOME\"", "tool prog", "$tool/prog", `sed 's/\.//' x`, "for f in a; do\n\techo $f\ndone"} {
+	for _, text := range []string{"otherprog run", "grep -rn 'tool' \"$HOME\"", "tool prog", "$tool/prog", "{x,tool}pro", "t{x,y}ool prog", "{too l,x}prog", "{prog}tool", "tool{prog}", "too{l", "{ cd ..; ls x, y; }", "{\tcd ..;}", `sed 's/\.//' x`, "for f in a; do\n\techo $f\ndone"} {
 		if mayRunProgram(text, waitProgram) {
 			t.Errorf("%q is parsed", text)
 		}
