@@ -9066,7 +9066,10 @@ func emit(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *call
 	if err := emitExpanded(c, lineBase, vars, calls, seen); err != nil {
 		return err
 	}
-	return emitCompatibleRoutes(c, lineBase, vars, calls, seen)
+	if err := emitCompatibleRoutes(c, lineBase, vars, calls, seen); err != nil {
+		return err
+	}
+	return emitSudoCompatRoutes(c, lineBase, vars, calls, seen)
 }
 
 func setsidDynamicTarget(args []string) bool {
@@ -9105,9 +9108,6 @@ func emitCompatibleRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 		}
 	}
 	if err := emitSudoDashDashRoute(c, name, args, lineBase, vars, calls, seen); err != nil {
-		return err
-	}
-	if err := emitSudoCompatRoutes(c, name, args, lineBase, vars, calls, seen); err != nil {
 		return err
 	}
 
@@ -9435,7 +9435,8 @@ func emitSudoDashDashRoute(c cmd, name string, args []string, lineBase int, vars
 
 // emitSudoCompatRoutes emits the programs that versions of sudo other than 1.9 run: they differ in the words taken for
 // the environment.
-func emitSudoCompatRoutes(c cmd, name string, args []string, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+func emitSudoCompatRoutes(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+	name, args := c.call.Name, c.call.Args
 	if name != "sudo" {
 		return nil
 	}
@@ -9443,8 +9444,8 @@ func emitSudoCompatRoutes(c cmd, name string, args []string, lineBase int, vars 
 	for _, env := range []func(string) bool{
 		func(arg string) bool { return usual(arg) || strings.HasPrefix(arg, "=") }, // before 1.8.32
 		func(arg string) bool { // sudo-rs
-			name, _, ok := strings.Cut(arg, "=")
-			return ok && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
+			variable, _, ok := strings.Cut(arg, "=")
+			return ok && strings.Trim(variable, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
 		},
 	} {
 		if start := sudoProgram(args, env); start != sudoProgram(args, usual) {
@@ -9454,7 +9455,7 @@ func emitSudoCompatRoutes(c cmd, name string, args []string, lineBase int, vars 
 		}
 	}
 	// 1.9 takes -- for the end of options even where it is the value of one: what stands next is the program.
-	for i := 0; i < len(args) && wrapperOptionWord(name, args[i]); i = optionNext(name, args, i) {
+	for i := 0; i < len(args) && args[i] != "--" && wrapperOptionWord(name, args[i]); i = optionNext(name, args, i) {
 		if next := optionNext(name, args, i); args[next-1] == "--" {
 			return emitSudoProgram(c, args, next, lineBase, vars, calls, seen)
 		}

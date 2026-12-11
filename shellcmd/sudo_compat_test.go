@@ -55,3 +55,16 @@ func TestSudoOfAnyVersion(t *testing.T) {
 		}
 	}
 }
+
+// An error in what another version of sudo runs takes nothing from the calls of 1.9.
+func TestSudoOfAnyVersionError(t *testing.T) {
+	for _, script := range []string{`sudo =x sh -c 'if'`, `sudo =x setsid '$x'`} {
+		calls, err := Calls(script)
+		if err == nil {
+			t.Errorf("Calls(%q): no error", script)
+		}
+		if len(calls) < 2 || calls[1].Name != "=x" {
+			t.Errorf("Calls(%q) = %+v, no =x", script, calls)
+		}
+	}
+}
