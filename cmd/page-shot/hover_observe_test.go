@@ -126,6 +126,7 @@ func TestDelayedBubblesAreAwaitedByObservation(t *testing.T) {
 	cases := []struct{ name, page string }{
 		{"css transition delay", `<style>.zone{position:relative;width:120px;height:60px;background:#ccc}.zone .tipx{position:absolute;left:130px;top:0;opacity:0;background:#fafafa;color:#111;padding:4px;white-space:nowrap;transition:opacity .1s 0s}.zone:hover .tipx{opacity:1;transition-delay:.2s}</style><div class="zone">zone<span class="tipx">delayed light tip</span></div>`},
 		{"timer in a helper", `<button id=b>helper delay</button><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>function showLater(){setTimeout(()=>{p.textContent='delayed light tip';p.style.opacity=1},150)}function hideNow(){p.style.opacity=0}b.addEventListener('mouseenter',()=>showLater());b.addEventListener('mouseleave',()=>hideNow())</script>`},
+		{"timer, then frames", `<button id=b>frames</button><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>function showLater(){setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{p.textContent='delayed light tip';p.style.opacity=1})),40)}b.addEventListener('mouseenter',()=>showLater())</script>`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -146,8 +146,9 @@ const hoverCollectJS = `(() => {
 })()`
 
 // hoverAwaitJS keeps polling past the candidate's own wait while timers the
-// hover started or transitions still in their delay are pending.
-const hoverAwaitJS = `new Promise(resolve=>{const s=window.__pageShotHover,later=s.later,start=performance.now(),collect=()=> ( __COLLECT_JS__ ),settled=()=>performance.now()-start>=__MAX_WAIT_MS__||!s.busy(s.hoverAt),poll=()=>{const bubbles=collect();if(bubbles.length||performance.now()-start>=__WAIT_MS__&&settled())resolve(bubbles);else later(poll,25)};if(__WAIT_MS__<=75)later(()=>{const bubbles=collect();if(bubbles.length||settled())resolve(bubbles);else later(poll,25)},__WAIT_MS__);else poll()})`
+// hover started or transitions still in their delay are pending, and then for two frames: what they end with shows in
+// the next one.
+const hoverAwaitJS = `new Promise(resolve=>{const s=window.__pageShotHover,later=s.later,start=performance.now(),collect=()=> ( __COLLECT_JS__ ),over=()=>performance.now()-start>=__MAX_WAIT_MS__,settled=()=>over()||!s.busy(s.hoverAt),frames=fn=>{let due=true;const once=()=>{if(due){due=false;fn()}};requestAnimationFrame(()=>requestAnimationFrame(once));later(once,200)},poll=()=>{const bubbles=collect();if(bubbles.length||over())resolve(bubbles);else if(performance.now()-start>=__WAIT_MS__&&settled())frames(()=>{const last=collect();if(last.length||settled())resolve(last);else later(poll,25)});else later(poll,25)};later(poll,__WAIT_MS__<=75?__WAIT_MS__:0)})`
 
 func setColorScheme(ctx context.Context, scheme string) error {
 	return chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
