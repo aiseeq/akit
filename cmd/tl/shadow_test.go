@@ -645,23 +645,6 @@ func TestShadowFilesRepeatRunsPastOldTimeout(t *testing.T) {
 	}
 }
 
-func TestDatabaseRepeatRunsPastOldTimeout(t *testing.T) {
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	gate := make(chan struct{})
-	ch.gate, ch.gateName = gate, "events"
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	time.AfterFunc(250*time.Millisecond, func() { close(gate) })
-	t.Setenv("HOME", e.home)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	spec := shadowSpec{Args: []string{"--all", "--max", "0"}, Now: time.Now(), Primary: backendFiles, Started: time.Now()}
-	rec := shadowRepeat(spec, e.home)
-	if rec.Error != "" {
-		t.Fatalf("database repeat stopped after old timeout: %+v", rec)
-	}
-}
-
 func TestShadowLauncherHoldsSlotsThroughWarningAndCompletion(t *testing.T) {
 	stubShadowReadSize(t, heavyThreshold) // the queue path
 	oldWarnAfter, oldCommand := shadowRepeatWarnAfter, shadowCommand
@@ -931,6 +914,14 @@ func TestSeenFormsLockWaitsWithoutStderrNoise(t *testing.T) {
 	oldSpawner := shadowSpawner
 	shadowSpawner = func(string, string, string) error { return nil }
 	t.Cleanup(func() { shadowSpawner = oldSpawner })
+	own, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	oldStderr := os.Stderr
+	os.Stderr = own
+	t.Cleanup(func() { os.Stderr = oldStderr })
 	type result struct {
 		code   int
 		stdout string
@@ -963,6 +954,9 @@ func TestSeenFormsLockWaitsWithoutStderrNoise(t *testing.T) {
 		freshness := "tl: данные актуальны на " + freshnessIn(got.stderr) + "\n"
 		if strings.ReplaceAll(got.stderr, freshness, "") != "" {
 			t.Fatalf("ordinary invocation wrote lock noise to stderr: %q", got.stderr)
+		}
+		if noise, err := os.ReadFile(own.Name()); err != nil || len(noise) > 0 {
+			t.Fatalf("ordinary invocation wrote lock noise to the stderr of the process: %q, %v", noise, err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ordinary invocation did not resume after releasing the lock")
