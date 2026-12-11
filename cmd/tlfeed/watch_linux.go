@@ -62,6 +62,20 @@ func (w *inotify) add(dir string) {
 	w.dirs[int32(wd)], w.wds[dir] = dir, int32(wd)
 }
 
+func (w *inotify) remove(dir string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wd, ok := w.wds[dir]
+	if !ok {
+		return
+	}
+	delete(w.wds, dir)
+	delete(w.dirs, wd)
+	if _, err := syscall.InotifyRmWatch(w.fd, uint32(wd)); err != nil && err != syscall.EINVAL {
+		w.logf("inotify unwatch %s: %v", dir, err)
+	}
+}
+
 func (w *inotify) collect(buf []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -89,10 +103,15 @@ func (w *inotify) collect(buf []byte) {
 		if !ok {
 			continue
 		}
-		e := watchEvent{dir: dir, name: string(bytes.TrimRight(name, "\x00")), isDir: mask&syscall.IN_ISDIR != 0}
+		e := watchEvent{dir: dir, name: string(bytes.TrimRight(name, "\x00")), isDir: mask&syscall.IN_ISDIR != 0,
+			gone: mask&syscall.IN_ISDIR != 0 && mask&(syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0}
 		if !w.events[e] {
 			w.events[e] = true
 			w.order = append(w.order, e)
+		}
+		if e.gone {
+			// The folder made again after this is not the one seen before it.
+			delete(w.events, watchEvent{dir: e.dir, name: e.name, isDir: true})
 		}
 	}
 }

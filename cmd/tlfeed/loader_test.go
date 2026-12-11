@@ -31,7 +31,8 @@ type passWatcher struct {
 	during   func()
 }
 
-func (*passWatcher) add(string) {}
+func (*passWatcher) add(string)    {}
+func (*passWatcher) remove(string) {}
 func (w *passWatcher) drain() ([]watchEvent, bool) {
 	w.drains++
 	if w.drains == 2 {
