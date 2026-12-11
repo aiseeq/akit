@@ -5760,7 +5760,7 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 	if !needsScripts {
 		needsScripts = mainShellArgIndex(args[1:]) >= 0
 	}
-	words, err := cmdWords(call.Args, w.src, w.vars, needsScripts, w.info.mayExpandBraces(call), literals)
+	words, err := cmdWords(call.Args, w.src, w.vars, split, needsScripts, w.info.mayExpandBraces(call), literals)
 	if err != nil {
 		w.parseErr = fmt.Errorf("shellcmd: expand command word: %w", err)
 		return
@@ -8485,32 +8485,45 @@ func programWord(w *syntax.Word, src string, vars map[string]string, braceExpand
 	}
 	if braceExpand && strings.Contains(nodeText(w, src), "{") {
 		if split, ok := splitBraces(w); ok {
-			return unquotedText(&syntax.Word{Parts: firstBraceWord(nil, split.Parts)}, src), true
+			_, name := braceWord(split.Parts, src)
+			return name, true
 		}
 	}
 	return unquotedText(w, src), false
 }
 
-// firstBraceWord appends to word the parts of the first word that brace expansion makes of parts.
-func firstBraceWord(word, parts []syntax.WordPart) []syntax.WordPart {
+// braceWord is the first of the words brace expansion makes of parts, and the first of them that is not empty: the
+// shell drops an empty one.
+func braceWord(parts []syntax.WordPart, src string) (first, filled string) {
+	var text strings.Builder
+	last := "" // the groups change from the last to the first
 	for _, part := range parts {
-		if group, ok := part.(*syntax.BraceExp); ok {
-			word = firstBraceWord(word, group.Elems[0].Parts)
+		group, ok := part.(*syntax.BraceExp)
+		if !ok {
+			text.WriteString(unquotedText(&syntax.Word{Parts: []syntax.WordPart{part}}, src))
 			continue
 		}
-		word = append(word, part)
+		head, word := braceWord(group.Elems[0].Parts, src)
+		text.WriteString(head)
+		for _, elem := range group.Elems[1:] {
+			if word != "" {
+				break
+			}
+			_, word = braceWord(elem.Parts, src)
+		}
+		last = cmp.Or(word, last)
 	}
-	return word
+	return text.String(), cmp.Or(text.String(), last)
 }
 
 // cmdWords — место и текст скрипта каждого слова команды.
-func cmdWords(args []*syntax.Word, src string, vars map[string]string, scripts, braceExpand bool, literals []bool) ([]word, error) {
+func cmdWords(args []*syntax.Word, src string, vars map[string]string, split int, scripts, braceExpand bool, literals []bool) ([]word, error) {
 	ws := make([]word, len(args))
 	for i, arg := range args {
 		ws[i].offset = -1
 		ws[i].singleQuoted = singleQuotedWord(arg)
 		ws[i].sourceText = nodeText(arg, src)
-		if i == 0 || scripts { // the words of a command that runs no other are no programs
+		if i == 0 || i == 1 && split < 0 || scripts { // the words of a command that runs no other are no programs
 			ws[i].name, ws[i].named = programWord(arg, src, vars, braceExpand)
 		} else {
 			ws[i].name = unquotedText(arg, src)
