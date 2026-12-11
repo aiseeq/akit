@@ -228,11 +228,9 @@ func TestTildeModeWalkIsLinear(t *testing.T) {
 				src := c.build(n)
 				best := time.Duration(1<<63 - 1)
 				for range 3 {
-					started := time.Now()
 					// Deep eval runs past the expansion budget: Calls returns an
 					// error, and the time to it still has to stay linear.
-					_, _ = Calls(src)
-					best = min(best, time.Since(started))
+					best = min(best, cpuTime(func() { _, _ = Calls(src) }))
 				}
 				return best
 			}

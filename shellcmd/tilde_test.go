@@ -1,7 +1,9 @@
 package shellcmd
 
 import (
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -233,14 +235,30 @@ func TestArgTildeBeyondPackedRange(t *testing.T) {
 	}
 }
 
+// cpuTime is the processor time f takes on its own thread: waiting for a busy machine is not in it.
+func cpuTime(f func()) time.Duration {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	used := func() time.Duration {
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_THREAD, &usage); err != nil {
+			panic(err)
+		}
+		return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+	}
+	start := used()
+	f()
+	return used() - start
+}
+
 func TestTildeBraceScanHasBoundedWork(t *testing.T) {
 	measure := func(groups int) time.Duration {
 		source := `printf '%s' ` + strings.Repeat("{a,b}", groups) + `~/x`
 		best := time.Duration(1<<63 - 1)
 		for range 3 {
-			started := time.Now()
-			calls, err := Calls(source)
-			elapsed := time.Since(started)
+			var calls []Call
+			var err error
+			elapsed := cpuTime(func() { calls, err = Calls(source) })
 			if err != nil || len(calls) != 1 {
 				t.Fatalf("Calls: %v, count %d", err, len(calls))
 			}
