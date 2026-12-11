@@ -22,6 +22,85 @@ var waitWrappers = map[string]bool{
 	"cat": true, "printf": true, "tr": true, "column": true, "date": true,
 }
 
+// wrapper reports whether a call is beside the program of a command: the time of the command is not its own.
+func (call cachedShellCall) wrapper() bool {
+	return waitWrappers[call.Name] && !call.Reads
+}
+
+// jqValues and grepValues are the options that take the arguments after them, with their number; -1 — all operands.
+var (
+	jqValues = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2,
+		"args": -1, "jsonargs": -1}
+	grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
+		"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
+		"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
+)
+
+// readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
+// these may take more time than the program beside them.
+func readsFiles(call *shellcmd.Call) bool {
+	switch call.Name {
+	case "jq":
+		return jqReadsFiles(call.Args)
+	case "grep":
+		options, _ := splitOptions(call.Args, grepValues)
+		return slices.ContainsFunc(options, func(o string) bool {
+			return o == "r" || o == "R" || o == "recursive" || o == "dereference-recursive"
+		})
+	}
+	return false
+}
+
+func jqReadsFiles(args []string) bool {
+	options, operands := splitOptions(args, jqValues)
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(options, func(o string) bool { return slices.Contains(names, o) })
+	}
+	if has("slurpfile", "rawfile") {
+		return true
+	}
+	if len(operands) == 0 || !slices.ContainsFunc(operands[1:], func(o string) bool { return o != "-" }) {
+		return false // the first is the program
+	}
+	return !has("n", "null-input") || has("f", "from-file") || strings.Contains(operands[0], "input")
+}
+
+// splitOptions tells the options of a call, without dashes and values, from its operands; a group of short options is
+// one by one.
+func splitOptions(args []string, values map[string]int) (options, operands []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return options, append(operands, args[i+1:]...)
+		case strings.HasPrefix(arg, "--"):
+			name, _, attached := strings.Cut(arg[2:], "=")
+			options = append(options, name)
+			if values[name] < 0 {
+				rest, _ := splitOptions(args[i+1:], values)
+				return append(options, rest...), operands
+			}
+			if !attached {
+				i += values[name]
+			}
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			for j, letter := range arg[1:] {
+				name := string(letter)
+				options = append(options, name)
+				if values[name] > 0 {
+					if j+2 == len(arg) {
+						i += values[name]
+					}
+					break
+				}
+			}
+		default:
+			operands = append(operands, arg)
+		}
+	}
+	return options, operands
+}
+
 type waitCall struct {
 	command   string
 	at        time.Time
@@ -201,7 +280,7 @@ func sameCallInAndOutOfLoop(calls []cachedShellCall, withWrappers bool) bool {
 		}
 	}
 	for _, candidate := range calls {
-		if candidate.Loop || candidate.Background || !withWrappers && waitWrappers[candidate.Name] {
+		if candidate.Loop || candidate.Background || !withWrappers && candidate.wrapper() {
 			continue
 		}
 		if loopCalls[waitProgramCallKeyOf(candidate)] {
@@ -213,7 +292,7 @@ func sameCallInAndOutOfLoop(calls []cachedShellCall, withWrappers bool) bool {
 
 func onlyWaitWrappers(calls []cachedShellCall) bool {
 	for _, command := range calls {
-		if !waitWrappers[command.Name] {
+		if !command.wrapper() {
 			return false
 		}
 	}
@@ -413,7 +492,7 @@ func parseWaitCalls(command string) ([]cachedShellCall, bool) {
 	calls := make([]cachedShellCall, 0, len(found))
 	for i := range found {
 		call := &found[i]
-		c := cachedShellCall{Name: call.Name, Background: call.Background, Loop: call.Loop}
+		c := cachedShellCall{Name: call.Name, Background: call.Background, Loop: call.Loop, Reads: readsFiles(call)}
 		if len(call.Args) > 0 {
 			c.Arg0, c.HasArg = call.Args[0], true
 		}
@@ -463,7 +542,7 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 			program = call
 			continue
 		}
-		if !waitWrappers[call.Name] {
+		if !call.wrapper() {
 			return cachedShellCall{}
 		}
 	}
@@ -476,7 +555,7 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 	var program cachedShellCall
 	for _, call := range found {
-		if call.Loop || waitWrappers[call.Name] {
+		if call.Loop || call.wrapper() {
 			continue
 		}
 		if call.Background || program.Name != "" {
@@ -514,7 +593,7 @@ func selectWaitProgramCall(found []cachedShellCall, requested cachedShellCall) c
 			program = call
 			continue
 		}
-		if call.Loop || waitWrappers[call.Name] {
+		if call.Loop || call.wrapper() {
 			continue
 		}
 		return cachedShellCall{}

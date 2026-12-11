@@ -47,6 +47,7 @@ type cachedShellCall struct {
 	HasArg     bool
 	Background bool
 	Loop       bool
+	Reads      bool // a wrapper that reads files itself
 }
 
 type waitCacheRecord struct {

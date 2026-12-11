@@ -1442,3 +1442,100 @@ func TestWaitInvalidCommandIsNoWait(t *testing.T) {
 		}
 	}
 }
+
+// jq and a recursive grep read files on their own: their time is not that of the program beside them.
+func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
+	for _, tc := range []struct{ command, program string }{
+		{"glint rules | grep -c x", "glint"},
+		{"cat f | cut -c1-9; date; J=f; jq -r .a $J | tail | cut -c1-9; glint rules | grep -c x", ""},
+		{"jq .a f; glint rules", ""},
+		{"jq --arg a b .a f; glint rules", ""},
+		{"jq -f prog f; glint rules", ""},
+		{"jq .a f --args x; glint rules", ""},
+		{"jq .a -- -f; glint rules", ""},
+		{"jq -- .a f; glint rules", ""},
+		{"glint rules | jq --slurpfile x f .a", ""},
+		{"glint rules | jq --rawfile x f .a", ""},
+		{"jq --argjson a 1 .a f; glint rules", ""},
+		{"grep -rn x .; glint rules", ""},
+		{"grep -nr x .; glint rules", ""},
+		{"grep -R x .; glint rules", ""},
+		{"grep --recursive x .; glint rules", ""},
+		{"grep --dereference-recursive x .; glint rules", ""},
+		// they read what is given to them
+		{"glint rules | jq .a", "glint"},
+		{"glint rules | jq -r --arg a b --argjson c 1 .a", "glint"},
+		{"glint rules | jq -L lib --indent 2 .a", "glint"},
+		{"glint rules | jq -rL lib .a", "glint"},
+		{"glint rules | jq --library-path lib .a", "glint"},
+		{"glint rules | jq -r -- .a", "glint"},
+		{"glint rules | jq -f prog", "glint"},
+		{"jq -n .a f; glint rules", "glint"},
+		{"jq --null-input .a f; glint rules", "glint"},
+		{"jq .a --args f; glint rules", "glint"},
+		{"jq .a --jsonargs 1; glint rules", "glint"},
+		{"jq .a --args=f; glint rules", "glint"},
+		{"jq -nr .a f; glint rules", "glint"},
+		{"jq -n .a -- f; glint rules", "glint"},
+		{"jq -n inputs f; glint rules", ""},
+		{"jq -n '[inputs.a]' f; glint rules", ""},
+		{"jq -nf prog f; glint rules", ""},
+		{"jq -Ljson .a f; glint rules", ""},
+		{"jq -s . - f; glint rules", ""},
+		{"jq . - -; glint rules", "glint"},
+		{"jq --arg x --args . f --args y; glint rules", ""},
+		{"jq --args -s . f; glint rules", "glint"},
+		{"jq . --args f --slurpfile x g; glint rules", ""},
+		{"jq -L json .a f; glint rules", ""},
+		{"glint rules | jq -n --slurpfile x f '$x'", ""},
+		{"glint rules | jq .a --args b --rawfile x f", ""},
+		{"jq .a --args b -- f; glint rules", "glint"},
+		{"jq .a f --jsonargs 1; glint rules", ""},
+		{"glint rules | jq . -- -", "glint"},
+		{"glint rules | jq . -", "glint"},
+		{"glint rules | grep --regexp -r", "glint"},
+		{"glint rules | grep --regexp=-r", "glint"},
+		{"glint rules | grep --max-count 1 x", "glint"},
+		{"grep --max-count 1 -r x; glint rules", ""},
+		{"glint rules | grep -ier", "glint"},
+		{"grep -ie x -r; glint rules", ""},
+		{"glint rules | grep -v --color=never error", "glint"},
+		{"glint rules | grep -eerror", "glint"},
+		{"glint rules | grep -ve -r", "glint"},
+		{"glint rules | grep -v -- -r", "glint"},
+		{"glint rules | grep -m 1 -r", ""},
+		{"glint rules > out; grep -n error out; tail -3 out", "glint"},
+		// alone
+		{"cd /x && jq .a f", "jq"},
+		{"jq .a f | head", "jq"},
+		{"cd /x && grep -r x . | sort", "grep"},
+	} {
+		calls, invalid := parseWaitCalls(tc.command)
+		program, _, ok := waitCallDataIdentity(calls, invalid, "", "")
+		if !ok {
+			program = "" // no row: the command has two programs
+		}
+		if program != tc.program {
+			t.Errorf("%s: %s, want %s", tc.command, program, tc.program)
+		}
+	}
+	for command, want := range map[string]bool{"cat f; head f": true, "jq .a f | head": true, "jq .a f; grep -r x .": false, "jq .a f; glint rules": false} {
+		if got := newWaitTracker(options{waitAll: true}).matches(&waitCall{command: command}); got != want {
+			t.Errorf("%s is counted: %t", command, got)
+		}
+	}
+	// one call in a loop and out of it: whose time it is cannot be told
+	tracker := newWaitTracker(options{waitAll: true})
+	tracker.recordLoopExclusion(&waitCall{command: "for f in a b; do jq .a $f; done; jq .a f"})
+	if len(tracker.waitRows) != 1 || !tracker.waitRows[0].Excluded {
+		t.Errorf("rows of the loop: %v", tracker.waitRows)
+	}
+	for program, want := range map[string]bool{"jq": true, "glint": false} {
+		if got := matchedWaitCommand("jq .a f; "+program+" x", program, ""); got {
+			t.Errorf("--wait %s takes a command of two programs", program)
+		}
+		if got := matchedWaitCommand("jq .a f | head", program, ""); got != want {
+			t.Errorf("--wait %s of jq alone: %t", program, got)
+		}
+	}
+}
