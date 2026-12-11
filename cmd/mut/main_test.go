@@ -582,7 +582,7 @@ func TestTimeLimitIsNotKilled(t *testing.T) {
 		if err := os.Mkdir(sub, 0755); err != nil {
 			t.Fatal(err)
 		}
-		hang := "package sub\nimport (\"fixture\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{time.Sleep(time.Minute)}}\n"
+		hang := "package sub\nimport (\"fixture\";\"fmt\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{fmt.Print(\"working... \");time.Sleep(time.Minute)}}\n"
 		if err := os.WriteFile(filepath.Join(sub, "sub_test.go"), []byte(hang), 0644); err != nil {
 			t.Fatal(err)
 		}

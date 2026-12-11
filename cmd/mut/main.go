@@ -749,8 +749,9 @@ func (s *testSummary) addBuild(pkg, output string) {
 	}
 }
 
-// timedOut is a line of go test about a package it stopped at the time limit.
-var timedOut = regexp.MustCompile(`^(panic: test timed out after |\*\*\* Test killed.*ran too long)`)
+// timedOut is what go test ends a line with when it stopped a package at the time limit; the line may begin
+// with output of a test that has no newline of its own.
+var timedOut = regexp.MustCompile(`(panic: test timed out after [0-9a-zµ.]+|\*\*\* Test killed.*ran too long \([0-9a-zµ.]+\)\.?)$`)
 
 func classify(events []event, stderr string, exit int) verdict {
 	s := summarize(events)
