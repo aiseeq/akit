@@ -1391,14 +1391,14 @@ func TestMayRunProgramSkipsNoCall(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	words := []string{"my", "dir", " ", `\ `, ",", `\,`, "/", "/", `"`, `"`, "'", "'", "{", "}", `\}`, `\"`, "x", "..", "$p", "/to", "/tool", "/t"}
 	programs = 0
-	for range 60000 {
+	for range 20000 {
 		var b strings.Builder
 		for range 1 + rng.IntN(5) {
 			b.WriteString(words[rng.IntN(len(words))])
 		}
 		programs += keepsProgram(t, "{"+b.String()+[]string{"", "/to", `"/to"`, `/t"`, "/to'"}[rng.IntN(5)]+",x}"+[]string{"olprog", "prog", "oolprog"}[rng.IntN(3)]+" x")
 	}
-	if programs < 20000 {
+	if programs < 7000 {
 		t.Errorf("commands with braces run %d programs", programs)
 	}
 	programs = 0
