@@ -4009,7 +4009,7 @@ func reportGlintFindings(w io.Writer, findings int, issues []struct {
 
 // checkDone — всё, что done проверяет до записи: прежние условия, план, graft gate, glint и то, что тикет не
 // изменился за время проверок (они идут минутами: новый пункт или пропуск иначе затёрся бы записью или прошёл
-// мимо). Проверки идут без блокировки папки, чтобы заметки других не ждали их; сверка и запись — под ней: при
+// мимо); дописанные заметки проверок не отменяют. Проверки идут без блокировки папки, чтобы заметки других не ждали их; сверка и запись — под ней: при
 // коде 0 вызывающий держит её до записи и снимает release.
 func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 	var checks doneChecks
@@ -4037,12 +4037,37 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 		release()
 		return checks, nil, fail(errout, err)
 	}
-	if string(current) != loaded {
+	notes, ok := addedNotes(loaded, string(current))
+	if !ok {
 		release()
 		fmt.Fprintf(errout, "tk: %s changed while plan checks ran; run done again\n", t.slug)
 		return checks, nil, exitNone
 	}
+	if notes != "" {
+		fmt.Fprintf(errout, "tk: added to the journal while plan checks ran:\n%s\n", notes)
+	}
+	checks.notes = notes
 	return checks, release, 0
+}
+
+var noteRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — `)
+
+// addedNotes возвращает заметки, дописанные в конец журнала после loaded; false — в тикете изменилось что-то ещё.
+func addedNotes(loaded, current string) (string, bool) {
+	if current == loaded {
+		return "", true
+	}
+	notes, ok := strings.CutPrefix(strings.TrimRight(journalSection(current), "\n"), strings.TrimRight(journalSection(loaded), "\n"))
+	notes = strings.TrimPrefix(notes, "\n")
+	if !ok || journal(loaded, notes) != current {
+		return "", false
+	}
+	for line := range strings.SplitSeq(notes, "\n") {
+		if !noteRecordRE.MatchString(line) {
+			return "", false
+		}
+	}
+	return notes, true
 }
 
 func transition(t task, o options, out, errout io.Writer) int {
@@ -4089,6 +4114,9 @@ func transition(t task, o options, out, errout io.Writer) int {
 	}
 	if release != nil {
 		defer release()
+	}
+	if checks.notes != "" {
+		t.body = journal(t.body, checks.notes)
 	}
 	next := transitionStatus(o.cmd)
 	_, hadStatus := explicitStatus(t.body)
