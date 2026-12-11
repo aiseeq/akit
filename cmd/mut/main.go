@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,6 +37,8 @@ named, and a survivor whose only passes were parents of skipped subtests says so
 or error (also when every test that ran was skipped, with the reason).
 Exit: 0 all killed, 1 at least one survived, 2 an error; 130/143/129 on
 SIGINT/SIGTERM/SIGHUP. Build errors are included in the verdict, up to 5 lines.
+The tests run without go test's own time limit unless -timeout is given, here or in GOFLAGS;
+a package stopped at the limit, with the mutant or without it, is an error, not a killed mutant.
 The mutated file is restored with its original bytes, mode, and modification time.
 If it changed during the run, mut reverts its change when that is unambiguous.
 Vet errors are reported as build failed (exit 2); a mutant outside the test packages survives.
@@ -283,7 +286,12 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, "mut: outer graft exec --heavy is unnecessary; mut queues each test run")
 	}
 	graft := append([]string{graftPath}, o.graftArgs()...)
-	jsonArgs := testArgs(o.testArgs)
+	goFlags, err := exec.Command("go", "env", "GOFLAGS").Output()
+	if err != nil {
+		fmt.Fprintf(stdout, "error: go env GOFLAGS: %v\n", err)
+		return 2
+	}
+	jsonArgs := testArgs(o.testArgs, string(goFlags))
 	// Сигналы ловятся на весь вызов: пришедший между правкой и прогоном не должен убить mut до отката.
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -319,10 +327,21 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-func testArgs(args []string) []string {
+// testArgs adds what mut needs to the caller's go test arguments. The time limit of go test is off unless the
+// caller set one: in args, or in goFlags, which a run moved to another machine would not see.
+func testArgs(args []string, goFlags string) []string {
 	out := append([]string(nil), args...)
-	hasJSON, hasCount := false, false
-	for _, a := range out {
+	hasJSON, hasCount, hasTimeout := false, false, false
+	timeout := "-timeout=0"
+	for _, f := range strings.Fields(goFlags) {
+		if f = strings.Trim(f, `"'`); isTimeout(f) {
+			timeout = f
+		}
+	}
+	for i, a := range out {
+		if isTimeout(a) && !slices.Contains(out[:i], "-args") && !slices.Contains(out[:i], "--args") {
+			hasTimeout = true
+		}
 		if a == "-json" {
 			hasJSON = true
 		}
@@ -336,7 +355,16 @@ func testArgs(args []string) []string {
 	if !hasCount {
 		out = append([]string{"-count=1"}, out...)
 	}
+	if !hasTimeout {
+		out = append([]string{timeout}, out...)
+	}
 	return out
+}
+
+// isTimeout tells a go test argument that sets the time limit.
+func isTimeout(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return strings.HasPrefix(name, "-") && strings.TrimPrefix(strings.TrimLeft(name, "-"), "test.") == "timeout"
 }
 
 type mutation struct {
@@ -730,7 +758,18 @@ func (s *testSummary) addBuild(pkg, output string) {
 	}
 }
 
+// timedOut is a line of go test about a package it stopped at the time limit.
+var timedOut = regexp.MustCompile(`^(panic: test timed out after |\*\*\* Test killed.*ran too long)`)
+
 func classify(events []event, stderr string, exit int) verdict {
+	s := summarize(events)
+	for _, e := range s.packageFails {
+		for _, line := range s.outputs[e.Package] {
+			if timedOut.MatchString(line) {
+				return verdictOf(fmt.Sprintf("error: go test stopped %s at its time limit, the tests did not finish: %s", e.Package, line), 2, false)
+			}
+		}
+	}
 	for line := range strings.SplitSeq(stderr, "\n") {
 		clean := strings.TrimPrefix(line, "graft: ")
 		// Только сообщения graft об убитых процессах: строку о размере потолка он пишет на каждом прогоне.
@@ -738,7 +777,6 @@ func classify(events []event, stderr string, exit int) verdict {
 			return verdict{text: "killed: memory ceiling (" + strings.TrimSpace(clean) + ")", killed: true, memory: true}
 		}
 	}
-	s := summarize(events)
 	if len(s.buildOrder) > 0 {
 		p := s.buildOrder[0]
 		lines := s.build[p]

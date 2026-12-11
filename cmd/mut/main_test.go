@@ -543,6 +543,60 @@ func TestAdd(t *testing.T){os.WriteFile("calc.go",[]byte("foreign edit"),0644)}
 		t.Fatalf("copy differs: %q", got)
 	}
 }
+
+// The time limit of go test is off by default; the caller's own, in the arguments or in GOFLAGS, stays.
+func TestTimeLimitOfTests(t *testing.T) {
+	for _, c := range []struct {
+		goFlags string
+		args    []string
+		want    string
+	}{
+		{"", []string{"./..."}, "test -timeout=0 -count=1 -json ./..."},
+		{"", []string{"-timeout", "3m", "./..."}, "test -count=1 -json -timeout 3m ./..."},
+		{"", []string{"--timeout=3m", "./..."}, "test -count=1 -json --timeout=3m ./..."},
+		{"", []string{"-test.timeout=3m", "./..."}, "test -count=1 -json -test.timeout=3m ./..."},
+		{"-mod=mod -timeout=4m", []string{"./..."}, "test -timeout=4m -count=1 -json ./..."},
+		{"-timeout=4m", []string{"-timeout=3m", "./..."}, "test -count=1 -json -timeout=3m ./..."},
+		{"", []string{"./...", "-args", "-timeout=3m"}, "test -timeout=0 -count=1 -json ./... -args -timeout=3m"},
+	} {
+		f := newFixture(t, goodTest)
+		seen := filepath.Join(f.dir, "seen")
+		script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\necho \"$@\" >> '" + seen + "'\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		f.runWithEnv(t, []string{"GOFLAGS=" + c.goFlags}, append([]string{"a + b", "a - b", "calc.go", "--"}, c.args...)...)
+		got, err := os.ReadFile(seen)
+		if err != nil || strings.TrimSpace(string(got)) != c.want {
+			t.Errorf("GOFLAGS=%q %q: go %q, want %q (%v)", c.goFlags, c.args, got, c.want, err)
+		}
+	}
+}
+
+// A package stopped at the time limit has not judged the mutant, whatever else failed in the run.
+func TestTimeLimitIsNotKilled(t *testing.T) {
+	for name, hangsOn := range map[string]string{"with the mutant": "!=5", "without the mutant": "==5"} {
+		f := newFixture(t, goodTest)
+		sub := filepath.Join(f.dir, "sub")
+		if err := os.Mkdir(sub, 0755); err != nil {
+			t.Fatal(err)
+		}
+		hang := "package sub\nimport (\"fixture\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{time.Sleep(time.Minute)}}\n"
+		if err := os.WriteFile(filepath.Join(sub, "sub_test.go"), []byte(hang), 0644); err != nil {
+			t.Fatal(err)
+		}
+		out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "1s", "./...")
+		if code != 2 || !strings.Contains(out, "error: go test stopped fixture/sub at its time limit") {
+			t.Errorf("%s: got %d %q", name, code, out)
+		}
+		out, code = f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "1s", "-run", "TestAdd", "./...")
+		if code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd ") {
+			t.Errorf("%s, an ordinary failure under a limit: got %d %q", name, code, out)
+		}
+		f.unchanged(t)
+	}
+}
+
 func TestMemoryCeiling(t *testing.T) {
 	f := newFixture(t, goodTest)
 	script := `#!/bin/sh
@@ -672,7 +726,7 @@ exec "$@"
 			t.Fatal(err)
 		}
 		// Мутант, база, второй мутант.
-		line := "[exec][--heavy]" + c.want + "[--][go][test][-count=1][-json][./...]\n"
+		line := "[exec][--heavy]" + c.want + "[--][go][test][-timeout=0][-count=1][-json][./...]\n"
 		if string(got) != strings.Repeat(line, 3) {
 			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, got, line)
 		}
