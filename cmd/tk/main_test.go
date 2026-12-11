@@ -1391,22 +1391,63 @@ func TestPlanSkipDoesNotCoverReAddedItem(t *testing.T) {
 	}
 }
 
-func TestDoneRefusesTicketChangedDuringChecks(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "docs", "tasks")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "20200101-1200-MEDIUM-task.md")
-	body := "# Task\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## План\n- edits: echo '- 2020-01-01 12:00 note — a: added meanwhile' >>docs/tasks/20200101-1200-MEDIUM-task.md\n\n## Журнал\n"
-	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
-		t.Fatal(err)
-	}
-	var out, errOut bytes.Buffer
-	code := transition(task{path: path, slug: "task", body: body}, options{cmd: "done", by: "reviewer", check: "verified", baseRoot: root}, &out, &errOut)
-	updated, err := os.ReadFile(path)
-	if err != nil || code != exitNone || !strings.Contains(errOut.String(), "changed while plan checks ran") || !strings.Contains(string(updated), "added meanwhile") || strings.Contains(string(updated), "Статус: готово") {
-		t.Fatalf("done over a changed ticket: code=%d stderr=%q body=%q", code, errOut.String(), updated)
+func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
+	note := "- 2020-01-01 12:00 note — a: added meanwhile"
+	for name, tc := range map[string]struct {
+		tail, change string
+		done         bool
+	}{
+		"note":                 {"\n## Журнал\n", "echo '" + note + "' >>$F", true},
+		"two notes":            {"\n## Журнал\n- 2020-01-01 11:00 открыт — a\n", "echo '" + note + "' >>$F; echo '" + note + "' >>$F", true},
+		"note of two lines":    {"\n## Журнал\n", "printf '%s\\n      %s\\n' '" + note + "' '- 2020-01-01 12:00 план — a: second line' >>$F", true},
+		"note, no journal":     {"", "printf '\\n## Журнал\\n%s\\n' '" + note + "' >>$F", true},
+		"other record":         {"\n## Журнал\n", "echo '- 2020-01-01 12:00 план — a: добавлен пункт tests' >>$F; echo '" + note + "' >>$F", false},
+		"record after a note":  {"\n## Журнал\n", "echo '" + note + "' >>$F; echo '- 2020-01-01 12:00 ждёт — a' >>$F", false},
+		"note and new section": {"\n## Журнал\n", "echo '" + note + "' >>$F; echo '## Added meanwhile' >>$F", false},
+		"note and other text":  {"\n## Журнал\n", "sed -i 's/^check$/added meanwhile/' $F; echo '" + note + "' >>$F", false},
+		"text":                 {"\n## Журнал\n", "sed -i 's/^check$/added meanwhile/' $F", false},
+		"journal record gone":  {"\n## Журнал\n- 2020-01-01 11:00 открыт — a\n", "sed -i 's/^- 2020.*$/" + note + "/' $F", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "docs", "tasks")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "20200101-1200-MEDIUM-task.md")
+			body := "# Task\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## План\n- edits: sh change.sh\n" + tc.tail
+			if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "change.sh"), []byte("F=docs/tasks/"+filepath.Base(path)+"\n"+tc.change+"\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			code := transition(task{path: path, slug: "task", body: body}, options{cmd: "done", by: "reviewer", doer: "other", check: "verified", baseRoot: root}, &out, &errOut)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated := string(b)
+			if want := strings.Count(tc.change, "meanwhile"); want > 0 && strings.Count(updated, "meanwhile") != want {
+				t.Errorf("the change is lost: %q", updated)
+			}
+			if done := strings.Contains(updated, "Статус: готово"); done != tc.done || (code == 0) != tc.done {
+				t.Errorf("done = %t, code %d, want done %t: stderr=%q body=%q", done, code, tc.done, errOut.String(), updated)
+			}
+			if refused := strings.Contains(errOut.String(), "changed while plan checks ran"); refused == tc.done {
+				t.Errorf("refusal = %t: %q", refused, errOut.String())
+			}
+			if shown := strings.Contains(errOut.String(), note); shown != tc.done {
+				t.Errorf("the note shown = %t: %q", shown, errOut.String())
+			}
+			if doer := strings.Contains(updated, "Исполнитель: other\n"); doer != tc.done {
+				t.Errorf("the executor written = %t: %q", doer, updated)
+			}
+			if tc.done && strings.LastIndex(updated, note) > strings.Index(updated, "готово — reviewer") {
+				t.Errorf("the closing record is above the note: %q", updated)
+			}
+		})
 	}
 }
 

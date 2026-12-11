@@ -46,6 +46,7 @@ var gateStopGrace = 10 * time.Second
 type doneChecks struct {
 	glintFindings int
 	gate          string
+	notes         string // the notes the journal got while the checks ran
 }
 
 // graftGate runs the project's full check before a ticket closes: graft gate in the code tree when its root has
