@@ -18,7 +18,7 @@ import (
 // ~/.local/state/akit/quiet-until.
 func QuietPath() (string, error) { return StatePath("quiet-until") }
 
-// HalfPath — файл срока режима половины машины, рядом с quiet-until.
+// HalfPath — файл срока режима половины порога CPU, рядом с quiet-until.
 func HalfPath() (string, error) { return StatePath("half-until") }
 
 // StatePath — файл состояния режима в $XDG_STATE_HOME/akit, либо ~/.local/state/akit.

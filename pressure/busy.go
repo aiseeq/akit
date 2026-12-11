@@ -92,7 +92,7 @@ type Load struct {
 	QuietUntil time.Time
 	QuietBy    string    // кто поставил тихий режим, из его пометки
 	QuietWhy   string    // зачем
-	HalfUntil  time.Time // срок режима половины машины, пока не прошёл
+	HalfUntil  time.Time // срок режима половины порога, пока не прошёл
 	HalfBy     string    // кто поставил режим половины машины
 	HalfWhy    string    // зачем
 }
@@ -224,17 +224,14 @@ func effectiveLimits(m Load, l Limits) (maxIOFull, runnable, memSome float64) {
 	return maxIOFull, runnable, l.MemSomeLimit()
 }
 
-// RunnableLimit — порог CPU после умолчаний и активного режима половины машины.
+// RunnableLimit — порог CPU после умолчаний и активного режима половины порога.
 func (l Limits) RunnableLimit(m Load) float64 {
 	runnable := l.Runnable
 	if runnable <= 0 {
 		runnable = float64(m.Threads)
 	}
 	if !m.HalfUntil.IsZero() {
-		half := math.Max(1, float64(m.Threads)/2)
-		if runnable > half {
-			runnable = half
-		}
+		runnable = math.Max(1, runnable/2)
 	}
 	return runnable
 }
@@ -269,7 +266,7 @@ func skippedAny(skipped []error, target error) bool {
 type Meter struct {
 	procRoot string
 	quiet    string // файл срока тихого режима; пусто — QuietPath
-	half     string // файл срока режима половины машины; пусто — HalfPath
+	half     string // файл срока режима половины порога; пусто — HalfPath
 	pages    int64
 	at       time.Time
 	ioTotal  int64

@@ -45,13 +45,13 @@ defaults; the user's own are flat "key: value" lines in $XDG_CONFIG_HOME/akit/pr
 max_dirty_mb),
 which graft reads too; flags override both for one check.
 
-Half mode lowers the CPU threshold to half the machine's threads, with a minimum of one; a lower
-configured runnable limit takes precedence. Disk, writeback and memory checks keep their usual limits.
+Half mode halves the usual CPU threshold, configured or the number of threads, with a minimum of one.
+Disk, writeback and memory checks keep their usual limits.
 Half mode lasts until its deadline. The time is stored as one RFC3339 line in
 $XDG_STATE_HOME/akit/half-until (~/.local/state/akit/half-until). The adjacent half-until.note records
 who set it and why, and the busy line and graft wait explain CPU busy verdicts as "half until 14:45 (planner: call)".
-On Linux graft gives a local heavy task started in half mode a CPU quota of half the threads, and
-GOMAXPROCS of that half unless the caller set it; tasks already running keep theirs. Half mode does
+On Linux graft gives a local heavy task started in half mode a CPU quota of that threshold, and
+GOMAXPROCS of it unless the caller set it; tasks already running keep theirs. Half mode does
 not silence the watchdog's messages to sessions: that is "aguard quiet on".
 
 Quiet mode keeps the machine busy until a time, whatever it measures: heavy work waits while
@@ -106,7 +106,7 @@ type options struct {
 	half        time.Time // срок режима половины машины, который поставить
 	why         string    // зачем активный режим
 	quietOff    bool      // снять тихий режим
-	halfOff     bool      // снять режим половины машины
+	halfOff     bool      // снять режим половины порога CPU
 	rushProject string
 	rushTicket  string
 	rushStamp   string
@@ -602,7 +602,7 @@ func setMode(until time.Time, why string, off bool, name string, pathFn func() (
 	}
 	effect := "busy answers busy until then"
 	if name == "half" {
-		effect = "busy counts half the machine threads until then"
+		effect = "the CPU threshold is halved until then"
 	}
 	fmt.Fprintf(stdout, "%s mode until %s (%s): %s; busy --%s-off ends it\n",
 		name, until.Local().Format("2006-01-02 15:04 MST"), path, effect, name)

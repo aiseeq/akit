@@ -103,8 +103,10 @@ func TestHalfRule(t *testing.T) {
 		{"odd threads keep the fractional half", Load{Runnable: 3, Threads: 7, HalfUntil: until}, Limits{MaxIOFull: 100}, ""},
 		{"half is at least one", Load{Runnable: 1, Threads: 1, HalfUntil: until}, Limits{MaxIOFull: 100}, CPU},
 		{"zero tasks remains below minimum half threshold", Load{Runnable: 0, Threads: 1, HalfUntil: until}, Limits{MaxIOFull: 100}, ""},
-		{"lower configured threshold wins", Load{Runnable: 2, Threads: 8, HalfUntil: until}, Limits{Runnable: 2, MaxIOFull: 100}, CPU},
-		{"higher configured threshold is capped", Load{Runnable: 5, Threads: 8, HalfUntil: until}, Limits{Runnable: 6, MaxIOFull: 100}, CPU},
+		{"half of the configured threshold", Load{Runnable: 6, Threads: 22, HalfUntil: until}, Limits{Runnable: 12, MaxIOFull: 100}, CPU},
+		{"below half of the configured threshold", Load{Runnable: 5, Threads: 22, HalfUntil: until}, Limits{Runnable: 12, MaxIOFull: 100}, ""},
+		{"half of a threshold above the threads", Load{Runnable: 9, Threads: 8, HalfUntil: until}, Limits{Runnable: 20, MaxIOFull: 100}, ""},
+		{"half of a small threshold is at least one", Load{Runnable: 0, Threads: 8, HalfUntil: until}, Limits{Runnable: 1, MaxIOFull: 100}, ""},
 	}
 	for _, c := range cases {
 		v := Rule(c.load, c.limits, nil)
