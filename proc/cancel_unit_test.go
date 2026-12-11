@@ -26,6 +26,18 @@ func TestCancelByStopContextKillsProcessGroup(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", `trap 'echo term > "$1"; exit 0' TERM; sleep 30 & echo $! > "$2"; wait`, "sh", marker, childFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
+	// With no grace SIGKILL follows SIGTERM at once; it waits here until the trap has run, so the outcome does
+	// not depend on which of the two the shell sees first.
+	realSignal := signalProcess
+	t.Cleanup(func() { signalProcess = realSignal })
+	signalProcess = func(pid int, target *trackedProcess, sig unix.Signal) error {
+		if pid == cmd.Process.Pid && sig == unix.SIGKILL {
+			if err := waitTestProcessGone(pid, 2*time.Second); err != nil {
+				t.Errorf("the shell did not exit on SIGTERM: %v", err)
+			}
+		}
+		return realSignal(pid, target, sig)
+	}
 	if err := CancelByStop(cmd, 0, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
