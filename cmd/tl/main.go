@@ -2,7 +2,8 @@
 // вывод, письма сессий, ответы в окне вопроса), поиск по одной сессии или по всем проектам. Строка события несёт
 // ссылку id:строка, полный текст — `tl id:строка`. Вбирает user-word и поиск реплик из prior.
 //
-// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова или чтения.
+// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова, 3 — событий мало для --q, 4 — ошибка
+// чтения или записи.
 package main
 
 import (
@@ -148,12 +149,15 @@ TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
 repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
 time of each query.
-Exit: 0 found, 1 none, 2 usage/IO error.
+Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
+4 read or write error.
 `
 
 const (
 	exitNone  = 1
 	exitUsage = 2
+	exitFew   = 3
+	exitRead  = 4
 )
 
 type options struct {
@@ -199,7 +203,7 @@ var shadowValueFlags = []string{"--role", "--since", "--until", "--gap", "--key-
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), shadowValueFlags...)
-	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters")
+	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
@@ -234,7 +238,7 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 	if errors.Is(err, errHelpJSON) {
 		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(stderr, "tl: write help: %v\n", err)
-			return exitUsage
+			return exitRead
 		}
 		return 0
 	}
@@ -636,7 +640,7 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 	code := runOutput(opts, e, &out, &errs)
 	if err := errors.Join(writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
 		fmt.Fprintf(stderr, "tl: write output: %v\n", err)
-		return exitUsage
+		return exitRead
 	}
 	return code
 }
@@ -820,7 +824,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 			_, outErr := io.Copy(stdout, &out)
 			_, errErr := io.Copy(stderr, &errs)
 			if err := errors.Join(outErr, errErr); err != nil {
-				return exitUsage, true, fmt.Errorf("write output: %w", err)
+				return exitRead, true, fmt.Errorf("write output: %w", err)
 			}
 			return code, true, nil
 		}
@@ -874,10 +878,25 @@ func reportRefs(refs []eventRef, opts options, e env, stdout, stderr io.Writer) 
 }
 
 func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
+	code := runSelectedSessions(opts, e, stdout, stderr)
+	if (code == exitNone || code == exitFew) && opts.all {
+		patterns, err := allPatterns(opts, e.home)
+		if err == nil {
+			err = unreadFolder(patterns)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			return exitRead
+		}
+	}
+	return code
+}
+
+func runSelectedSessions(opts options, e env, stdout, stderr io.Writer) int {
 	sources, err := resolve(opts, e)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return failureCode(err)
 	}
 	if opts.waitProg != "" || opts.waitAll {
 		opts.waitCache = newWaitCache(stderr)
@@ -905,7 +924,7 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 	res, err := scan(sources, opts, e.home)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return exitRead
 	}
 	if opts.waitProg != "" || opts.waitAll {
 		return reportWaitOutput(res, sources, opts, stdout, stderr)
@@ -929,24 +948,24 @@ func reportWaitOutput(res result, sources []source, opts options, stdout, stderr
 	if excluded > 0 {
 		fmt.Fprintf(stderr, "tl: skipped %d wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n", excluded)
 	}
-	if opts.waitAll {
-		if len(res.errs) > 0 {
-			reportWaitAll(res, stdout)
-			fmt.Fprintln(stderr, res.errs[0])
-			if waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
-				return 3
-			}
-			return 0
-		}
-	}
-	if opts.waitCache != nil {
+	if opts.waitCache != nil && len(res.errs) == 0 {
 		if n := opts.waitCache.misses.Load(); n > 0 {
 			// Причина промаха — запись под этот код ещё не писалась или транскрипт после неё дописан.
 			fmt.Fprintf(stderr, "tl: wait cache: %d of %d transcript(s) read without cache (no usable entry: first read under this tl code, a changed transcript, or a missing or damaged entry)\n", n, len(sources))
 		}
 	}
+	var code int
 	if opts.waitAll {
-		return reportWaitAll(res, stdout)
+		code = reportWaitAll(res, stdout)
+	} else {
+		code = reportWait(res, opts, stdout, stderr)
 	}
-	return reportWait(res, opts, stdout, stderr)
+	if len(res.errs) == 0 {
+		return code
+	}
+	fmt.Fprintln(stderr, res.errs[0])
+	if code == exitFew || opts.waitAll && waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
+		return exitRead
+	}
+	return code
 }

@@ -436,7 +436,7 @@ func reportWorktime(sources []source, opts options, e env, w, stderr io.Writer) 
 	activities, parentWindows, err := collectActivities(sources, workRE, literals, opts.keyGap, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
+		return exitRead
 	}
 	since := opts.since
 	if since.IsZero() {

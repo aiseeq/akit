@@ -100,11 +100,11 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 				fmt.Fprintln(stderr, "tl: graft not in PATH, reading without the machine queue")
 				return 0, false, nil
 			}
-			return exitUsage, true, fmt.Errorf("find graft: %w", err)
+			return exitRead, true, fmt.Errorf("find graft: %w", err)
 		}
 		executable, err := os.Executable()
 		if err != nil {
-			return exitUsage, true, fmt.Errorf("find tl executable: %w", err)
+			return exitRead, true, fmt.Errorf("find tl executable: %w", err)
 		}
 		// --local: the transcripts and the database tl reads are on this machine only.
 		cmd := exec.Command(graft, append([]string{"exec", "--heavy", "--local", "--", executable}, args...)...)
@@ -119,7 +119,7 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 				}
 				return code, true, nil
 			}
-			return exitUsage, true, fmt.Errorf("run graft: %w", err)
+			return exitRead, true, fmt.Errorf("run graft: %w", err)
 		}
 		return 0, true, nil
 	}

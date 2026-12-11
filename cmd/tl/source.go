@@ -52,7 +52,11 @@ func resolveWith(opts options, e env, window func(since time.Time) ([]source, er
 		if since.IsZero() {
 			since = e.now.Add(-sinceDefault)
 		}
-		return window(since)
+		sources, err := window(since)
+		if err != nil {
+			return nil, readError{err}
+		}
+		return sources, nil
 	}
 	args := opts.args
 	current := len(args) == 0
@@ -118,7 +122,7 @@ func findIn(arg, home string, names func() ([]string, error)) (string, error) {
 	}
 	src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, candidates, nil, transcript.EventLookupOptions{})
 	if err != nil {
-		return "", err
+		return "", searchError(arg, home, err)
 	}
 	return src.Path, nil
 }
