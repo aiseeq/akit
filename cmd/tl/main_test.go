@@ -254,6 +254,11 @@ func TestReadFailureExitCodes(t *testing.T) {
 		{name: "nothing found in all that can be read", args: "--all --since 2020-01-01 --grep not-in-fixture", closed: filepath.Join(projects, "other"), code: exitRead, says: "other"},
 		{name: "usage of nothing that can be read", args: "--all --since 2020-01-01 --usage", closed: project, code: exitRead, says: "-home-x-proj"},
 		{name: "closed sessions of another agent", args: unknown + ":3", closed: filepath.Join(".codex", "sessions", "2026"), code: exitRead, says: "2026"},
+		{name: "closed sessions of another agent among all", args: "--all --codex-ext --since 2020-01-01 --grep not-in-fixture", closed: filepath.Join(".codex", "sessions", "2026"), code: exitRead, says: "2026"},
+		{name: "work time of all that can be read", args: "--all --since 2020-01-01 --worktime --grep not-in-fixture", closed: filepath.Join(projects, "other"), code: exitRead, says: "other"},
+		{name: "broken list of folders", args: unknown + ":3", broken: filepath.Join(".config", "akit", "codex-roots"), code: exitRead, says: "not an absolute path"},
+		{name: "session with a broken list of folders", args: unknown, broken: filepath.Join(".config", "akit", "codex-roots"), code: exitRead, says: "not an absolute path"},
+		{name: "all with a broken list of folders", args: "--all --codex-ext --since 2020-01-01 --grep not-in-fixture", broken: filepath.Join(".config", "akit", "codex-roots"), code: exitRead, says: "not an absolute path"},
 		{name: "closed registry", args: unknown, closed: filepath.Join(".claude", "sessions"), code: exitRead, says: "permission denied"},
 		{name: "broken registry", args: unknown + ":3", broken: filepath.Join(".claude", "sessions", "12345.json"), code: exitRead, says: "12345"},
 
@@ -262,6 +267,9 @@ func TestReadFailureExitCodes(t *testing.T) {
 		{name: "all next to a closed project", args: "--all --since 2020-01-01", closed: filepath.Join(projects, "other")},
 		{name: "session with a closed registry", args: sessionID, closed: filepath.Join(".claude", "sessions")},
 		{name: "line with a broken registry", args: sessionID + ":3", broken: filepath.Join(".claude", "sessions", "12345.json")},
+		{name: "nothing found in a session next to a closed project", args: sessionID + " --grep not-in-fixture", closed: filepath.Join(projects, "other"), code: exitNone},
+		{name: "nothing found in all that is asked for", args: "--all --since 2020-01-01 --grep not-in-fixture", closed: filepath.Join(".codex", "sessions", "2026"), code: exitNone},
+		{name: "unknown session next to a file", args: unknown, linked: filepath.Join(project, sessionID+".jsonl"), code: exitUsage},
 		{name: "no such file next to a closed project", args: "~/.claude/projects/missing/missing.jsonl:3", closed: filepath.Join(projects, "other"), code: exitUsage},
 		{name: "a call that says nothing to look for", args: "--all " + sessionID, closed: projects, code: exitUsage},
 	} {
@@ -274,7 +282,7 @@ func TestReadFailureExitCodes(t *testing.T) {
 				t.Setenv("HOME", e.home)
 				t.Setenv("TL_BACKEND", backend)
 				if backend == backendDB {
-					t.Setenv("TL_CLICKHOUSE_URL", "")
+					t.Setenv("TL_CLICKHOUSE_URL", "http://127.0.0.1:1") // no database: the files answer
 				}
 				closed := filepath.Join(e.home, tc.closed)
 				if tc.linked != "" {
@@ -312,7 +320,7 @@ func TestUnreadableTranscriptWithHitsKeepsSuccessCode(t *testing.T) {
 			t.Setenv("HOME", e.home)
 			t.Setenv("TL_BACKEND", backend)
 			if backend == backendDB {
-				t.Setenv("TL_CLICKHOUSE_URL", "")
+				t.Setenv("TL_CLICKHOUSE_URL", "http://127.0.0.1:1") // no database: the files answer
 			}
 			dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 			bad := filepath.Join(dir, sessionID+".jsonl")

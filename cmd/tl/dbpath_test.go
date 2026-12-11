@@ -1738,6 +1738,20 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	if code == 0 || !strings.Contains(stderr, "no transcript with this id in the database") {
 		t.Fatalf("missing ID error changed: code=%d stderr=%q", code, stderr)
 	}
+	if code, _, stderr := runTL(t, e, "ffffff00:1"); code != exitUsage || !strings.Contains(stderr, "in the database") {
+		t.Errorf("a line of a missing session: code=%d stderr=%q", code, stderr)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not restrict root")
+	}
+	dir := filepath.Dir(paths[1])
+	mustDo(t, os.Chmod(dir, 0))
+	t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
+	for _, arg := range []string{"ffffff00", "ffffff00:1"} {
+		if code, _, stderr := runTL(t, e, arg); code != exitRead || !strings.Contains(stderr, dir) {
+			t.Errorf("%s with a closed folder: code=%d stderr=%q", arg, code, stderr)
+		}
+	}
 }
 
 func TestDBDoesNotReadUnloadedTail(t *testing.T) {

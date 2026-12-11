@@ -2,7 +2,8 @@
 // вывод, письма сессий, ответы в окне вопроса), поиск по одной сессии или по всем проектам. Строка события несёт
 // ссылку id:строка, полный текст — `tl id:строка`. Вбирает user-word и поиск реплик из prior.
 //
-// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова, 3 — ошибка чтения или записи.
+// Коды выхода: 0 — события есть, 1 — ничего не нашлось, 2 — ошибка вызова, 3 — событий мало для --q, 4 — ошибка
+// чтения или записи.
 package main
 
 import (
@@ -148,13 +149,14 @@ TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
 repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
 time of each query.
-Exit: 0 found, 1 none, 2 usage or no such session, 3 read or write error.
+Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
+4 read or write error.
 `
 
 const (
 	exitNone  = 1
 	exitUsage = 2
-	exitRead  = 3
+	exitRead  = 4 // 3 is --wait with too few events
 )
 
 type options struct {
@@ -200,7 +202,7 @@ var shadowValueFlags = []string{"--role", "--since", "--until", "--gap", "--key-
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), shadowValueFlags...)
-	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 read or write error.")
+	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
@@ -875,6 +877,21 @@ func reportRefs(refs []eventRef, opts options, e env, stdout, stderr io.Writer) 
 }
 
 func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
+	code := runSelectedSessions(opts, e, stdout, stderr)
+	if code == exitNone && opts.all {
+		patterns, err := allPatterns(opts, e.home)
+		if err == nil {
+			err = unreadFolder(patterns)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			return exitRead
+		}
+	}
+	return code
+}
+
+func runSelectedSessions(opts options, e env, stdout, stderr io.Writer) int {
 	sources, err := resolve(opts, e)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
@@ -915,17 +932,9 @@ func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
 		e.collect.res, e.collect.filled = &res, true
 	}
 	if opts.usage {
-		code = reportUsage(res, sources, opts, e, stdout)
-	} else {
-		code = report(res, opts, e, stdout)
+		return reportUsage(res, sources, opts, e, stdout)
 	}
-	if code == exitNone && opts.all {
-		if err := unreadFolder(e.home); err != nil {
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return exitRead
-		}
-	}
-	return code
+	return report(res, opts, e, stdout)
 }
 
 func reportWaitOutput(res result, sources []source, opts options, stdout, stderr io.Writer) int {

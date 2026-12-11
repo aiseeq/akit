@@ -184,7 +184,7 @@ func TestShadowExitCodeDifference(t *testing.T) {
 		mustDo(t, os.Remove(paths[1]))
 		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--grep", "PROJ-1234 и костыль", "--max", "0"})
 		mustDo(t, os.Chmod(paths[0], 0))
-		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 3 ") {
+		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 4 ") {
 			t.Fatalf("the removed transcript hides the failed read: %+v", rec)
 		}
 	})

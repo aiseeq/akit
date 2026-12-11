@@ -14,7 +14,7 @@ func TestMachineHelp(t *testing.T) {
 	if machineHelp.Commands[0].Rest != "args" || !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe positional session or reference arguments")
 	}
-	if !strings.Contains(machineHelp.Commands[0].Desc, "3 read or write error") {
+	if !strings.Contains(machineHelp.Commands[0].Desc, "4 read or write error") {
 		t.Fatalf("machine help omits read error exit code: %q", machineHelp.Commands[0].Desc)
 	}
 	if _, e := parseArgs([]string{"--", "session"}, time.Now()); e == nil {

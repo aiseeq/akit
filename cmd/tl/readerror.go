@@ -35,22 +35,44 @@ func searchError(arg, home string, err error) error {
 	if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
 		return err
 	}
+	patterns, roots := namedPatterns(home)
+	if roots != nil {
+		return readError{fmt.Errorf("%w; %w", err, roots)}
+	}
 	if _, registry := session.ForHome(home).List(); registry != nil {
 		return readError{fmt.Errorf("%w; the registry of live sessions: %w", err, registry)}
 	}
-	if folder := unreadFolder(home); folder != nil {
+	if folder := unreadFolder(patterns); folder != nil {
 		return readError{fmt.Errorf("%w; %w", err, folder)}
 	}
 	return err
 }
 
-// unreadFolder is the error of the first folder with transcripts that cannot be read: filepath.Glob, which lists the
-// transcripts, passes over such a folder in silence.
-func unreadFolder(home string) error {
-	patterns := transcriptPatterns(home)
-	for _, root := range transcript.EventRootsForHome(home).Codex {
+// namedPatterns are the transcripts among which a session is looked for by its name or id.
+func namedPatterns(home string) ([]string, error) {
+	return withCodexRoots(transcriptPatterns(home), home)
+}
+
+// allPatterns are the transcripts --all chooses from.
+func allPatterns(opts options, home string) ([]string, error) {
+	patterns := transcript.SourcePatterns(home, opts.codex, !opts.noSubagents)
+	if !opts.codexExt {
+		return patterns, nil
+	}
+	return withCodexRoots(patterns, home)
+}
+
+func withCodexRoots(patterns []string, home string) ([]string, error) {
+	roots, err := transcript.CodexRoots(home)
+	for _, root := range roots {
 		patterns = append(patterns, transcript.CodexRolloutPattern(root))
 	}
+	return patterns, err
+}
+
+// unreadFolder is the error of the first folder with transcripts that cannot be read: filepath.Glob, which lists the
+// transcripts, passes over such a folder in silence.
+func unreadFolder(patterns []string) error {
 	for _, pattern := range patterns {
 		if err := unreadByGlob(pattern); err != nil {
 			return err
