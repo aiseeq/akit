@@ -9107,6 +9107,9 @@ func emitCompatibleRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 	if err := emitSudoDashDashRoute(c, name, args, lineBase, vars, calls, seen); err != nil {
 		return err
 	}
+	if err := emitSudoCompatRoutes(c, name, args, lineBase, vars, calls, seen); err != nil {
+		return err
+	}
 
 	exact, exactVia, exactOK := unwrap(name, args)
 	exactStart := -1
@@ -9428,6 +9431,59 @@ func emitSudoDashDashRoute(c cmd, name string, args []string, lineBase int, vars
 		return nil
 	}
 	return emit(candidate, lineBase, vars, calls, seen)
+}
+
+// emitSudoCompatRoutes emits the programs that versions of sudo other than 1.9 run: they differ in the words taken for
+// the environment.
+func emitSudoCompatRoutes(c cmd, name string, args []string, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+	if name != "sudo" {
+		return nil
+	}
+	usual := func(arg string) bool { return sudoEnvWord(name, arg) }
+	for _, env := range []func(string) bool{
+		func(arg string) bool { return usual(arg) || strings.HasPrefix(arg, "=") }, // before 1.8.32
+		func(arg string) bool { // sudo-rs
+			name, _, ok := strings.Cut(arg, "=")
+			return ok && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
+		},
+	} {
+		if start := sudoProgram(args, env); start != sudoProgram(args, usual) {
+			if err := emitSudoProgram(c, args, start, lineBase, vars, calls, seen); err != nil {
+				return err
+			}
+		}
+	}
+	// 1.9 takes -- for the end of options even where it is the value of one: what stands next is the program.
+	for i := 0; i < len(args) && wrapperOptionWord(name, args[i]); i = optionNext(name, args, i) {
+		if next := optionNext(name, args, i); args[next-1] == "--" {
+			return emitSudoProgram(c, args, next, lineBase, vars, calls, seen)
+		}
+	}
+	return nil
+}
+
+// sudoProgram is the number of the word sudo runs if it takes for the environment the words env tells.
+func sudoProgram(args []string, env func(string) bool) int {
+	for i := 0; i < len(args); {
+		switch arg := args[i]; {
+		case env(arg):
+			i++
+		case arg == "--":
+			return i + 1
+		case arg != "-" && strings.HasPrefix(arg, "-"):
+			i = optionNext("sudo", args, i)
+		default:
+			return i
+		}
+	}
+	return len(args)
+}
+
+func emitSudoProgram(c cmd, args []string, start, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+	if start >= len(args) {
+		return nil
+	}
+	return emit(c.sub(start+1, c.via("sudo")), lineBase, vars, calls, seen)
 }
 
 func emitGenericShellTarget(c cmd, name string, args []string, exactStart, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
