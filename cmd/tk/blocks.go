@@ -82,8 +82,8 @@ func ticketRef(from, to, slug string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("determine project roots: %w", err)
 	}
-	for _, root := range []string{"git", "work"} {
-		base, err := normalizedRoot(filepath.Join(home, root))
+	for _, root := range rootNames {
+		base, err := normalizedRoot(rootPath(home, root))
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return "", fmt.Errorf("resolve %s project root: %w", root, err)
@@ -94,12 +94,91 @@ func ticketRef(from, to, slug string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("relate project paths: %w", err)
 		}
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
 			continue
+		}
+		if root == "home" && rel != "." {
+			continue
+		}
+		if rel == "." {
+			if _, err := twoPartReferenceProject(root); err != nil {
+				return "", err
+			}
+			return root + "/" + slug, nil
 		}
 		return root + "/" + filepath.ToSlash(rel) + "/" + slug, nil
 	}
 	return "", fmt.Errorf("target project %s must be a direct child of $HOME/git or $HOME/work", toRoot)
+}
+
+// twoPartReferenceProject is the folder NAME/SLUG names: home, git and work are the folders with tickets of their own,
+// unless a project of that name has tickets too.
+func twoPartReferenceProject(name string) (string, error) {
+	if !slices.Contains(rootNames, name) {
+		return destinationProject(name)
+	}
+	found, err := rootReferenceFolders(name)
+	if err != nil {
+		return "", err
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("%s has neither docs/tasks nor an archive", rootPath("~", name))
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("ticket reference %q is ambiguous among %s", name, strings.Join(found, ", "))
+}
+
+// rootReferenceFolders are the folders with tickets a name of rootNames may stand for.
+func rootReferenceFolders(name string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("determine ticket reference root: %w", err)
+	}
+	var found []string
+	for _, path := range []string{rootPath(home, name), filepath.Join(home, "git", name), filepath.Join(home, "work", name)} {
+		ok, err := hasTaskStore(path)
+		if err != nil {
+			return nil, fmt.Errorf("inspect tickets of %s: %w", path, err)
+		}
+		if ok {
+			found = append(found, path)
+		}
+	}
+	return found, nil
+}
+
+// rootNames are the names of the folders with tickets of their own that are no project.
+var rootNames = []string{"home", "git", "work"}
+
+func rootPath(home, name string) string {
+	if name == "home" {
+		return home
+	}
+	return filepath.Join(home, name)
+}
+
+func hasTaskStore(project string) (bool, error) {
+	tasks, err := os.Stat(filepath.Join(project, "docs", "tasks"))
+	if err == nil && tasks.IsDir() {
+		return true, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	archive, err := archiveDir(project)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Stat(archive)
+	if err == nil {
+		return info.IsDir(), nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func resolveBlockTarget(o options, raw string) (blockTarget, error) {
@@ -109,6 +188,10 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 	}
 	t, err := readTaskLocked(dir, id)
 	if err != nil {
+		parts := strings.Split(raw, "/")
+		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(rootNames, parts[0]) {
+			return blockTarget{}, fmt.Errorf("ticket %q not found in %s", raw, dir)
+		}
 		return blockTarget{}, err
 	}
 	ref, err = ticketRef(currentProject(o), project, t.slug)
@@ -130,7 +213,7 @@ func resolveBlockLocation(o options, raw string) (string, string, string, string
 		project = filepath.Join(home, parts[0], name)
 		id = parts[2]
 	} else if len(parts) == 2 {
-		projectPath, err := destinationProject(parts[0])
+		projectPath, err := twoPartReferenceProject(parts[0])
 		if err != nil {
 			return "", "", "", "", err
 		}
@@ -185,7 +268,14 @@ func linkedPath(project, ref string) (string, string, error) {
 func referenceLocation(project, ref string) (string, string, error) {
 	parts := strings.Split(ref, "/")
 	id := ref
-	if len(parts) == 3 && (parts[0] == "git" || parts[0] == "work") {
+	if len(parts) == 2 && slices.Contains(rootNames, parts[0]) {
+		resolved, err := twoPartReferenceProject(parts[0])
+		if err != nil {
+			return "", "", err
+		}
+		project = resolved
+		id = parts[1]
+	} else if len(parts) == 3 && (parts[0] == "git" || parts[0] == "work") {
 		// Only the path forms that leave the root are refused: links already written name repositories freely.
 		if parts[1] == "" || parts[1] == "." || parts[1] == ".." {
 			return "", "", fmt.Errorf("invalid project reference %s", ref)

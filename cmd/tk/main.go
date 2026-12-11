@@ -1098,15 +1098,22 @@ func enterProject(ref string) (string, error) {
 		return "", fmt.Errorf("home directory: %w", err)
 	}
 	project := filepath.Join(home, name)
-	if name != "git" && name != "work" && !strings.Contains(name, "/") {
-		found, ok, err := resolveWaitProject(name)
-		if err != nil {
-			return "", err
+	if !strings.Contains(name, "/") {
+		if slices.Contains(rootNames, name) {
+			project, err = twoPartReferenceProject(name)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			found, ok, err := resolveWaitProject(name)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", fmt.Errorf("project %s: want one under git or work", name)
+			}
+			project = found
 		}
-		if !ok {
-			return "", fmt.Errorf("project %s: want one under git or work", name)
-		}
-		project = found
 	}
 	return id, os.Chdir(project)
 }
@@ -1116,8 +1123,8 @@ const guideText = `Зависимости
   tk set A --unblocks B снимает связь A → B. Флаги можно повторять.
   После tk transfer связь снимается так: tk set ABC-123 --unblocks B.
   Условие ожидания считается наступившим, если закрытие явно указанного тикета записано позже записи «ждёт».
-  Ссылка: slug в этом проекте; ИМЯ/slug (проект с таким именем в git или work);
-  git/ИМЯ/slug или work/ИМЯ/slug.
+  Ссылка: slug в этом проекте; home/slug, git/slug или work/slug — корневые задачи;
+  ИМЯ/slug (проект с таким именем в git или work), git/ИМЯ/slug или work/ИМЯ/slug.
   Если A ниже B по приоритету, связь поднимет A до уровня B; B не меняется.
   tk ls помечает заблокированный тикет и показывает команду снятия для Jira;
   tk show показывает свою сторону связи
@@ -5786,7 +5793,17 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 	parts := strings.Split(ref, "/")
 	id := ref
 	if len(parts) == 2 {
-		root, ok, err := resolve(parts[0])
+		var root string
+		var ok bool
+		var err error
+		if slices.Contains(rootNames, parts[0]) {
+			var found []string
+			if found, err = rootReferenceFolders(parts[0]); len(found) == 1 {
+				root, ok = found[0], true
+			}
+		} else {
+			root, ok, err = resolve(parts[0])
+		}
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return "", "", false, nil
