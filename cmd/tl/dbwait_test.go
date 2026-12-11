@@ -1389,6 +1389,18 @@ func TestMayRunProgramSkipsNoCall(t *testing.T) {
 		"p=", "p+=", "export p=", "`", "$(", ")", "(", "{", "}", "/bin/", `\x74`, `\164`, `\0164`, `\u0074`, `\c@`, "printf ", "echo ", "echo -e ", "| bash", "eval ", "bash -c ", "env ", "timeout 5 ",
 		"cat ", "head ", "cd /x", "<<E\n", "<<-E\n\t", "\nE\n", "IFS=x", "#", "&", "%s", "*", "~", ",", "+", "=", "-", "\x00", "\xff", "é"}
 	rng := rand.New(rand.NewPCG(1, 2))
+	words := []string{"my", "dir", " ", `\ `, ",", `\,`, "/", "/", `"`, `"`, "'", "'", "{", "}", `\}`, `\"`, "x", "..", "$p", "/to", "/tool", "/t"}
+	programs = 0
+	for range 60000 {
+		var b strings.Builder
+		for range 1 + rng.IntN(5) {
+			b.WriteString(words[rng.IntN(len(words))])
+		}
+		programs += keepsProgram(t, "{"+b.String()+[]string{"", "/to", `"/to"`, `/t"`, "/to'"}[rng.IntN(5)]+",x}"+[]string{"olprog", "prog", "oolprog"}[rng.IntN(3)]+" x")
+	}
+	if programs < 20000 {
+		t.Errorf("commands with braces run %d programs", programs)
+	}
 	programs = 0
 	skipped := 0
 	for range 60000 {
@@ -1408,7 +1420,8 @@ func TestMayRunProgramSkipsNoCall(t *testing.T) {
 	if programs < 5000 || skipped < 5000 {
 		t.Errorf("random commands run %d programs, %d are skipped", programs, skipped)
 	}
-	for _, text := range append([]string{`$'\164oolprog'`, `$'\u0074oolprog'`, `$'\U00000074oolprog'`, `$"tool"prog`, "{tool,x}prog", "tool{p,}rog", "{{/bin/to,x},y}olprog", "t{o{o,x},y}lprog", `t{"oo",x}lprog`, "{ echo a; }; tool{p..s}rog", "tool\x00prog", "tool\\\x00\r\nprog", "p=to'ol'prog; $p x"}, waitComposed...) {
+	for _, text := range append([]string{`$'\164oolprog'`, `$'\u0074oolprog'`, `$'\U00000074oolprog'`, `$"tool"prog`, "{tool,x}prog", "tool{p,}rog", "{{/bin/to,x},y}olprog", "t{o{o,x},y}lprog", `t{"oo",x}lprog`, "{ echo a; }; tool{p..s}rog", `{"my dir/to",x}olprog`, `{/some\ dir/to,x}olprog`, `{"my,dir/to",x}olprog`, `{my\,dir/to,x}olprog`, `{"it's,a/to",x}olprog`, `{"a}b/to",x}olprog`, `{'a"{b,/to',x}olprog`,
+		`{\"/to,x}olprog`, `{\"\"" /to",x}olprog`, `{${p:-x,y}/to,x}olprog`, "tool\x00prog", "tool\\\x00\r\nprog", "p=to'ol'prog; $p x"}, waitComposed...) {
 		if strings.Contains(text, waitProgram) || !matchedWaitCommand(text, waitProgram, "") {
 			t.Errorf("%q does not compose %s", text, waitProgram)
 		}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
@@ -502,27 +503,67 @@ func mayRunProgram(text, prog string) bool {
 		return true
 	}
 	bare := nameParts.Replace(text)
-	return strings.Contains(bare, prog) || strings.Contains(text, `\`) && charCode.MatchString(text) || bracesMayMake(bare, prog)
+	return strings.Contains(bare, prog) || strings.Contains(text, `\`) && charCode.MatchString(text) || bracesMayMake(text, prog)
 }
 
-// bracesMayMake is false only for a text whose braces make no such name: what the first of their words begins with is
-// a part of the name.
+// bracesMayMake is false only for a text whose braces make no such name: their first word, or what follows the last
+// slash of it, is a part of the name.
 func bracesMayMake(text, prog string) bool {
 	for {
 		_, rest, ok := strings.Cut(text, "{")
 		if !ok {
 			return false
 		}
-		end := strings.IndexAny(rest, ", \t{}")
-		if end < 0 {
-			return false
-		}
-		part := rest[:end]
-		if strings.Contains(part, "..") || rest[end] == ',' && strings.Contains(prog, part[strings.LastIndexByte(part, '/')+1:]) {
+		if firstWordMayBegin(rest, prog) {
 			return true
 		}
 		text = rest
 	}
+}
+
+// firstWordMayBegin is bracesMayMake for braces open before text. The word ends at a comma or a blank outside quotes
+// and inner braces.
+func firstWordMayBegin(text, prog string) bool {
+	single, double, escaped, depth := false, false, false, 0
+	for i := range len(text) {
+		plain := !single && !double && !escaped
+		switch text[i] {
+		case '\'':
+			single = !single && plain
+		case '"':
+			double = double && escaped || !double && plain
+		case ' ', '\t':
+			if plain {
+				return false
+			}
+		case '{':
+			if i > 0 && text[i-1] == '$' {
+				return true
+			}
+			if plain {
+				depth++
+			}
+		case '}':
+			if strings.Contains(text[:i], "..") {
+				return true
+			}
+			if plain {
+				depth = max(0, depth-1)
+			}
+		case ',':
+			start := strings.LastIndexFunc(text[:i], func(r rune) bool {
+				return !strings.ContainsRune("_.-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r) && nameParts.Replace(string(r)) != ""
+			})
+			if (start < 0 || strings.ContainsRune("/,{}", rune(text[start]))) && strings.Contains(prog, nameParts.Replace(text[start+1:i])) {
+				return true
+			}
+			if plain && depth == 0 {
+				return false
+			}
+		}
+		escaped = text[i] == '\\' && !escaped && !single
+	}
+	return single || double
 }
 
 // waitSelectionEnv names the file with the selection of a call that went to the machine queue.
