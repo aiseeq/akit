@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +220,182 @@ func TestCheckDistinguishesInaccessibleRegistryFileFromMissing(t *testing.T) {
 	}
 	if _, err := os.Stat(registryPath); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func setRegistryPlace(t *testing.T, root, place string) {
+	t.Helper()
+	base := strings.Replace(testHeader, "| `~/secrets/other/missing.txt` | old alpha | team | sha256 dead | — | рабочий |\n", "", 1)
+	content := base + "| " + place + " | synthetic | test | — | — | рабочий |\n"
+	writeTestFile(t, filepath.Join(root, "LEDGER.md"), []byte(content), 0o600)
+}
+
+func TestRegistryPaths(t *testing.T) {
+	for place, want := range map[string][]string{
+		"`~/secrets/a/x`":                                 {"a/x"},
+		"`~/secrets/a//x`, `y`":                           {"a/x", "a/y"},
+		"`~/secrets/x`, `y`":                              {"x", "y"},
+		"`~/secrets/a/`, `y`, `z`":                        {"a/", "a/y", "a/z"},
+		"`~/secrets/a/x` and ` y ` (600)":                 {"a/x", "a/y"},
+		"`~/secrets/a/x`, `/opt/z`, `y`":                  {"a/x"},
+		"`~/secrets/a/x`, `some note`, `y`":               {"a/x"},
+		"`~/secrets/a/x`, `some\tnote`, `y`":              {"a/x"},
+		"`~/secrets/a/x`, `~/secrets/../b`, `y`":          {"a/x"},
+		"`~/secrets/a/x`, `~/secrets/`, `y`":              {"a/x"},
+		"`~/secrets/x`, `..`":                             {"x"},
+		"`~/secrets/x`, `.`":                              {"x"},
+		"`~/secrets/a/x`, `/opt/z`, `~/secrets/b/y`, `w`": {"a/x", "b/y", "b/w"},
+		"`y`":           nil,
+		"~/secrets/a/x": nil,
+		"`~/secrets/a/x` and `~/secrets/a/y without an end": {"a/x"},
+	} {
+		var got []string
+		for _, p := range parseRegistryPaths(place) {
+			if p.dir {
+				p.rel += "/"
+			}
+			got = append(got, p.rel)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", place, got, want)
+		}
+	}
+}
+
+func TestCheckParsesSeveralPathsAndNamesMissingMember(t *testing.T) {
+	root := setup(t)
+	writeTestFile(t, filepath.Join(root, "other", "second.txt"), []byte("synthetic"), 0o600)
+	setRegistryPlace(t, root, "`~/secrets/other/present.txt`, `~/secrets/other/second.txt`, `missing-member.txt`")
+	code, out, err := invokeTest(root, time.Now(), "check")
+	want := "строка без файла: `missing-member.txt`\n"
+	if code != 1 || err != "" || out != want {
+		t.Fatalf("multi path check: code=%d out=%q err=%q, want only %q", code, out, err, want)
+	}
+}
+
+func TestCheckNamesInaccessiblePathWithinSeveralPaths(t *testing.T) {
+	root := setup(t)
+	second := filepath.Join(root, "other", "second.txt")
+	writeTestFile(t, second, []byte("synthetic"), 0o600)
+	setRegistryPlace(t, root, "`~/secrets/other/present.txt`, `~/secrets/other/second.txt`")
+	var out, errOut bytes.Buffer
+	stat := func(path string) (os.FileInfo, error) {
+		if path == second {
+			return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrPermission}
+		}
+		return os.Stat(path)
+	}
+	code := checkWithStat(config{root: root}, &out, &errOut, time.Now(), stat)
+	if code != 1 || errOut.Len() != 0 || !strings.Contains(out.String(), "файл строки недоступен: `~/secrets/other/second.txt`") || strings.Contains(out.String(), "файл строки недоступен: `~/secrets/other/present.txt`") {
+		t.Fatalf("multi path inaccessible target: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestCheckKeepsWholeSinglePathCellInMissingOutput(t *testing.T) {
+	root := setup(t)
+	setRegistryPlace(t, root, "`~/secrets/other/not-present.txt` (600)")
+	code, out, err := invokeTest(root, time.Now(), "check")
+	want := "строка без файла: `~/secrets/other/not-present.txt` (600)\n"
+	if code != 1 || err != "" || out != want {
+		t.Fatalf("single path output changed: code=%d out=%q err=%q, want %q", code, out, err, want)
+	}
+}
+
+func TestCheckParsesShortNameAndIgnoresAnnotation(t *testing.T) {
+	t.Run("short name after secrets path", func(t *testing.T) {
+		root := setup(t)
+		writeTestFile(t, filepath.Join(root, "other", "short.txt"), []byte("synthetic"), 0o600)
+		setRegistryPlace(t, root, "`~/secrets/other/present.txt`, `short.txt` (600), пояснение")
+		code, out, err := invokeTest(root, time.Now(), "check")
+		if code != 0 || err != "" || out != "реестр в порядке\n" {
+			t.Fatalf("short path/annotation: code=%d out=%q err=%q", code, out, err)
+		}
+	})
+	t.Run("short name after non secrets path", func(t *testing.T) {
+		root := setup(t)
+		writeTestFile(t, filepath.Join(root, "other", "short.txt"), []byte("synthetic"), 0o600)
+		setRegistryPlace(t, root, "`~/secrets/other/present.txt`, `/opt/archive/file.txt`, `short.txt`")
+		code, out, err := invokeTest(root, time.Now(), "check")
+		if code != 1 || err != "" || !strings.Contains(out, "файл без строки:") || strings.Contains(out, "строка без файла:") || !strings.Contains(out, filepath.Join(root, "other", "short.txt")) {
+			t.Fatalf("non secrets base should not resolve short name: code=%d out=%q err=%q", code, out, err)
+		}
+	})
+}
+
+func TestCheckDirectoryEntryCoversDescendantsOnly(t *testing.T) {
+	root := setup(t)
+	nested := filepath.Join(root, "archive", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(nested, "covered.txt"), []byte("synthetic"), 0o600)
+	writeTestFile(t, filepath.Join(root, "archive-backup.txt"), []byte("synthetic"), 0o600)
+	setRegistryPlace(t, root, "`~/secrets/archive/`")
+	code, out, err := invokeTest(root, time.Now(), "check")
+	if code != 1 || err != "" || strings.Contains(out, "covered.txt") || !strings.Contains(out, "файл без строки:") || !strings.Contains(out, "archive-backup.txt") {
+		t.Fatalf("directory coverage boundary: code=%d out=%q err=%q", code, out, err)
+	}
+
+	setRegistryPlace(t, root, "`~/secrets/not-created/`")
+	code, out, err = invokeTest(root, time.Now(), "check")
+	if code != 1 || err != "" || !strings.Contains(out, "строка без файла: `~/secrets/not-created/`") {
+		t.Fatalf("missing directory: code=%d out=%q err=%q", code, out, err)
+	}
+
+	setRegistryPlace(t, root, "`~/secrets/archive-backup.txt/`")
+	code, out, err = invokeTest(root, time.Now(), "check")
+	if code != 1 || err != "" || !strings.Contains(out, "строка без файла: `~/secrets/archive-backup.txt/`") {
+		t.Fatalf("file is not a directory entry: code=%d out=%q err=%q", code, out, err)
+	}
+}
+
+func TestCheckRejectsRegistryRootAndTraversalPaths(t *testing.T) {
+	for _, place := range []string{"`~/secrets/`", "`~/secrets/../outside/`"} {
+		t.Run(place, func(t *testing.T) {
+			root := setup(t)
+			writeTestFile(t, filepath.Join(root, "other", "orphan.txt"), []byte("synthetic"), 0o600)
+			setRegistryPlace(t, root, place)
+			code, out, err := invokeTest(root, time.Now(), "check")
+			if code != 1 || err != "" || !strings.Contains(out, "файл без строки:") || strings.Contains(out, "строка без файла:") {
+				t.Fatalf("unsafe coverage path %s: code=%d out=%q err=%q", place, code, out, err)
+			}
+		})
+	}
+	t.Run("registry root path is ignored", func(t *testing.T) {
+		root := setup(t)
+		removeTest(t, filepath.Join(root, "other", "present.txt"))
+		setRegistryPlace(t, root, "`~/secrets/`")
+		registryPath := filepath.Join(root, "LEDGER.md")
+		registry := strings.Replace(string(readTestFile(t, registryPath)), "| `~/secrets/other/present.txt` | Alpha API token | team | sha256 abcd | — | рабочий |\n", "", 1)
+		writeTestFile(t, registryPath, []byte(registry), 0o600)
+		var out, errOut bytes.Buffer
+		stat := func(path string) (os.FileInfo, error) {
+			if path == root {
+				return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrPermission}
+			}
+			return os.Stat(path)
+		}
+		code := checkWithStat(config{root: root}, &out, &errOut, time.Now(), stat)
+		if code != 0 || errOut.Len() != 0 || out.String() != "реестр в порядке\n" {
+			t.Fatalf("registry root entry should have no effect: code=%d out=%q err=%q", code, out.String(), errOut.String())
+		}
+	})
+}
+
+func TestAddRejectsSecondPathAndAllowsFileUnderDirectoryEntry(t *testing.T) {
+	root := setup(t)
+	second := filepath.Join(root, "other", "second.txt")
+	writeTestFile(t, second, []byte("synthetic"), 0o600)
+	setRegistryPlace(t, root, "`~/secrets/other/present.txt`, `~/secrets/other/second.txt`")
+	code, _, err := invokeTest(root, time.Now(), "add", second, "--section", "Alpha", "--what", "duplicate", "--from", "test", "--where", "—")
+	if code == 0 || !strings.Contains(err, "уже есть строка") {
+		t.Fatalf("add accepted second listed path: code=%d err=%q", code, err)
+	}
+
+	setRegistryPlace(t, root, "`~/secrets/other/`")
+	code, _, err = invokeTest(root, time.Now(), "add", second, "--section", "Alpha", "--what", "allowed under directory", "--from", "test", "--where", "—")
+	if code != 0 || err != "" {
+		t.Fatalf("directory row blocked add: code=%d err=%q", code, err)
 	}
 }
 

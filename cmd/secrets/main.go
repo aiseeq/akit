@@ -51,7 +51,13 @@ type row struct {
 	section string
 	text    string
 	place   string
-	rel     string
+	paths   []registryPath
+}
+
+type registryPath struct {
+	rel   string
+	dir   bool
+	place string
 }
 
 type secretInfo struct {
@@ -186,13 +192,43 @@ func readRegistry(root string) ([]byte, []row, error) {
 			continue
 		}
 		place := unmd(strings.TrimSpace(cells[0]))
-		rel := ""
-		if strings.HasPrefix(place, "`~/secrets/") && strings.HasSuffix(place, "`") {
-			rel = strings.TrimSuffix(strings.TrimPrefix(place, "`~/secrets/"), "`")
-		}
-		rows = append(rows, row{section: section, text: line, place: place, rel: filepath.FromSlash(rel)})
+		rows = append(rows, row{section: section, text: line, place: place, paths: parseRegistryPaths(place)})
 	}
 	return b, rows, nil
+}
+
+// parseRegistryPaths reads the paths of a Place cell: each in backquotes from ~/secrets/, or a name in the folder of
+// the path before it.
+func parseRegistryPaths(place string) []registryPath {
+	var paths []registryPath
+	dir := "" // empty — no folder for a name
+	// The text between an even and the next backquote is quoted; the last piece has no closing one.
+	parts := strings.Split(place, "`")
+	for i := 1; i < len(parts)-1; i += 2 {
+		part := strings.TrimSpace(parts[i])
+		raw, own := strings.CutPrefix(part, "~/secrets/")
+		isDir := strings.HasSuffix(raw, "/")
+		clean := filepath.Clean(raw)
+		if !own {
+			if strings.ContainsAny(part, "/ \t\n\r") {
+				dir = ""
+			}
+			if dir == "" {
+				continue
+			}
+			clean = filepath.Join(dir, part)
+		}
+		if clean == "." || !filepath.IsLocal(clean) {
+			dir = ""
+			continue
+		}
+		dir = filepath.Dir(clean)
+		if isDir {
+			dir = clean
+		}
+		paths = append(paths, registryPath{rel: clean, dir: isDir, place: "`" + part + "`"})
+	}
+	return paths
 }
 
 func firstBareCRLine(contents []byte) int {
@@ -309,7 +345,7 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 		}
 		seen[rel] = true
 		for _, r := range rows {
-			if r.rel == rel {
+			if r.containsFile(rel) {
 				return addError(errOut, fmt.Errorf("для файла уже есть строка: %s", rel))
 			}
 		}
@@ -348,6 +384,15 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(out, "добавлен %s, длина %d, sha256 %s, проверка %s\n", info.rel, len(info.data), info.fileHash, info.verification)
 	}
 	return 0
+}
+
+func (r row) containsFile(rel string) bool {
+	for _, p := range r.paths {
+		if p.rel == rel {
+			return true
+		}
+	}
+	return false
 }
 
 // trimLineValue trims a value that becomes one line of the registry and
@@ -813,21 +858,11 @@ func checkWithStat(cfg config, out, errOut io.Writer, now time.Time, stat func(s
 		fmt.Fprintf(errOut, "%s: root %s: %v\n", commandName, cfg.root, err)
 		return 1
 	}
-	known := map[string]bool{}
+	known := map[string]bool{} // files by path, folders by path with a separator at the end
 	missing := 0
 	for _, r := range rows {
-		if r.rel != "" {
-			known[filepath.Clean(r.rel)] = true
-			path := filepath.Join(cfg.root, r.rel)
-			if _, e := stat(path); e != nil {
-				if !os.IsNotExist(e) {
-					fmt.Fprintf(out, "файл строки недоступен: %s (%v)\n", r.place, e)
-					missing++
-					continue
-				}
-				fmt.Fprintf(out, "строка без файла: %s\n", r.place)
-				missing++
-			}
+		for _, p := range r.paths {
+			missing += checkRegistryPath(cfg.root, r, p, known, out, stat)
 		}
 	}
 	found, err := scanRoot(realRoot, known, out, now)
@@ -840,6 +875,34 @@ func checkWithStat(cfg config, out, errOut io.Writer, now time.Time, stat func(s
 	}
 	fmt.Fprintln(out, "реестр в порядке")
 	return 0
+}
+
+func checkRegistryPath(root string, r row, p registryPath, known map[string]bool, out io.Writer, stat func(string) (os.FileInfo, error)) int {
+	path := filepath.Join(root, p.rel)
+	info, err := stat(path)
+	if p.dir && err == nil && info.IsDir() {
+		known[p.rel+string(filepath.Separator)] = true
+		return 0
+	}
+	if !p.dir {
+		known[p.rel] = true
+		if err == nil {
+			return 0
+		}
+	}
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(out, "файл строки недоступен: %s (%v)\n", registryPathLabel(r, p), err)
+	} else {
+		fmt.Fprintf(out, "строка без файла: %s\n", registryPathLabel(r, p))
+	}
+	return 1
+}
+
+func registryPathLabel(r row, p registryPath) string {
+	if len(r.paths) == 1 {
+		return r.place
+	}
+	return p.place
 }
 
 func scanRoot(root string, known map[string]bool, out io.Writer, now time.Time) (int, error) {
@@ -895,7 +958,7 @@ func scanRootWithFS(root string, known map[string]bool, out io.Writer, now time.
 				fmt.Fprintf(out, "права файла шире 600: %s\n", path)
 				findings++
 			}
-			if !known[filepath.Clean(rel)] {
+			if !registered(known, filepath.Clean(rel)) {
 				fmt.Fprintf(out, "файл без строки: %s\n", path)
 				findings++
 			}
@@ -923,4 +986,14 @@ func scanRootWithFS(root string, known map[string]bool, out io.Writer, now time.
 		return nil
 	})
 	return findings, err
+}
+
+// registered reports whether the registry names the file itself or a folder above it.
+func registered(known map[string]bool, rel string) bool {
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+		if known[dir+string(filepath.Separator)] {
+			return true
+		}
+	}
+	return known[rel]
 }
