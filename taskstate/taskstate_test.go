@@ -70,6 +70,68 @@ func TestFindWithArchiveUsesTkShowIDForms(t *testing.T) {
 	}
 }
 
+func TestFindWithArchiveTreatsArchivedOpenTaskAsClosed(t *testing.T) {
+	project := t.TempDir()
+	archive := filepath.Join(project, "docs", "tasks-archive")
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filename := "20261201-1100-HIGH-archived.md"
+	if err := os.WriteFile(filepath.Join(archive, filename), []byte("Статус: в работе\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := FindWithArchive(project, "archived")
+	if err != nil || !ClosedStatus(ticket.Status) {
+		t.Fatalf("archived ticket = %+v, %v; want closed", ticket, err)
+	}
+}
+
+func TestFindPreservesArchivedTaskStatus(t *testing.T) {
+	project := t.TempDir()
+	archive := filepath.Join(project, "docs", "tasks-archive")
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filename := "20261201-1100-HIGH-archived.md"
+	if err := os.WriteFile(filepath.Join(archive, filename), []byte("Статус: в работе\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := Find(archive, "archived")
+	if err != nil || ticket.Status != "в работе" {
+		t.Fatalf("archived ticket = %+v, %v; want its recorded status", ticket, err)
+	}
+}
+
+func TestFindWithArchiveRejectsBrokenTasksSymlink(t *testing.T) {
+	project := t.TempDir()
+	docs := filepath.Join(project, "docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(project, "missing-tasks"), filepath.Join(docs, "tasks")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindWithArchive(project, "ticket"); err == nil || !strings.Contains(err.Error(), "resolve task directory") {
+		t.Fatalf("FindWithArchive error = %v; want broken symlink error", err)
+	}
+}
+
+func TestFindWithArchivePreservesClosedArchivedStatus(t *testing.T) {
+	project := t.TempDir()
+	archive := filepath.Join(project, "docs", "tasks-archive")
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filename := "20261201-1100-HIGH-archived.md"
+	if err := os.WriteFile(filepath.Join(archive, filename), []byte("Статус: отклонён\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := FindWithArchive(project, "archived")
+	if err != nil || ticket.Status != "отклонён" {
+		t.Fatalf("archived ticket = %+v, %v; want rejected status preserved", ticket, err)
+	}
+}
+
 func TestRenameJournalMatchesOnlySourceFilename(t *testing.T) {
 	body := "## Журнал\n- 2026-12-01 11:00 переименован — test: 20261201-1000-HIGH-old.md → 20261201-1100-MED-intermediate.md\n"
 	if !MatchesID("20261201-1200-MED-current.md", "current", "20261201-1000-HIGH-old.md", historyFilenames(body)) {
