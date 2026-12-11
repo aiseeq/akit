@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	defaultWorkGap  = 15 * time.Minute
-	defaultKeyGap   = 30 * time.Minute
+	defaultWorkGap  = 3 * time.Minute
+	defaultKeyGap   = 15 * time.Minute
 	maxWorktimeYear = 9999
 )
 

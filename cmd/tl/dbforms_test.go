@@ -340,10 +340,10 @@ func TestDBWorktimeIncludesSubagentActivityInParentKeyWindow(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	e.backend = backendDB
-	probeCompare(t, e, "parent key window includes subagent activity", "--all", "--worktime", "--grep", "PARENT-KEY")
+	probeCompare(t, e, "parent key window includes subagent activity", "--gap", "15m", "--key-gap", "30m", "--all", "--worktime", "--grep", "PARENT-KEY")
 	e.backend = backendDB
 	// the parent alone is a minute; the child started in its window works for 20
-	if _, out, _ := runTL(t, e, "--all", "--worktime", "--grep", "PARENT-KEY"); !strings.Contains(out, "total\t30m\n") {
+	if _, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "PARENT-KEY"); !strings.Contains(out, "total\t30m\n") {
 		t.Fatalf("the activity of the keyless child is lost: %q", out)
 	}
 }

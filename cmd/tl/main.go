@@ -82,9 +82,9 @@ path (Claude Code or codex rollout).
                 No questions is an empty successful result (exit 0).
   --worktime    Jira worktime for --grep; a key chunk starts at a key event
                 and ends at the last activity within --key-gap after the last
-                key match (inclusive; default 30m). Activity events: messages
+                key match (inclusive; default 15m). Activity events: messages
                 (user, ask, peer, agent, notes), tool calls and results; gaps > --gap
-                split activity (default 15m). Key roles: user, agent, cmd,
+                split activity (default 3m). Key roles: user, agent, cmd,
                 note/prompt, peer; out is not searched.
                 A bare --grep key matches as a whole word (any script) only in
                 --worktime; a key with regex characters stays as written.
@@ -96,8 +96,8 @@ path (Claude Code or codex rollout).
                 commands is not counted; codex rollouts need --codex. A lone event
                 is 1m. Midnight crossings split at local midnight; day rows
                 round up to 15m and total sums the rounded rows.
-  --gap D       activity split threshold (default 15m)
-  --key-gap D   maximum time after a key match to keep a key chunk open (default 30m)
+  --gap D       activity split threshold (default 3m)
+  --key-gap D   maximum time after a key match to keep a key chunk open (default 15m)
   --wait PROG [SUB]  nearest-rank percentile of program wait time in milliseconds
                 (default --q 50; example: --all --since 24h --wait 'tk done' --q 95)
                 Read from files, completed calls are cached in $XDG_CACHE_HOME/akit/tl-wait

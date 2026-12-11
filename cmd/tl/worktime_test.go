@@ -82,6 +82,12 @@ func workChildPath(dir string) string {
 	return filepath.Join(dir, workParentID, "subagents", "agent-a1b2c3d4e5f6.jsonl")
 }
 
+// runWorktime runs tl with gaps as wide as the synthetic sessions here need.
+func runWorktime(t *testing.T, e env, args ...string) (int, string, string) {
+	t.Helper()
+	return runTL(t, e, append([]string{"--gap", "15m", "--key-gap", "30m"}, args...)...)
+}
+
 func TestActivitySegmentsSplitAtLongGaps(t *testing.T) {
 	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.Local)
 	got := activitySegments([]time.Time{base, base.Add(40 * time.Minute)}, 15*time.Minute)
@@ -165,7 +171,7 @@ func TestWorktimeUnionsMatchingSessionsAndIgnoresOthers(t *testing.T) {
 	write("10000000-0000-4000-8000-000000000001", a)
 	write("20000000-0000-4000-8000-000000000002", b)
 	write("30000000-0000-4000-8000-000000000003", other)
-	code, out, errOut := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-10-25T09:00:00Z")
+	code, out, errOut := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-10-25T09:00:00Z")
 	if code != 0 || errOut != "" || !strings.Contains(out, "total\t1h 30m") {
 		t.Fatalf("code %d, stderr %q, output:\n%s", code, errOut, out)
 	}
@@ -173,7 +179,7 @@ func TestWorktimeUnionsMatchingSessionsAndIgnoresOthers(t *testing.T) {
 
 func TestWorktimeNoMatchingSessionReturnsOne(t *testing.T) {
 	e := fakeHome(t)
-	code, out, _ := runTL(t, e, "--all", "--worktime", "--grep", "absent-key")
+	code, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "absent-key")
 	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
 		t.Fatalf("code %d, output %q", code, out)
 	}
@@ -197,7 +203,7 @@ func TestWorktimeReportsEachLocalDayAcrossMidnight(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-04-05T00:00:00+02:00", "--until", "2026-04-07T00:00:00+02:00")
+	code, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-04-05T00:00:00+02:00", "--until", "2026-04-07T00:00:00+02:00")
 	if code != 0 || !strings.Contains(out, "2026-04-05\t15m") || !strings.Contains(out, "2026-04-06\t15m") {
 		t.Fatalf("code %d, output:\n%s", code, out)
 	}
@@ -227,7 +233,7 @@ func TestWorktimeCollidingCodexIDsStayDistinct(t *testing.T) {
 		}
 		writeWorkFile(t, path, strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"))
 	}
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T00:00:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--codex", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T00:00:00+01:00")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t30m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -244,7 +250,7 @@ func TestWorktimeRegexMatchesDecodedText(t *testing.T) {
 			start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 			rows := []string{workRecord(t, "user", start, tc.content, "human"), workRecord(t, "agent", start.Add(10*time.Minute), "work", "")}
 			writeWorkFile(t, workParentPath(dir), rows)
-			code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", tc.pattern)
+			code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", tc.pattern)
 			if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 				t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 			}
@@ -264,7 +270,7 @@ func TestWorktimeCodexTokenCountSyntheticTextPassesRawPrefilter(t *testing.T) {
 	}
 	writeWorkFile(t, path, rows)
 
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--worktime", "--grep", "100%", "--since", "2026-11-10T00:00:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--codex", "--worktime", "--grep", "100%", "--since", "2026-11-10T00:00:00+01:00")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") || !strings.Contains(out, "total\t15m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -289,7 +295,7 @@ func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
 				rows = append(rows, `{"type":"assistant","timestamp":"2026-11-10T09:12:00Z","message":{"role":"assistant","content":"plain string"}}`)
 			}
 			writeWorkFile(t, workParentPath(dir), rows)
-			code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+			code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 			if code != 0 || !strings.Contains(out, "2026-11-10\t15m\n") || strings.Contains(out, "warning:") {
 				t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 			}
@@ -311,7 +317,7 @@ func TestWorktimeParentChildIsClippedToSinceUntil(t *testing.T) {
 	child := workRows(t, start.Add(4*time.Minute), start.Add(40*time.Minute), 5*time.Minute,
 		func(at time.Time) string { return workRecord(t, "agent", at, "child", "") })
 	writeWorkFile(t, workChildPath(dir), child)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T10:10:00+01:00", "--until", "2026-11-10T10:20:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T10:10:00+01:00", "--until", "2026-11-10T10:20:00+01:00")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -325,7 +331,7 @@ func TestWorktimeChildBeforeParentChunkIsExcluded(t *testing.T) {
 	child := workRows(t, start, start.Add(20*time.Minute), 5*time.Minute,
 		func(at time.Time) string { return workRecord(t, "agent", at, "child", "") })
 	writeWorkFile(t, workChildPath(dir), child)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -357,7 +363,7 @@ func TestWorktimeUsesDefaultSevenDayWindow(t *testing.T) {
 	e, dir := workHome(t)
 	old := time.Date(2026, 11, 2, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	writeWorkFile(t, workParentPath(dir), []string{workRecord(t, "user", old, "KEY-123", "human"), workRecord(t, "agent", old.Add(10*time.Minute), "work", "")})
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != exitNone || stderr != "" || !strings.Contains(out, "no activity in the selected time window") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -372,7 +378,7 @@ func TestWorktimeActivityRolesIncludeToolCallsAndCodexResultRoles(t *testing.T) 
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	writeWorkFile(t, workParentPath(dir), []string{workRecord(t, "user", start, "KEY-123", "human"), workRecord(t, "cmd", start.Add(10*time.Minute), "echo work", "")})
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -404,8 +410,26 @@ func TestWorktimeKeyInCommandArgumentsCountsAsMention(t *testing.T) {
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := []string{workRecord(t, "cmd", start, "tl --worktime --grep KEY-123", ""), workRecord(t, "agent", start.Add(10*time.Minute), "work", "")}
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
+		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
+	}
+}
+
+// A session that waits for the machine, five minutes a call, works only between the waits.
+func TestWorktimeWaitsAreNotWork(t *testing.T) {
+	e, dir := workHome(t)
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
+	rows := []string{workRecord(t, "agent", start, "KEY-123 sent to the queue", "")}
+	for minute := 0; minute < 120; minute += 6 {
+		at := start.Add(time.Duration(minute) * time.Minute)
+		rows = append(rows, workRecord(t, "cmd", at, "wfor KEY-123", ""),
+			workRecord(t, "out", at.Add(5*time.Minute), "not yet", ""),
+			workRecord(t, "agent", at.Add(5*time.Minute+30*time.Second), "still waits", ""))
+	}
+	writeWorkFile(t, workParentPath(dir), rows)
+	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	if code != 0 || stderr != "" || out != "2026-11-10\t30m\ntotal\t30m\n" {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
 }
@@ -420,7 +444,7 @@ func TestWorktimeKeyWindowStartsAtFirstMention(t *testing.T) {
 		return workRecord(t, "agent", at, "other task", "")
 	})
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", `\bKEY-123\b`)
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", `\bKEY-123\b`)
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t30m\n") {
 		t.Fatalf("code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -434,7 +458,7 @@ func TestWorktimeKeyRoles(t *testing.T) {
 		rows = append(rows, workRows(t, start.Add(5*time.Minute), start.Add(30*time.Minute), 5*time.Minute,
 			func(at time.Time) string { return workRecord(t, "agent", at, "work", "") })...)
 		writeWorkFile(t, workParentPath(dir), rows)
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+		code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 		if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t30m\n") {
 			t.Fatalf("code %d, out %q, err %q", code, out, stderr)
 		}
@@ -448,7 +472,7 @@ func TestWorktimeKeyRoles(t *testing.T) {
 		rows = append(rows, workRows(t, start.Add(15*time.Minute), start.Add(40*time.Minute), 5*time.Minute,
 			func(at time.Time) string { return workRecord(t, "agent", at, "child work", "") })...)
 		writeWorkFile(t, workChildPath(dir), rows)
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+		code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 		if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t30m\n") {
 			t.Fatalf("code %d, out %q, err %q", code, out, stderr)
 		}
@@ -460,7 +484,7 @@ func TestWorktimeKeyRoles(t *testing.T) {
 		rows = append(rows, workRecord(t, "cmd", start.Add(2*time.Hour+time.Minute), "ls files", ""),
 			workRecord(t, "out", start.Add(2*time.Hour+2*time.Minute), "KEY-123.txt", ""))
 		writeWorkFile(t, workParentPath(dir), rows)
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+		code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 		if code != exitNone || !strings.Contains(out, "no sessions with matching key") || stderr != "" {
 			t.Fatalf("code %d, out %q, err %q", code, out, stderr)
 		}
@@ -478,7 +502,7 @@ func TestWorktimeParentWaitsForChild(t *testing.T) {
 	child := workRows(t, start.Add(time.Minute+58*time.Millisecond), start.Add(55*time.Minute), 5*time.Minute,
 		func(at time.Time) string { return workRecord(t, "agent", at, "child work", "") })
 	writeWorkFile(t, workChildPath(dir), child)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t1h\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -492,7 +516,7 @@ func TestWorktimeKeyGapDoesNotCarryActivityFromPreviousDay(t *testing.T) {
 	rows = append(rows, workRows(t, today, today.Add(2*time.Hour), 5*time.Minute,
 		func(at time.Time) string { return workRecord(t, "agent", at, "continuing", "") })...)
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", `\bKEY-123\b`, "--since", "2026-11-10T10:00:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", `\bKEY-123\b`, "--since", "2026-11-10T10:00:00+01:00")
 	if code != exitNone || stderr != "" || !strings.Contains(out, "no activity in the selected time window") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -508,7 +532,7 @@ func TestWorktimeFindsKeyBeforeSinceAndClipsItsChunk(t *testing.T) {
 		return workRecord(t, "agent", at, "work", "")
 	})
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T10:00:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-11-10T10:00:00+01:00")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -524,7 +548,7 @@ func TestWorktimeClipsActivityAtUntil(t *testing.T) {
 		return workRecord(t, "agent", at, "work", "")
 	})
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123", "--until", "2026-11-10T10:00:00+01:00")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--until", "2026-11-10T10:00:00+01:00")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t30m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -539,7 +563,7 @@ func TestWorktimeDayRowsAreRoundedAndSummed(t *testing.T) {
 		workRecord(t, "user", start.Add(14*time.Hour+55*time.Minute), "KEY-123", "human"),
 		workRecord(t, "user", start.Add(15*time.Hour+5*time.Minute), "KEY-123", "human")}
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	want := "2026-11-10\t15m\n2026-11-11\t15m\ntotal\t30m\n"
 	if code != 0 || stderr != "" || out != want {
 		t.Fatalf("code %d, output %q, stderr %q; want %q", code, out, stderr, want)
@@ -552,7 +576,7 @@ func TestWorktimeMissingParentWarnsAndKeepsChild(t *testing.T) {
 	rows := workRows(t, start, start.Add(30*time.Minute), 5*time.Minute,
 		func(at time.Time) string { return workRecord(t, "agent", at, "KEY-123 child", "") })
 	writeWorkFile(t, workChildPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || !strings.Contains(out, "2026-11-10\t30m\n") || !strings.Contains(stderr, "warning: parent transcript") || strings.Contains(out, "warning:") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, stderr)
 	}
@@ -586,8 +610,8 @@ func TestWorktimeRejectsOtherOutputFlagsAndUnboundGap(t *testing.T) {
 		t.Fatalf("--key-gap without --worktime error = %v", err)
 	}
 	defaults, err := parseArgs([]string{"--all", "--worktime", "--grep", "KEY-123"}, now)
-	if err != nil || defaults.keyGap != 30*time.Minute {
-		t.Fatalf("default --key-gap = %s, err %v; want 30m", defaults.keyGap, err)
+	if err != nil || defaults.gap != 3*time.Minute || defaults.keyGap != 15*time.Minute {
+		t.Fatalf("default --gap = %s, --key-gap = %s, err %v; want 3m, 15m", defaults.gap, defaults.keyGap, err)
 	}
 	if _, err := parseArgs([]string{"--all", "--worktime", "--grep", "KEY-123", "--key-gap", "30m"}, now); err != nil {
 		t.Fatalf("--key-gap with --worktime rejected: %v", err)
@@ -665,7 +689,7 @@ func TestWorktimeKeyGapSplitsContinuousSession(t *testing.T) {
 		return workRecord(t, "agent", at, "other ticket", "")
 	})
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t1h\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -687,7 +711,7 @@ func TestWorktimeChildCountsOnlyWhenStartedInsideKeyChunk(t *testing.T) {
 		func(at time.Time) string { return workRecord(t, "agent", at, "outside work", "") })
 	writeWorkFile(t, workChildPath(dir), inside)
 	writeWorkFile(t, filepath.Join(dir, workParentID, "subagents", "agent-b2c3d4e5f6a7b8c.jsonl"), outside)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t1h 30m\n") {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -748,7 +772,7 @@ func TestWorktimeBareKeyUsesWordBoundaries(t *testing.T) {
 		start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 		rows := []string{workRecord(t, "user", start, "KEY-123", "human"), workRecord(t, "agent", start.Add(20*time.Minute), "work", "")}
 		writeWorkFile(t, workParentPath(dir), rows)
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-12")
+		code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-12")
 		if code != exitNone || stderr != "" || !strings.Contains(out, "no sessions with matching key") {
 			t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 		}
@@ -762,7 +786,7 @@ func TestWorktimeBareKeyUsesWordBoundaries(t *testing.T) {
 		start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 		rows := []string{workRecord(t, "user", start, "please work on (KEY-12)", "human"), workRecord(t, "agent", start.Add(20*time.Minute), "work", "")}
 		writeWorkFile(t, workParentPath(dir), rows)
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-12")
+		code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-12")
 		if code != 0 || stderr != "" || !strings.Contains(out, "2026-11-10\t15m\n") {
 			t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 		}
