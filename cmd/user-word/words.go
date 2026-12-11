@@ -1204,12 +1204,15 @@ func briefUnindexed(home string, candidates []string, from, until time.Time) ([]
 // scanBriefDatabaseRows reconstructs quote hits and their nearby context from ordered events rows. Ask records need
 // raw because events stores their displayed text, not the answer text used for matching.
 func scanBriefDatabaseRows(rows [][]string, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) ([]briefQuoteScanResult, error) {
-	states, paths, allKeys, err := briefDatabaseStates(rows, func(path string) int64 {
+	states, paths, allKeys, err := briefDatabaseStates(rows, func(path string) (int64, error) {
 		info, err := os.Stat(path)
-		if err != nil {
-			return -1
+		if errors.Is(err, os.ErrNotExist) {
+			return -1, nil // gone: no size the table has
 		}
-		return info.Size()
+		if err != nil {
+			return 0, fmt.Errorf("transcript size: %w", err)
+		}
+		return info.Size(), nil
 	})
 	if err != nil {
 		return nil, err
@@ -1251,7 +1254,7 @@ type briefDatabaseState struct {
 }
 
 // briefDatabaseStates asks for the size of each transcript once; a size below zero is a transcript that is not there.
-func briefDatabaseStates(rows [][]string, sizeOf func(string) int64) (map[string]*briefDatabaseState, []string, []rawKey, error) {
+func briefDatabaseStates(rows [][]string, sizeOf func(string) (int64, error)) (map[string]*briefDatabaseState, []string, []rawKey, error) {
 	states := make(map[string]*briefDatabaseState)
 	sizes := make(map[string]int64)
 	var paths []string
@@ -1276,7 +1279,10 @@ func briefDatabaseStates(rows [][]string, sizeOf func(string) int64) (map[string
 		lines, linesErr := strconv.Atoi(row[11])
 		current, known := sizes[row[0]]
 		if !known {
-			current = sizeOf(row[0])
+			var err error
+			if current, err = sizeOf(row[0]); err != nil {
+				return nil, nil, nil, err
+			}
 			sizes[row[0]] = current
 		}
 		if evErr != nil || ingestedErr != nil || sizeErr != nil || linesErr != nil ||

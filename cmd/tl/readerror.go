@@ -108,7 +108,11 @@ func unreadByGlob(pattern string) error {
 				return fmt.Errorf("transcripts not searched: %w", err)
 			}
 			for _, entry := range entries {
-				if ok, err := filepath.Match(part, entry.Name()); err == nil && ok && !entry.Type().IsRegular() {
+				ok, err := filepath.Match(part, entry.Name())
+				if err != nil {
+					return fmt.Errorf("transcripts not searched: pattern %s: %w", pattern, err)
+				}
+				if ok && !entry.Type().IsRegular() {
 					next = append(next, folder+entry.Name()+string(filepath.Separator))
 				}
 			}

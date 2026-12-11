@@ -127,9 +127,15 @@ func argumentWord(word *syntax.Word) (from, to int) {
 	if name == "@" || name == "*" {
 		return first, math.MaxInt
 	}
-	n, err := strconv.Atoi(name)
-	if err != nil || param.Slice != nil {
+	if param.Slice != nil {
 		return 0, 0
+	}
+	n := 0
+	for _, digit := range name {
+		if digit < '0' || digit > '9' || n >= math.MaxInt32 {
+			return 0, 0
+		}
+		n = n*10 + int(digit-'0')
 	}
 	return n, n
 }
@@ -178,6 +184,7 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 			}
 			read[script.String()] = true
 			// The caller wrote no such script: words that are none, as with a keyword for the program, are no error.
+			//nolint:ignored-error // the calls of a script that cannot be read stay as the body of the function has them
 			_ = parseNestedWithBudget(script.String(), script.pos, line, via, w.info.loopCalls[call], w.info.backgroundCalls[call], w.vars, w.calls, w.budget)
 		}
 	}

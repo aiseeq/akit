@@ -318,7 +318,7 @@ func longArrays(q *Query) *Table {
 		columns, values = append(columns, column+" "+kind[2]), append(values, rowEnds.Replace(value))
 		delete(params, name)
 	}
-	if columns == nil {
+	if len(columns) == 0 {
 		return nil
 	}
 	q.Params = params

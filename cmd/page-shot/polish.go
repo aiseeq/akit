@@ -15,7 +15,7 @@ import (
 func polishSettings() (journal string, skipAfter int, err error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("папка настроек: %w", err)
 	}
 	path := filepath.Join(dir, "akit", "polish")
 	data, err := os.ReadFile(path)
@@ -35,7 +35,7 @@ func polishSettings() (journal string, skipAfter int, err error) {
 	if rest, ok := strings.CutPrefix(journal, "~/"); ok {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", 0, err
+			return "", 0, fmt.Errorf("домашняя папка: %w", err)
 		}
 		journal = filepath.Join(home, rest)
 	}
@@ -58,7 +58,7 @@ func recordPolish(page, faults, by string) error {
 	if !strings.Contains(page, "://") {
 		abs, err := filepath.Abs(page)
 		if err != nil {
-			return err
+			return fmt.Errorf("путь страницы: %w", err)
 		}
 		page = abs
 	}
@@ -73,13 +73,13 @@ func recordPolish(page, faults, by string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	row := strings.Join([]string{time.Now().Format(time.DateOnly), page, faults, by}, "\t") + "\n"
+	row := strings.Join([]string{time.Now().In(time.Local).Format(time.DateOnly), page, faults, by}, "\t") + "\n"
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		row = "\n" + row
 	}
 	file, err := os.OpenFile(journal, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("журнал полировки: %w", err)
 	}
 	_, err = file.WriteString(row)
 	if err := errors.Join(err, file.Close()); err != nil {

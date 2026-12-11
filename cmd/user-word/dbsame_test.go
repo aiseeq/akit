@@ -15,9 +15,9 @@ func TestBriefDatabaseStatesStatsOncePerTranscript(t *testing.T) {
 		return []string{"transcript.jsonl", "1", fmt.Sprint(n + 1), fmt.Sprint(1793440800000 + n), "user", "word", "0", "0", "2", "10", "10", "2"}
 	}
 	asked := 0
-	states, _, _, err := briefDatabaseStates([][]string{row(0), row(1)}, func(string) int64 {
+	states, _, _, err := briefDatabaseStates([][]string{row(0), row(1)}, func(string) (int64, error) {
 		asked++
-		return 10
+		return 10, nil
 	})
 	if err != nil {
 		t.Fatal(err)

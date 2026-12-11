@@ -1778,6 +1778,56 @@ func TestStoreFilesManyFitsURI(t *testing.T) {
 	}
 }
 
+// TestTouchedFilesInParts: files that only have a new time or a new description come to the server in inserts of at most
+// maxTouched files, as files with new lines do.
+func TestTouchedFilesInParts(t *testing.T) {
+	defer func(was int) { maxTouched = was }(maxTouched)
+	maxTouched = 3
+	const n = 8
+	h := newHarness(t)
+	line := []byte(`{"type":"user","timestamp":"2026-10-31T10:00:00Z","message":{"role":"user","content":"x"}}` + "\n")
+	var paths []string
+	for i := range n {
+		p := filepath.Join(h.home, ".claude", "projects", testProject, testSession, "subagents", fmt.Sprintf("agent-%02d.jsonl", i))
+		write(t, p, line)
+		paths = append(paths, p)
+	}
+	l := h.loader(nil)
+	inParts := func(what string, change func(path string), pass func()) {
+		t.Helper()
+		for _, p := range paths {
+			change(p)
+		}
+		from := len(h.fake.sentTo("files"))
+		pass()
+		seen := map[string]bool{}
+		for _, s := range h.fake.sentTo("files")[from:] {
+			if len(s.rows) > maxTouched {
+				t.Errorf("%s: an insert of %d files, want at most %d", what, len(s.rows), maxTouched)
+			}
+			for _, row := range s.rows {
+				seen[row[0]] = true
+			}
+		}
+		if len(seen) != n {
+			t.Errorf("%s: rows of %d files written, want %d", what, len(seen), n)
+		}
+	}
+	at := time.Now().Add(-time.Hour)
+	inParts("a new time", func(p string) {
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}, func() { h.pass(l) })
+	inParts("a new description", func(p string) {
+		write(t, strings.TrimSuffix(p, ".jsonl")+".meta.json", []byte(`{"description":"late"}`))
+	}, func() {
+		if err := l.refreshSubMetadata(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // A transcript rewritten at the same size within the second of its load is read again, by a loader that goes on and by
 // one started anew; one that stayed as it was is not.
 func TestRewriteOfSameSizeWithinSecond(t *testing.T) {

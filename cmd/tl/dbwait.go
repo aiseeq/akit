@@ -524,14 +524,11 @@ func bracesMayMake(text, prog string) bool {
 // firstWordMayBegin is bracesMayMake for braces open before text. The word ends at a comma or a blank outside quotes
 // and inner braces.
 func firstWordMayBegin(text, prog string) bool {
-	single, double, escaped, depth := false, false, false, 0
+	var quotes quoting
+	depth := 0
 	for i := range len(text) {
-		plain := !single && !double && !escaped
+		plain := quotes.plain()
 		switch text[i] {
-		case '\'':
-			single = !single && plain
-		case '"':
-			double = double && escaped || !double && plain
 		case ' ', '\t':
 			if plain {
 				return false
@@ -551,19 +548,39 @@ func firstWordMayBegin(text, prog string) bool {
 				depth = max(0, depth-1)
 			}
 		case ',':
-			start := strings.LastIndexFunc(text[:i], func(r rune) bool {
-				return !strings.ContainsRune("_.-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r) && nameParts.Replace(string(r)) != ""
-			})
-			if (start < 0 || strings.ContainsRune("/,{}", rune(text[start]))) && strings.Contains(prog, nameParts.Replace(text[start+1:i])) {
+			if commaMayMake(text[:i], prog) {
 				return true
 			}
 			if plain && depth == 0 {
 				return false
 			}
 		}
-		escaped = text[i] == '\\' && !escaped && !single
+		quotes.next(text[i])
 	}
-	return single || double
+	return quotes.single || quotes.double
+}
+
+// quoting is what the characters so far make of the next one.
+type quoting struct{ single, double, escaped bool }
+
+func (q quoting) plain() bool { return !q.single && !q.double && !q.escaped }
+
+func (q *quoting) next(c byte) {
+	switch plain := q.plain(); c {
+	case '\'':
+		q.single = !q.single && plain
+	case '"':
+		q.double = q.double && q.escaped || !q.double && plain
+	}
+	q.escaped = c == '\\' && !q.escaped && !q.single
+}
+
+// commaMayMake tells whether the word a comma ends after text may be a part of prog.
+func commaMayMake(text, prog string) bool {
+	start := strings.LastIndexFunc(text, func(r rune) bool {
+		return !strings.ContainsRune("_.-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r) && nameParts.Replace(string(r)) != ""
+	})
+	return (start < 0 || strings.ContainsRune("/,{}", rune(text[start]))) && strings.Contains(prog, nameParts.Replace(text[start+1:]))
 }
 
 // waitSelectionEnv names the file with the selection of a call that went to the machine queue.

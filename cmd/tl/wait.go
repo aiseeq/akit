@@ -84,21 +84,30 @@ func splitOptions(args []string, values map[string]int) (options, operands []str
 				i += values[name]
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
-			for j, letter := range arg[1:] {
-				name := string(letter)
-				options = append(options, name)
-				if values[name] > 0 {
-					if j+2 == len(arg) {
-						i += values[name]
-					}
-					break
-				}
-			}
+			names, next := shortOptions(arg[1:], values)
+			options = append(options, names...)
+			i += next
 		default:
 			operands = append(operands, arg)
 		}
 	}
 	return options, operands
+}
+
+// shortOptions tells the options of a group of short ones, and how many of the next arguments are its values.
+func shortOptions(group string, values map[string]int) (options []string, next int) {
+	for j, letter := range group {
+		name := string(letter)
+		options = append(options, name)
+		if values[name] <= 0 {
+			continue
+		}
+		if j+1 == len(group) {
+			next = values[name]
+		}
+		break
+	}
+	return options, next
 }
 
 type waitCall struct {

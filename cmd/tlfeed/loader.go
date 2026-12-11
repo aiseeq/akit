@@ -482,6 +482,9 @@ func (l *loader) refreshSubMetadata() error {
 		if l.refreshSubMeta(f) && f.id != 0 {
 			l.batch.touch(f)
 			changed = append(changed, f)
+			if err := l.flushFull(); err != nil {
+				return err
+			}
 		}
 	}
 	if len(changed) > 0 {
@@ -942,15 +945,23 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		}
 	}
 	f.evLines = max(f.evLines, line-1)
-	if b.raw.Len()+b.events.Len()+b.waits.Len() >= l.cfg.batch || len(b.touched) >= maxTouched {
+	if b.raw.Len()+b.events.Len()+b.waits.Len() >= l.cfg.batch {
 		return l.flush()
 	}
 	return nil
 }
 
-// maxTouched — files in one insert at most: the insert names each with its generation in the query string, which
-// the server takes up to http_max_uri_size (1 MiB by default).
-const maxTouched = 2000
+// flushFull sends the batch once it names as many files as one insert may.
+func (l *loader) flushFull() error {
+	if len(l.batch.touched) < maxTouched {
+		return nil
+	}
+	return l.flush()
+}
+
+// maxTouched — files in one batch: an insert names each with its generation in the query string, which the server
+// takes up to max_query_size (256 KiB by default). A file with no new lines counts too: only its row is written.
+var maxTouched = 2000
 
 // batch — the rows of one insert per table, with the files they came from.
 type batch struct {
@@ -1209,6 +1220,9 @@ func (l *loader) visitAll(paths []string) error {
 		default:
 		}
 		if err := l.visit(p); err != nil {
+			return err
+		}
+		if err := l.flushFull(); err != nil {
 			return err
 		}
 		if l.cfg.once {
