@@ -1204,7 +1204,13 @@ func briefUnindexed(home string, candidates []string, from, until time.Time) ([]
 // scanBriefDatabaseRows reconstructs quote hits and their nearby context from ordered events rows. Ask records need
 // raw because events stores their displayed text, not the answer text used for matching.
 func scanBriefDatabaseRows(rows [][]string, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) ([]briefQuoteScanResult, error) {
-	states, paths, allKeys, err := briefDatabaseStates(rows)
+	states, paths, allKeys, err := briefDatabaseStates(rows, func(path string) int64 {
+		info, err := os.Stat(path)
+		if err != nil {
+			return -1
+		}
+		return info.Size()
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1244,8 +1250,10 @@ type briefDatabaseState struct {
 	stale    bool
 }
 
-func briefDatabaseStates(rows [][]string) (map[string]*briefDatabaseState, []string, []rawKey, error) {
+// briefDatabaseStates asks for the size of each transcript once; a size below zero is a transcript that is not there.
+func briefDatabaseStates(rows [][]string, sizeOf func(string) int64) (map[string]*briefDatabaseState, []string, []rawKey, error) {
 	states := make(map[string]*briefDatabaseState)
+	sizes := make(map[string]int64)
 	var paths []string
 	var keys []rawKey
 	for _, row := range rows {
@@ -1266,9 +1274,13 @@ func briefDatabaseStates(rows [][]string) (map[string]*briefDatabaseState, []str
 		ingested, ingestedErr := strconv.ParseInt(row[9], 10, 64)
 		size, sizeErr := strconv.ParseInt(row[10], 10, 64)
 		lines, linesErr := strconv.Atoi(row[11])
-		stat, statErr := os.Stat(row[0])
-		if evErr != nil || ingestedErr != nil || sizeErr != nil || linesErr != nil || statErr != nil ||
-			stat.Size() != size || ingested != stat.Size() || evLines < 0 || evLines < lines {
+		current, known := sizes[row[0]]
+		if !known {
+			current = sizeOf(row[0])
+			sizes[row[0]] = current
+		}
+		if evErr != nil || ingestedErr != nil || sizeErr != nil || linesErr != nil ||
+			current != size || ingested != current || evLines < 0 || evLines < lines {
 			state.stale = true
 		}
 		l, key, ok, err := eventLine(row[1], row[2], row[3], row[4], row[5], row[6])
@@ -1391,6 +1403,9 @@ func briefDatabaseAgentBefore(lines []line, at int, rawKeys map[int]rawKey, raw 
 
 // The file scanner filters raw JSON records before parsing. Apply that same short word edge check to event text.
 func briefDatabaseQuoteMatch(l line, fragments []string) bool {
+	if l.ask {
+		return matchesBriefQuote(l, fragments)
+	}
 	text := searchableText(l)
 	for _, fragment := range fragments {
 		if matchesBriefQuote(l, []string{fragment}) && prefilter(briefQuoteFragment(fragment))(jsonEscaped(text)) {
@@ -3800,7 +3815,7 @@ func briefLinkHitsUntil(word briefWord, e env, contexts map[string][]line, until
 		return nil, "", fmt.Errorf("stat transcript %s: %w", path, err)
 	}
 	lines, err := contextLines(path, contexts)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errDatabaseFailed) {
 		return nil, "transcript not found", nil
 	}
 	if err != nil {
@@ -3870,11 +3885,17 @@ func lastBriefLinkHit(path string, lines []line, fragment string) ([]hit, string
 	return []hit{{path: path, line: last}}, note, nil
 }
 
+// errDatabaseFailed marks a transcript that only the database still had.
+var errDatabaseFailed = errors.New("database did not answer")
+
 func contextLines(path string, contexts map[string][]line) ([]line, error) {
 	if lines, ok := contexts[path]; ok {
 		return lines, nil
 	}
 	lines, err := readLines(path, nil)
+	if errors.Is(err, fs.ErrNotExist) && activeWordDB != nil && activeWordDB.failed.Load() {
+		return nil, fmt.Errorf("%w: %w", errDatabaseFailed, err)
+	}
 	if err != nil {
 		return nil, err
 	}
