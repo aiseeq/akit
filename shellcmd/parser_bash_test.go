@@ -158,6 +158,39 @@ func TestPrefixOfArrayDeclarationIsWrite(t *testing.T) {
 	}
 }
 
+func TestDashesAfterTimeAreItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want []string
+	}{
+		{"time -- rm -f x", []string{"time", "rm -f x"}},
+		{"time -p -- rm -f x", []string{"time", "rm -f x"}},
+		{"time -- rm x | cat", []string{"time", "rm x", "cat"}},
+		{"time -- A=1 rm x", []string{"time", "rm x"}},
+		{"time -- time -- rm x", []string{"time", "time", "rm x"}},
+		{"x=$(time -- rm x)", []string{"time", "rm x"}},
+		{"A=1 export B; time -- rm x", []string{"export B", "time", "rm x"}},
+		{"cat <<E; time -- rm x\n$(time -- rm y)\nE", []string{"cat", "time", "rm y", "time", "rm x"}},
+		{`time "--" rm x`, []string{"time", "-- rm x"}},
+		{"time A=1 -- rm x", []string{"time", "-- rm x"}},
+		{"time --x rm x", []string{"time", "--x rm x"}},
+		{"time rm -- x", []string{"time", "rm -- x"}},
+		{"time", []string{"time"}},
+		{"time # --", []string{"time"}},
+	} {
+		if got := callLines(t, tc.src); !slices.Equal(got, tc.want) {
+			t.Errorf("Calls(%q) = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+	calls, err := Calls("time -p -- rm -f x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rm := calls[1]; rm.Name != "rm" || !slices.Equal(rm.Via, []string{"time"}) || rm.Offset != len("time -p -- ") {
+		t.Errorf("call = %+v", rm)
+	}
+}
+
 func TestPrefixedDeclarationOfArray(t *testing.T) {
 	for _, tc := range []struct {
 		src  string

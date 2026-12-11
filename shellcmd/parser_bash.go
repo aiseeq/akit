@@ -17,8 +17,8 @@ const parserMaskLimit = 16
 
 // parseBash parses src as Bash and gives every caller the tree and the errors the rest of the package is built on:
 // an unclosed here-document is an error unless a closing backquote ends it, a declaration builtin after prefix
-// assignments is an ordinary call unless an argument is an array, a coprocess is one command of its pipeline, and
-// only a whole line closes a here-document.
+// assignments is an ordinary call unless an argument is an array, a coprocess is one command of its pipeline, `--`
+// after the keyword time ends its options, and only a whole line closes a here-document.
 func parseBash(src string, keepComments bool) (*syntax.File, error) {
 	options := []syntax.ParserOption{syntax.Variant(syntax.LangBash)}
 	if keepComments {
@@ -26,14 +26,14 @@ func parseBash(src string, keepComments bool) (*syntax.File, error) {
 	}
 	parser := syntax.NewParser(options...)
 	var masks parserMasks
-	plain := !strings.Contains(src, "<<") && !mayDeclare(src)
+	plain := !strings.Contains(src, "<<") && !mayDeclare(src) && !(strings.Contains(src, "time") && strings.Contains(src, "--"))
 	file, src, err := masks.parse(parser, src)
 	if err != nil || plain {
 		return file, err
 	}
 	for range parserMaskLimit {
 		diff := parserDifferences(file, src)
-		if len(diff.midLine) == 0 && len(diff.coprocs) == 0 {
+		if len(diff.midLine) == 0 && len(diff.coprocs) == 0 && len(diff.timeDashes) == 0 {
 			if unclosed := firstUnclosed(file, diff.unclosed); unclosed != nil {
 				return nil, syntax.ParseError{Pos: unclosed.Pos(), Text: fmt.Sprintf("unclosed here-document %#q", heredocStop(unclosed.Word))}
 			}
@@ -159,6 +159,7 @@ type parserDifference struct {
 	midLine      []*syntax.Redirect
 	coprocs      []*syntax.CoprocClause
 	declarations []*syntax.DeclClause
+	timeDashes   []int
 }
 
 func parserDifferences(file *syntax.File, src string) parserDifference {
@@ -177,6 +178,10 @@ func parserDifferences(file *syntax.File, src string) parserDifference {
 		case *syntax.CoprocClause:
 			if coprocMisread(node) {
 				diff.coprocs = append(diff.coprocs, node)
+			}
+		case *syntax.TimeClause:
+			if offset := timeDashes(node); offset >= 0 && strings.HasPrefix(src[min(offset, len(src)):], "--") {
+				diff.timeDashes = append(diff.timeDashes, offset)
 			}
 		case *syntax.DeclClause:
 			if len(node.Assigns) > 0 && !slices.ContainsFunc(node.Args, func(arg *syntax.Assign) bool { return arg.Array != nil }) {
@@ -223,7 +228,7 @@ func closingLineStart(redirect *syntax.Redirect, src string) int {
 // and keeps it so before a pipe, a redirection or a keyword, it never reads the word as an assignment, and it never
 // reads it as the descriptor of the redirection right after it.
 func coprocMisread(clause *syntax.CoprocClause) bool {
-	stmt := coprocStmt(clause)
+	stmt := firstOfPipeline(clause.Stmt)
 	switch cmd := stmt.Cmd.(type) {
 	case nil, *syntax.DeclClause, *syntax.LetClause, *syntax.TimeClause:
 		return clause.Name != nil
@@ -243,8 +248,21 @@ func coprocMisread(clause *syntax.CoprocClause) bool {
 	return false
 }
 
-func coprocStmt(clause *syntax.CoprocClause) *syntax.Stmt {
-	stmt := clause.Stmt
+// timeDashes is where the `--` right after time and its options is, which the parser takes for the timed command,
+// or -1.
+func timeDashes(clause *syntax.TimeClause) int {
+	if clause.Stmt == nil {
+		return -1
+	}
+	stmt := firstOfPipeline(clause.Stmt)
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 || call.Args[0].Lit() != "--" {
+		return -1
+	}
+	return int(stmt.Pos().Offset())
+}
+
+func firstOfPipeline(stmt *syntax.Stmt) *syntax.Stmt {
 	for {
 		binary, ok := stmt.Cmd.(*syntax.BinaryCmd)
 		if !ok {
@@ -309,6 +327,10 @@ func (m *parserMasks) apply(src string, diff parserDifference) (string, error) {
 			if err := m.maskCoproc(masked, clause); err != nil {
 				return "", err
 			}
+		}
+	case len(diff.timeDashes) > 0:
+		for _, offset := range diff.timeDashes {
+			copy(masked[offset:], "  ")
 		}
 	default:
 		m.declarations = setDefault(m.declarations)
