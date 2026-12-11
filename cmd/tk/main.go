@@ -377,7 +377,7 @@ func journalTimeCandidate(o options, value string) (string, string) {
 	if suspect, ok := timearg.GuessedTime(value); ok {
 		return suspect, "похоже на угаданное время"
 	}
-	if suspect := futureApproxTime(value, o.timeNow); suspect != "" {
+	if suspect := futureApproxTime(value, o.by, o.timeNow); suspect != "" {
 		return suspect, "похоже на время позже метки записи"
 	}
 	return "", ""
@@ -446,7 +446,12 @@ func markedGuessedTime(o options, value string) string {
 	return marked
 }
 
-func futureApproxTime(value string, now time.Time) string {
+func futureApproxTime(value, author string, now time.Time) string {
+	if word, rest, ok := strings.Cut(strings.TrimLeft(value, " "), " "); ok && namesAuthor(strings.TrimRight(word, ",:"), author) {
+		if suspect := futureApproxTime(rest, "", now); suspect != "" {
+			return suspect
+		}
+	}
 	found := approxTime.FindAllStringSubmatchIndex(value, -1)
 	if ix := timearg.LeadingClockMatch(value); ix != nil && !timeRange.MatchString(strings.TrimLeft(timearg.NormalizeSpaces(value[ix[1]:]), " ")) {
 		found = append(found, ix)
@@ -459,7 +464,23 @@ func futureApproxTime(value string, now time.Time) string {
 			return strings.TrimSpace(value[ix[0]:ix[1]])
 		}
 	}
+	for _, ix := range timeOfFact.FindAllStringSubmatchIndex(value, -1) {
+		after := value[ix[1]:]
+		if day := dayAfterTime.FindStringSubmatch(after); day != nil && day[1] != now.Format("02.01") ||
+			after != "" && after[0] >= '0' && after[0] <= '9' || timeRange.MatchString(strings.TrimLeft(timearg.NormalizeSpaces(after), " ")) {
+			continue
+		}
+		// much later is a plan, not the time of a fact
+		if futureTime("text", value, ix, now) != nil && futureTime("text", value, ix, now.Add(15*time.Minute)) == nil {
+			return strings.TrimLeftFunc(value[ix[0]:ix[1]], func(r rune) bool { return !unicode.IsLetter(r) })
+		}
+	}
 	return ""
+}
+
+// namesAuthor: слово называет автора заметки.
+func namesAuthor(word, author string) bool {
+	return author != "" && (strings.EqualFold(word, author) || author == "lead" && strings.EqualFold(word, "лид"))
 }
 
 // futureTime проверяет одно найденное время: группы ix — дата, час, минута.
@@ -492,6 +513,12 @@ func futureTime(flag, value string, ix []int, now time.Time) error {
 
 // approxTime — «~ЧЧ:ММ», приблизительное время в тексте, с датой перед ним, если она есть («31.10 ~03:00»).
 var approxTime = regexp.MustCompile(`(?:(\d\d\.\d\d|\d{4}-\d\d-\d\d)\s+)?~\s?([01]\d|2[0-3]):([0-5]\d)`)
+
+// timeOfFact — «на ЧЧ:ММ», время, на которое верен факт; в кавычках — чужие слова.
+var timeOfFact = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}«"„])на\s+(?:(\d\d\.\d\d|\d{4}-\d\d-\d\d)\s+)?([01]\d|2[0-3]):([0-5]\d)`)
+
+// dayAfterTime — дата после времени: «на 13:10 CET 08.12».
+var dayAfterTime = regexp.MustCompile(`^\s*(?:[A-Z]{3,4}\s+)?(\d\d\.\d\d)(?:\D|$)`)
 
 // timeRange — продолжение промежутка после времени: «-18:00», « – 18:00».
 var timeRange = regexp.MustCompile(`^[-–—]\s*([01]?\d|2[0-3]):[0-5]\d(?:$|\D)`)
