@@ -414,15 +414,13 @@ func (d *dbPath) allFilePredicate() where {
 }
 
 func (d *dbPath) sessionFilePredicate() (where, error) {
-	w := where{params: map[string]string{}}
 	args := d.opts.args
 	if len(args) == 0 && d.e.sessionID != "" {
 		args = []string{d.e.sessionID}
 	}
 	if len(args) == 0 {
-		return where{sql: "0", params: w.params}, nil
+		return where{sql: "0"}, nil
 	}
-	var ids, paths []string
 	alive, aliveErr := session.ForHome(d.e.home).Alive()
 	if aliveErr != nil && len(alive) == 0 {
 		return where{}, fmt.Errorf("read live session names: %w", aliveErr)
@@ -430,40 +428,14 @@ func (d *dbPath) sessionFilePredicate() (where, error) {
 	if aliveErr != nil && d.trace != nil {
 		fmt.Fprintf(d.trace, "tl: db live session registry: %v\n", aliveErr)
 	}
-	for _, arg := range args {
-		if id, _, ok, err := transcript.ParseEventRef(arg); ok && err == nil {
-			arg = id
-		}
-		arg = sessionArg(arg, d.e.home)
-		if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, "/") {
-			paths = append(paths, arg)
-			continue
-		}
-		if in, ok := alive[arg]; ok {
-			ids = append(ids, in.SessionID)
-		} else if len(arg) >= 6 {
-			ids = append(ids, arg)
-		}
-	}
-	var conds []string
-	if len(paths) > 0 {
-		w.params["find_paths"] = chStrings(paths)
-		conds = append(conds, "path IN {find_paths:Array(String)}")
-	}
-	for i, id := range ids {
-		key := fmt.Sprintf("find_id_%d", i)
-		w.params[key] = id
-		// a session id finds what the files find (transcriptPatterns): codex-ext only by its path
-		conds = append(conds, "(kind != '"+transcriptdb.KindCodexExt+"' AND (startsWith(session, {"+key+":String}) OR position(path, {"+key+":String}) > 0))")
-	}
-	if len(conds) == 0 {
-		return where{sql: "0", params: w.params}, nil
+	find, params := transcript.RefFilesWhere(d.e.home, args, alive)
+	if find == "" {
+		return where{sql: "0"}, nil
 	}
 	if d.opts.subagents {
-		conds = append(conds, "parent IN (SELECT session FROM files FINAL WHERE "+strings.Join(conds, " OR ")+")")
+		find += " OR parent IN (SELECT session FROM files FINAL WHERE " + find + ")"
 	}
-	w.sql = "(" + strings.Join(conds, " OR ") + ")"
-	return w, nil
+	return where{sql: "(" + find + ")", params: params}, nil
 }
 
 // fields reads typed fields of one answer row; the first that does not parse is kept in err.
@@ -612,7 +584,7 @@ func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
 }
 
 func (d *dbPath) find(arg string) (string, error) {
-	src, _, _, err := d.findEvents(sessionArg(arg, d.e.home))
+	src, _, _, err := d.findEvents(transcript.RefName(arg, d.e.home))
 	if err != nil {
 		return "", err
 	}
@@ -1527,7 +1499,7 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
 	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
-	fullRef = fmt.Sprintf("%s:%d", sessionArg(ref.id, d.e.home), ref.line)
+	fullRef = fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
 	src, _, events, err := d.findEvents(fullRef)
 	if err != nil {
 		if !errors.Is(err, transcript.ErrEventQuery) {

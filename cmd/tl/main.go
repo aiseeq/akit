@@ -848,7 +848,7 @@ func hasMissingExplicitPath(args []string, home string) bool {
 		if ok && err == nil {
 			arg = id
 		}
-		arg = sessionArg(arg, home)
+		arg = transcript.RefName(arg, home)
 		if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
 			if _, err := os.Stat(arg); errors.Is(err, os.ErrNotExist) {
 				return true

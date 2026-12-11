@@ -100,7 +100,7 @@ func (a *answer) pinCurrent(id, path string) {
 // transcript of the id on its own, so a backend that takes another transcript for it still differs. It lists no
 // transcripts: the answer waits for it. An error — the argument is not pinned and the repeat looks it up anew.
 func sessionInput(arg, home, path string) (string, error) {
-	name := sessionArg(arg, home)
+	name := transcript.RefName(arg, home)
 	if strings.HasSuffix(name, ".jsonl") || strings.Contains(name, "/") {
 		return "", nil
 	}

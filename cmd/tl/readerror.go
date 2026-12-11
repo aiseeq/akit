@@ -31,7 +31,7 @@ func failureCode(err error) int {
 // all the places it is looked for in were read. The places are read again here and not in every search: an answer that
 // is found needs none of it.
 func searchError(arg, home string, err error) error {
-	arg = sessionArg(arg, home)
+	arg = transcript.RefName(arg, home)
 	if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
 		return err
 	}
@@ -50,7 +50,7 @@ func searchError(arg, home string, err error) error {
 
 // refError is the error of reading an event of a session: an event of a session that is there was not read.
 func refError(ref eventRef, home string, err error) error {
-	id := sessionArg(ref.id, home)
+	id := transcript.RefName(ref.id, home)
 	if strings.HasPrefix(id, idPrefix) { // ResolveEventRef would take a second prefix off
 		return err
 	}

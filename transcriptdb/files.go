@@ -58,6 +58,7 @@ type File struct {
 	EvLines     uint32 `json:"ev_lines"` // the lines events hold
 	Bad         uint32 `json:"bad"`      // the lines that did not parse
 	Tail        uint64 `json:"tail"`     // TailSum of the loaded bytes
+	LoadedMS    int64  `json:"loaded_ms"`
 }
 
 // EventsWhole: events give the same as the first Ingested bytes of the file of that size: every loaded line is parsed,
@@ -111,7 +112,7 @@ func DateTimeParam(t time.Time) string { return t.UTC().Format(time.DateTime) }
 func (c *Client) Files(ctx context.Context, where string, params map[string]string) ([]File, error) {
 	q := Query{Name: "files", Params: params, SQL: "SELECT file_id, path, kind, project, session, parent, " +
 		"description, " +
-		"toInt64(toUnixTimestamp(mtime)) AS mtime_s, toInt64(toUnixTimestamp64Milli(toDateTime64(mtime, 3))) AS mtime_ms, size, ingested, lines, dirty, ev_lines, bad, tail FROM " + c.db + ".files FINAL WHERE " + where +
+		"toInt64(toUnixTimestamp(mtime)) AS mtime_s, toInt64(toUnixTimestamp64Milli(toDateTime64(mtime, 3))) AS mtime_ms, size, ingested, lines, dirty, ev_lines, bad, tail, toInt64(intDiv(ver, 1000000)) AS loaded_ms FROM " + c.db + ".files FINAL WHERE " + where +
 		" SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"}
 	resp, err := c.post(ctx, q)
 	if err != nil {
