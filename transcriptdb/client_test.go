@@ -114,21 +114,22 @@ func TestSelectSendsLongArraysAsTable(t *testing.T) {
 	for i := range words {
 		words[i] = "it's a\\b\t\r\n"
 	}
+	pairs := "[" + strings.Repeat("(1,2),", 10_000) + "(3,4)]"
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if len(r.URL.RawQuery) > 1<<20 {
 			t.Errorf("an address of %d bytes", len(r.URL.RawQuery))
 		}
 		if q.Has("param_ids") || q.Has("param_words") || q.Get("param_short") != "[1]" || len(q.Get("param_text")) != longArray || q.Get("readonly") != "1" ||
-			q.Get("akit_arrays_structure") != "p_ids Array(UInt64), p_words Array(String)" || q.Get("akit_arrays_format") != "TabSeparated" ||
+			q.Get("akit_arrays_structure") != "p_ids Array(UInt64), p_pairs Array(Tuple(UInt64, DateTime64(3, 'UTC'))), p_words Array(String)" || q.Get("akit_arrays_format") != "TabSeparated" ||
 			q.Get("sent_structure") != "id UInt64" || q.Get("sent_format") != "TabSeparated" {
 			t.Errorf("request %.500s", r.URL.RawQuery)
 		}
 		if got := r.FormValue("query"); got != "SELECT transform(a, (SELECT p_ids FROM akit_arrays), (SELECT p_ids FROM akit_arrays)) FROM sent WHERE a IN (SELECT arrayJoin(p_ids) FROM akit_arrays)"+
-			" AND hasAny(b, (SELECT p_words FROM akit_arrays)) AND c IN {short:Array(UInt64)} AND d = {text:String} FORMAT TabSeparated" {
+			" AND hasAny(b, (SELECT p_words FROM akit_arrays)) AND c IN {short:Array(UInt64)} AND d = {text:String} AND (e, f) IN (SELECT arrayJoin(p_pairs) FROM akit_arrays) FORMAT TabSeparated" {
 			t.Errorf("query %q", got)
 		}
-		for name, want := range map[string]string{"sent": "7\n", "akit_arrays": Uints(ids) + "\t[" + strings.TrimSuffix(strings.Repeat(`'it\'s a\\b\t\r\n',`, len(words)), ",") + "]\n"} {
+		for name, want := range map[string]string{"sent": "7\n", "akit_arrays": Uints(ids) + "\t" + pairs + "\t[" + strings.TrimSuffix(strings.Repeat(`'it\'s a\\b\t\r\n',`, len(words)), ",") + "]\n"} {
 			file, _, err := r.FormFile(name)
 			if err != nil {
 				t.Errorf("table: %v", err)
@@ -146,13 +147,13 @@ func TestSelectSendsLongArraysAsTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := map[string]string{"ids": Uints(ids), "words": Strings(words), "short": "[1]", "text": strings.Repeat("x", longArray)}
+	params := map[string]string{"ids": Uints(ids), "words": Strings(words), "pairs": pairs, "short": "[1]", "text": strings.Repeat("x", longArray)}
 	got, err := c.SelectTSV(context.Background(), Query{Name: "q1", SQL: "SELECT transform(a, {ids:Array(UInt64)}, {ids:Array(UInt64)}) FROM sent WHERE a IN {ids:Array(UInt64)}" +
-		" AND hasAny(b, {words:Array(String)}) AND c IN {short:Array(UInt64)} AND d = {text:String}", Params: params, Table: &Table{Name: "sent", Columns: "id UInt64", TSV: "7\n"}})
+		" AND hasAny(b, {words:Array(String)}) AND c IN {short:Array(UInt64)} AND d = {text:String} AND (e, f) IN {pairs:Array(Tuple(UInt64, DateTime64(3, 'UTC')))}", Params: params, Table: &Table{Name: "sent", Columns: "id UInt64", TSV: "7\n"}})
 	if err != nil || len(got) != 1 || got[0][0] != "7" {
 		t.Fatalf("rows %q, %v", got, err)
 	}
-	if len(params) != 4 {
+	if len(params) != 5 {
 		t.Errorf("the parameters of the caller changed: %d", len(params))
 	}
 }

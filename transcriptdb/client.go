@@ -303,7 +303,7 @@ func longArrays(q *Query) *Table {
 		if len(value) < longArray {
 			continue
 		}
-		param := regexp.MustCompile(`(IN )?\{` + regexp.QuoteMeta(name) + `:(Array\(\w+\))\}`)
+		param := regexp.MustCompile(`(IN )?\{` + regexp.QuoteMeta(name) + `:(Array\([^{}]+\))\}`)
 		kind := param.FindStringSubmatch(q.SQL)
 		if kind == nil {
 			continue
