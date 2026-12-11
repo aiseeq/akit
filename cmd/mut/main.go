@@ -328,20 +328,20 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 }
 
 // testArgs adds what mut needs to the caller's go test arguments. The time limit of go test is off unless the
-// caller set one: in args, or in goFlags, which a run moved to another machine would not see.
+// caller set one: in goFlags, which a run moved to another machine would not see, or in args, whose value go
+// takes as the last one.
 func testArgs(args []string, goFlags string) []string {
 	out := append([]string(nil), args...)
-	hasJSON, hasCount, hasTimeout := false, false, false
+	hasJSON, hasCount := false, false
 	timeout := "-timeout=0"
 	for _, f := range strings.Fields(goFlags) {
-		if f = strings.Trim(f, `"'`); isTimeout(f) {
-			timeout = f
+		f = strings.Trim(f, `"'`)
+		name, value, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
+		if strings.HasPrefix(f, "-") && strings.TrimPrefix(name, "test.") == "timeout" {
+			timeout = "-timeout=" + value
 		}
 	}
-	for i, a := range out {
-		if isTimeout(a) && !slices.Contains(out[:i], "-args") && !slices.Contains(out[:i], "--args") {
-			hasTimeout = true
-		}
+	for _, a := range out {
 		if a == "-json" {
 			hasJSON = true
 		}
@@ -355,16 +355,7 @@ func testArgs(args []string, goFlags string) []string {
 	if !hasCount {
 		out = append([]string{"-count=1"}, out...)
 	}
-	if !hasTimeout {
-		out = append([]string{timeout}, out...)
-	}
-	return out
-}
-
-// isTimeout tells a go test argument that sets the time limit.
-func isTimeout(arg string) bool {
-	name, _, _ := strings.Cut(arg, "=")
-	return strings.HasPrefix(name, "-") && strings.TrimPrefix(strings.TrimLeft(name, "-"), "test.") == "timeout"
+	return append([]string{timeout}, out...)
 }
 
 type mutation struct {

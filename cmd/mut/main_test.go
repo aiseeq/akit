@@ -544,7 +544,8 @@ func TestAdd(t *testing.T){os.WriteFile("calc.go",[]byte("foreign edit"),0644)}
 	}
 }
 
-// The time limit of go test is off by default; the caller's own, in the arguments or in GOFLAGS, stays.
+// The time limit of go test is off by default; the caller's own, in GOFLAGS or, later and so stronger, in the
+// arguments, stays.
 func TestTimeLimitOfTests(t *testing.T) {
 	for _, c := range []struct {
 		goFlags string
@@ -552,12 +553,12 @@ func TestTimeLimitOfTests(t *testing.T) {
 		want    string
 	}{
 		{"", []string{"./..."}, "test -timeout=0 -count=1 -json ./..."},
-		{"", []string{"-timeout", "3m", "./..."}, "test -count=1 -json -timeout 3m ./..."},
-		{"", []string{"--timeout=3m", "./..."}, "test -count=1 -json --timeout=3m ./..."},
-		{"", []string{"-test.timeout=3m", "./..."}, "test -count=1 -json -test.timeout=3m ./..."},
+		{"", []string{"-timeout", "3m", "./..."}, "test -timeout=0 -count=1 -json -timeout 3m ./..."},
+		{"", []string{"--timeout=3m", "./..."}, "test -timeout=0 -count=1 -json --timeout=3m ./..."},
+		{"", []string{"-test.timeout=3m", "./..."}, "test -timeout=0 -count=1 -json -test.timeout=3m ./..."},
 		{"-mod=mod -timeout=4m", []string{"./..."}, "test -timeout=4m -count=1 -json ./..."},
-		{"-timeout=4m", []string{"-timeout=3m", "./..."}, "test -count=1 -json -timeout=3m ./..."},
-		{"", []string{"./...", "-args", "-timeout=3m"}, "test -timeout=0 -count=1 -json ./... -args -timeout=3m"},
+		{"-timeout=4m", []string{"-timeout=3m", "./..."}, "test -timeout=4m -count=1 -json -timeout=3m ./..."},
+		{"-test.timeout=4m", []string{"./..."}, "test -timeout=4m -count=1 -json ./..."},
 	} {
 		f := newFixture(t, goodTest)
 		seen := filepath.Join(f.dir, "seen")
