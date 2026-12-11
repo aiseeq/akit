@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -89,13 +90,27 @@ func TestFunctionArgumentsLeaveTheLimits(t *testing.T) {
 			}
 			return src + strings.Repeat("f true;", 100) + "bash -c 'rm /a'"
 		}(),
-		"expansion": `f() { eval "$1"; }; x='` + long + `'; y='rm /a; ` + long + `'; ` + strings.Repeat(`f "$x"; `, 6) + `eval "$y"`,
+		"expansion":     `f() { eval "$1"; }; x='` + long + `'; y='rm /a; ` + long + `'; ` + strings.Repeat(`f "$x"; `, 20) + `eval "$y"`,
 		"same commands": `f() { ` + strings.Repeat(`echo "$@"; `, 20) + `"$@"; }; ` + strings.Repeat("f true; ", 100) + `f rm /a`,
 	} {
 		calls, err := Calls(src)
 		if err != nil || !slices.ContainsFunc(calls, func(call Call) bool { return call.Name == "rm" }) {
 			t.Errorf("%s: no rm among %d calls: %v", name, len(calls), err)
 		}
+	}
+}
+
+// Past the limit the arguments are not even put together: 8000 times of that is a gigabyte.
+func TestFunctionArgumentsStopAtTheLimit(t *testing.T) {
+	src := `n=8000; f() { shift "$n"; "$@"; }; f ` + strings.Repeat("x ", 8000) + "rm /a"
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := Calls(src); err != nil {
+		t.Error(err)
+	}
+	runtime.ReadMemStats(&after)
+	if spent := (after.TotalAlloc - before.TotalAlloc) >> 20; spent > 300 {
+		t.Errorf("%d MiB allocated", spent)
 	}
 }
 

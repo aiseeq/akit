@@ -170,6 +170,9 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 				}
 				word.add(&script, call.Args[1:], w.src, shift)
 			}
+			if len(script.text) > w.budget.limit-w.budget.used {
+				return
+			}
 			if slices.Contains(read, script.String()) {
 				continue
 			}
