@@ -1531,8 +1531,9 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 	src, _, events, err := d.findEvents(fullRef)
 	if err != nil {
 		if !errors.Is(err, transcript.ErrEventQuery) {
+			err = searchError(ref.id, d.e.home, err)
 			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return exitUsage, nil
+			return failureCode(err), nil
 		}
 		fileSrc, _, fileEvents, fileErr := transcript.FindEvents(fullRef, transcript.EventRootsForHome(d.e.home))
 		if fileErr != nil {

@@ -217,6 +217,126 @@ func TestUnhealthyDBStateFallsBackToFiles(t *testing.T) {
 	}
 }
 
+// An error of reading has an exit code of its own: whoever asks tells it from a session or a line that does not exist.
+func TestReadFailureExitCodes(t *testing.T) {
+	const unknown = "deadbeef-0000"
+	projects := filepath.Join(".claude", "projects")
+	project := filepath.Join(projects, "-home-x-proj")
+	for _, tc := range []struct {
+		name, args string
+		closed     string // the place that cannot be read
+		broken     string // a file written with broken contents
+		linked     string // a folder moved elsewhere, with a link to it left in its place
+		code       int
+		says       string
+	}{
+		{name: "session", args: sessionID},
+		{name: "line", args: sessionID + ":3"},
+		{name: "unknown session", args: unknown, code: exitUsage, says: "no transcript with this id"},
+		{name: "unknown session of a line", args: unknown + ":3", code: exitUsage, says: "no transcript with this id"},
+		{name: "no such line", args: sessionID + ":999", code: exitNone},
+		{name: "nothing found", args: sessionID + " --grep not-in-fixture", code: exitNone},
+		{name: "no such file", args: "~/.claude/projects/missing/missing.jsonl", code: exitUsage},
+		{name: "no such file of a line", args: "~/.claude/projects/missing/missing.jsonl:3", code: exitUsage},
+
+		{name: "closed transcript", args: sessionID, closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "line of a closed transcript", args: sessionID + ":3", closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "usage of a closed transcript", args: "--usage " + sessionID, closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "questions of a closed transcript", args: "--open-questions " + sessionID, closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "work time of a closed transcript", args: "--all --since 2020-01-01 --worktime --grep PROJ", closed: filepath.Join(project, sessionID+".jsonl"), code: exitRead, says: "permission denied"},
+		{name: "closed projects", args: sessionID, closed: projects, code: exitRead, says: "projects"},
+		{name: "line in closed projects", args: sessionID + ":3", closed: projects, code: exitRead, says: "projects"},
+		{name: "closed project", args: sessionID, closed: project, code: exitRead, says: "-home-x-proj"},
+		{name: "line in a closed project", args: sessionID + ":3", closed: project, code: exitRead, says: "-home-x-proj"},
+		{name: "line in a closed project behind a link", args: sessionID + ":3", closed: project, linked: project, code: exitRead, says: "-home-x-proj"},
+		{name: "file in a closed project", args: "~/.claude/projects/-home-x-proj/" + sessionID + ".jsonl:3", closed: project, code: exitRead, says: "permission denied"},
+		{name: "all of a closed project", args: "--all --since 2020-01-01", closed: project, code: exitRead, says: "-home-x-proj"},
+		{name: "nothing found in all that can be read", args: "--all --since 2020-01-01 --grep not-in-fixture", closed: filepath.Join(projects, "other"), code: exitRead, says: "other"},
+		{name: "usage of nothing that can be read", args: "--all --since 2020-01-01 --usage", closed: project, code: exitRead, says: "-home-x-proj"},
+		{name: "closed sessions of another agent", args: unknown + ":3", closed: filepath.Join(".codex", "sessions", "2026"), code: exitRead, says: "2026"},
+		{name: "closed registry", args: unknown, closed: filepath.Join(".claude", "sessions"), code: exitRead, says: "permission denied"},
+		{name: "broken registry", args: unknown + ":3", broken: filepath.Join(".claude", "sessions", "12345.json"), code: exitRead, says: "12345"},
+
+		{name: "session next to a closed project", args: sessionID, closed: filepath.Join(projects, "other")},
+		{name: "line next to a closed project", args: sessionID + ":3", closed: filepath.Join(projects, "other")},
+		{name: "all next to a closed project", args: "--all --since 2020-01-01", closed: filepath.Join(projects, "other")},
+		{name: "session with a closed registry", args: sessionID, closed: filepath.Join(".claude", "sessions")},
+		{name: "line with a broken registry", args: sessionID + ":3", broken: filepath.Join(".claude", "sessions", "12345.json")},
+		{name: "no such file next to a closed project", args: "~/.claude/projects/missing/missing.jsonl:3", closed: filepath.Join(projects, "other"), code: exitUsage},
+		{name: "a call that says nothing to look for", args: "--all " + sessionID, closed: projects, code: exitUsage},
+	} {
+		for _, backend := range []string{backendFiles, backendDB} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				if os.Geteuid() == 0 && tc.closed != "" {
+					t.Skip("permission checks do not restrict root")
+				}
+				e := fakeHome(t)
+				t.Setenv("HOME", e.home)
+				t.Setenv("TL_BACKEND", backend)
+				if backend == backendDB {
+					t.Setenv("TL_CLICKHOUSE_URL", "")
+				}
+				closed := filepath.Join(e.home, tc.closed)
+				if tc.linked != "" {
+					closed = filepath.Join(t.TempDir(), "moved")
+					mustDo(t, os.Rename(filepath.Join(e.home, tc.linked), closed))
+					mustDo(t, os.Symlink(closed, filepath.Join(e.home, tc.linked)))
+				}
+				if tc.broken != "" {
+					writeWorkFile(t, filepath.Join(e.home, tc.broken), []string{"{"})
+				}
+				if tc.closed != "" {
+					if filepath.Ext(closed) == "" {
+						mustDo(t, os.MkdirAll(closed, 0o700))
+					}
+					mustDo(t, os.Chmod(closed, 0))
+					t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+				}
+				var stdout, stderr bytes.Buffer
+				code := start(strings.Fields(tc.args), e.now, &stdout, &stderr)
+				if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.says) {
+					t.Errorf("exit code %d, want %d and %q; stdout=%q stderr=%q", code, tc.code, tc.says, stdout.String(), stderr.String())
+				}
+			})
+		}
+	}
+}
+
+func TestUnreadableTranscriptWithHitsKeepsSuccessCode(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not restrict root")
+	}
+	for _, backend := range []string{backendFiles, backendDB} {
+		t.Run(backend, func(t *testing.T) {
+			e := fakeHome(t)
+			t.Setenv("HOME", e.home)
+			t.Setenv("TL_BACKEND", backend)
+			if backend == backendDB {
+				t.Setenv("TL_CLICKHOUSE_URL", "")
+			}
+			dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
+			bad := filepath.Join(dir, sessionID+".jsonl")
+			data, err := os.ReadFile(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			goodID := "9a2b3c4d-0000-4000-8000-000000000001"
+			if err := os.WriteFile(filepath.Join(dir, goodID+".jsonl"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(bad, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+			var stdout, stderr bytes.Buffer
+			code := start([]string{"--all", "--since", "2020-01-01"}, e.now, &stdout, &stderr)
+			if code != 0 || !strings.Contains(stdout.String(), "event(s)") {
+				t.Fatalf("partial read: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func TestParseArgsErrors(t *testing.T) {
 	now := time.Now()
 	for _, args := range [][]string{

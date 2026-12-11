@@ -291,7 +291,7 @@ func TestOpenQuestionsIgnoreSubagentSources(t *testing.T) {
 func TestOpenQuestionsReadErrorIsReported(t *testing.T) {
 	var out, stderr strings.Builder
 	code := reportOpenQuestions([]source{{Path: filepath.Join(t.TempDir(), "missing.jsonl")}}, &out, &stderr)
-	if code != exitUsage || out.Len() != 0 || stderr.Len() == 0 {
+	if code != exitRead || out.Len() != 0 || stderr.Len() == 0 {
 		t.Fatalf("read error: code %d, stdout %q, stderr %q", code, out.String(), stderr.String())
 	}
 }

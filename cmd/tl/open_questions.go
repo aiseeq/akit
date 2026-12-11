@@ -27,7 +27,7 @@ func reportOpenQuestions(sources []source, stdout, stderr io.Writer) int {
 		inSource, err := openQuestionsInSource(src, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "tl: read %s: %v\n", src.Path, err)
-			return exitUsage
+			return exitRead
 		}
 		questions = append(questions, inSource...)
 	}

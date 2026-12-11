@@ -529,7 +529,7 @@ func TestSubagentSourceMetadataErrorIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runTL(t, e, "eeee2222:1")
-	if code != exitUsage || !strings.Contains(stderr, "metadata") {
+	if code != exitRead || !strings.Contains(stderr, "metadata") {
 		t.Fatalf("subagent source metadata error was ignored: code %d, stderr %q", code, stderr)
 	}
 }
