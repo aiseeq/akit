@@ -9066,10 +9066,8 @@ func emit(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *call
 	if err := emitExpanded(c, lineBase, vars, calls, seen); err != nil {
 		return err
 	}
-	if err := emitCompatibleRoutes(c, lineBase, vars, calls, seen); err != nil {
-		return err
-	}
-	return emitSudoCompatRoutes(c, lineBase, vars, calls, seen)
+	err := emitCompatibleRoutes(c, lineBase, vars, calls, seen)
+	return cmp.Or(err, emitSudoCompatRoutes(c, lineBase, vars, calls, seen))
 }
 
 func setsidDynamicTarget(args []string) bool {
@@ -9440,6 +9438,7 @@ func emitSudoCompatRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 	if name != "sudo" {
 		return nil
 	}
+	var failed error
 	usual := func(arg string) bool { return sudoEnvWord(name, arg) }
 	for _, env := range []func(string) bool{
 		func(arg string) bool { return usual(arg) || strings.HasPrefix(arg, "=") }, // before 1.8.32
@@ -9449,18 +9448,16 @@ func emitSudoCompatRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 		},
 	} {
 		if start := sudoProgram(args, env); start != sudoProgram(args, usual) {
-			if err := emitSudoProgram(c, args, start, lineBase, vars, calls, seen); err != nil {
-				return err
-			}
+			failed = cmp.Or(failed, emitSudoProgram(c, args, start, lineBase, vars, calls, seen))
 		}
 	}
 	// 1.9 takes -- for the end of options even where it is the value of one: what stands next is the program.
 	for i := 0; i < len(args) && args[i] != "--" && wrapperOptionWord(name, args[i]); i = optionNext(name, args, i) {
 		if next := optionNext(name, args, i); args[next-1] == "--" {
-			return emitSudoProgram(c, args, next, lineBase, vars, calls, seen)
+			return cmp.Or(failed, emitSudoProgram(c, args, next, lineBase, vars, calls, seen))
 		}
 	}
-	return nil
+	return failed
 }
 
 // sudoProgram is the number of the word sudo runs if it takes for the environment the words env tells.

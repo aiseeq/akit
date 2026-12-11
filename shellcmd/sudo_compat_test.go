@@ -56,15 +56,21 @@ func TestSudoOfAnyVersion(t *testing.T) {
 	}
 }
 
-// An error in what another version of sudo runs takes nothing from the calls of 1.9.
+// An error in what one version of sudo runs takes nothing from the calls of another.
 func TestSudoOfAnyVersionError(t *testing.T) {
-	for _, script := range []string{`sudo =x sh -c 'if'`, `sudo =x setsid '$x'`} {
+	for script, name := range map[string]string{
+		`sudo =x sh -c 'if'`:        "=x",
+		`sudo =x setsid '$x'`:       "=x",
+		`sudo -u -- X=1 sh -c 'if'`: "X=1",
+		`sudo A-B=1 sh -c 'if'`:     "A-B=1",
+		`sudo =x A-B=1 sh -c 'if'`:  "A-B=1",
+	} {
 		calls, err := Calls(script)
 		if err == nil {
 			t.Errorf("Calls(%q): no error", script)
 		}
-		if len(calls) < 2 || calls[1].Name != "=x" {
-			t.Errorf("Calls(%q) = %+v, no =x", script, calls)
+		if !slices.ContainsFunc(calls, func(call Call) bool { return call.Name == name }) {
+			t.Errorf("Calls(%q) = %+v, no %s", script, calls, name)
 		}
 	}
 }
