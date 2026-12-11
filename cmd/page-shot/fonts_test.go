@@ -14,6 +14,8 @@ import (
 
 func TestCheckFonts(t *testing.T) {
 	browserCtx := newLayoutTestBrowser(t)
+	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+	defer cancelTab()
 	cases := []struct {
 		name, html string
 		count      int
@@ -249,7 +251,7 @@ func TestCheckFonts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, report, err := browserCheck(t, browserCtx, tc.html)
+			got, report, err := browserCheck(t, tabCtx, tc.html)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +402,7 @@ func TestFontViolationUsesLayoutExitPath(t *testing.T) {
 	}
 }
 
-func browserCheck(t *testing.T, browserCtx context.Context, page string) (int, string, error) {
+func browserCheck(t *testing.T, tabCtx context.Context, page string) (int, string, error) {
 	t.Helper()
 	const familyStyle = `<style>body{font-family:"Golos Text",sans-serif}</style>`
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(page)), "<!doctype") {
@@ -419,11 +421,16 @@ func browserCheck(t *testing.T, browserCtx context.Context, page string) (int, s
 	} else {
 		page = familyStyle + page
 	}
-	return testSingleLayoutPage(t, browserCtx, page, func(ctx context.Context) (int, string, error) {
-		res, err := checkFonts(ctx)
-		if err != nil || res == nil {
-			return 0, "", err
-		}
-		return len(res.Violations), res.report("800x600"), nil
-	})
+	path := filepath.Join(t.TempDir(), "page.html")
+	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := checkFonts(tabCtx)
+	if err != nil || res == nil {
+		return 0, "", err
+	}
+	return len(res.Violations), res.report("800x600"), nil
 }
