@@ -4063,7 +4063,7 @@ func addedNotes(loaded, current string) (string, bool) {
 		return "", false
 	}
 	for line := range strings.SplitSeq(notes, "\n") {
-		if !noteRecordRE.MatchString(line) {
+		if !noteRecordRE.MatchString(line) && !strings.HasPrefix(line, noteIndent) {
 			return "", false
 		}
 	}
@@ -4108,7 +4108,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 			return exitNone
 		}
 	}
-	checks, release, code := prepareTransition(t, o, errout)
+	checks, release, code := prepareTransition(&t, o, errout)
 	if code != 0 {
 		return code
 	}
@@ -4252,11 +4252,11 @@ func guardStart(t task, o options, out, errout io.Writer) (int, bool) {
 	return 0, false
 }
 
-func prepareTransition(t task, o options, errout io.Writer) (doneChecks, func(), int) {
+func prepareTransition(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 	if o.cmd != "done" {
 		return doneChecks{}, nil, 0
 	}
-	return checkDone(&t, o, errout)
+	return checkDone(t, o, errout)
 }
 
 func refuseFrozenStart(o options, errout io.Writer) int {
@@ -4730,10 +4730,13 @@ func renameJournal(actor, oldPath, newPath string) string {
 
 var renameTaskFile = os.Rename
 
+// noteIndent — отступ строк заметки после первой.
+const noteIndent = "      "
+
 func journalNoteLine(stamp, actor, note string) string {
 	lines := strings.Split(note, "\n")
 	for i := 1; i < len(lines); i++ {
-		lines[i] = "      " + lines[i]
+		lines[i] = noteIndent + lines[i]
 	}
 	note = strings.Join(lines, "\n")
 	return fmt.Sprintf("- %s note — %s: %s", stamp, actor, note)

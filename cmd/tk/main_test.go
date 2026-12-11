@@ -1399,6 +1399,7 @@ func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
 	}{
 		"note":                 {"\n## Журнал\n", "echo '" + note + "' >>$F", true},
 		"two notes":            {"\n## Журнал\n- 2020-01-01 11:00 открыт — a\n", "echo '" + note + "' >>$F; echo '" + note + "' >>$F", true},
+		"note of two lines":    {"\n## Журнал\n", "printf '%s\\n      %s\\n' '" + note + "' '- 2020-01-01 12:00 план — a: second line' >>$F", true},
 		"note, no journal":     {"", "printf '\\n## Журнал\\n%s\\n' '" + note + "' >>$F", true},
 		"other record":         {"\n## Журнал\n", "echo '- 2020-01-01 12:00 план — a: добавлен пункт tests' >>$F; echo '" + note + "' >>$F", false},
 		"record after a note":  {"\n## Журнал\n", "echo '" + note + "' >>$F; echo '- 2020-01-01 12:00 ждёт — a' >>$F", false},
@@ -1422,7 +1423,7 @@ func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, errOut bytes.Buffer
-			code := transition(task{path: path, slug: "task", body: body}, options{cmd: "done", by: "reviewer", check: "verified", baseRoot: root}, &out, &errOut)
+			code := transition(task{path: path, slug: "task", body: body}, options{cmd: "done", by: "reviewer", doer: "other", check: "verified", baseRoot: root}, &out, &errOut)
 			b, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -1439,6 +1440,9 @@ func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
 			}
 			if shown := strings.Contains(errOut.String(), note); shown != tc.done {
 				t.Errorf("the note shown = %t: %q", shown, errOut.String())
+			}
+			if doer := strings.Contains(updated, "Исполнитель: other\n"); doer != tc.done {
+				t.Errorf("the executor written = %t: %q", doer, updated)
 			}
 			if tc.done && strings.LastIndex(updated, note) > strings.Index(updated, "готово — reviewer") {
 				t.Errorf("the closing record is above the note: %q", updated)
