@@ -1479,6 +1479,17 @@ func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
 			t.Errorf("%s: %s, want %s", tc.command, program, tc.program)
 		}
 	}
+	for command, want := range map[string]bool{"cat f; head f": true, "jq .a f | head": true, "jq .a f; grep -r x .": false, "jq .a f; glint rules": false} {
+		if got := newWaitTracker(options{waitAll: true}).matches(&waitCall{command: command}); got != want {
+			t.Errorf("%s is counted: %t", command, got)
+		}
+	}
+	// one call in a loop and out of it: whose time it is cannot be told
+	tracker := newWaitTracker(options{waitAll: true})
+	tracker.recordLoopExclusion(&waitCall{command: "for f in a b; do jq .a $f; done; jq .a f"})
+	if len(tracker.waitRows) != 1 || !tracker.waitRows[0].Excluded {
+		t.Errorf("rows of the loop: %v", tracker.waitRows)
+	}
 	for program, want := range map[string]bool{"jq": true, "glint": false} {
 		if got := matchedWaitCommand("jq .a f; "+program+" x", program, ""); got {
 			t.Errorf("--wait %s takes a command of two programs", program)
