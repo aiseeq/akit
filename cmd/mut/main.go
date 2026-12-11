@@ -680,12 +680,14 @@ type testSummary struct {
 	skipReason                string
 	passed, skippedKeys       []string
 	outputs, build            map[string][]string
-	testOutputs               map[string][]string
-	buildOrder                []string
+	// raw is all output of a package as printed: go test may split one line between events.
+	raw         map[string]*strings.Builder
+	testOutputs map[string][]string
+	buildOrder  []string
 }
 
 func summarize(events []event) testSummary {
-	s := testSummary{outputs: map[string][]string{}, build: map[string][]string{}, testOutputs: map[string][]string{}}
+	s := testSummary{raw: map[string]*strings.Builder{}, outputs: map[string][]string{}, build: map[string][]string{}, testOutputs: map[string][]string{}}
 	for _, e := range events {
 		pkg := e.Package
 		if pkg == "" {
@@ -699,6 +701,10 @@ func summarize(events []event) testSummary {
 		}
 		if e.Action == "output" {
 			s.addOutput(pkg, e.Output)
+			if s.raw[pkg] == nil {
+				s.raw[pkg] = &strings.Builder{}
+			}
+			s.raw[pkg].WriteString(e.Output)
 			if line := strings.TrimSpace(e.Output); e.Test != "" && line != "" {
 				s.testOutputs[pkg+"\x00"+e.Test] = append(s.testOutputs[pkg+"\x00"+e.Test], line)
 			}
@@ -753,14 +759,26 @@ func (s *testSummary) addBuild(pkg, output string) {
 // with output of a test that has no newline of its own.
 var timedOut = regexp.MustCompile(`(panic: test timed out after [0-9a-zµ.]+|\*\*\* Test killed.*ran too long \([0-9a-zµ.]+\)\.?)$`)
 
-func classify(events []event, stderr string, exit int) verdict {
-	s := summarize(events)
+// timedOut is the error of a run in which go test stopped a failed package at its time limit.
+func (s testSummary) timedOut() (verdict, bool) {
 	for _, e := range s.packageFails {
-		for _, line := range s.outputs[e.Package] {
-			if timedOut.MatchString(line) {
-				return verdictOf(fmt.Sprintf("error: go test stopped %s at its time limit, the tests did not finish: %s", e.Package, line), 2, false)
+		raw := s.raw[e.Package]
+		if raw == nil {
+			continue
+		}
+		for line := range strings.Lines(raw.String()) {
+			if line = strings.TrimSpace(line); timedOut.MatchString(line) {
+				return verdictOf(fmt.Sprintf("error: go test stopped %s at its time limit, the tests did not finish: %s", e.Package, line), 2, false), true
 			}
 		}
+	}
+	return verdict{}, false
+}
+
+func classify(events []event, stderr string, exit int) verdict {
+	s := summarize(events)
+	if v, ok := s.timedOut(); ok {
+		return v
 	}
 	for line := range strings.SplitSeq(stderr, "\n") {
 		clean := strings.TrimPrefix(line, "graft: ")

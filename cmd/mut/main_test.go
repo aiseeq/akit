@@ -575,6 +575,7 @@ func TestTimeLimitOfTests(t *testing.T) {
 }
 
 // A package stopped at the time limit has not judged the mutant, whatever else failed in the run.
+// The test prints 1014 bytes without a newline: go test then splits its own line of the limit between two events.
 func TestTimeLimitIsNotKilled(t *testing.T) {
 	for name, hangsOn := range map[string]string{"with the mutant": "!=5", "without the mutant": "==5"} {
 		f := newFixture(t, goodTest)
@@ -582,7 +583,7 @@ func TestTimeLimitIsNotKilled(t *testing.T) {
 		if err := os.Mkdir(sub, 0755); err != nil {
 			t.Fatal(err)
 		}
-		hang := "package sub\nimport (\"fixture\";\"fmt\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{fmt.Print(\"working... \");time.Sleep(time.Minute)}}\n"
+		hang := "package sub\nimport (\"fixture\";\"fmt\";\"strings\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{fmt.Print(strings.Repeat(\"x\", 1014));time.Sleep(time.Minute)}}\n"
 		if err := os.WriteFile(filepath.Join(sub, "sub_test.go"), []byte(hang), 0644); err != nil {
 			t.Fatal(err)
 		}
