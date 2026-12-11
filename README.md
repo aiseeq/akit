@@ -190,8 +190,15 @@ window.
                                         # each matching element whole, 1536×860 at 1.25 only:
                                         # <id>.png (el-<n>.png without an id), paths in stdout
     page-shot --polished 0 --by NAME page.html
-                                        # record the polish result and advise whether the next
-                                        # delivery can skip polishing (settings in ~/.config/akit/polish)
+                                        # record that polishing the page found 0 faults and say
+                                        # whether the next delivery can skip polishing
+
+`--polished` appends date, page, faults and name, tab-separated, to a journal. After `skip-after` results in
+a row without faults every other delivery of the page can go unpolished, until polishing finds a fault
+again. Both settings are required, in `$XDG_CONFIG_HOME/akit/polish` (`~/.config/akit/polish`):
+
+    journal=~/polish.tsv
+    skip-after=5
 
 ## page-upd
 
