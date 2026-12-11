@@ -11,7 +11,7 @@ import (
 )
 
 // functionCommand is a command in the body of a function that takes arguments of the call as whole words: `"$@"`,
-// `sudo "$@"`, `rm "$1"`. shifts is the number of arguments the body may have shifted off before it.
+// `sudo "$@"`, `rm "$1"`. shifts is the most arguments the body may have shifted off before it.
 type functionCommand struct {
 	words  []functionWord
 	shifts int
@@ -26,6 +26,9 @@ type functionWord struct {
 // maxFunctionCalls bounds how deep calls of functions are followed, maxFunctionOwn those of one function in its own:
 // functions that call each other with more and more arguments have no end.
 const maxFunctionCalls, maxFunctionOwn = 4, 2
+
+// anyShifts are the shifts of a body that shifts an unknown number of arguments off.
+const anyShifts = math.MaxInt32
 
 // readFunctionCommands adds to the budget the commands of the functions of a script that take the arguments of the
 // call. All definitions of a name count: which of them the call runs is not known here.
@@ -58,13 +61,22 @@ func functionCommands(fn *syntax.FuncDecl, src string) (commands []functionComma
 		switch node := node.(type) {
 		case *syntax.FuncDecl:
 			return false
-		case *syntax.CallExpr:
-			if len(node.Args) > 0 && node.Args[0].Lit() == "shift" {
-				n := 1
-				if len(node.Args) > 1 {
-					n, _ = strconv.Atoi(node.Args[1].Lit())
+		case *syntax.ForClause, *syntax.WhileClause:
+			syntax.Walk(node, func(inner syntax.Node) bool {
+				if isShift(inner) {
+					shifts = anyShifts
 				}
-				shifts = min(shifts+max(n, 1), 9)
+				return true
+			})
+		case *syntax.CallExpr:
+			if isShift(node) {
+				n, err := 1, error(nil)
+				if len(node.Args) > 1 {
+					n, err = strconv.Atoi(node.Args[1].Lit())
+				}
+				if shifts += n; err != nil || n < 0 {
+					shifts = anyShifts
+				}
 				return true
 			}
 			command, takes := functionCommand{shifts: shifts}, false
@@ -80,6 +92,11 @@ func functionCommands(fn *syntax.FuncDecl, src string) (commands []functionComma
 		return true
 	})
 	return commands
+}
+
+func isShift(node syntax.Node) bool {
+	call, ok := node.(*syntax.CallExpr)
+	return ok && len(call.Args) > 0 && call.Args[0].Lit() == "shift"
 }
 
 // argumentWord is the arguments a word that is only `$1`, `$@`, `${@:2}` or the like stands for, quoted or not; 0 for
@@ -112,7 +129,7 @@ func argumentWord(word *syntax.Word) (from, to int) {
 		return first, math.MaxInt
 	}
 	n, err := strconv.Atoi(name)
-	if err != nil || n < 1 || param.Slice != nil {
+	if err != nil || param.Slice != nil {
 		return 0, 0
 	}
 	return n, n
@@ -127,16 +144,25 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 			own++
 		}
 	}
-	if len(commands) == 0 || len(outer) >= maxFunctionCalls || own >= maxFunctionOwn {
+	if len(commands) == 0 || len(outer) >= maxFunctionCalls || own >= maxFunctionOwn || w.budget.depth >= maxNestedScripts-maxFunctionCalls {
 		return
 	}
+	used := w.budget.used
+	if len(outer) == 0 {
+		w.budget.used = 0
+	}
 	w.budget.functions = append(outer, name)
-	defer func() { w.budget.functions = outer }()
+	defer func() {
+		w.budget.functions = outer
+		if len(outer) == 0 {
+			w.budget.used = used
+		}
+	}()
 	via = append(slices.Clip(via), name)
 	line := int(call.Pos().Line()) + w.lineBase - 1
 	var read []string
 	for _, command := range commands {
-		for shift := range command.shifts + 1 {
+		for shift := range min(command.shifts, max(len(call.Args)-2, 0)) + 1 {
 			var script mapped
 			for i, word := range command.words {
 				if i > 0 {
@@ -148,6 +174,14 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 				continue
 			}
 			read = append(read, script.String())
+			// The words are no script of the caller: one that does not parse, with a keyword for a program, runs nothing,
+			// and the budget of the scripts is not for them.
+			if w.budget.functionBytes += len(script.text); w.budget.functionBytes > w.budget.limit/2 {
+				return
+			}
+			if _, _, _, err := w.budget.parseShell(script.String()); err != nil {
+				continue
+			}
 			err := parseNestedWithBudget(script.String(), script.pos, line, via, w.info.loopCalls[call], w.info.backgroundCalls[call], w.vars, w.calls, w.budget)
 			var nested *NestedError
 			if errors.As(err, &nested) {

@@ -1,6 +1,7 @@
 package shellcmd
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 	}{
 		{`f() { "$@"; }; f rm -rf /a`, "f>rm -rf /a"},
 		{`f() { $@; }; f rm /a`, "f>rm /a"},
+		{`function f { "$@"; }; f rm /a`, "f>rm /a"},
+		{`f() { "$@" || "$@"; }; f rm /a`, "f>rm /a"},
 		{`f() { exec "$@"; }; f kill -9 1`, "f>exec kill -9 1; f exec>kill -9 1"},
 		{`f() { command "$@"; }; f rm x`, "f>command rm x; f command>rm x"},
 		{`f() { "$1" "${@:2}"; }; f rm -rf /a`, "f>rm -rf /a"},
@@ -28,6 +31,12 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 		{`f() { n=$1; shift; "$@"; }; f 3 rm x`, "f>3 rm x; f>rm x"},
 		{`f() { shift 2; "$@"; }; f 3 4 rm x`, "f>3 4 rm x; f>4 rm x; f>rm x"},
 		{`f() { "$@"; shift; }; f rm x`, "f>rm x"},
+		{`f() { for i in 1 2; do shift; done; "$@"; }; f 3 4 rm x`, "f>3 4 rm x; f>4 rm x; f>rm x; f>x"},
+		{`f() { while read -r l; do echo; done; shift; "$@"; }; f 3 rm x`, "f>3 rm x; f>rm x"},
+		{`f() { for i in 1 2; do for j in 1; do echo; done; shift; done; "$@"; }; f 3 4 rm x`, "f>3 4 rm x; f>4 rm x; f>rm x; f>x"},
+		{`f() { while [ $# -gt 0 ]; do "$1" x; shift; done; }; f rm kill`, "f>rm x; f>kill x"},
+		{`f() { shift -1; "$@"; }; f 3 rm x`, "f>3 rm x; f>rm x; f>x"},
+		{`f() { shift "$n"; "$@"; }; f 3 rm x`, "f>3 rm x; f>rm x; f>x"},
 		// functions through functions, before the definition, defined by other code
 		{`g() { "$@"; }; f() { g "$@"; }; f rm x`, "g>$@; f>g rm x; f g>rm x"},
 		{`g() { "$@"; }; g g rm x`, "g>g rm x; g g>rm x"},
@@ -42,6 +51,10 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 		{`f() { echo "$@"; }; f rm x`, "f>echo rm x"},
 		{`f() { "x$1"; echo "$1 y" "${@:1:2}" "${#}" "${1:-x}" "$0" "$v"; }; f rm`, ""},
 		{`f() { rm x; }; f y`, ""},
+		{`f() { echo "$1"x; }; f y`, ""},
+		{`f() { g() { rm "$1"; }; }; f y`, ""},
+		// words that are no command where the arguments stand
+		{`f() { "$@"; }; f if; f rm x`, "f>rm x"},
 		{`"$@"; f rm x`, ""},
 		// the values and the substitutions of the call
 		{`f() { "$@"; }; x=rm; f $x y`, "f>rm y"},
@@ -62,6 +75,25 @@ func TestFunctionRunsItsArguments(t *testing.T) {
 		if text := strings.Join(got, "; "); text != tc.want {
 			t.Errorf("Calls(%q):\n got %s\nwant %s", tc.src, text, tc.want)
 		}
+	}
+}
+
+// Functions that call each other again and again take nothing from the other scripts.
+func TestFunctionArgumentsLeaveTheBudget(t *testing.T) {
+	var src strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&src, "f() { f v%d \"$@\"; };", i)
+	}
+	for range 100 {
+		src.WriteString("f true;")
+	}
+	src.WriteString("bash -c 'rm /a'")
+	calls, err := Calls(src.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := calls[len(calls)-1]; last.Name != "rm" || len(calls) > 2000 {
+		t.Errorf("%d calls, the last is %s", len(calls), last.Name)
 	}
 }
 

@@ -379,9 +379,10 @@ type nestedParseBudget struct {
 	newShell bool
 	shells   int
 	// functionCommands are the commands of the functions read so far that take the arguments of a call; functions
-	// are those whose call is being read.
+	// are those whose call is being read, functionBytes the size of all commands read so.
 	functionCommands map[string][]functionCommand
 	functions        []string
+	functionBytes    int
 }
 
 // enterShell marks the scripts parsed until the func it returns is called as run by a new shell process.
