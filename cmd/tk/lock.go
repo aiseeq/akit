@@ -80,7 +80,7 @@ func taskTarget(path string) (string, fs.FileMode, error) {
 }
 
 // createTemp makes the temporary file with fileMode, so the umask applies as for a plain create. The leading
-// dot keeps it out of fileRE: a concurrent ls never lists it.
+// dot keeps it out of task filenames: a concurrent ls never lists it.
 func createTemp(dir string) (*os.File, error) {
 	for range 10 {
 		name := filepath.Join(dir, fmt.Sprintf(".tk-%d-%d.tmp", os.Getpid(), rand.Uint64()))

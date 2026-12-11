@@ -124,7 +124,6 @@ const (
 
 var slugRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 var slugPrefixRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*-?$`)
-var fileRE = regexp.MustCompile(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
 var nameRE = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._:@-]*$`)
 var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARCH)-)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\.md)?$`)
 var planNameRE = regexp.MustCompile(`^[a-z0-9-]+$`)
@@ -224,8 +223,8 @@ func renamedFrom(body string) []string {
 	}
 	var names []string
 	for _, record := range journalLines(body) {
-		if match := renameHistoryRE.FindStringSubmatch(journalRecordHeader(record)); match != nil {
-			names = append(names, match[1])
+		if old, ok := taskstate.RenamedFrom(journalRecordHeader(record)); ok {
+			names = append(names, old)
 		}
 	}
 	return names
@@ -2478,10 +2477,8 @@ func matchesID(t task, id string) bool {
 
 type taskName struct{ date, clock, prio, diff, slug string }
 
-var renameHistoryRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} переименован — \S+: (\S+) → (\S+)$`)
-
 func parseTaskName(name string) (taskName, bool) {
-	m := fileRE.FindStringSubmatch(name)
+	m := taskstate.FilenameParts(name)
 	if m == nil {
 		return taskName{}, false
 	}

@@ -3283,6 +3283,28 @@ func TestSetRenameFindsTicketByPriorName(t *testing.T) {
 	}
 }
 
+func TestShowFindsTicketByPriorNameThroughCommand(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldName := "20261201-1000-HIGH-previous.md"
+	currentName := "20261201-1000-MED-current.md"
+	body := "# Current\n\nСтатус: открыт\n\n## Журнал\n- 2026-12-01 10:00 переименован — tester: " + oldName + " → " + currentName + "\n"
+	if err := os.WriteFile(filepath.Join(dir, currentName), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	var out, errout bytes.Buffer
+	if code := runMain([]string{"show", strings.TrimSuffix(oldName, ".md")}, time.Now(), &out, &errout); code != 0 {
+		t.Fatalf("tk show by former filename = %d, stdout %q, stderr %q", code, out.String(), errout.String())
+	}
+	if !strings.Contains(out.String(), "Статус: открыт") || !strings.Contains(out.String(), currentName) {
+		t.Fatalf("tk show output did not identify current ticket: %q", out.String())
+	}
+}
+
 func TestLegacyTaskJSONHasNormalizedMetadataFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "20200101-1000-MEDIUM-legacy.md")
 	got := taskObject("", task{path: path, slug: "legacy", prio: "MEDIUM", body: "# Legacy\n\nСтатус: открыт\n"}, "", false)
@@ -3297,6 +3319,13 @@ func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
 		ticket := task{path: "/repo/docs/tasks/20260101-1000-MED-new.md", slug: "new", body: body}
 		if !matchesID(ticket, "old") {
 			t.Fatal("rename lookup lost the record with a continuation")
+		}
+	})
+	t.Run("rename lookup requires the complete journal header", func(t *testing.T) {
+		body := "# T\n\n## Журнал\n- note переименован — tester: old.md → new.md\n"
+		ticket := task{path: "/repo/docs/tasks/20260101-1000-MED-new.md", slug: "new", body: body}
+		if matchesID(ticket, "old.md") {
+			t.Fatal("malformed rename journal header became an alias")
 		}
 	})
 	t.Run("actor regex stops at record header", func(t *testing.T) {

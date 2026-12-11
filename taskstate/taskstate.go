@@ -46,9 +46,15 @@ func ValidStatus(status string) bool {
 	}
 }
 
+// FilenameParts splits a task filename into the whole name, date, time, priority, difficulty ("" if
+// there is none) and slug. It returns nil for another name and does not check that the date exists.
+func FilenameParts(name string) []string {
+	return taskFileRE.FindStringSubmatch(name)
+}
+
 // ParseFilename returns a validated creation stamp and current slug from a tk filename.
 func ParseFilename(name string) (stamp, slug string, err error) {
-	m := taskFileRE.FindStringSubmatch(name)
+	m := FilenameParts(name)
 	if m == nil {
 		return "", "", ErrInvalidFilename
 	}
@@ -111,7 +117,11 @@ func FindWithArchive(project, id string) (Ticket, error) {
 	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		archive = filepath.Join(dir, "archive")
 	}
-	return Find(archive, id)
+	t, err = Find(archive, id)
+	if err == nil && !ClosedStatus(t.Status) {
+		t.Status = "готово"
+	}
+	return t, err
 }
 
 // Find scans a task directory using tk's current id matching rules.
@@ -142,9 +152,6 @@ func Find(dir, id string) (Ticket, error) {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return Ticket{}, fmt.Errorf("read task %s: %w", path, err)
-		}
-		if _, err := Status(string(body)); err != nil {
-			return Ticket{}, fmt.Errorf("%s: %w", path, err)
 		}
 		if !MatchesID(entry.Name(), slug, id, historyFilenames(string(body))) {
 			continue
@@ -292,6 +299,15 @@ func HistoryHasSlug(body, slug string) bool {
 	return false
 }
 
+// RenamedFrom returns the former filename of a task from a journal line that records a rename.
+func RenamedFrom(line string) (string, bool) {
+	m := renamedRE.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 func historyFilenames(body string) []string {
 	var names []string
 	inJournal := false
@@ -303,8 +319,8 @@ func historyFilenames(body string) []string {
 		if !inJournal || !strings.HasPrefix(line, "- ") || !strings.Contains(line, " переименован — ") {
 			continue
 		}
-		if match := renamedRE.FindStringSubmatch(line); match != nil {
-			names = append(names, match[1])
+		if old, ok := RenamedFrom(line); ok {
+			names = append(names, old)
 		}
 	}
 	return names
