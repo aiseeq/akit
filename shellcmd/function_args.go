@@ -160,7 +160,7 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 	}()
 	via = append(slices.Clip(via), name)
 	line := int(call.Pos().Line()) + w.lineBase - 1
-	var read []string
+	read := make(map[string]bool)
 	for _, command := range commands {
 		for shift := range min(command.shifts, max(len(call.Args)-2, 0)) + 1 {
 			var script mapped
@@ -173,10 +173,10 @@ func (w *callWalker) visitFunction(call *syntax.CallExpr, name string, via []str
 			if len(script.text) > w.budget.limit-w.budget.used {
 				return
 			}
-			if slices.Contains(read, script.String()) {
+			if read[script.String()] {
 				continue
 			}
-			read = append(read, script.String())
+			read[script.String()] = true
 			// The caller wrote no such script: words that are none, as with a keyword for the program, are no error.
 			_ = parseNestedWithBudget(script.String(), script.pos, line, via, w.info.loopCalls[call], w.info.backgroundCalls[call], w.vars, w.calls, w.budget)
 		}
