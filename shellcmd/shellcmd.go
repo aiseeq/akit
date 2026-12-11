@@ -334,10 +334,16 @@ func Find(cmd string, names ...string) ([]Call, error) {
 	return calls, err
 }
 
+// parseSpent is what the reading of nested scripts has spent of its limits.
+type parseSpent struct {
+	used          int
+	expansionUsed int
+	uncertainWork int
+}
+
 type nestedParseBudget struct {
-	used                int
+	parseSpent
 	depth               int
-	expansionUsed       int
 	expansionLimit      int
 	limit               int
 	parsedBytes         int
@@ -345,7 +351,6 @@ type nestedParseBudget struct {
 	walkInfoNodes       int
 	stdinSteps          int
 	substSteps          int
-	uncertainWork       int
 	trackWork           bool
 	literalShell        string
 	initialPosix        bool
@@ -378,6 +383,11 @@ type nestedParseBudget struct {
 	// the script being parsed is nested in.
 	newShell bool
 	shells   int
+	// functionCommands are the commands of the functions read so far that take the arguments of a call; functions
+	// are those whose call is being read, functionSpent is what reading them has spent.
+	functionCommands map[string][]functionCommand
+	functions        []string
+	functionSpent    parseSpent
 }
 
 // enterShell marks the scripts parsed until the func it returns is called as run by a new shell process.
@@ -1593,6 +1603,7 @@ func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited
 	walker.script = walkedScript{file: file, src: src, runBy: budget.script, newShell: budget.newShell, shell: budget.shells}
 	budget.script = &walker.script
 	defer func(runBy *walkedScript) { budget.script = runBy }(walker.script.runBy)
+	readFunctionCommands(file, src, budget)
 	syntax.Walk(file, walker.visitFn)
 	if walker.parseErr != nil {
 		return fmt.Errorf("shellcmd: walk syntax tree: %w", walker.parseErr)
@@ -5785,7 +5796,9 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 			return
 		}
 		w.parseErr = err
+		return
 	}
+	w.visitFunction(call, args[0], via)
 	return
 }
 
