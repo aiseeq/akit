@@ -27,9 +27,10 @@ func (call cachedShellCall) wrapper() bool {
 	return waitWrappers[call.Name] && !call.Reads
 }
 
-// jqValues and grepValues are the options that take the arguments after them, with their number.
+// jqValues and grepValues are the options that take the arguments after them, with their number; -1 — all operands.
 var (
-	jqValues   = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2}
+	jqValues = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2,
+		"args": -1, "jsonargs": -1}
 	grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
 		"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
 		"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
@@ -50,9 +51,6 @@ func readsFiles(call *shellcmd.Call) bool {
 	return false
 }
 
-// jqStrings is the option of jq after which operands are not files.
-var jqStrings = regexp.MustCompile(`^--(json)?args(=|$)`)
-
 func jqReadsFiles(args []string) bool {
 	options, operands := splitOptions(args, jqValues)
 	has := func(names ...string) bool {
@@ -61,12 +59,8 @@ func jqReadsFiles(args []string) bool {
 	if has("slurpfile", "rawfile") {
 		return true
 	}
-	if has("args", "jsonargs") { // what stands after it is not files
-		before := slices.IndexFunc(args, func(arg string) bool { return jqStrings.MatchString(arg) })
-		_, operands = splitOptions(args[:before], jqValues)
-	}
-	if len(operands) < 2 || operands[1] == "-" { // the first is the program
-		return false
+	if len(operands) == 0 || !slices.ContainsFunc(operands[1:], func(o string) bool { return o != "-" }) {
+		return false // the first is the program
 	}
 	return !has("n", "null-input") || has("f", "from-file") || strings.Contains(operands[0], "input")
 }
@@ -82,6 +76,10 @@ func splitOptions(args []string, values map[string]int) (options, operands []str
 		case strings.HasPrefix(arg, "--"):
 			name, _, attached := strings.Cut(arg[2:], "=")
 			options = append(options, name)
+			if values[name] < 0 {
+				rest, _ := splitOptions(args[i+1:], values)
+				return append(options, rest...), operands
+			}
 			if !attached {
 				i += values[name]
 			}
