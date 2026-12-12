@@ -29,6 +29,12 @@ var ErrNonRegularTranscript = errors.New("transcript is not a regular file")
 // ErrEventQuery marks a failure while reading an event row from the database.
 var ErrEventQuery = errors.New("event query failed")
 
+// ErrTranscriptIDNotInDatabase means a reference does not match a loaded transcript.
+var ErrTranscriptIDNotInDatabase = errors.New("no transcript with this id in the database")
+
+// ErrNoLiveSessionOrTranscript means a name matches neither a live session nor a transcript.
+var ErrNoLiveSessionOrTranscript = errors.New("no live session with this name and no transcript with this id")
+
 // EventRoots names the transcript directories searched for event references.
 type EventRoots struct {
 	Home                 string
@@ -154,18 +160,93 @@ func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files 
 			break
 		}
 	}
-	if client != nil && file != nil && file.ID != 0 && uint32(line) <= file.EvLines {
-		events, err := rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
+	lineLimit := uint64(0)
+	if file != nil {
+		lineLimit = uint64(file.Lines)
+		if lineLimit == 0 {
+			lineLimit = uint64(file.EvLines)
+		}
+	}
+	if client != nil && file != nil && file.ID != 0 && uint64(line) <= lineLimit {
+		if transcriptdb.IsCodexKind(file.Kind) {
+			events, err := rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
+			if err != nil {
+				return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
+			}
+			return events, true, nil
+		}
+		byLine, err := EventsAtLinesFromDB(ctx, client, file.ID, []int{line})
 		if err != nil {
 			return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
 		}
-		return events, true, nil
+		return byLine[line], true, nil
 	}
 	_, _, events, err := FindEvents(ref, roots, candidates...)
 	if err != nil {
 		return nil, true, err
 	}
 	return events, true, nil
+}
+
+// EventsAtLinesFromDB reads only the requested raw lines for one transcript file.
+func EventsAtLinesFromDB(ctx context.Context, client EventDBReader, fileID uint64, lines []int) (map[int][]Event, error) {
+	requested := make(map[uint32]bool, len(lines))
+	ordered := make([]uint32, 0, len(lines))
+	for _, line := range lines {
+		if line < 1 || uint64(line) > uint64(^uint32(0)) {
+			return nil, fmt.Errorf("raw: invalid line %d", line)
+		}
+		n := uint32(line)
+		if !requested[n] {
+			requested[n] = true
+			ordered = append(ordered, n)
+		}
+	}
+	out := make(map[int][]Event, len(ordered))
+	if len(ordered) == 0 {
+		return out, nil
+	}
+	query := transcriptdb.Query{Name: "raw", SQL: "SELECT line, raw FROM raw WHERE file_id = {file:UInt64} AND line IN {lines:Array(UInt32)} ORDER BY line", Params: map[string]string{
+		"file":  strconv.FormatUint(fileID, 10),
+		"lines": transcriptdb.ArrayParam(ordered, func(line uint32) string { return strconv.FormatUint(uint64(line), 10) }),
+	}}
+	found := make(map[uint32]bool, len(ordered))
+	err := client.EachTSV(ctx, query, func(row []string) error {
+		if len(row) != 2 {
+			return fmt.Errorf("raw: %d fields in a row, want 2", len(row))
+		}
+		n, err := strconv.ParseUint(row[0], 10, 32)
+		if err != nil {
+			return fmt.Errorf("raw: line number: %w", err)
+		}
+		line := uint32(n)
+		if !requested[line] {
+			return fmt.Errorf("raw: unexpected line %d for file %d", line, fileID)
+		}
+		if found[line] {
+			return fmt.Errorf("raw: duplicate line %d for file %d", line, fileID)
+		}
+		found[line] = true
+		_, err = ReadReader("database raw", strings.NewReader(row[1]+"\n"), nil, func(ev Event) {
+			ev.Line = int(line)
+			if ev.Role == Out {
+				if text, answer := askAnswers(ev.Result); text != "" {
+					ev.Role, ev.Text, ev.Answer = Ask, text, answer
+				}
+			}
+			out[int(line)] = append(out[int(line)], ev)
+		})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range ordered {
+		if !found[line] {
+			return nil, fmt.Errorf("raw: missing line %d for file %d", line, fileID)
+		}
+	}
+	return out, nil
 }
 
 func eventRefNamesPath(ref string) bool {
@@ -400,6 +481,13 @@ func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Sourc
 	if strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
 		return findEventPath(id, roots, candidates)
 	}
+	if roots.DatabaseSemantics && sessionIDPrefix(id) {
+		for _, group := range candidates {
+			if matches := matchingEventSources(group, id); len(matches) > 0 {
+				return chooseEventSource(id, matches, roots, nil)
+			}
+		}
+	}
 	path, ok, aliveErr, err := liveSessionPath(id, roots)
 	if err != nil {
 		return Source{}, err
@@ -408,6 +496,19 @@ func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Sourc
 		return findLiveEventSource(id, path, roots, candidates)
 	}
 	return findEventID(id, roots, aliveErr, candidates)
+}
+
+func sessionIDPrefix(id string) bool {
+	if len(id) < 6 {
+		return false
+	}
+	for i := range id {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func findEventPath(path string, roots EventRoots, candidates [][]Source) (Source, error) {
@@ -516,9 +617,9 @@ func noEventSource(id string, roots EventRoots, supplied bool, aliveErr error) (
 		return Source{}, fmt.Errorf("%q: no transcript with this id; live sessions read with error: %w", id, aliveErr)
 	}
 	if roots.DatabaseSemantics {
-		return Source{}, fmt.Errorf("%q: no transcript with this id in the database", id)
+		return Source{}, fmt.Errorf("%q: %w", id, ErrTranscriptIDNotInDatabase)
 	}
-	return Source{}, fmt.Errorf("%q: no live session with this name and no transcript with this id; find sessions with --grep or --all --project", id)
+	return Source{}, fmt.Errorf("%q: %w; find sessions with --grep or --all --project", id, ErrNoLiveSessionOrTranscript)
 }
 
 func sourceMatchesID(source Source, id string) bool {

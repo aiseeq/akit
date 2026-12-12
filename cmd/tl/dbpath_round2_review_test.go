@@ -48,6 +48,22 @@ func TestDBFilePredicateCarriesProjectCWDAndLiveSession(t *testing.T) {
 	}
 }
 
+func TestDBSessionFilePredicateCopiesAndDeduplicatesArgs(t *testing.T) {
+	args := []string{"aaaa1111:1", "bbbb2222:1", "aaaa1111:2"}
+	before := slices.Clone(args)
+	d := &dbPath{opts: options{args: args}, e: env{home: t.TempDir()}}
+	w, err := d.sessionFilePredicate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(args, before) {
+		t.Fatalf("session predicate changed args: %v; want %v", args, before)
+	}
+	if w.params["find_id_0"] != "aaaa1111" || w.params["find_id_1"] != "bbbb2222" || len(w.params) != 2 {
+		t.Fatalf("session predicate params = %v; want unique ids in first-seen order", w.params)
+	}
+}
+
 func TestDBShortLinksUseNamesOutsideFilteredFiles(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	extra := writeReviewClaude(t, e, "-home-x-other", "01a20453-0000-4000-8000-000000000099", userRecord("2026-11-24T10:00:00.000Z", "outside"))

@@ -34,7 +34,7 @@ const usage = `tl — session transcripts, briefly: a time/role window or a sear
 Usage:
   tl [SESSION...] [flags]     events of sessions (default: this session)
   tl --all [flags]            all Claude Code transcripts (default --since 7d)
-  tl REF [REF...]              events in full; REF is id:line from a listing
+  tl REF [REF...]              events in full; REF is id:line, id:a-b, id:a..b or id:a,b,c
   tl --version                 print the build version
   tl --help-json               print machine-readable help
 
@@ -42,6 +42,7 @@ Usage:
 
 SESSION is a live session name (main), a session id or its prefix, or a .jsonl
 path (Claude Code or codex rollout).
+REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-separated list of lines.
 
   --role R,R    user ask peer agent cmd out note, or all (assistant = agent,
                 tool = cmd: the names in jsonl)
@@ -748,6 +749,18 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage
 	}
+	if e.backend == backendDB && len(refs) == 0 && invalidDBSessionArg(opts.args, e.home) {
+		fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
+		return exitUsage
+	}
+	if e.backend == backendDB {
+		for _, ref := range refs {
+			if err := unknownDBRefID(ref, e.home); err != nil {
+				fmt.Fprintf(stderr, "tl: %v\n", err)
+				return failureCode(err)
+			}
+		}
+	}
 	if opts.all && len(opts.args) > 0 && len(refs) == 0 {
 		fmt.Fprintln(stderr, "tl: --all and SESSION together; pick one")
 		return exitUsage
@@ -780,6 +793,47 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 	code := runOutputSessions(opts, e, stdout, stderr)
 	finishFallback(e.fallback)
 	return code
+}
+
+func invalidDBSessionArg(args []string, home string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	live, err := liveSessionNames(home)
+	if err != nil {
+		return false
+	}
+	for _, arg := range args {
+		idArg := strings.TrimPrefix(arg, idPrefix)
+		if strings.HasPrefix(idArg, idPrefix) {
+			return true
+		}
+		name := transcript.RefName(arg, home)
+		if strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || live[arg] {
+			continue
+		}
+		if !looksLikeSessionID(idArg) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeSessionID(id string) bool {
+	if len(id) < 6 {
+		return false
+	}
+	for i := range id {
+		c := id[i]
+		if c == '-' {
+			if i != 8 && i != 13 && i != 18 && i != 23 {
+				return false
+			}
+		} else if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func finishFallback(fallback *fallbackState) {

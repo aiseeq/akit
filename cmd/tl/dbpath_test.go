@@ -39,6 +39,7 @@ type fakeCH struct {
 	files        []*chFile
 	mu           sync.Mutex
 	names        []string // log_comment of each request, in order
+	rawQueries   []string
 	eventWhole   []string // whole-text limits used by the event listing
 	eventSQL     []string // event projections, for the text-preservation contract
 	eventRunes   []int    // the characters of each event text the listing answers carried, in order
@@ -265,6 +266,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			default:
 			}
 		}
+	}
+	if name == "raw" {
+		s.rawQueries = append(s.rawQueries, sql+"\nlines="+q.Get("param_lines"))
 	}
 	if name == "events-context-events" {
 		s.contextFiles = append(s.contextFiles, chArray(q.Get("param_files")))
@@ -499,11 +503,18 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "raw":
 		fileID, _ := strconv.ParseUint(param("file"), 10, 64)
+		requested := map[string]bool{}
+		for _, line := range chArray(param("lines")) {
+			requested[line] = true
+		}
 		for _, f := range s.files {
 			if f.id != fileID {
 				continue
 			}
 			for i, raw := range f.raw {
+				if len(requested) > 0 && !requested[strconv.Itoa(i+1)] {
+					continue
+				}
 				row(i+1, raw)
 			}
 		}
@@ -1743,7 +1754,7 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	}
 	dir := filepath.Dir(paths[1])
 	mustDo(t, os.Symlink(paths[1], filepath.Join(dir, "ffffff11-0000-4000-8000-000000000001.jsonl")))
-	if code, _, stderr := runTL(t, e, "ffffff11:1"); code != exitRead {
+	if code, _, stderr := runTL(t, e, "ffffff11:1"); code != exitNone || !strings.Contains(stderr, "reading files instead") {
 		t.Errorf("a line of a session the database does not know: code=%d stderr=%q", code, stderr)
 	}
 	if os.Geteuid() == 0 {
@@ -1751,7 +1762,7 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	}
 	mustDo(t, os.Chmod(dir, 0))
 	t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
-	for _, arg := range []string{"ffffff00", "ffffff00:1"} {
+	for _, arg := range []string{"ffffff00"} {
 		if code, _, stderr := runTL(t, e, arg); code != exitRead || !strings.Contains(stderr, dir) {
 			t.Errorf("%s with a closed folder: code=%d stderr=%q", arg, code, stderr)
 		}
@@ -2168,6 +2179,128 @@ func TestDBSessionReferencePrefixes(t *testing.T) {
 		if strings.Contains(outF, " id:") || tc.arg == "id::2" && (!strings.Contains(errF, "empty id") || !strings.Contains(errD, "empty id")) {
 			t.Errorf("%q: files=(%q,%q), db=(%q,%q)", tc.arg, outF, errF, outD, errD)
 		}
+	}
+}
+
+func TestDBReferenceRangesThroughTL(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, map[string]int{})
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	id := dbOtherSession[:8]
+	for _, tc := range []struct {
+		ref  string
+		want []string
+	}{
+		{id + ":2-4", []string{id + ":2", id + ":3", id + ":4"}},
+		{id + ":2..4", []string{id + ":2", id + ":3", id + ":4"}},
+		{id + ":2,4", []string{id + ":2", id + ":4"}},
+	} {
+		args := make([]string, len(tc.want))
+		for i, ref := range tc.want {
+			args[i] = ref
+		}
+		wantCode, wantOut, _ := runTL(t, e, args...)
+		e.backend = backendDB
+		ch.rawQueries = nil
+		gotCode, gotOut, gotErr := runTL(t, e, tc.ref)
+		if len(ch.rawQueries) != 1 || !strings.Contains(ch.rawQueries[0], "line IN {lines:Array(UInt32)}") {
+			t.Errorf("%s: raw queries = %v, stderr=%q; want one restricted query for the file", tc.ref, ch.rawQueries, gotErr)
+		}
+		e.backend = backendFiles
+		fileCode, fileOut, _ := runTL(t, e, tc.ref)
+		if gotCode != wantCode || gotOut != wantOut || fileCode != wantCode || fileOut != wantOut || strings.Contains(gotErr, "reading files instead") {
+			t.Errorf("%s: individual=(%d,len=%d,%q), DB=(%d,len=%d,%q,%q), files=(%d,len=%d,%q)", tc.ref, wantCode, len(wantOut), shortOutput(wantOut), gotCode, len(gotOut), shortOutput(gotOut), gotErr, fileCode, len(fileOut), shortOutput(fileOut))
+		}
+	}
+}
+
+func shortOutput(s string) string {
+	if len(s) > 160 {
+		s = s[:160]
+	}
+	return s
+}
+
+func TestTLRejectsInvalidReferenceRanges(t *testing.T) {
+	e, _, _ := dbCorpus(t)
+	for _, ref := range []string{"abcdef12:3-2", "abcdef12:1..100002", "abcdef12:0,2"} {
+		code, out, errOut := runTL(t, e, ref)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, "ref "+ref) {
+			t.Errorf("%s = (%d,%q,%q)", ref, code, out, errOut)
+		}
+	}
+	for _, ref := range []string{"abcdef12:1-3,5", "abcdef12:1..3,5"} {
+		code, out, errOut := runTL(t, e, ref)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, "do not mix") {
+			t.Errorf("mixed %s = (%d,%q,%q)", ref, code, out, errOut)
+		}
+	}
+}
+
+func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, map[string]int{})
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.backend = backendDB
+	code, out, errOut := runTL(t, e, "1211-0127")
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "id:line") {
+		t.Fatalf("unknown session = (%d,%q,%q)", code, out, errOut)
+	}
+	if len(ch.names) != 0 {
+		t.Fatalf("unknown session queried the database: %v", ch.names)
+	}
+	code, _, errOut = runTL(t, e, "zzzzzzzz:1-2")
+	if code != exitUsage || strings.Contains(errOut, "reading files instead") {
+		t.Fatalf("unknown REF fell back to files: (%d,%q)", code, errOut)
+	}
+	if len(ch.names) != 0 {
+		t.Fatalf("unknown REF queried the database: %v", ch.names)
+	}
+}
+
+func TestDBReferenceForUnloadedIDReadsNewSessionFile(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	newID := "abcdef12-0000-4000-8000-000000000099"
+	newPath := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", newID+".jsonl")
+	writeWorkFile(t, newPath, []string{userRecord("2026-10-25T10:10:50.000Z", "fresh transcript event")})
+	ch := newFakeCH(t, paths, map[string]int{})
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.backend = backendDB
+	code, out, errOut := runTL(t, e, newID[:8]+":1")
+	if code != 0 || !strings.Contains(out, "fresh transcript event") || !strings.Contains(errOut, "reading files instead") {
+		t.Fatalf("unloaded ID = (%d,%q,%q)", code, out, errOut)
+	}
+}
+
+func TestMissingDatabaseTranscriptAllowsFileFallback(t *testing.T) {
+	missing := fmt.Errorf("lookup: %w", transcript.ErrTranscriptIDNotInDatabase)
+	if !canReadRefFiles(missing) {
+		t.Fatal("missing database transcript was not recognized for file fallback")
+	}
+	if canReadRefFiles(errors.New("unrelated lookup failure")) {
+		t.Fatal("unrelated lookup failure allowed file fallback")
+	}
+}
+
+func TestDBReferenceFallbackReadsSelectedFile(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	writeReviewClaude(t, e, "-home-x-proj", dbOtherSession[:8]+"-0000-4000-8000-000000000099",
+		userRecord("2026-10-25T10:10:51.000Z", "unindexed duplicate prefix"))
+	ch := newFakeCH(t, paths, map[string]int{})
+	ch.fail = map[string]bool{"raw": true}
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.backend = backendDB
+	code, out, stderr := runTL(t, e, dbOtherSession[:8]+":2")
+	if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(out, "unindexed duplicate prefix") || !strings.Contains(stderr, "reading files instead") {
+		t.Fatalf("selected-file fallback = (%d,%q,%q)", code, out, stderr)
 	}
 }
 

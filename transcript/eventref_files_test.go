@@ -74,10 +74,10 @@ func TestFindEventsInFilesReadsRotatedEventsFromDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		query = string(body)
-		if !strings.Contains(query, "FROM raw") || r.URL.Query().Get("param_file") != "73" || r.URL.Query().Get("param_line") != "" {
+		if !strings.Contains(query, "FROM raw") || r.URL.Query().Get("param_file") != "73" || r.URL.Query().Get("param_lines") != "[278]" {
 			t.Errorf("raw query/params = %q, %v", query, r.URL.Query())
 		}
-		for line := 1; line <= 278; line++ {
+		for line := 278; line <= 278; line++ {
 			raw := `{"type":"progress"}`
 			if line == 276 {
 				raw = assistantRaw
@@ -109,8 +109,8 @@ func TestFindEventsInFilesReadsRotatedEventsFromDatabase(t *testing.T) {
 	if event.Role != Ask || event.Text != "yes ← maybe ← A ← B?\nsecond answer ← Which option has several parts?" || event.Answer != "yes ← maybe\nsecond answer" {
 		t.Fatalf("event = %+v", event)
 	}
-	if strings.Contains(query, "line <= {line:UInt32}") {
-		t.Fatalf("raw query should include following transcript context: %q", query)
+	if !strings.Contains(query, "line IN {lines:Array(UInt32)}") {
+		t.Fatalf("raw query should be restricted to requested line: %q", query)
 	}
 }
 
@@ -199,14 +199,16 @@ func TestFindEventsInFilesRawMissingRowsAreErrors(t *testing.T) {
 		line    int
 	}{
 		{"empty", nil, 2, 2},
-		{"gap before requested row", []string{"1\t{\"type\":\"user\"}", "3\t{\"type\":\"user\"}"}, 3, 3},
 		{"requested row absent", []string{"1\t{\"type\":\"user\"}"}, 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rotated.jsonl")
 			files := []transcriptdb.File{{ID: 73, Path: path, Session: "rotated", EvLines: tc.evLines}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for _, row := range tc.rows {
+					if line := strings.SplitN(row, "\t", 2)[0]; line != strconv.Itoa(tc.line) {
+						continue
+					}
 					_, _ = fmt.Fprintln(w, row)
 				}
 			}))
@@ -260,6 +262,24 @@ func TestRawEventsFromDBStopsAfterRequestedEvent(t *testing.T) {
 	}
 	if processed > 3 {
 		t.Fatalf("stream processed %d rows, want at most the requested row, following row, and pipe-write race", processed)
+	}
+}
+
+func TestEventsAtLinesFromDBQueriesOnlyRequestedLines(t *testing.T) {
+	var gotQuery transcriptdb.Query
+	client := eventDBStreamFunc(func(_ context.Context, q transcriptdb.Query, fn func([]string) error) error {
+		gotQuery = q
+		return fn([]string{"17", `{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"content":"requested"}}`})
+	})
+	events, err := EventsAtLinesFromDB(context.Background(), client, 73, []int{17, 17})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotQuery.SQL, "AND line IN {lines:Array(UInt32)}") || gotQuery.Params["lines"] != "[17]" {
+		t.Fatalf("raw query = %q params %v; want requested lines only", gotQuery.SQL, gotQuery.Params)
+	}
+	if len(events[17]) != 1 || events[17][0].Line != 17 {
+		t.Fatalf("events = %+v; want requested line 17", events)
 	}
 }
 
@@ -385,12 +405,19 @@ func (f eventDBStreamFunc) EachTSV(ctx context.Context, q transcriptdb.Query, fn
 
 func findEventsInRawRows(t *testing.T, path string, lines []string, target int, evLines uint32) []Event {
 	t.Helper()
+	kind := ""
+	if len(lines) > 0 && strings.Contains(lines[0], `"session_meta"`) {
+		kind = "codex"
+	}
 	rows := make([]string, len(lines))
 	for i, raw := range lines {
 		rows[i] = strconv.Itoa(i+1) + "\t" + transcriptdb.TSVEscape(raw)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		for _, row := range rows {
+			if kind == "" && strings.SplitN(row, "\t", 2)[0] != strconv.Itoa(target) {
+				continue
+			}
 			_, _ = fmt.Fprintln(w, row)
 		}
 	}))
@@ -399,7 +426,7 @@ func findEventsInRawRows(t *testing.T, path string, lines []string, target int, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := []transcriptdb.File{{ID: 73, Path: path, Session: "rotated", EvLines: evLines}}
+	files := []transcriptdb.File{{ID: 73, Path: path, Session: "rotated", Kind: kind, EvLines: evLines}}
 	_, _, events, err := FindEventsInFiles(context.Background(), "rotated:"+strconv.Itoa(target), EventRoots{DatabaseSemantics: true}, files, client, EventLookupOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -452,9 +479,11 @@ func TestFindEventsInFilesEmptyDatabaseCandidateSetDoesNotSearchDisk(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err = FindEventsInFiles(context.Background(), "abcdef12:1", EventRootsForHome(home), nil, client, EventLookupOptions{})
-	if err == nil {
-		t.Fatal("empty database candidate set unexpectedly found a transcript on disk")
+	roots := EventRootsForHome(home)
+	roots.DatabaseSemantics = true
+	_, _, _, err = FindEventsInFiles(context.Background(), "abcdef12:1", roots, nil, client, EventLookupOptions{})
+	if !errors.Is(err, ErrTranscriptIDNotInDatabase) {
+		t.Fatalf("empty database candidate error = %v, want ErrTranscriptIDNotInDatabase", err)
 	}
 }
 

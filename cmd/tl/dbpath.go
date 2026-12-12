@@ -414,7 +414,17 @@ func (d *dbPath) allFilePredicate() where {
 }
 
 func (d *dbPath) sessionFilePredicate() (where, error) {
-	args := d.opts.args
+	args := append([]string(nil), d.opts.args...)
+	if refs, err := splitRefs(args); err == nil && len(refs) > 0 {
+		args = make([]string, 0, len(refs))
+		seen := make(map[string]bool, len(refs))
+		for _, ref := range refs {
+			if !seen[ref.id] {
+				args = append(args, ref.id)
+				seen[ref.id] = true
+			}
+		}
+	}
 	if len(args) == 0 && d.e.sessionID != "" {
 		args = []string{d.e.sessionID}
 	}
@@ -1481,7 +1491,87 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	}
 	var out, errs bytes.Buffer
 	code := 0
-	for _, ref := range refs {
+	type answer struct {
+		src    transcript.Source
+		events []transcript.Event
+	}
+	type fallback struct {
+		out, err bytes.Buffer
+		code     int
+	}
+	answers := make([]*answer, len(refs))
+	fallbacks := make([]*fallback, len(refs))
+	groups := make(map[string][]int)
+	for i, ref := range refs {
+		groups[ref.id] = append(groups[ref.id], i)
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		name := refName(refs[indexes[0]], d.e.home)
+		src, err := d.refSource(refs[indexes[0]], name)
+		file := d.files[src.Path]
+		if file == nil && src.Path != "" {
+			for _, candidate := range d.files {
+				if filepath.Clean(candidate.path) == filepath.Clean(src.Path) {
+					file = candidate
+					break
+				}
+			}
+		}
+		lines := make([]int, 0, len(indexes))
+		if err == nil && file != nil && file.id != 0 && !transcriptdb.IsCodexKind(file.kind) {
+			for _, i := range indexes {
+				if refs[i].line > 0 && refs[i].line <= file.lines {
+					lines = append(lines, refs[i].line)
+				} else {
+					err = transcript.ErrEventQuery
+					break
+				}
+			}
+		}
+		var byLine map[int][]transcript.Event
+		if err == nil && len(lines) == len(indexes) {
+			byLine, err = transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
+		}
+		if err == nil && len(lines) == len(indexes) {
+			for _, i := range indexes {
+				answers[i] = &answer{src: src, events: byLine[refs[i].line]}
+			}
+			continue
+		}
+		for _, i := range indexes {
+			fallbacks[i] = &fallback{}
+			result, fallbackErr := d.showRef(refs[i], width, &fallbacks[i].out, &fallbacks[i].err)
+			if fallbackErr != nil {
+				return 0, fallbackErr
+			}
+			fallbacks[i].code = result
+		}
+	}
+	for i, ref := range refs {
+		if answers[i] != nil {
+			src, events := answers[i].src, answers[i].events
+			var found []sortedHit
+			for j := range events {
+				found = append(found, sortedHit{hit: hit{src: source{Path: src.Path, ID: src.ID, ParentID: src.ParentID}, ev: events[j]}, off: uint64(j)})
+			}
+			d.e.collect.pin(ref.id, d.e.home, src.Path)
+			if d.e.collect != nil {
+				for j := range found {
+					d.e.collect.refs = append(d.e.collect.refs, found[j].hit)
+				}
+			}
+			code = max(code, printRef(ref.id, ref.line, width, found, &out))
+			continue
+		}
+		if fallbacks[i] != nil {
+			_, _ = out.Write(fallbacks[i].out.Bytes())
+			_, _ = errs.Write(fallbacks[i].err.Bytes())
+			code = max(code, fallbacks[i].code)
+			continue
+		}
 		result, err := d.showRef(ref, width, &out, &errs)
 		if err != nil {
 			return 0, err
@@ -1497,18 +1587,79 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	return code, nil
 }
 
+func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error) {
+	id := strings.TrimPrefix(ref.id, idPrefix)
+	if looksLikeSessionID(id) {
+		var match *dbFile
+		for _, file := range d.files {
+			if !strings.HasPrefix(file.session, id) {
+				continue
+			}
+			if match != nil {
+				src, _, _, err := d.findEvents(name)
+				return src, err
+			}
+			match = file
+		}
+		if match != nil {
+			return transcript.Source{Path: match.path, ID: match.session, ParentID: match.parent, Description: match.desc}, nil
+		}
+	}
+	src, _, _, err := d.findEvents(name)
+	return src, err
+}
+
+func refName(ref eventRef, home string) string {
+	if strings.HasPrefix(ref.id, idPrefix) {
+		return strings.TrimPrefix(ref.id, idPrefix)
+	}
+	if looksLikeSessionID(ref.id) {
+		return idPrefix + ref.id
+	}
+	return transcript.RefName(ref.id, home)
+}
+
+func canReadRefFiles(err error) bool {
+	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase)
+}
+
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
 	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
-	fullRef = fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
+	if !strings.HasPrefix(ref.id, idPrefix) {
+		if looksLikeSessionID(ref.id) {
+			fullRef = fmt.Sprintf("%s%s:%d", idPrefix, ref.id, ref.line)
+		} else {
+			fullRef = fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
+		}
+	}
 	src, _, events, err := d.findEvents(fullRef)
 	if err != nil {
-		if !errors.Is(err, transcript.ErrEventQuery) {
+		if !canReadRefFiles(err) {
 			err = refError(ref, d.e.home, err)
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err), nil
 		}
-		fileSrc, _, fileEvents, fileErr := transcript.FindEvents(fullRef, transcript.EventRootsForHome(d.e.home))
+		roots := transcript.EventRootsForHome(d.e.home)
+		var fileSrc transcript.Source
+		var fileEvents []transcript.Event
+		var fileErr error
+		if src.Path != "" {
+			roots.DatabaseSemantics = true
+			roots.RequireLiveCandidate = true
+			fileRef := fmt.Sprintf("%s:%d", src.Path, ref.line)
+			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fileRef, roots, []transcript.Source{src})
+		} else {
+			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fullRef, roots)
+		}
 		if fileErr != nil {
+			if sessionIDRef(fullRef) && errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
+				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, err))
+				return exitUsage, nil
+			}
+			if sessionIDRef(fullRef) {
+				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, fileErr))
+				return exitRead, nil
+			}
 			return exitUsage, fileErr
 		}
 		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
@@ -1525,6 +1676,27 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 	}
 	return printRef(ref.id, ref.line, width, found, w), nil
+}
+
+func unknownDBRefID(ref eventRef, home string) error {
+	id := strings.TrimPrefix(ref.id, idPrefix)
+	if looksLikeSessionID(id) || strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
+		return nil
+	}
+	live, err := liveSessionNames(home)
+	if err != nil || live[id] || live[ref.id] {
+		return nil
+	}
+	return fmt.Errorf("%q: %w", id, transcript.ErrTranscriptIDNotInDatabase)
+}
+
+func sessionIDRef(ref string) bool {
+	id, _, ok, err := transcript.ParseEventRef(ref)
+	if err != nil || !ok {
+		return false
+	}
+	id = strings.TrimPrefix(id, idPrefix)
+	return looksLikeSessionID(id)
 }
 
 func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Event, error) {
