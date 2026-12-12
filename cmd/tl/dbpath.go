@@ -415,7 +415,11 @@ func (d *dbPath) allFilePredicate() where {
 
 func (d *dbPath) sessionFilePredicate() (where, error) {
 	args := append([]string(nil), d.opts.args...)
-	if refs, err := splitRefs(args); err == nil && len(refs) > 0 {
+	refs, err := splitRefs(args)
+	if err != nil {
+		return where{}, err
+	}
+	if len(refs) > 0 {
 		args = make([]string, 0, len(refs))
 		seen := make(map[string]bool, len(refs))
 		for _, ref := range refs {
@@ -1509,33 +1513,8 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		if len(indexes) < 2 {
 			continue
 		}
-		name := refName(refs[indexes[0]], d.e.home)
-		src, err := d.refSource(refs[indexes[0]], name)
-		file := d.files[src.Path]
-		if file == nil && src.Path != "" {
-			for _, candidate := range d.files {
-				if filepath.Clean(candidate.path) == filepath.Clean(src.Path) {
-					file = candidate
-					break
-				}
-			}
-		}
-		lines := make([]int, 0, len(indexes))
-		if err == nil && file != nil && file.id != 0 && !transcriptdb.IsCodexKind(file.kind) {
-			for _, i := range indexes {
-				if refs[i].line > 0 && refs[i].line <= file.lines {
-					lines = append(lines, refs[i].line)
-				} else {
-					err = transcript.ErrEventQuery
-					break
-				}
-			}
-		}
-		var byLine map[int][]transcript.Event
-		if err == nil && len(lines) == len(indexes) {
-			byLine, err = transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
-		}
-		if err == nil && len(lines) == len(indexes) {
+		src, byLine, err := d.groupEvents(refs, indexes)
+		if err == nil {
 			for _, i := range indexes {
 				answers[i] = &answer{src: src, events: byLine[refs[i].line]}
 			}
@@ -1585,6 +1564,41 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		return 0, fmt.Errorf("write output: %w", err)
 	}
 	return code, nil
+}
+
+// groupEvents reads the lines of several refs to one transcript in a single query; an error sends each ref to showRef.
+func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source, map[int][]transcript.Event, error) {
+	src, err := d.refSource(refs[indexes[0]], refName(refs[indexes[0]], d.e.home))
+	if err != nil {
+		return src, nil, err
+	}
+	file := d.fileAt(src.Path)
+	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
+		return src, nil, transcript.ErrEventQuery
+	}
+	lines := make([]int, 0, len(indexes))
+	for _, i := range indexes {
+		if refs[i].line < 1 || refs[i].line > file.lines {
+			return src, nil, transcript.ErrEventQuery
+		}
+		lines = append(lines, refs[i].line)
+	}
+	byLine, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
+	return src, byLine, err
+}
+
+// fileAt is the loaded file at path, also under another spelling of the same path; the lowest id keeps the pick stable.
+func (d *dbPath) fileAt(path string) *dbFile {
+	if file := d.files[path]; file != nil || path == "" {
+		return file
+	}
+	var file *dbFile
+	for _, candidate := range d.files {
+		if filepath.Clean(candidate.path) == filepath.Clean(path) && (file == nil || candidate.id < file.id) {
+			file = candidate
+		}
+	}
+	return file
 }
 
 func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error) {
@@ -1652,15 +1666,17 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fullRef, roots)
 		}
 		if fileErr != nil {
-			if sessionIDRef(fullRef) && errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
+			if !sessionIDRef(fullRef) {
+				return exitUsage, fileErr
+			}
+			// A session id the files do not know either is the database's answer; any other file failure is a read error.
+			if errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
 				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, err))
 				return exitUsage, nil
 			}
-			if sessionIDRef(fullRef) {
-				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, fileErr))
-				return exitRead, nil
-			}
-			return exitUsage, fileErr
+			fileErr = refError(ref, d.e.home, readError{fileErr})
+			fmt.Fprintf(stderr, "tl: %v\n", fileErr)
+			return failureCode(fileErr), nil //nolint:error-success-by-state the code carries the failure; an error here would only send the caller to the files that just failed (glint#error-success-by-state-exit-code)
 		}
 		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
 		src, events = fileSrc, fileEvents
@@ -1684,7 +1700,10 @@ func unknownDBRefID(ref eventRef, home string) error {
 		return nil
 	}
 	live, err := liveSessionNames(home)
-	if err != nil || live[id] || live[ref.id] {
+	if err != nil {
+		return readError{fmt.Errorf("live sessions: %w", err)}
+	}
+	if live[id] || live[ref.id] {
 		return nil
 	}
 	return fmt.Errorf("%q: %w", id, transcript.ErrTranscriptIDNotInDatabase)

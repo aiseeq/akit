@@ -744,22 +744,9 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
 	}
-	refs, err := splitRefs(opts.args)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
-	}
-	if e.backend == backendDB && len(refs) == 0 && invalidDBSessionArg(opts.args, e.home) {
-		fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
-		return exitUsage
-	}
-	if e.backend == backendDB {
-		for _, ref := range refs {
-			if err := unknownDBRefID(ref, e.home); err != nil {
-				fmt.Fprintf(stderr, "tl: %v\n", err)
-				return failureCode(err)
-			}
-		}
+	refs, refused := argRefs(opts.args, e, stderr)
+	if refused != 0 {
+		return refused
 	}
 	if opts.all && len(opts.args) > 0 && len(refs) == 0 {
 		fmt.Fprintln(stderr, "tl: --all and SESSION together; pick one")
@@ -795,28 +782,65 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 	return code
 }
 
-func invalidDBSessionArg(args []string, home string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	live, err := liveSessionNames(home)
+// argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
+func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
+	refs, err := splitRefs(args)
 	if err != nil {
-		return false
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return nil, exitUsage
 	}
+	if e.backend == backendDB {
+		return refs, checkDBArgs(args, refs, e.home, stderr)
+	}
+	return refs, 0
+}
+
+// checkDBArgs refuses at once, without reading files, the arguments the database cannot know: not a session id, a live
+// session name, a path or a REF. It returns 0 when every argument may name a transcript.
+func checkDBArgs(args []string, refs []eventRef, home string, stderr io.Writer) int {
+	if len(refs) == 0 {
+		invalid, err := invalidDBSessionArg(args, home)
+		if err != nil { // the only failure is reading the registry of live sessions
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			return exitRead
+		}
+		if invalid {
+			fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
+			return exitUsage
+		}
+	}
+	for _, ref := range refs {
+		if err := unknownDBRefID(ref, home); err != nil {
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			return failureCode(err)
+		}
+	}
+	return 0
+}
+
+func invalidDBSessionArg(args []string, home string) (bool, error) {
+	var live map[string]bool // read only for an argument that is neither a session id nor a path
 	for _, arg := range args {
 		idArg := strings.TrimPrefix(arg, idPrefix)
 		if strings.HasPrefix(idArg, idPrefix) {
-			return true
+			return true, nil
 		}
 		name := transcript.RefName(arg, home)
-		if strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || live[arg] {
+		if strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || looksLikeSessionID(idArg) {
 			continue
 		}
-		if !looksLikeSessionID(idArg) {
-			return true
+		if live == nil {
+			names, err := liveSessionNames(home)
+			if err != nil {
+				return false, fmt.Errorf("live sessions: %w", err)
+			}
+			live = names
+		}
+		if !live[arg] {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func looksLikeSessionID(id string) bool {
