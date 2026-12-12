@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -260,13 +261,13 @@ func splitRefs(args []string) ([]eventRef, error) {
 	refs := make([]eventRef, 0, len(args))
 	matched := 0
 	for _, arg := range args {
-		id, line, ok, err := transcript.ParseEventRef(arg)
+		parsed, ok, err := parseEventRefs(arg)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
 			matched++
-			refs = append(refs, eventRef{id: id, line: line})
+			refs = append(refs, parsed...)
 		}
 	}
 	if matched == 0 {
@@ -276,4 +277,62 @@ func splitRefs(args []string) ([]eventRef, error) {
 		return nil, errors.New("REF cannot be combined with SESSION")
 	}
 	return refs, nil
+}
+
+func parseEventRefs(arg string) ([]eventRef, bool, error) {
+	id, line, ok, err := transcript.ParseEventRef(arg)
+	if err != nil || ok {
+		if ok {
+			return []eventRef{{id: id, line: line}}, true, err
+		}
+		return nil, false, err
+	}
+	colon := strings.LastIndexByte(arg, ':')
+	if colon < 1 {
+		return nil, false, nil
+	}
+	id, spec := arg[:colon], arg[colon+1:]
+	sep := ","
+	if strings.Contains(spec, "..") {
+		sep = ".."
+	} else if strings.Contains(spec, "-") {
+		sep = "-"
+	}
+	if sep != "," && strings.Contains(spec, ",") {
+		return nil, true, fmt.Errorf("ref %s: a range and a list do not mix in one REF; give them as separate REFs", arg)
+	}
+	parts := strings.Split(spec, sep)
+	if len(parts) < 2 || sep != "," && len(parts) != 2 {
+		return nil, false, nil
+	}
+	lines := make([]int, 0, len(parts))
+	for _, part := range parts {
+		n, parseErr := strconv.Atoi(part)
+		if parseErr != nil || n < 1 || n > 999999999 {
+			return nil, true, fmt.Errorf("ref %s: line number must be between 1 and 999999999", arg)
+		}
+		lines = append(lines, n)
+	}
+	if sep != "," {
+		if lines[1] < lines[0] {
+			return nil, true, fmt.Errorf("ref %s: range end precedes start", arg)
+		}
+		if lines[1]-lines[0] > 100000 {
+			return nil, true, fmt.Errorf("ref %s: range is too large", arg)
+		}
+		lines = makeRange(lines[0], lines[1])
+	}
+	refs := make([]eventRef, len(lines))
+	for i, n := range lines {
+		refs[i] = eventRef{id: id, line: n}
+	}
+	return refs, true, nil
+}
+
+func makeRange(first, last int) []int {
+	lines := make([]int, last-first+1)
+	for i := range lines {
+		lines[i] = first + i
+	}
+	return lines
 }
