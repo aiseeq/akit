@@ -372,6 +372,7 @@ func runs(w io.Writer, q query, dir string) {
 
 func runMatches(w io.Writer, dir string, files []string, results []runFileResult) []runMatch {
 	var matches []runMatch
+	prefix := dir + string(filepath.Separator)
 	for i, f := range files {
 		line, err := results[i].line, results[i].err
 		if err != nil {
@@ -381,10 +382,13 @@ func runMatches(w io.Writer, dir string, files []string, results []runFileResult
 		if line == "" && !results[i].deferred {
 			continue
 		}
-		rel, err := filepath.Rel(dir, f)
-		if err != nil {
-			fmt.Fprintf(w, "(путь отчёта не вычислился: %v)\n", err)
-			continue
+		rel, ok := strings.CutPrefix(f, prefix)
+		if !ok {
+			rel, err = filepath.Rel(dir, f)
+			if err != nil {
+				fmt.Fprintf(w, "(путь отчёта не вычислился: %v)\n", err)
+				continue
+			}
 		}
 		day, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
 		matches = append(matches, runMatch{file: i, path: f, line: line, day: day})

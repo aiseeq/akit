@@ -4,14 +4,23 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
+	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
-const runWordsName = "runs-words-v1.bin"
+const (
+	runWordsName        = "runs-words-v2.bin"
+	runWordBatchReports = 2048
+	runWordBatchBytes   = 16 << 20
+	runWordBlockTokens  = 128
+	runWordBlockBloom   = 512
+)
 
 // Split after folding, using exactly the same boundaries for reports and queries.
 // A literal without a separator occurs on a line iff it occurs inside a token.
@@ -31,74 +40,101 @@ func canSearchRunWords(q query) bool {
 	return true
 }
 
-// Each batch has its own dictionary so adding reports never requires decoding
-// previous posting lists. Content hashes survive path changes and compaction.
-// A missing hash means "unknown", distinct from an indexed miss.
+// Only complete, verified batches contribute answers. A missing hash is
+// unknown, never a negative match. The content lock covers reads and appends.
 type runWords struct {
-	data []byte
+	end  int64
+	torn bool
 	hits map[[16]byte]bool
 }
 
 func loadRunWords(q query) runWords {
-	data, err := os.ReadFile(cachePath(runWordsName))
+	f, err := os.Open(cachePath(runWordsName))
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			logCacheError(err)
 		}
 		return runWords{}
 	}
-	if len(data) < 4 || binary.LittleEndian.Uint32(data[:4]) != crc32.ChecksumIEEE(data[4:]) {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 || info.Size() > int64(int(^uint(0)>>1)) {
+		logCacheError(err)
 		return runWords{}
 	}
-	index := runWords{data: data, hits: make(map[[16]byte]bool)}
-	if !index.search(q, data[4:]) {
+	data, err := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		logCacheError(err)
 		return runWords{}
 	}
+	defer syscall.Munmap(data)
+	index := runWords{hits: make(map[[16]byte]bool)}
+	for len(data) >= 8 {
+		size := binary.LittleEndian.Uint32(data)
+		checksum := binary.LittleEndian.Uint32(data[4:])
+		if uint64(size) > uint64(len(data)-8) {
+			break
+		}
+		body := data[8 : 8+int(size)]
+		if crc32.ChecksumIEEE(body) != checksum || !index.searchBatch(q, body) {
+			break
+		}
+		index.end += int64(len(body)) + 8
+		data = data[8+len(body):]
+	}
+	index.torn = len(data) != 0
 	return index
 }
 
-// A batch starts with a count and that many 16-byte hashes. Each dictionary
-// record is a length-prefixed token and a length-prefixed list of delta-coded
-// hash IDs. A zero token length ends the batch.
-func (index runWords) search(q query, data []byte) bool {
+// Each batch starts with the content hashes, followed by length-prefixed
+// blocks. Skip a whole block when its trigram filter rules out every literal.
+func (index runWords) searchBatch(q query, data []byte) bool {
+	count, n := binary.Uvarint(data)
+	if n <= 0 || count == 0 || count > runWordBatchReports || count > uint64(len(data)-n)/16 {
+		return false
+	}
+	hashes := data[n : n+int(count)*16]
+	data = data[n+len(hashes):]
+	found := make([]bool, count)
 	for len(data) > 0 {
-		count, n := binary.Uvarint(data)
-		if n <= 0 || count > uint64(len(data)-n)/16 {
+		block, rest, ok := runWordField(data)
+		if !ok || len(block) < runWordBlockBloom {
 			return false
 		}
-		hashes := data[n : n+int(count)*16]
-		data = data[n+len(hashes):]
-		found := make([]bool, count)
-		for {
-			word, rest, ok := runWordField(data)
-			if !ok {
-				return false
-			}
-			if len(word) == 0 {
-				data = rest
-				break
-			}
-			var postings []byte
-			postings, data, ok = runWordField(rest)
-			if !ok {
-				return false
-			}
-			if !runWordContains(word, q.literals) {
-				continue
-			}
-			var id uint64
-			for len(postings) > 0 {
-				delta, n := binary.Uvarint(postings)
-				if n <= 0 || delta >= count-id {
-					return false
-				}
-				id += delta
-				found[id] = true
-				postings = postings[n:]
-			}
+		if runFilterMayMatchBloom(q.runs, block[:runWordBlockBloom]) && !searchRunWordBlock(q, block[runWordBlockBloom:], found) {
+			return false
 		}
-		for i, hit := range found {
-			index.hits[[16]byte(hashes[i*16:][:16])] = hit
+		data = rest
+	}
+	for i, hit := range found {
+		index.hits[[16]byte(hashes[i*16:][:16])] = hit
+	}
+	return true
+}
+
+func searchRunWordBlock(q query, data []byte, found []bool) bool {
+	for len(data) > 0 {
+		word, rest, ok := runWordField(data)
+		if !ok || len(word) == 0 {
+			return false
+		}
+		postings, rest, ok := runWordField(rest)
+		if !ok {
+			return false
+		}
+		data = rest
+		if !runWordContains(word, q.literals) {
+			continue
+		}
+		var id uint64
+		for len(postings) > 0 {
+			delta, n := binary.Uvarint(postings)
+			if n <= 0 || delta >= uint64(len(found))-id {
+				return false
+			}
+			id += delta
+			found[id] = true
+			postings = postings[n:]
 		}
 	}
 	return true
@@ -125,9 +161,10 @@ func runWordField(data []byte) (field, rest []byte, ok bool) {
 // Keep the builder bounded even on the initial import. Repeated occurrences in
 // one report and identical reports need only one posting.
 type runWordBatch struct {
-	hashes [][16]byte
-	words  map[string][]uint32
-	order  []string
+	inputBytes int
+	hashes     [][16]byte
+	words      map[string][]uint32
+	order      []string
 }
 
 func (b *runWordBatch) add(hash [16]byte, data []byte) {
@@ -135,6 +172,7 @@ func (b *runWordBatch) add(hash [16]byte, data []byte) {
 		b.words = make(map[string][]uint32)
 	}
 	id := uint32(len(b.hashes))
+	b.inputBytes += len(data)
 	b.hashes = append(b.hashes, hash)
 	for word := range strings.FieldsFuncSeq(foldText(string(data)), runWordSeparator) {
 		ids := b.words[word]
@@ -148,63 +186,80 @@ func (b *runWordBatch) add(hash [16]byte, data []byte) {
 	}
 }
 
-func (b *runWordBatch) appendTo(data []byte) []byte {
+// Frame each batch independently so an interrupted append cannot invalidate
+// an earlier batch. A block stores tokens and delta-coded local hash IDs.
+func (b *runWordBatch) flush(w io.Writer) error {
 	if len(b.hashes) == 0 {
-		return data
+		return nil
 	}
-	data = binary.AppendUvarint(data, uint64(len(b.hashes)))
+	data := binary.AppendUvarint(make([]byte, 8), uint64(len(b.hashes)))
 	for _, hash := range b.hashes {
 		data = append(data, hash[:]...)
 	}
-	var postings []byte
-	for _, word := range b.order {
-		data = binary.AppendUvarint(data, uint64(len(word)))
-		data = append(data, word...)
-		postings = postings[:0]
-		var prev uint32
-		for _, id := range b.words[word] {
-			postings = binary.AppendUvarint(postings, uint64(id-prev))
-			prev = id
+	// Group shared prefixes so common trigrams occur in fewer filters.
+	slices.Sort(b.order)
+	var block, postings []byte
+	for len(b.order) > 0 {
+		n := min(len(b.order), runWordBlockTokens)
+		block = append(block[:0], make([]byte, runWordBlockBloom)...)
+		for _, word := range b.order[:n] {
+			forEachRuneTrigram(word, func(gram string) { bloomAdd(block[:runWordBlockBloom], gram) })
+			block = binary.AppendUvarint(block, uint64(len(word)))
+			block = append(block, word...)
+			postings = postings[:0]
+			var prev uint32
+			for _, id := range b.words[word] {
+				postings = binary.AppendUvarint(postings, uint64(id-prev))
+				prev = id
+			}
+			block = binary.AppendUvarint(block, uint64(len(postings)))
+			block = append(block, postings...)
 		}
-		data = binary.AppendUvarint(data, uint64(len(postings)))
-		data = append(data, postings...)
+		data = binary.AppendUvarint(data, uint64(len(block)))
+		data = append(data, block...)
+		b.order = b.order[n:]
 	}
+	binary.LittleEndian.PutUint32(data, uint32(len(data)-8))
+	binary.LittleEndian.PutUint32(data[4:], crc32.ChecksumIEEE(data[8:]))
 	*b = runWordBatch{}
-	return append(data, 0)
+	_, err := w.Write(data)
+	return err
 }
 
-// Reclaim obsolete batches once most of the indexed contents are gone.
-// Only verified bodies enter the dictionary, including on upgrade from a
-// cache that predates this index.
-func (index runWords) update(entries []runIndexEntry, content []byte) {
-	live := make(map[[16]byte]bool)
-	for i := range entries {
-		if entries[i].Bloom != nil {
-			live[entries[i].ContentHash] = true
+// Reclaim stale batches when the entire corpus changed or the hash count
+// exceeds twice the path count. Oversized reports stay on the gzip path.
+func (index runWords) refresh(entries, missing []runIndexEntry, content []byte) {
+	if index.hits == nil || len(index.hits) > 2*len(entries) || len(entries) > 0 && len(missing) == len(entries) {
+		logCacheError(runWords{}.update(entries, content))
+	} else if len(missing) != 0 {
+		logCacheError(index.update(missing, content))
+	}
+}
+
+func (index runWords) update(entries []runIndexEntry, content []byte) (err error) {
+	f, err := os.OpenFile(cachePath(runWordsName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open report dictionary: %w", err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if index.torn || index.end == 0 {
+		if err = f.Truncate(index.end); err != nil {
+			return fmt.Errorf("truncate report dictionary: %w", err)
 		}
 	}
-	kept := 0
-	for hash := range live {
-		if _, ok := index.hits[hash]; ok {
-			kept++
-		}
-	}
-	if kept*2 < len(index.hits) {
-		index = runWords{}
-	} else if kept == len(live) {
-		return
-	}
-	if index.data == nil {
-		index.data = make([]byte, 4)
+	if index.hits == nil {
+		index.hits = make(map[[16]byte]bool)
 	}
 	var batch runWordBatch
 	for i := range entries {
 		e := &entries[i]
-		if e.Bloom == nil || !live[e.ContentHash] {
+		if _, known := index.hits[e.ContentHash]; known || e.Bloom == nil || e.Size > runWordBatchBytes {
 			continue
 		}
-		if _, ok := index.hits[e.ContentHash]; ok {
-			continue
+		if len(batch.hashes) == runWordBatchReports || e.Size > int64(runWordBatchBytes-batch.inputBytes) {
+			if err = batch.flush(f); err != nil {
+				return err
+			}
 		}
 		compressed := e.Compressed
 		if len(compressed) == 0 {
@@ -213,20 +268,18 @@ func (index runWords) update(entries []runIndexEntry, content []byte) {
 			}
 			compressed = content[e.ContentAt : e.ContentAt+int64(e.ContentSize)]
 		}
-		body, err := decompressRunData(compressed, e.Size, e.ContentHash)
-		if err != nil {
-			logCacheError(err)
+		body, readErr := decompressRunData(compressed, e.Size, e.ContentHash)
+		if readErr != nil {
+			logCacheError(readErr)
 			continue
 		}
-		delete(live, e.ContentHash)
 		batch.add(e.ContentHash, body)
-		if len(batch.hashes) == 2048 {
-			index.data = batch.appendTo(index.data)
-		}
+		index.hits[e.ContentHash] = false
 	}
-	index.data = batch.appendTo(index.data)
-	binary.LittleEndian.PutUint32(index.data, crc32.ChecksumIEEE(index.data[4:]))
-	logCacheError(saveCacheBytes(cachePath(runWordsName), index.data))
+	if err = batch.flush(f); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // A selected report may have changed since the index lookup. If its match

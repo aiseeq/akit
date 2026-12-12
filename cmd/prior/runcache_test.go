@@ -512,7 +512,7 @@ func TestRunIndexDamagedRecordIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data[16+runIndexKeyBytes+runIndexMetadataBytes] ^= 0xff
+	data[len(data)-1] ^= 0xff
 	if err := os.WriteFile(cachePath(runIndexName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -586,5 +586,30 @@ func TestIrregularReportIsNotIndexed(t *testing.T) {
 	}
 	if _, ok := index.lookup(path); ok {
 		t.Fatal("a device was indexed")
+	}
+}
+
+func TestRunTreeChecksumFailureRescansReports(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	path := filepath.Join(root, "day", "a.md")
+	write(t, path, "needle\n")
+	saveRunTree(root, nil)
+	data, err := os.ReadFile(runTreeCachePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An equally long replacement still decodes but names the wrong file.
+	at := bytes.Index(data, []byte("a.md"))
+	if at < 0 {
+		t.Fatal("missing cached file")
+	}
+	data[at] = 'b'
+	if err := os.WriteFile(runTreeCachePath(root), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, errs := runMarkdownFiles(root)
+	if len(errs) != 0 || !slices.Equal(got, []string{path}) {
+		t.Fatalf("tree recovery: %v, %v", got, errs)
 	}
 }

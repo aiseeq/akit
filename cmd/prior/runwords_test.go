@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -103,5 +105,108 @@ func TestRunWordIndexRefillsAfterEdit(t *testing.T) {
 	want := renderRunReports(t, root, "mat[ch]+")
 	if got != want || !strings.Contains(got, "day/01.md: match 1\n") || !strings.Contains(got, "… ещё 1 с совпадением, старейший: day/00.md") {
 		t.Fatalf("refill after edit:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunWordIndexRejectsSwappedContentHash(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a.md"), filepath.Join(root, "b.md")
+	write(t, a, "needle\n")
+	write(t, b, "other\n")
+	renderRunReports(t, root, "unrelated")
+	path := cachePath(runIndexName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace only A's hash with the known negative hash of B.
+	key := sha256.Sum256([]byte(a))
+	hash := sha256.Sum256([]byte("other\n"))
+	offset := 16
+	if !bytes.Equal(data[offset:offset+runIndexKeyBytes], key[:]) {
+		offset += runIndexHeaderBytes
+	}
+	if !bytes.Equal(data[offset:offset+runIndexKeyBytes], key[:]) {
+		t.Fatal("missing report record")
+	}
+	copy(data[offset+runIndexKeyBytes+36:], hash[:16])
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := renderRunReports(t, root, "needle"); got != "a.md: needle\n" {
+			t.Fatalf("swapped hash hid match: %q", got)
+		}
+	}
+}
+
+func TestRunWordIndexAppendsAndRepairsTail(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	write(t, filepath.Join(root, "a.md"), "first needle\n")
+	renderRunReports(t, root, "other")
+	path := cachePath(runWordsName)
+	read := func() ([]byte, os.FileInfo) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, info
+	}
+	prefix, original := read()
+	write(t, filepath.Join(root, "b.md"), "second needle\n")
+	const want = "b.md: second needle\na.md: first needle\n"
+	for range 2 {
+		if got := renderRunReports(t, root, "needle"); got != want {
+			t.Fatalf("append: %q", got)
+		}
+	}
+	full, after := read()
+	if !os.SameFile(original, after) || len(full) <= len(prefix) || !bytes.HasPrefix(full, prefix) {
+		t.Fatal("append replaced the first batch")
+	}
+	for _, broken := range [][]byte{full[:len(full)-1], bytes.Clone(full)} {
+		if len(broken) == len(full) {
+			broken[len(prefix)+4] ^= 1
+		}
+		if err := os.WriteFile(path, broken, 0600); err != nil {
+			t.Fatal(err)
+		}
+		words := loadRunWords(mustQuery(t, "needle"))
+		if len(words.hits) != 1 || words.end != int64(len(prefix)) {
+			t.Fatal("did not keep exactly the valid prefix")
+		}
+		if got := renderRunReports(t, root, "needle"); got != want {
+			t.Fatalf("damaged tail: %q", got)
+		}
+		repaired, _ := read()
+		if !bytes.Equal(repaired, full) {
+			t.Fatal("invalid batch was not replaced")
+		}
+	}
+}
+
+func TestRunWordIndexAcrossBlocks(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	var text strings.Builder
+	for i := range 2 * runWordBlockTokens {
+		fmt.Fprintf(&text, "filler%d\n", i)
+	}
+	text.WriteString("last: Μῆνιν and preKelvinpost")
+	write(t, filepath.Join(root, "a.md"), text.String())
+	renderRunReports(t, root, "unrelated")
+	for _, word := range []string{"Kelvin", "ῆ", "ER12", "ιν"} {
+		got := renderRunReports(t, root, word)
+		want := renderRunReports(t, root, "(?:"+word+")")
+		if want == "(нет)\n" || got != want {
+			t.Errorf("word %q: got %q, want %q", word, got, want)
+		}
 	}
 }

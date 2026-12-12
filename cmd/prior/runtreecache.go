@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/gob"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -16,7 +19,7 @@ import (
 	"syscall"
 )
 
-const runTreeCacheVersion = 3
+const runTreeCacheVersion = 4
 
 type runTreeCache struct {
 	Version int          `json:"version"`
@@ -37,7 +40,7 @@ type runTreeDir struct {
 
 func runTreeCachePath(root string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(root)))
-	return cachePath("runs-tree-" + hex.EncodeToString(sum[:]) + ".json")
+	return cachePath("runs-tree-" + hex.EncodeToString(sum[:]) + ".gob")
 }
 
 func loadRunTree(root string) ([]string, bool, error) {
@@ -56,7 +59,9 @@ func loadRunTree(root string) ([]string, bool, error) {
 		return nil, false, nil
 	}
 	var cache runTreeCache
-	if json.Unmarshal(data, &cache) != nil || cache.Version != runTreeCacheVersion || cache.Root != filepath.Clean(root) || len(cache.Dirs) == 0 {
+	if len(data) < 4 || binary.LittleEndian.Uint32(data) != crc32.ChecksumIEEE(data[4:]) ||
+		gob.NewDecoder(bytes.NewReader(data[4:])).Decode(&cache) != nil ||
+		cache.Version != runTreeCacheVersion || cache.Root != filepath.Clean(root) || len(cache.Dirs) == 0 {
 		slog.Debug("prior run tree cache invalid", "path", runTreeCachePath(root))
 		return nil, false, nil
 	}
@@ -70,9 +75,7 @@ func loadRunTree(root string) ([]string, bool, error) {
 	if !refreshRunTree(&cache, changed) {
 		return nil, false, nil
 	}
-	if data, err := json.Marshal(cache); err == nil {
-		logCacheError(saveCacheBytes(runTreeCachePath(root), data))
-	}
+	saveRunTreeSnapshot(root, cache.Files, cache.Dirs)
 	return cache.Files, true, nil
 }
 
@@ -235,10 +238,17 @@ func saveRunTree(root string, _ []string) {
 }
 
 func saveRunTreeSnapshot(root string, files []string, dirs []runTreeDir) {
-	data, err := json.Marshal(runTreeCache{Version: runTreeCacheVersion, Root: filepath.Clean(root), Files: slices.Clone(files), Dirs: dirs})
-	if err == nil {
-		logCacheError(saveCacheBytes(runTreeCachePath(root), data))
+	// Every query decodes the entire tree before checking the directory stats.
+	var buf bytes.Buffer
+	buf.Write(make([]byte, 4))
+	cache := runTreeCache{Version: runTreeCacheVersion, Root: filepath.Clean(root), Files: files, Dirs: dirs}
+	if err := gob.NewEncoder(&buf).Encode(cache); err != nil {
+		logCacheError(err)
+		return
 	}
+	data := buf.Bytes()
+	binary.LittleEndian.PutUint32(data, crc32.ChecksumIEEE(data[4:]))
+	logCacheError(saveCacheBytes(runTreeCachePath(root), data))
 }
 
 func runTreeDirFromInfo(path string, info os.FileInfo) runTreeDir {

@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	runCacheVersion        = 14
+	runCacheVersion        = 15
 	transcriptCacheVersion = 6
 	cacheDirMode           = 0700
 	// The index keeps the full per-report bloom, so rejected reports need no per-report cache files.
@@ -39,18 +39,19 @@ const (
 	runBloomHashes        = 2
 	runIndexKeyBytes      = 32
 	runIndexMetadataBytes = 76
-	runIndexRecordBytes   = runIndexKeyBytes + runIndexMetadataBytes + runIndexBloomBytes
+	runIndexHeaderBytes   = runIndexKeyBytes + runIndexMetadataBytes + 4 // metadata CRC
+	runIndexRecordBytes   = runIndexHeaderBytes + runIndexBloomBytes
 	bloomFnvPrime         = uint64(1099511628211)
 	accessRead            = 4
 	accessWrite           = 2
 )
 
-var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '9'}
+var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '2', '0'}
 
 // runIndexName is the report index file. Its absence marks a cache that may still hold files of earlier layouts:
 // the call that writes the index first removes them (removeOldLayoutCacheFiles).
-const runIndexName = "runs-index-v17.bin"
-const runContentName = "runs-content-v17.bin"
+const runIndexName = "runs-index-v18.bin"
+const runContentName = "runs-content-v18.bin"
 
 var openPriorSource = os.Open
 
@@ -84,36 +85,49 @@ type runIndexManifest struct {
 	Version  int                      `json:"version"`
 	Files    map[string]runIndexEntry `json:"files"`
 	records  []byte
+	blooms   []byte
 	indexMap []byte
 	content  []byte
 }
 
 func (index runIndexManifest) count() int {
-	return len(index.Files) + len(index.records)/runIndexRecordBytes
+	return len(index.Files) + len(index.records)/runIndexHeaderBytes
 }
 
-// lookup returns the current entry of path. A record whose bloom fails its checksum counts as absent, so the
-// report is read and its entry written anew.
+// Only the Bloom prefilter needs the separate Bloom pages. The word index
+// checks the protected path, source identity and content hash on every lookup.
 func (index runIndexManifest) lookup(path string) (runIndexEntry, bool) {
+	entry, ok := index.metadata(path)
+	return entry, ok && entry.validBloom()
+}
+
+func (entry runIndexEntry) validBloom() bool {
+	return len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+}
+
+func (index runIndexManifest) metadata(path string) (runIndexEntry, bool) {
 	if index.Files != nil {
 		if entry, ok := index.Files[runIndexKey(path)]; ok {
-			return entry, len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+			return entry, true
 		}
 	}
 	key := sha256.Sum256([]byte(path))
-	n := len(index.records) / runIndexRecordBytes
+	n := len(index.records) / runIndexHeaderBytes
 	i := sort.Search(n, func(i int) bool {
-		return bytes.Compare(index.records[i*runIndexRecordBytes:i*runIndexRecordBytes+runIndexKeyBytes], key[:]) >= 0
+		return bytes.Compare(index.records[i*runIndexHeaderBytes:i*runIndexHeaderBytes+runIndexKeyBytes], key[:]) >= 0
 	})
 	if i == n {
 		return runIndexEntry{}, false
 	}
-	record := index.records[i*runIndexRecordBytes : (i+1)*runIndexRecordBytes]
+	record := index.records[i*runIndexHeaderBytes : (i+1)*runIndexHeaderBytes]
 	if !bytes.Equal(record[:runIndexKeyBytes], key[:]) {
 		return runIndexEntry{}, false
 	}
 	metadata := record[runIndexKeyBytes : runIndexKeyBytes+runIndexMetadataBytes]
-	bloom := record[runIndexKeyBytes+runIndexMetadataBytes:]
+	if crc32.ChecksumIEEE(record[:runIndexHeaderBytes-4]) != binary.LittleEndian.Uint32(record[runIndexHeaderBytes-4:]) {
+		return runIndexEntry{}, false
+	}
+	bloom := index.blooms[i*runIndexBloomBytes : (i+1)*runIndexBloomBytes]
 	entry := runIndexEntry{
 		Size: int64(binary.LittleEndian.Uint64(metadata[:8])), ModTime: int64(binary.LittleEndian.Uint64(metadata[8:16])),
 		ChangeTime: int64(binary.LittleEndian.Uint64(metadata[68:76])),
@@ -123,7 +137,7 @@ func (index runIndexManifest) lookup(path string) (runIndexEntry, bool) {
 	copy(entry.ContentHash[:], metadata[36:52])
 	entry.ContentAt = int64(binary.LittleEndian.Uint64(metadata[52:60]))
 	entry.ContentSize = binary.LittleEndian.Uint64(metadata[60:68])
-	if entry.Size < 0 || crc32.ChecksumIEEE(bloom) != entry.CRC {
+	if entry.Size < 0 {
 		return runIndexEntry{}, false
 	}
 	return entry, true
@@ -486,7 +500,9 @@ func loadRunIndex() (runIndexManifest, error) {
 		return index, errors.Join(fmt.Errorf("размер отчётного индекса не совпадает с числом записей"), syscall.Munmap(data))
 	}
 	index.indexMap = data
-	index.records = data[16:]
+	end := 16 + int(count)*runIndexHeaderBytes
+	index.records = data[16:end]
+	index.blooms = data[end:]
 	return index, nil
 }
 
@@ -506,6 +522,7 @@ func saveRunIndex(index runIndexManifest) error {
 		if err != nil || len(pathHash) != runIndexKeyBytes || len(entry.Bloom) != runIndexBloomBytes {
 			return fmt.Errorf("запись отчётного индекса недопустима")
 		}
+		start := len(data)
 		data = append(data, pathHash...)
 		metadata := make([]byte, runIndexMetadataBytes)
 		binary.LittleEndian.PutUint64(metadata[:8], uint64(entry.Size))
@@ -518,7 +535,10 @@ func saveRunIndex(index runIndexManifest) error {
 		binary.LittleEndian.PutUint64(metadata[60:68], entry.ContentSize)
 		binary.LittleEndian.PutUint64(metadata[68:76], uint64(entry.ChangeTime))
 		data = append(data, metadata...)
-		data = append(data, entry.Bloom...)
+		data = binary.LittleEndian.AppendUint32(data, crc32.ChecksumIEEE(data[start:]))
+	}
+	for _, key := range keys {
+		data = append(data, index.Files[key].Bloom...)
 	}
 	return saveCacheBytes(path, data)
 }
@@ -692,7 +712,8 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 	results := make([]runFileResult, len(files))
 	nextEntries := make([]runIndexEntry, len(files))
 	contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
-	var wordsMissing atomic.Bool
+	var missing []runIndexEntry
+	var missingMu sync.Mutex
 	useWords := dir != "" && canSearchRunWords(q)
 	var words runWords
 	if useWords {
@@ -707,40 +728,58 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 			nextEntries[i] = runIndexEntry{}
 		}
 	}
+	check := func(i int) {
+		if words.hits != nil {
+			entry, ok, err := index.current(files[i])
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			if hit, known := words.hits[entry.ContentHash]; ok && known {
+				nextEntries[i] = entry
+				results[i].deferred = hit
+				return
+			}
+		}
+		read(i)
+		if words.hits != nil && nextEntries[i].Bloom != nil && nextEntries[i].Size <= runWordBatchBytes {
+			missingMu.Lock()
+			missing = append(missing, nextEntries[i])
+			missingMu.Unlock()
+		}
+	}
+	checkRunFiles(len(files), check)
+	if words.hits != nil {
+		loadSelectedRuns(dir, files, results, read)
+	}
+	if useWords {
+		words.refresh(nextEntries, missing, index.content)
+	}
+	return results, nextEntries
+}
+
+func checkRunFiles(count int, check func(int)) {
+	n := min(count, runtime.GOMAXPROCS(0), 4)
+	if n < 2 {
+		for i := range count {
+			check(i)
+		}
+		return
+	}
 	jobs := make(chan int)
 	var workers sync.WaitGroup
-	for range min(len(files), runtime.GOMAXPROCS(0), 4) {
+	for range n {
 		workers.Go(func() {
 			for i := range jobs {
-				if words.hits != nil {
-					entry, ok, err := index.current(files[i])
-					if err != nil {
-						results[i].err = err
-						continue
-					}
-					if hit, known := words.hits[entry.ContentHash]; ok && known {
-						nextEntries[i] = entry
-						results[i].deferred = hit
-						continue
-					}
-					wordsMissing.Store(true)
-				}
-				read(i)
+				check(i)
 			}
 		})
 	}
-	for i := range files {
+	for i := range count {
 		jobs <- i
 	}
 	close(jobs)
 	workers.Wait()
-	if words.hits != nil {
-		loadSelectedRuns(dir, files, results, read)
-	}
-	if useWords && (words.hits == nil || indexChanged.Load() || wordsMissing.Load()) {
-		words.update(nextEntries, index.content)
-	}
-	return results, nextEntries
 }
 
 func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
@@ -767,11 +806,11 @@ func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
 
 // oldLayoutCacheFile matches the cache files of earlier prior layouts: per-report entries, compressed reply
 // journals and report indexes before runIndexName.
-var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-6])\.(?:bin|json)|runs-content-v(?:15|16)\.bin|runs-v1\.gob|runs-data-v1\.bin)$`)
+var oldLayoutCacheFile = regexp.MustCompile(`^(?:run-[0-9a-f]{64}\.bin|replies-[0-9a-f]{64}\.bin|runs-index-v(?:[2-9]|1[0-7])\.(?:bin|json)|runs-content-v(?:15|16|17)\.bin|runs-words-v1\.bin|runs-tree-[0-9a-f]{64}\.json|runs-v1\.gob|runs-data-v1\.bin)$`)
 
 var removeOldLayoutCacheFile = os.Remove
 
-const oldLayoutCleanupMarker = "runs-index-v17-cleanup.done"
+const oldLayoutCleanupMarker = "runs-index-v18-cleanup.done"
 
 // ensureOldLayoutCacheCleanup retries the idempotent removal until every old-layout file is gone.
 func ensureOldLayoutCacheCleanup() error {
@@ -948,7 +987,7 @@ func (index runIndexManifest) current(path string) (runIndexEntry, bool, error) 
 	if stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return runIndexEntry{}, false, nil
 	}
-	entry, ok := index.lookup(path)
+	entry, ok := index.metadata(path)
 	return entry, ok && runIndexMetadataMatchesStat(entry, &stat) && syscall.Access(path, accessRead) == nil, nil
 }
 
@@ -957,7 +996,7 @@ func matchRunFileCached(q query, path string, index runIndexManifest, changed *a
 	// avoid both open and content reads while still noticing ordinary edits, replacements, and removals.
 	if entry, ok, err := index.current(path); err != nil {
 		return "", runIndexEntry{}, false, err
-	} else if ok {
+	} else if ok && entry.validBloom() {
 		line, valid := matchWarmRunIndex(q, path, entry, index, contentReads)
 		if valid {
 			return line, entry, true, nil
