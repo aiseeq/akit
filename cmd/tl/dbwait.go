@@ -719,6 +719,9 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 		defer stall.Stop()
 		open := d.c.OpenLoaded
 		if f.part != "" {
+			if d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
+				return fmt.Errorf("transcript is loaded in part (%s)", f.part)
+			}
 			open = d.c.Open
 		}
 		lines, err := open(ctx, f.row)

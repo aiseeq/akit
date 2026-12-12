@@ -134,7 +134,7 @@ from the database are not visible. REF may read its requested line from disk.
 Every database answer reports its freshness time in local time. If its state is missing, stale,
 unhealthy, for another home, or the database fails, stderr says so and tl reads
 the files; with no loader state and no server answering (a machine without the
-database) tl reads the files quietly unless TL_BACKEND=db. A share of calls
+database) tl reads the files quietly when TL_BACKEND is unset. A share of calls
 (TL_SHADOW_RATE, default 0.1, 0 off) is repeated through the other path in a
 background process after the answer: database answers through the files,
 TL_BACKEND=files answers through the database. The first call form not yet
@@ -151,6 +151,7 @@ TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
 counts of both paths up to the call's start or --until, "diff" (-1 when the
 repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
 time of each query.
+TL_BACKEND=db-only refuses forms that need transcript files and disables shadow repeats.
 Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 4 read or write error.
 `
@@ -211,19 +212,21 @@ var machineHelp = func() clihelp.Help {
 }()
 
 func main() {
-	if spec := os.Getenv("TL_SHADOW_LAUNCH"); spec != "" {
-		if err := runShadowLauncher(spec, os.Getenv("TL_SHADOW_LOG"), os.Getenv("TL_SHADOW_PRIMARY")); err != nil {
-			fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
-			os.Exit(exitUsage)
+	if os.Getenv("TL_BACKEND") != backendDBOnly {
+		if spec := os.Getenv("TL_SHADOW_LAUNCH"); spec != "" {
+			if err := runShadowLauncher(spec, os.Getenv("TL_SHADOW_LOG"), os.Getenv("TL_SHADOW_PRIMARY")); err != nil {
+				fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
+				os.Exit(exitUsage)
+			}
+			os.Exit(0)
 		}
-		os.Exit(0)
-	}
-	if spec := os.Getenv(shadowChildEnv); spec != "" {
-		if err := runShadowChild(spec); err != nil {
-			fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
-			os.Exit(exitUsage)
+		if spec := os.Getenv(shadowChildEnv); spec != "" {
+			if err := runShadowChild(spec); err != nil {
+				fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
+				os.Exit(exitUsage)
+			}
+			os.Exit(0)
 		}
-		os.Exit(0)
 	}
 	os.Exit(start(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
 }
@@ -262,7 +265,9 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	backend := backendFromEnv(stderr)
-	if fallbackChild {
+	if backend == backendDBOnly {
+		fallbackChild = false
+	} else if fallbackChild {
 		backend = backendFiles
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
@@ -299,8 +304,11 @@ func prepareShadow(opts options, e *env, stderr io.Writer) {
 	}
 }
 
-// backendFromEnv is TL_BACKEND: db (the default) or files.
+// backendFromEnv reads TL_BACKEND. Only tl supports db-only.
 func backendFromEnv(stderr io.Writer) string {
+	if os.Getenv("TL_BACKEND") == backendDBOnly {
+		return backendDBOnly
+	}
 	src, err := transcriptdb.SourceFromEnv()
 	if err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: %v; reading files\n", err))
@@ -320,7 +328,7 @@ type env struct {
 	configHome    string
 	sessionID     string
 	now           time.Time
-	backend       string    // TL_BACKEND: files or db
+	backend       string    // TL_BACKEND: files, db or db-only
 	dbThrough     time.Time // freshness boundary from tlfeed state.json
 	collect       *answer   // set when the shadow repeats this call: what the answer found
 	shadowPicked  bool
@@ -756,21 +764,8 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tl: --open-questions needs a SESSION, not an event reference")
 		return exitUsage
 	}
-	if e.backend == backendDB && dbForm(opts) && !(opts.all && len(refs) > 0) {
-		code, ok, err := runOutputDB(opts, e, refs, stdout, stderr)
-		if err != nil && !e.fallbackChild {
-			warn := stderr
-			if e.warn != nil {
-				warn = e.warn
-			}
-			printMasked(warn, fmt.Sprintf("tl: %v\n", err))
-		}
-		if ok {
-			return code
-		}
-		if e.fallback != nil && e.fallback.reason != "" {
-			e.fallback.started = time.Now()
-		}
+	if code, done := answerThroughDB(opts, e, refs, stdout, stderr); done {
+		return code
 	}
 	if len(refs) > 0 {
 		code := reportRefs(refs, opts, e, stdout, stderr)
@@ -782,6 +777,56 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 	return code
 }
 
+// answerThroughDB answers a database form through the database; done is false when the caller reads the files. Under
+// db-only a form the database cannot answer is refused here instead.
+func answerThroughDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool) {
+	if !e.usesDB() || !dbForm(opts) || opts.all && len(refs) > 0 {
+		if e.backend != backendDBOnly {
+			return 0, false
+		}
+		if !dbForm(opts) {
+			return refuseFiles(opts, stderr, "--usage with -C is only implemented for the file backend"), true
+		}
+		return refuseFiles(opts, stderr, "REF combined with --all uses the file backend"), true
+	}
+	code, ok, err := runOutputDB(opts, e, refs, stdout, stderr)
+	if !ok && e.backend == backendDBOnly {
+		reason := "the database did not answer"
+		if err != nil {
+			reason = err.Error()
+		}
+		return refuseFiles(opts, stderr, reason), true
+	}
+	if err != nil && !e.fallbackChild {
+		warn := stderr
+		if e.warn != nil {
+			warn = e.warn
+		}
+		printMasked(warn, fmt.Sprintf("tl: %v\n", err))
+	}
+	if ok {
+		return code, true
+	}
+	if e.fallback != nil && e.fallback.reason != "" {
+		e.fallback.started = time.Now()
+	}
+	return 0, false
+}
+
+func (e env) usesDB() bool {
+	return e.backend == backendDB || e.backend == backendDBOnly
+}
+
+func refuseFiles(opts options, stderr io.Writer, reason string) int {
+	form := strings.Join(opts.originalArgs, " ")
+	if form == "" {
+		form = "current SESSION"
+	}
+	// run masks this stream as a whole, keys in the form and the reason included
+	fmt.Fprintf(stderr, "tl: TL_BACKEND=db-only: %q needs transcript files: %s\n", form, strings.Join(strings.Fields(reason), " "))
+	return exitUsage
+}
+
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
 func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 	refs, err := splitRefs(args)
@@ -789,7 +834,7 @@ func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return nil, exitUsage
 	}
-	if e.backend == backendDB {
+	if e.usesDB() {
 		return refs, checkDBArgs(args, refs, e.home, stderr)
 	}
 	return refs, 0
@@ -866,26 +911,28 @@ func finishFallback(fallback *fallbackState) {
 	}
 }
 
-// runOutputDB answers through the database; false — it could not, nothing is printed but the warning, and the
-// caller reads the files.
+// runOutputDB answers through the database. A false result leaves the fallback or refusal to the caller.
 func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool, error) {
-	if hasMissingExplicitPath(opts.args, e.home) {
+	if path := missingExplicitPath(opts.args, e.home); path != "" {
+		if e.backend == backendDBOnly {
+			return 0, false, fmt.Errorf("explicit transcript path %s does not exist on disk", path)
+		}
 		return 0, false, nil
 	}
 	state, err := transcriptdb.CheckHealth(e.home)
-	if transcriptdb.NoLoader(context.Background(), err) {
+	if e.backend != backendDBOnly && transcriptdb.NoLoader(context.Background(), err) {
 		return 0, false, nil
 	}
 	if err != nil {
-		if e.fallback != nil {
-			e.fallback.reason = hideSafe(err.Error())
-		}
-		return 0, false, fmt.Errorf("database: %w; reading files instead", err)
+		return 0, false, dbFallbackError(e, err)
 	}
 	e.dbThrough = state.DBThrough
 	c, err := newCHClientFromEnv()
 	if err == nil {
 		var out, errs bytes.Buffer
+		if e.backend == backendDBOnly && e.dbTrace != nil {
+			e.dbTrace = &errs
+		}
 		var code int
 		queued := false // a call run under the machine queue told its own freshness
 		if waitForm(opts) && len(refs) == 0 {
@@ -911,16 +958,23 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 	if e.collect != nil {
 		*e.collect = answer{}
 	}
-	if errors.Is(err, errNonRegularTranscript) {
+	if e.backend != backendDBOnly && errors.Is(err, errNonRegularTranscript) {
 		return 0, false, nil
+	}
+	return 0, false, dbFallbackError(e, err)
+}
+
+func dbFallbackError(e env, err error) error {
+	if e.backend == backendDBOnly {
+		return fmt.Errorf("database: %w", err)
 	}
 	if e.fallback != nil {
 		e.fallback.reason = hideSafe(err.Error())
 	}
-	return 0, false, fmt.Errorf("database: %w; reading files instead", err)
+	return fmt.Errorf("database: %w; reading files instead", err)
 }
 
-func hasMissingExplicitPath(args []string, home string) bool {
+func missingExplicitPath(args []string, home string) string {
 	for _, arg := range args {
 		id, _, ok, err := transcript.ParseEventRef(arg)
 		if ok && err == nil {
@@ -929,11 +983,11 @@ func hasMissingExplicitPath(args []string, home string) bool {
 		arg = transcript.RefName(arg, home)
 		if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
 			if _, err := os.Stat(arg); errors.Is(err, os.ErrNotExist) {
-				return true
+				return arg
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 type dbState = transcriptdb.State

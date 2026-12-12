@@ -27,31 +27,41 @@ func ProjectsDir(home string) string { return filepath.Join(home, ".claude", "pr
 // его cwd. Транскрипта нет — ошибка с fs.ErrNotExist. Один id в двух папках
 // проектов (сессию продолжили из другой папки) — берётся последний изменённый файл.
 func Describe(projects, id string) (Transcript, error) {
+	path, err := TranscriptPath(projects, id)
+	if err != nil {
+		return Transcript{}, err
+	}
+	cwd, err := transcriptCwd(path)
+	if err != nil {
+		return Transcript{}, err
+	}
+	return Transcript{ID: id, Path: path, Cwd: cwd}, nil
+}
+
+// TranscriptPath finds the most recently modified transcript for id without opening it.
+func TranscriptPath(projects, id string) (string, error) {
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
-		return Transcript{}, fmt.Errorf("id сессии %q: ожидается имя файла без папок", id)
+		return "", fmt.Errorf("id сессии %q: ожидается имя файла без папок", id)
 	}
 	paths, err := filepath.Glob(filepath.Join(projects, "*", id+".jsonl"))
 	if err != nil {
-		return Transcript{}, fmt.Errorf("транскрипт %s: %w", id, err)
+		return "", fmt.Errorf("транскрипт %s: %w", id, err)
 	}
-	t := Transcript{ID: id}
+	var path string
 	var newest int64
 	for _, p := range paths {
 		fi, err := os.Stat(p)
 		if err != nil {
-			return Transcript{}, fmt.Errorf("транскрипт %s: %w", id, err)
+			return "", fmt.Errorf("транскрипт %s: %w", id, err)
 		}
-		if mt := fi.ModTime().UnixNano(); t.Path == "" || mt > newest {
-			t.Path, newest = p, mt
+		if mt := fi.ModTime().UnixNano(); path == "" || mt > newest {
+			path, newest = p, mt
 		}
 	}
-	if t.Path == "" {
-		return Transcript{}, fmt.Errorf("транскрипт %s в %s: %w", id, projects, os.ErrNotExist)
+	if path == "" {
+		return "", fmt.Errorf("транскрипт %s в %s: %w", id, projects, os.ErrNotExist)
 	}
-	if t.Cwd, err = transcriptCwd(t.Path); err != nil {
-		return Transcript{}, err
-	}
-	return t, nil
+	return path, nil
 }
 
 // transcriptCwd — cwd первой записи транскрипта, где он есть. Записи бывают

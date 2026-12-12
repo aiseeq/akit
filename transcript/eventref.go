@@ -45,6 +45,7 @@ type EventRoots struct {
 	CompactAmbiguous     bool
 	DatabaseSemantics    bool
 	RequireLiveCandidate bool
+	databaseOnly         bool
 }
 
 // EventDBReader reads event rows stored for a transcript file.
@@ -55,6 +56,7 @@ type EventDBReader interface {
 // EventLookupOptions controls lookup behavior that may differ between callers.
 type EventLookupOptions struct {
 	RequirePathOnDisk bool
+	DatabaseOnly      bool // use stored events and metadata with no transcript reads from disk
 }
 
 // EventRootsForHome returns the Claude, worker and Codex roots used to find transcripts under home.
@@ -107,8 +109,13 @@ func FindEvents(ref string, roots EventRoots, candidates ...[]Source) (Source, i
 // FindEventsInFiles resolves an event reference against a supplied transcript file list. If a selected file has
 // rotated off disk, client supplies its stored events when the requested line is in the events table.
 func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files []transcriptdb.File, client EventDBReader, options EventLookupOptions) (Source, int, []Event, error) {
-	if files == nil && client == nil {
+	if files == nil && client == nil && !options.DatabaseOnly {
 		return FindEvents(ref, roots)
+	}
+	if options.DatabaseOnly {
+		roots.databaseOnly = true
+		roots.DatabaseSemantics = true
+		roots.RequireLiveCandidate = true
 	}
 	paths, current, rotated := eventFileCandidates(files)
 	candidates := [][]Source{current, rotated}
@@ -166,6 +173,9 @@ func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files 
 		if lineLimit == 0 {
 			lineLimit = uint64(file.EvLines)
 		}
+		if roots.databaseOnly {
+			lineLimit = min(lineLimit, uint64(file.EvLines))
+		}
 	}
 	if client != nil && file != nil && file.ID != 0 && uint64(line) <= lineLimit {
 		if transcriptdb.IsCodexKind(file.Kind) {
@@ -180,6 +190,12 @@ func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files 
 			return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
 		}
 		return byLine[line], true, nil
+	}
+	if roots.databaseOnly {
+		if file == nil || file.ID == 0 || client == nil {
+			return nil, true, fmt.Errorf("%w: no stored rows for %s", ErrEventQuery, source.Path)
+		}
+		return nil, true, fmt.Errorf("%w: line %d is beyond the loaded event boundary (%d)", ErrEventQuery, line, lineLimit)
 	}
 	_, _, events, err := FindEvents(ref, roots, candidates...)
 	if err != nil {
@@ -601,7 +617,7 @@ func chooseEventSource(id string, matches []Source, roots EventRoots, aliveErr e
 	case 0:
 		return noEventSource(id, roots, false, aliveErr)
 	case 1:
-		if matches[0].ID == matches[0].Path {
+		if matches[0].ID == matches[0].Path && !roots.databaseOnly {
 			return SourceAt(matches[0].Path)
 		}
 		return matches[0], nil
@@ -635,7 +651,15 @@ func liveSessionPath(id string, roots EventRoots) (string, bool, error, error) {
 	}
 	alive, aliveErr := session.ForHome(roots.Home).Alive()
 	if in, ok := alive[id]; ok {
-		t, err := session.Describe(filepath.Join(roots.Home, ".claude", "projects"), in.SessionID)
+		projects := session.ProjectsDir(roots.Home)
+		if roots.databaseOnly {
+			path, err := session.TranscriptPath(projects, in.SessionID)
+			if err != nil {
+				return "", false, aliveErr, fmt.Errorf("session %s: %w", id, err)
+			}
+			return path, true, aliveErr, nil
+		}
+		t, err := session.Describe(projects, in.SessionID)
 		if err != nil {
 			return "", false, aliveErr, fmt.Errorf("session %s: %w", id, err)
 		}

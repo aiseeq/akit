@@ -28,10 +28,11 @@ import (
 
 // The database path answers only from the tables the transcript loader fills — files, events and raw.
 
-// backendDB and backendFiles are the values of TL_BACKEND; db is the default.
+// db is the default TL_BACKEND.
 const (
-	backendFiles = string(transcriptdb.Files)
-	backendDB    = string(transcriptdb.DB)
+	backendFiles  = string(transcriptdb.Files)
+	backendDB     = string(transcriptdb.DB)
+	backendDBOnly = "db-only"
 )
 
 // dbQueryTimeout bounds one call through the database; past it the call reads the files.
@@ -50,7 +51,7 @@ var filesTimeout = 10 * time.Second
 // limit; blocks of 1024 rows or 16 MB keep it under 200 MiB.
 var rawSettings = url.Values{"max_threads": {"8"}, "max_block_size": {"1024"}, "preferred_block_size_bytes": {"16000000"}}
 
-// dbForm tells whether the database path answers this call; the other forms read files.
+// dbForm reports whether this form is implemented by the database path.
 func dbForm(opts options) bool {
 	return !opts.version && !(opts.usage && opts.context > 0)
 }
@@ -490,6 +491,9 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 		path, err := d.find(arg)
 		if err != nil {
 			return nil, err
+		}
+		if d.e.backend == backendDBOnly && filepath.Base(filepath.Dir(path)) == "subagents" {
+			return nil, fmt.Errorf("direct subagent selection needs metadata from the file beside %s", path)
 		}
 		if current {
 			d.e.collect.pinCurrent(arg, path)
@@ -1576,9 +1580,13 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
 		return src, nil, transcript.ErrEventQuery
 	}
+	limit := file.lines
+	if d.e.backend == backendDBOnly {
+		limit = min(limit, file.evLines)
+	}
 	lines := make([]int, 0, len(indexes))
 	for _, i := range indexes {
-		if refs[i].line < 1 || refs[i].line > file.lines {
+		if refs[i].line < 1 || refs[i].line > limit {
 			return src, nil, transcript.ErrEventQuery
 		}
 		lines = append(lines, refs[i].line)
@@ -1649,9 +1657,14 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 	src, _, events, err := d.findEvents(fullRef)
 	if err != nil {
 		if !canReadRefFiles(err) {
-			err = refError(ref, d.e.home, err)
+			if d.e.backend != backendDBOnly {
+				err = refError(ref, d.e.home, err)
+			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err), nil
+		}
+		if d.e.backend == backendDBOnly {
+			return 0, fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
 		}
 		roots := transcript.EventRootsForHome(d.e.home)
 		var fileSrc transcript.Source
@@ -1727,7 +1740,7 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	for path, f := range d.files {
 		files = append(files, transcriptdb.File{ID: f.id, Path: path, Kind: f.kind, Session: f.session, Parent: f.parent, Description: f.desc, Lines: uint32(f.lines), EvLines: uint32(f.evLines)})
 	}
-	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{})
+	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)
 	}
