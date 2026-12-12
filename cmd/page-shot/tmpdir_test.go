@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/proc"
 )
 
 // runInTmpdir runs page-shot on a small page with TMPDIR set to a fresh folder whose path is n bytes long and
@@ -166,15 +168,13 @@ func TestKilledPageShotDoesNotLeaveChromedpRunnerDir(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	// Grace 0 and no request: the whole tree gets SIGKILL at once, as when a run is killed mid-shot.
+	if _, err := proc.StopChild(cmd.Process.Pid, 0, nil); err != nil {
+		t.Fatal(err)
+	}
 	if !profileSeen {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		t.Fatal("page-shot did not start Chrome with a private profile")
-	}
-	// Let navigation enter the deliberately blocking page before killing the process tree.
-	time.Sleep(300 * time.Millisecond)
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("page-shot exited successfully instead of being killed")

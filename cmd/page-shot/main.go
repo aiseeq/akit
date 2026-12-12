@@ -107,7 +107,9 @@ func exitCode(err error) int {
 }
 
 func run() error {
-	cleanupStaleChromeTmp(time.Now())
+	if err := cleanupStaleChromeTmp(time.Now()); err != nil { // leftovers of killed runs only take space: the shot goes on
+		fmt.Fprintf(os.Stderr, "page-shot: уборка старых временных папок Chrome: %v\n", err)
+	}
 	fs := flag.NewFlagSet("page-shot", flag.ContinueOnError)
 	fs.Usage = func() { printUsage(fs) }
 	at := fs.String("at", "1s", "моменты съёмки после загрузки через запятую (анимация - несколько)")
@@ -225,8 +227,10 @@ var shortTmpRoot = "/tmp"
 
 const staleChromeTmpAge = 24 * time.Hour
 
-// cleanupStaleChromeTmp removes abandoned run folders from the same roots used by chromeTempDir.
-func cleanupStaleChromeTmp(now time.Time) {
+// cleanupStaleChromeTmp removes abandoned run folders from the same roots used by chromeTempDir: a killed run
+// cannot remove its own. A root or folder it cannot read or remove is reported in the returned error.
+func cleanupStaleChromeTmp(now time.Time) error {
+	var errs []error
 	roots := []string{os.TempDir(), shortTmpRoot}
 	seen := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
@@ -236,19 +240,28 @@ func cleanupStaleChromeTmp(now time.Time) {
 		seen[root] = struct{}{}
 		entries, err := os.ReadDir(root)
 		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		for _, entry := range entries {
 			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pshot") {
 				continue
 			}
-			path := filepath.Join(root, entry.Name())
 			info, err := entry.Info()
-			if err == nil && now.Sub(info.ModTime()) > staleChromeTmpAge {
-				_ = os.RemoveAll(path)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) { // its own run finished and removed it
+					errs = append(errs, err)
+				}
+				continue
+			}
+			if now.Sub(info.ModTime()) > staleChromeTmpAge {
+				if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // chromeTempDir makes the temp folder of Chrome under TMPDIR, or under shortTmpRoot when the singleton socket path
