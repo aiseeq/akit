@@ -17,6 +17,11 @@ import (
 	"time"
 )
 
+// Tests of the per-file API request every matching line, including omitted reports.
+func matchRunFilesCached(q query, files []string) []runFileResult {
+	return searchRunFiles(q, files, "")
+}
+
 func TestWarmRunBloomRejectsBeforeReadingAndKeepsMatches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.md")
 	data := []byte("ordinary report line\nspecialneedle appears here\n")

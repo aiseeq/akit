@@ -339,6 +339,7 @@ const maxRuns = 10
 const maxRunsPerDay = 3
 
 type runMatch struct {
+	file int
 	path string
 	line string
 	day  string
@@ -352,26 +353,8 @@ func runs(w io.Writer, q query, dir string) {
 	}
 	slices.SortFunc(files, func(a, b string) int { return strings.Compare(b, a) }) // newest first; paths are unique
 
-	results := matchRunFilesCached(q, files)
-	var matches []runMatch
-	for i, f := range files {
-		line, err := results[i].line, results[i].err
-		if err != nil {
-			fmt.Fprintf(w, "(%v)\n", err)
-			continue
-		}
-		if line == "" {
-			continue
-		}
-		rel, err := filepath.Rel(dir, f)
-		if err != nil {
-			fmt.Fprintf(w, "(путь отчёта не вычислился: %v)\n", err)
-			continue
-		}
-		day := strings.Split(filepath.ToSlash(rel), "/")[0]
-		matches = append(matches, runMatch{path: f, line: line, day: day})
-	}
-
+	results := searchRunFiles(q, files, dir)
+	matches := runMatches(w, dir, files, results)
 	selected, shown := selectRuns(matches)
 	for i, m := range matches {
 		if selected[i] {
@@ -385,6 +368,28 @@ func runs(w io.Writer, q query, dir string) {
 	if omitted := len(matches) - shown; omitted > 0 {
 		fmt.Fprintf(w, "… ещё %d с совпадением, старейший: %s\n", omitted, oldestOmitted(matches, selected, dir))
 	}
+}
+
+func runMatches(w io.Writer, dir string, files []string, results []runFileResult) []runMatch {
+	var matches []runMatch
+	for i, f := range files {
+		line, err := results[i].line, results[i].err
+		if err != nil {
+			fmt.Fprintf(w, "(%v)\n", err)
+			continue
+		}
+		if line == "" && !results[i].deferred {
+			continue
+		}
+		rel, err := filepath.Rel(dir, f)
+		if err != nil {
+			fmt.Fprintf(w, "(путь отчёта не вычислился: %v)\n", err)
+			continue
+		}
+		day, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		matches = append(matches, runMatch{file: i, path: f, line: line, day: day})
+	}
+	return matches
 }
 
 // runMarkdownFiles lists reports without sorting every directory. The result is sorted once by runs;
@@ -428,8 +433,9 @@ func matchRunFiles(q query, files []string, filter []runNeedle) []runFileResult 
 }
 
 type runFileResult struct {
-	line string
-	err  error
+	deferred bool // exact match whose first line has not been loaded
+	line     string
+	err      error
 }
 
 func selectRuns(matches []runMatch) ([]bool, int) {

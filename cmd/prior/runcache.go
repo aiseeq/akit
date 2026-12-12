@@ -95,8 +95,10 @@ func (index runIndexManifest) count() int {
 // lookup returns the current entry of path. A record whose bloom fails its checksum counts as absent, so the
 // report is read and its entry written anew.
 func (index runIndexManifest) lookup(path string) (runIndexEntry, bool) {
-	if entry, ok := index.Files[runIndexKey(path)]; ok {
-		return entry, true
+	if index.Files != nil {
+		if entry, ok := index.Files[runIndexKey(path)]; ok {
+			return entry, len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+		}
 	}
 	key := sha256.Sum256([]byte(path))
 	n := len(index.records) / runIndexRecordBytes
@@ -620,20 +622,11 @@ func lockRunContentCache() (*os.File, error) {
 }
 
 func validRunContent(entry *runIndexEntry, compressed []byte) bool {
-	r, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return false
-	}
-	data, readErr := io.ReadAll(io.LimitReader(r, entry.Size+1))
-	closeErr := r.Close()
-	if errors.Join(readErr, closeErr) != nil || int64(len(data)) != entry.Size {
-		return false
-	}
-	hash := sha256.Sum256(data)
-	return bytes.Equal(hash[:16], entry.ContentHash[:])
+	_, err := decompressRunData(compressed, entry.Size, entry.ContentHash)
+	return err == nil
 }
 
-func matchRunFilesCached(q query, files []string) []runFileResult {
+func searchRunFiles(q query, files []string, dir string) []runFileResult {
 	lock, err := lockRunContentCache()
 	if err != nil {
 		logCacheError(err)
@@ -647,10 +640,10 @@ func matchRunFilesCached(q query, files []string) []runFileResult {
 			logCacheError(fmt.Errorf("файл блокировки кэша отчётов не закрылся: %w", err))
 		}
 	}()
-	return matchRunFilesCachedLocked(q, files)
+	return matchRunFilesCachedLocked(q, files, dir)
 }
 
-func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
+func matchRunFilesCachedLocked(q query, files []string, dir string) []runFileResult {
 	index, indexErr := loadRunIndex()
 	if len(index.indexMap) > 0 {
 		defer syscall.Munmap(index.indexMap)
@@ -666,27 +659,7 @@ func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
 	if indexErr != nil || index.count() != len(files) {
 		indexChanged.Store(true)
 	}
-	results := make([]runFileResult, len(files))
-	nextEntries := make([]runIndexEntry, len(files))
-	contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(len(files), runtime.GOMAXPROCS(0), 4) {
-		workers.Go(func() {
-			for i := range jobs {
-				line, entry, hasEntry, err := matchRunFileCached(q, files[i], index, &indexChanged, contentReads)
-				results[i] = runFileResult{line: line, err: err}
-				if hasEntry {
-					nextEntries[i] = entry
-				}
-			}
-		})
-	}
-	for i := range files {
-		jobs <- i
-	}
-	close(jobs)
-	workers.Wait()
+	results, nextEntries := index.searchRuns(q, files, dir, &indexChanged)
 	if indexChanged.Load() {
 		next := runIndexManifest{Version: runCacheVersion, Files: make(map[string]runIndexEntry, len(files))}
 		var appendErr error
@@ -713,6 +686,61 @@ func matchRunFilesCachedLocked(q query, files []string) []runFileResult {
 		}
 	}
 	return results
+}
+
+func (index runIndexManifest) searchRuns(q query, files []string, dir string, indexChanged *atomic.Bool) ([]runFileResult, []runIndexEntry) {
+	results := make([]runFileResult, len(files))
+	nextEntries := make([]runIndexEntry, len(files))
+	contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
+	var wordsMissing atomic.Bool
+	useWords := dir != "" && canSearchRunWords(q)
+	var words runWords
+	if useWords {
+		words = loadRunWords(q)
+	}
+	read := func(i int) {
+		line, entry, hasEntry, err := matchRunFileCached(q, files[i], index, indexChanged, contentReads)
+		results[i] = runFileResult{line: line, err: err}
+		if hasEntry {
+			nextEntries[i] = entry
+		} else {
+			nextEntries[i] = runIndexEntry{}
+		}
+	}
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(len(files), runtime.GOMAXPROCS(0), 4) {
+		workers.Go(func() {
+			for i := range jobs {
+				if words.hits != nil {
+					entry, ok, err := index.current(files[i])
+					if err != nil {
+						results[i].err = err
+						continue
+					}
+					if hit, known := words.hits[entry.ContentHash]; ok && known {
+						nextEntries[i] = entry
+						results[i].deferred = hit
+						continue
+					}
+					wordsMissing.Store(true)
+				}
+				read(i)
+			}
+		})
+	}
+	for i := range files {
+		jobs <- i
+	}
+	close(jobs)
+	workers.Wait()
+	if words.hits != nil {
+		loadSelectedRuns(dir, files, results, read)
+	}
+	if useWords && (words.hits == nil || indexChanged.Load() || wordsMissing.Load()) {
+		words.update(nextEntries, index.content)
+	}
+	return results, nextEntries
 }
 
 func mapRunIndexContents(index runIndexManifest) (runIndexManifest, error) {
@@ -912,21 +940,29 @@ func (p *runBufferPool) put(buf *[]byte) { p.pool.Put(buf) }
 
 var runBuffers runBufferPool
 
+func (index runIndexManifest) current(path string) (runIndexEntry, bool, error) {
+	var stat syscall.Stat_t
+	if err := syscall.Stat(path, &stat); err != nil {
+		return runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", pathError("stat", path, err))
+	}
+	if stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return runIndexEntry{}, false, nil
+	}
+	entry, ok := index.lookup(path)
+	return entry, ok && runIndexMetadataMatchesStat(entry, &stat) && syscall.Access(path, accessRead) == nil, nil
+}
+
 func matchRunFileCached(q query, path string, index runIndexManifest, changed *atomic.Bool, contentReads *runContentReads) (string, runIndexEntry, bool, error) {
 	// A warm index is validated with stat metadata before opening the report. This lets a Bloom rejection
 	// avoid both open and content reads while still noticing ordinary edits, replacements, and removals.
-	var pathStat syscall.Stat_t
-	if err := syscall.Stat(path, &pathStat); err != nil {
-		return "", runIndexEntry{}, false, fmt.Errorf("отчёт не прочитался: %w", pathError("stat", path, err))
-	}
-	if pathStat.Mode&syscall.S_IFMT == syscall.S_IFREG {
-		if entry, ok := index.lookup(path); ok && runIndexMetadataMatchesStat(entry, &pathStat) && syscall.Access(path, accessRead) == nil {
-			line, valid := matchWarmRunIndex(q, path, entry, index, contentReads)
-			if valid {
-				return line, entry, true, nil
-			}
-			changed.Store(true)
+	if entry, ok, err := index.current(path); err != nil {
+		return "", runIndexEntry{}, false, err
+	} else if ok {
+		line, valid := matchWarmRunIndex(q, path, entry, index, contentReads)
+		if valid {
+			return line, entry, true, nil
 		}
+		changed.Store(true)
 	}
 	fd, err := openRunSource(path)
 	if err != nil {
@@ -967,7 +1003,11 @@ func matchWarmRunIndex(q query, path string, entry runIndexEntry, index runIndex
 			return "", fmt.Errorf("содержимое отчёта из кэша выходит за границы")
 		}
 		compressed := index.content[int(entry.ContentAt):int(uint64(entry.ContentAt)+entry.ContentSize)]
-		return matchCompressedRunData(q, compressed, entry.Size, entry.ContentHash)
+		data, err := decompressRunData(compressed, entry.Size, entry.ContentHash)
+		if err != nil {
+			return "", err
+		}
+		return firstMatchDataFiltered(q, data, q.runs), nil
 	})
 	if err != nil {
 		logCacheError(err)
@@ -980,24 +1020,24 @@ func matchWarmRunIndex(q query, path string, entry runIndexEntry, index runIndex
 	return line, true
 }
 
-func matchCompressedRunData(q query, compressed []byte, expectedSize int64, expectedHash [16]byte) (string, error) {
+func decompressRunData(compressed []byte, expectedSize int64, expectedHash [16]byte) ([]byte, error) {
 	r, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return "", fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
+		return nil, fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
 	}
 	data, readErr := io.ReadAll(io.LimitReader(r, expectedSize+1))
 	closeErr := r.Close()
 	if err := errors.Join(readErr, closeErr); err != nil {
-		return "", fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
+		return nil, fmt.Errorf("содержимое отчёта не распаковалось: %w", err)
 	}
 	if int64(len(data)) != expectedSize {
-		return "", fmt.Errorf("размер содержимого отчёта не совпадает с источником")
+		return nil, fmt.Errorf("размер содержимого отчёта не совпадает с источником")
 	}
 	hash := sha256.Sum256(data)
 	if !bytes.Equal(hash[:16], expectedHash[:]) {
-		return "", fmt.Errorf("хэш содержимого отчёта не совпадает с индексом")
+		return nil, fmt.Errorf("хэш содержимого отчёта не совпадает с индексом")
 	}
-	return firstMatchDataFiltered(q, data, q.runs), nil
+	return data, nil
 }
 
 // matchIrregularRunFile reads a report that is not a regular file through its already opened descriptor.
@@ -1094,7 +1134,7 @@ func runIndexMetadataMatches(entry runIndexEntry, source *runSource) bool {
 
 func runIndexMetadataMatchesStat(entry runIndexEntry, stat *syscall.Stat_t) bool {
 	return entry.Size == stat.Size && entry.ModTime == stat.Mtim.Sec*1e9+stat.Mtim.Nsec &&
-		entry.ChangeTime == stat.Ctim.Sec*1e9+stat.Ctim.Nsec && entry.Device == uint64(stat.Dev) && entry.Inode == stat.Ino && len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
+		entry.ChangeTime == stat.Ctim.Sec*1e9+stat.Ctim.Nsec && entry.Device == uint64(stat.Dev) && entry.Inode == stat.Ino
 }
 
 func sameRunStat(a, b *syscall.Stat_t) bool {
