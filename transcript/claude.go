@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -419,10 +418,10 @@ func prompt(rec *record, text string, images int, ev func(Role, string, string) 
 }
 
 // Письмо приходит строкой «Another Claude session sent a message:» и тегом с именем отправителя; в очереди — без строки.
-var fromName = regexp.MustCompile(`^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message[^>]*?from-name="([^"]*)"[^>]*>\n?`)
+var fromName = newLazyRegexp(`^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message[^>]*?from-name="([^"]*)"[^>]*>\n?`)
 
 // fromAddr — адрес отправителя в теге письма.
-var fromAddr = regexp.MustCompile(`<cross-session-message[^>]*?\sfrom="([^"]*)"`)
+var fromAddr = newLazyRegexp(`<cross-session-message[^>]*?\sfrom="([^"]*)"`)
 
 // reminder — напоминание обвязки Claude Code внутри реплики: его никто не набирал.
 const (
@@ -430,7 +429,7 @@ const (
 	ReminderClose = "</system-reminder>"
 )
 
-var reminder = regexp.MustCompile(`(?s)` + ReminderOpen + `.*?` + ReminderClose)
+var reminder = newLazyRegexp(`(?s)` + ReminderOpen + `.*?` + ReminderClose)
 
 // fromOrigin — событие по источнику реплики: человек, другая сессия или уведомление. Реплика человека, в которой
 // после напоминаний не осталось ни слов, ни картинок, — не реплика.

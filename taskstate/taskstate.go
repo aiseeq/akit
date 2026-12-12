@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var taskFileRE = regexp.MustCompile(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
-var renamedRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} переименован — \S+: (\S+) → (\S+)$`)
+var taskFileRE = newLazyRegexp(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
+var renamedRE = newLazyRegexp(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} переименован — \S+: (\S+) → (\S+)$`)
 
 // ErrInvalidFilename reports that a name does not follow tk's task filename format.
 var ErrInvalidFilename = errors.New("invalid task filename")

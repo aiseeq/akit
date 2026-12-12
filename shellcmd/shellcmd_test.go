@@ -19,6 +19,11 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+func TestMain(m *testing.M) {
+	initShellTables()
+	os.Exit(m.Run())
+}
+
 func callsEqual(a, b []Call) bool {
 	a, b = slices.Clone(a), slices.Clone(b)
 	for i := range a {
@@ -2518,6 +2523,7 @@ func TestFlockDashDash(t *testing.T) {
 }
 
 func TestFlockLongOptionRouting(t *testing.T) {
+	initShellTables()
 	tests := []struct {
 		command string
 		want    bool
@@ -2573,16 +2579,16 @@ func TestFlockLongOptionRouting(t *testing.T) {
 		t.Fatalf("--c lock path after --: %v", err)
 	}
 	for _, option := range []string{"--nonblocking", "--nb", "--fcntl", "--verbose", "--help", "--version", "-h", "-V"} {
-		if !flagOptions["flock"][option] {
+		if !flagOptionSet["flock"][option] {
 			t.Errorf("flock flagOptions missing %q", option)
 		}
 	}
 	for _, option := range []string{"-c", "--command"} {
-		if valueOptions["flock"][option] {
+		if valueOptionSet["flock"][option] {
 			t.Errorf("flock valueOptions must not contain %q", option)
 		}
 	}
-	if flagOptions["flock"]["--nonblock"] {
+	if flagOptionSet["flock"]["--nonblock"] {
 		t.Error("--nonblock should resolve as an abbreviation, not a table key")
 	}
 	for _, command := range []string{`flock -c 'echo zk' l`, `flock --command 'echo zk' l`} {

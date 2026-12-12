@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -376,7 +375,7 @@ func argsJSON(args string, field json.RawMessage) json.RawMessage {
 
 // cmdField — поле cmd в коде вызова exec (codex зовёт exec_command из JS): строка в двойных, одинарных или
 // обратных кавычках.
-var cmdField = regexp.MustCompile(`\bcmd\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` + "`(?:[^`\\\\]|\\\\.)*`" + `)`)
+var cmdField = newLazyRegexp(`\bcmd\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` + "`(?:[^`\\\\]|\\\\.)*`" + `)`)
 
 // execCommands достаёт команды из JS-кода вызова exec, по событию на команду; не нашлось ни одной непустой
 // (exec_command({cmd:""}) — 4 из 67796 вызовов за 10 дней по замеру) — код как есть: вызов не пропадает.
@@ -421,7 +420,7 @@ func argsCommand(args string) string {
 }
 
 // execHeader — шапка, которую exec codex ставит перед выводом команды.
-var execHeader = regexp.MustCompile(`^Script (?:completed|failed)[^\n]*\n(?:Wall time [^\n]*\n)?(?:Output:\n)?\n?`)
+var execHeader = newLazyRegexp(`^Script (?:completed|failed)[^\n]*\n(?:Wall time [^\n]*\n)?(?:Output:\n)?\n?`)
 
 // outputText — вывод вызова: строка, массив input_text или {"output": "…"}; шапка exec срезается. Failed —
 // exec сообщил в шапке, что скрипт упал.

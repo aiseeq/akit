@@ -301,6 +301,7 @@ type Redir struct {
 // Calls возвращает найденные вызовы и ошибки разбора вложенных скриптов. При ошибке внешнего
 // разбора или обхода возвращает nil. Find сохраняет то же правило при фильтрации.
 func Calls(cmd string) ([]Call, error) {
+	initShellTables()
 	var calls []Call
 	err := parse(cmd, 0, nil, make(map[string]string), &calls)
 
@@ -500,7 +501,7 @@ func parseWithBudget(src string, lineBase int, inherited []string, vars map[stri
 			return true
 		}
 		args := values[1:]
-		for i := 0; wrappers[name] && i < len(args) && strings.HasPrefix(args[i], "-") && args[i] != "-" && args[i] != "--"; {
+		for i := 0; wrapperSet[name] && i < len(args) && strings.HasPrefix(args[i], "-") && args[i] != "-" && args[i] != "--"; {
 			key, _, _ := strings.Cut(args[i], "=")
 			if wrapperLongOptionAmbiguous(name, key) {
 				optionErr = fmt.Errorf("shellcmd: ambiguous %s option %q", name, key)
@@ -3846,7 +3847,7 @@ func collectStmtProcessSubstitutionCandidate(stmt *syntax.Stmt, call *syntax.Cal
 			possibleShell = true
 		} else {
 			name := commandName(first)
-			possibleShell = isShell(name) || wrappers[name]
+			possibleShell = isShell(name) || wrapperSet[name]
 		}
 	}
 	if possibleShell {
@@ -4020,7 +4021,7 @@ func pipedShellNameWithWork(stmt *syntax.Stmt, src string, vars map[string]strin
 			name, args = commandName(args[start]), args[start+1:]
 			continue
 		}
-		if wrappers[name] {
+		if wrapperSet[name] {
 			if !wrapperOptionsKnown(name, args) {
 				if start, ok := uncertainWrapperTarget(name, args, true); ok {
 					via = append(via, name)
@@ -4078,7 +4079,7 @@ func possibleShellInput(call *syntax.CallExpr) bool {
 		return false
 	}
 	name := commandName(first)
-	return isShell(name) || wrappers[name]
+	return isShell(name) || wrapperSet[name]
 }
 
 func shellInputTargetWithIndex(call *syntax.CallExpr, src string, vars map[string]string, processSubs *processSubstitutionIndex) bool {
@@ -4094,7 +4095,7 @@ func shellInputTargetWithIndexAndWork(call *syntax.CallExpr, src string, vars ma
 		return false
 	}
 	name := commandName(values[0])
-	if !isShell(name) && !wrappers[name] {
+	if !isShell(name) && !wrapperSet[name] {
 		return false
 	}
 	args := values[1:]
@@ -4281,7 +4282,7 @@ func shellScriptInputForm(call *syntax.CallExpr, src string, vars map[string]str
 	if isScriptInputShell(name) {
 		return shellScriptInputDirectForm(call, src, vars, name, redirs)
 	}
-	if !wrappers[name] || !wrapperScriptInputCandidate(call, src, redirs) {
+	if !wrapperSet[name] || !wrapperScriptInputCandidate(call, src, redirs) {
 		return false
 	}
 	return shellScriptInputWrappedForm(call, src, vars, redirs)
@@ -4540,7 +4541,7 @@ func shellInputNextTargetWithScan(name string, args []string, argOffset int, sca
 		argOffset += start + 1
 		return commandName(args[start]), args[start+1:], argOffset, true
 	}
-	if wrappers[name] {
+	if wrapperSet[name] {
 		if !wrapperOptionsKnown(name, args) {
 			if start, ok := uncertainWrapperTarget(name, args, true); ok {
 				return commandName(args[start]), args[start+1:], argOffset + start + 1, true
@@ -5814,7 +5815,7 @@ func resolveZshDashTarget(call *syntax.CallExpr, args []string, src string, vars
 
 func callNeedsScripts(args []string) bool {
 	name := commandName(args[0])
-	return wrappers[name] || isShell(name) || name == "-" || name == "ssh" || name == "find" || scriptInvocation(name, args[1:])
+	return wrapperSet[name] || isShell(name) || name == "-" || name == "ssh" || name == "find" || scriptInvocation(name, args[1:])
 }
 
 func markedCallWords(call *syntax.CallExpr, words []word, split int, src string, info *walkInfo, initialPosix bool) ([]word, []Tilde) {
@@ -7369,7 +7370,7 @@ func shellInputNameFrom(stmt *syntax.Stmt, src string, vars map[string]string, s
 	hasHeredoc := stdinInput != nil
 	if first, literal := wordValue(call.Args[0]); literal {
 		name := commandName(first)
-		if !isScriptInputShell(name) && !wrappers[name] {
+		if !isScriptInputShell(name) && !wrapperSet[name] {
 			execTarget := false
 			execSeen := false
 			for _, arg := range call.Args[1:] {
@@ -7531,7 +7532,7 @@ func nextShellInputTarget(name string, args []string, via []string, scan *wrappe
 	if start, ok := uncertainWrapperTarget(name, args, true); ok {
 		return commandName(args[start]), args[start+1:], append(via, name), true
 	}
-	if wrappers[name] {
+	if wrapperSet[name] {
 		if wrapped, ok := unwrapOnce(name, args); ok && len(wrapped) > 0 {
 			if !isShell(commandName(wrapped[0])) {
 				if target, fallbackVia, fallbackOK := unwrapMain(name, args); fallbackOK && len(target) > 0 && isShell(baseName(target[0])) && shellReadsHeredoc(baseName(target[0]), target[1:]) {
@@ -9413,7 +9414,8 @@ func literalProducerBody(stmt *syntax.Stmt, src string, vars map[string]string) 
 func uncertainNestedWrapper(name string, args []string) (int, []string, bool) {
 	start := 1
 	var via []string
-	for len(via) < maxNestedScripts && wrappers[name] && wrapperOptionsKnown(name, args) {
+	wrapperSet := wrapperSet
+	for len(via) < maxNestedScripts && wrapperSet[name] && wrapperOptionsKnown(name, args) {
 		if wrapperRunsScript(name, args) {
 			break
 		}
@@ -9424,7 +9426,7 @@ func uncertainNestedWrapper(name string, args []string) (int, []string, bool) {
 		start += len(args) - len(target)
 		via = append(via, name)
 		name, args = commandName(target[0]), target[1:]
-		if wrappers[name] && !wrapperOptionsKnown(name, args) {
+		if wrapperSet[name] && !wrapperOptionsKnown(name, args) {
 			return start, via, true
 		}
 		start++
@@ -9434,7 +9436,8 @@ func uncertainNestedWrapper(name string, args []string) (int, []string, bool) {
 
 func uncertainNestedBeyondLimit(name string, args []string) bool {
 	depth := 0
-	for wrappers[name] {
+	wrapperSet := wrapperSet
+	for wrapperSet[name] {
 		if !wrapperOptionsKnown(name, args) {
 			return depth >= maxNestedScripts
 		}
@@ -9644,7 +9647,7 @@ func sudoShellTarget(c cmd) (cmd, bool) {
 		if name == "sudo" && peeled && sudoReadsStdin(args) {
 			return c.sub(argStart+1, append(via, "sudo")), true
 		}
-		if !wrappers[name] || !wrapperOptionsKnown(name, args) {
+		if !wrapperSet[name] || !wrapperOptionsKnown(name, args) {
 			return cmd{}, false
 		}
 		wrapped, ok := unwrapOnce(name, args)
@@ -9700,7 +9703,7 @@ func uncertainWrapperTargets(name string, args []string) []int {
 }
 
 func uncertainWrapperTargetsWithWork(name string, args []string, work *int) []int {
-	if !wrappers[name] {
+	if !wrapperSet[name] {
 		return nil
 	}
 	first := unknownWrapperOption(name, args)
@@ -9873,7 +9876,7 @@ func uncertainShellCandidate(name string, args []string, remaining *int) bool {
 	if isShell(name) {
 		return true
 	}
-	if !wrappers[name] || *remaining <= 0 {
+	if !wrapperSet[name] || *remaining <= 0 {
 		return false
 	}
 	*remaining--
@@ -10099,7 +10102,7 @@ func tasksetAttachedCPUCluster(arg string) bool {
 	hasCPUList := false
 	for _, r := range arg[1:] {
 		key := "-" + string(r)
-		if flagOptions["taskset"][key] {
+		if flagOptionSet["taskset"][key] {
 			if key == "-c" {
 				hasCPUList = true
 			}
@@ -10162,9 +10165,9 @@ func xargsOptionalOption(arg string) bool {
 	for j := 1; j < len(arg); j++ {
 		key := "-" + arg[j:j+1]
 		if key == "-e" || key == "-i" || key == "-l" {
-			return flagOptions["xargs"][key]
+			return flagOptionSet["xargs"][key]
 		}
-		if valueOptions["xargs"][key] {
+		if valueOptionSet["xargs"][key] {
 			return false
 		}
 	}
@@ -10181,7 +10184,7 @@ func tasksetHasSeparateCPUList(args []string) bool {
 			validCluster := true
 			for _, r := range arg[1:] {
 				key := "-" + string(r)
-				if !flagOptions["taskset"][key] {
+				if !flagOptionSet["taskset"][key] {
 					validCluster = false
 					break
 				}
@@ -10198,26 +10201,28 @@ func tasksetHasSeparateCPUList(args []string) bool {
 }
 
 func longWrapperOptionStep(name string, args []string, i int) (int, bool) {
+	values, flags, optional := valueOptionSet, flagOptionSet, optionalValueOptionSet
 	key, _, attached := strings.Cut(args[i], "=")
 	key = wrapperLongOption(name, key)
-	if !valueOptions[name][key] && !flagOptions[name][key] && !optionalValueOptions[name][key] {
+	if !values[name][key] && !flags[name][key] && !optional[name][key] {
 		return i, true
 	}
-	if valueOptions[name][key] && !attached && i+1 < len(args) {
+	if values[name][key] && !attached && i+1 < len(args) {
 		return i + 2, false
 	}
 	return i + 1, false
 }
 
 func wrapperLongOption(name, key string) string {
+	values, flags, optional := valueOptionSet, flagOptionSet, optionalValueOptionSet
 	if key == "--" || !strings.HasPrefix(key, "--") {
 		return key
 	}
-	if valueOptions[name][key] || flagOptions[name][key] {
+	if values[name][key] || flags[name][key] {
 		return key
 	}
 	match := ""
-	for _, options := range []map[string]bool{valueOptions[name], flagOptions[name], optionalValueOptions[name]} {
+	for _, options := range []map[string]bool{values[name], flags[name], optional[name]} {
 		for option := range options {
 			if strings.HasPrefix(option, key) {
 				if match != "" {
@@ -10234,11 +10239,12 @@ func wrapperLongOption(name, key string) string {
 }
 
 func wrapperLongOptionAmbiguous(name, key string) bool {
-	if key == "--" || !strings.HasPrefix(key, "--") || valueOptions[name][key] || flagOptions[name][key] {
+	values, flags, optional := valueOptionSet, flagOptionSet, optionalValueOptionSet
+	if key == "--" || !strings.HasPrefix(key, "--") || values[name][key] || flags[name][key] {
 		return false
 	}
 	matches := 0
-	for _, options := range []map[string]bool{valueOptions[name], flagOptions[name], optionalValueOptions[name]} {
+	for _, options := range []map[string]bool{values[name], flags[name], optional[name]} {
 		for option := range options {
 			if strings.HasPrefix(option, key) {
 				matches++
@@ -10249,12 +10255,13 @@ func wrapperLongOptionAmbiguous(name, key string) bool {
 }
 
 func shortWrapperOptionStep(name string, args []string, i int) (int, bool) {
+	values, flags, optional := valueOptionSet, flagOptionSet, optionalValueOptionSet
 	for j := 1; j < len(args[i]); j++ {
 		key, takesValue := shortOptionAt(name, args[i], j)
-		if optionalValueOptions[name][key] {
+		if optional[name][key] {
 			return i + 1, false
 		}
-		if !valueOptions[name][key] && !flagOptions[name][key] {
+		if !values[name][key] && !flags[name][key] {
 			return i, true
 		}
 		if takesValue {
@@ -10415,31 +10422,34 @@ func baselineWrapper(name string) bool {
 }
 
 func baselineOptionValue(name, option string) bool {
-	if baselineValueOptions[name][option] {
+	if baselineValueOptionSet[name][option] {
 		return true
 	}
 	if len(option) < 3 || option[0] != '-' || option[1] == '-' {
 		return false
 	}
 	for i := 1; i < len(option); i++ {
-		if baselineValueOptions[name]["-"+option[i:i+1]] {
+		if baselineValueOptionSet[name]["-"+option[i:i+1]] {
 			return i == len(option)-1
 		}
 	}
 	return false
 }
 
-var baselineValueOptions = map[string]map[string]bool{
-	"timeout": set("-s", "--signal", "-k", "--kill-after"),
-	"env":     set("-u", "--unset", "-C", "--chdir"),
-	"sudo":    set("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"),
-	"nice":    set("-n", "--adjustment"),
-	"ionice":  set("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"),
-	"stdbuf":  set("-i", "--input", "-o", "--output", "-e", "--error"),
-	"time":    set("-f", "--format", "-o", "--output"),
-	"exec":    set("-a"),
-	"xargs":   set("-I", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-E", "-s", "--max-chars", "-a", "--arg-file"),
-}
+var buildBaselineValueOptions = sync.OnceValue(func() map[string]map[string]bool {
+	options := map[string]map[string]bool{
+		"timeout": set("-s", "--signal", "-k", "--kill-after"),
+		"env":     set("-u", "--unset", "-C", "--chdir"),
+		"sudo":    set("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"),
+		"nice":    set("-n", "--adjustment"),
+		"ionice":  set("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"),
+		"stdbuf":  set("-i", "--input", "-o", "--output", "-e", "--error"),
+		"time":    set("-f", "--format", "-o", "--output"),
+		"exec":    set("-a"),
+		"xargs":   set("-I", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-E", "-s", "--max-chars", "-a", "--arg-file"),
+	}
+	return options
+})
 
 func sudoDashDashAssignmentStart(name string, args []string) (int, bool) {
 	_, end, ok := sudoDashDashAssignmentBounds(name, args)
@@ -10519,7 +10529,7 @@ func sudoDashDashAssignmentRoute(name string, args []string) ([]string, []string
 }
 
 func sudoRouteNext(name string, args []string) (int, string, bool) {
-	if wrappers[name] && wrapperOptionsKnown(name, args) {
+	if wrapperSet[name] && wrapperOptionsKnown(name, args) {
 		wrapped, ok := unwrapOnce(name, args)
 		if ok && len(wrapped) > 0 {
 			return len(args) - len(wrapped), commandName(wrapped[0]), true
@@ -12863,7 +12873,7 @@ func envSplitArg(args []string) (scriptArg, bool) {
 		arg := args[i]
 		if strings.HasPrefix(arg, "--") {
 			key, value, attached := strings.Cut(arg, "=")
-			if wrapperLongOption("env", key) == "--split-string" && valueOptions["env"]["--split-string"] {
+			if wrapperLongOption("env", key) == "--split-string" && valueOptionSet["env"]["--split-string"] {
 				if attached {
 					return scriptArg{index: i, offset: len(arg) - len(value)}, true
 				}
@@ -12873,7 +12883,7 @@ func envSplitArg(args []string) (scriptArg, bool) {
 				return scriptArg{}, false
 			}
 		}
-		if valueOptions["env"]["-S"] && arg == "-S" || valueOptions["env"]["--split-string"] && arg == "--split-string" {
+		if valueOptionSet["env"]["-S"] && arg == "-S" || valueOptionSet["env"]["--split-string"] && arg == "--split-string" {
 			if i+1 < len(args) {
 				return scriptArg{index: i + 1}, true
 			}
@@ -12919,7 +12929,7 @@ func envShortSplitArg(arg string, index int, args []string) (scriptArg, bool) {
 	}
 	for j := 1; j < len(arg); j++ {
 		option, takesValue := shortOptionAt("env", arg, j)
-		if option == "-S" && takesValue && valueOptions["env"]["-S"] {
+		if option == "-S" && takesValue && valueOptionSet["env"]["-S"] {
 			if j+1 < len(arg) {
 				return scriptArg{index: index, offset: j + 1}, true
 			}
@@ -13011,7 +13021,7 @@ func optionNext(name string, args []string, i int) int {
 	if strings.HasPrefix(arg, "--") {
 		key, _, hasValue := strings.Cut(arg, "=")
 		key = wrapperLongOption(name, key)
-		if !hasValue && valueOptions[name][key] && i+1 < len(args) {
+		if !hasValue && valueOptionSet[name][key] && i+1 < len(args) {
 			return i + 2
 		}
 		return i + 1
@@ -13021,7 +13031,7 @@ func optionNext(name string, args []string, i int) int {
 	}
 	for j := 1; j < len(arg); j++ {
 		key, takesValue := shortOptionAt(name, arg, j)
-		if optionalValueOptions[name][key] {
+		if optionalValueOptionSet[name][key] {
 			return i + 1
 		}
 		if takesValue {
@@ -13042,10 +13052,10 @@ func dashWordOption(name string, args []string, i int) (int, bool) {
 	if len(arg) <= 2 || arg[1] == '-' {
 		return i, false
 	}
-	if valueOptions[name][arg] {
+	if valueOptionSet[name][arg] {
 		return min(i+2, len(args)), true
 	}
-	if flagOptions[name][arg] {
+	if flagOptionSet[name][arg] {
 		return i + 1, true
 	}
 	return i, false
@@ -13056,7 +13066,7 @@ func shortOptionAt(name, arg string, offset int) (string, bool) {
 		return "", false
 	}
 	option := "-" + arg[offset:offset+1]
-	return option, valueOptions[name][option]
+	return option, valueOptionSet[name][option]
 }
 
 func expandFind(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
@@ -13162,7 +13172,7 @@ func execScanArgs(name string, args []string) []string {
 	if name == "command" && commandIsLookup(args) {
 		return nil
 	}
-	if wrappers[name] {
+	if wrapperSet[name] {
 		return args[wrapperOptionEnd(name, args, 0):]
 	}
 	return args
@@ -13198,11 +13208,11 @@ func baseName(path string) string {
 func unwrap(name string, args []string) ([]string, []string, bool) {
 	// Без обёртки результат игнорируется; его построение давало 8% объектов
 	// в профиле Find на вложенных подстановках.
-	if !wrappers[name] {
+	if !wrapperSet[name] {
 		return nil, nil, false
 	}
 	var via []string
-	for wrappers[name] {
+	for wrapperSet[name] {
 		if !wrapperOptionsKnown(name, args) {
 			return nil, via, false
 		}
@@ -13358,7 +13368,7 @@ func shortGroupExitsWithoutCommand(name, arg string) bool {
 		if name == "ssh-agent" && slices.Contains([]string{"-c", "-s", "-D", "-d", "-k"}, key) {
 			return true
 		}
-		if takesValue || optionalValueOptions[name][key] {
+		if takesValue || optionalValueOptionSet[name][key] {
 			return false
 		}
 	}
@@ -13502,101 +13512,134 @@ func commandIsLookup(args []string) bool {
 }
 
 // wrappers — программы, которые запускают программу из своих аргументов.
-var wrappers = set("timeout", "env", "sudo", "nohup", "nice", "ionice", "stdbuf", "unbuffer", "noglob", "nocorrect", "time", "command", "builtin", "exec", "xargs", "taskset", "chrt", "strace", "setpriv", "unshare", "flock", "busybox", "systemd-run", "parallel", "runuser", "doas", "su", "setsid", "prlimit", "systemd-inhibit", "dbus-run-session", "run0", "pkexec", "chroot", "setarch", "nsenter", "ssh-agent", "linux32", "linux64", "i386", "x86_64", "uname26")
+var (
+	shellTablesOnce        sync.Once
+	wrapperSet             map[string]bool
+	valueOptionSet         map[string]map[string]bool
+	flagOptionSet          map[string]map[string]bool
+	optionalValueOptionSet map[string]map[string]bool
+	baselineValueOptionSet map[string]map[string]bool
+)
+
+func initShellTables() {
+	shellTablesOnce.Do(func() {
+		wrapperSet = buildWrappers()
+		valueOptionSet = buildValueOptions()
+		flagOptionSet = buildFlagOptions()
+		optionalValueOptionSet = buildOptionalValueOptions()
+		baselineValueOptionSet = buildBaselineValueOptions()
+	})
+}
+
+var buildWrappers = sync.OnceValue(func() map[string]bool {
+	return set("timeout", "env", "sudo", "nohup", "nice", "ionice", "stdbuf", "unbuffer", "noglob", "nocorrect", "time", "command", "builtin", "exec", "xargs", "taskset", "chrt", "strace", "setpriv", "unshare", "flock", "busybox", "systemd-run", "parallel", "runuser", "doas", "su", "setsid", "prlimit", "systemd-inhibit", "dbus-run-session", "run0", "pkexec", "chroot", "setarch", "nsenter", "ssh-agent", "linux32", "linux64", "i386", "x86_64", "uname26")
+})
 
 // valueOptions — опции обёрток и ssh, следующее слово после которых — их значение, а не программа.
-var valueOptions = map[string]map[string]bool{
-	"timeout":          set("-s", "--signal", "-k", "--kill-after"),
-	"env":              set("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"),
-	"sudo":             set("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-R", "--chroot"),
-	"nice":             set("-n", "--adjustment"),
-	"unbuffer":         set("-ig", "-ign", "-igno", "-ignor", "-ignore"),
-	"ionice":           set("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"),
-	"stdbuf":           set("-i", "--input", "-o", "--output", "-e", "--error"),
-	"time":             set("-f", "--format", "-o", "--output"),
-	"exec":             set("-a"),
-	"xargs":            set("-I", "-n", "--max-args", "-P", "--max-procs", "-L", "-d", "--delimiter", "-E", "-s", "--max-chars", "-a", "--arg-file", "--process-slot-var"),
-	"ssh":              set("-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"),
-	"taskset":          set("-p", "--pid"),
-	"setsid":           set(),
-	"chrt":             set("-p", "--pid", "-P", "-T", "-D", "--sched-period", "--sched-runtime", "--sched-deadline"),
-	"strace":           set("-o", "--output", "-e", "-p", "--attach", "-u", "-s", "-O", "--summary-syscall-overhead", "-I", "-E", "-P", "-a", "-S", "-X", "-b", "--detach-on", "-U", "--summary-columns", "--argv0", "--trace", "--trace-fds", "--trace-path", "--abbrev", "--verbose", "--signal", "--status", "--inject", "--fault", "--syscall-limit", "--read", "--write", "--user", "--string-limit", "--env", "--columns", "--const-print-style", "--stack-trace-frame-limit", "--summary-sort-by", "--interruptible", "--decode-pids", "--raw", "--kvm", "--color"),
-	"setpriv":          set("--reuid", "--ruid", "--euid", "--regid", "--rgid", "--egid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set", "--securebits", "--apparmor-profile", "--selinux-label", "--pdeathsig", "--ptracer", "--landlock-access", "--landlock-rule", "--landlock-restrict", "--seccomp-filter"),
-	"unshare":          set("-S", "-G", "-R", "-w", "-l", "--setuid", "--setgid", "--setgroups", "--root", "--wd", "--load-interp", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime", "--propagation"),
-	"flock":            set("-E", "--conflict-exit-code", "-w", "--wait", "--timeout"),
-	"systemd-run":      set("--unit", "--description", "--slice", "--property", "-p", "--uid", "--gid", "--working-directory", "--service-type", "-E", "--setenv", "-u", "-M", "-H", "--host", "--machine", "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--timer-property", "--nice", "--root-directory", "--json", "--job-mode", "--path-property", "--socket-property", "--background", "--expand-environment", "-C", "--capsule"),
-	"prlimit":          set("-o", "--output", "-p", "--pid"),
-	"systemd-inhibit":  set("--what", "--who", "--why", "--mode"),
-	"dbus-run-session": set("--config-file", "--dbus-daemon"),
-	"run0":             set("-u", "--user", "-g", "--group", "--machine", "--unit", "--property", "--description", "--slice", "--nice", "-D", "--chdir", "--setenv", "--background", "--shell-prompt-prefix", "--lightweight", "--area"),
-	"pkexec":           set("--user"),
-	"chroot":           set("--userspec", "--groups"),
-	"nsenter":          set("-t", "--target", "-N", "--net-socket", "-S", "--setuid", "-G", "--setgid"),
-	"ssh-agent":        set("-E", "-a", "-O", "-P", "-t"),
-	"runuser":          set("-u", "--user", "-g", "--group", "-G", "--supp-group", "-c", "--command", "--session-command", "-s", "--shell", "-w", "--whitelist-environment"),
-	"su":               set("-c", "--command", "--session-command", "-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment"),
-	"doas":             set("-u", "--user", "-a", "--auth-type", "-C", "--config"),
-	"watch":            set("-n", "--interval", "-q", "--equexit"),
-	"script":           set("-c", "--command", "-E", "--echo", "-I", "--log-in", "-O", "--log-out", "-T", "--log-timing", "-B", "--log-io", "-m", "--logging-format", "-o", "--output-limit"),
-	"parallel":         set("-j", "--jobs", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-S", "--sshlogin", "-a", "--arg-file", "--sshloginfile", "--joblog", "--results", "--workdir", "--env", "--block", "--recstart", "--recend", "--regexp", "--tagstring", "--halt", "--timeout", "--delay", "--memfree", "--load", "--nice", "--filter", "--return", "--transferfile", "--cleanup", "--trc", "--basefile", "--record-env", "-C", "--colsep", "-I", "-E", "--retries", "--tmpdir", "--header", "--termseq", "--sshdelay", "--group-by", "--compress-program", "--limit", "--memsuspend"),
-	"tmux":             set("-L", "-S", "-f", "-c", "-t", "-s", "-n", "-x", "-y", "-e", "-F", "-B", "-l", "-m", "-R", "-T", "-p"),
-}
+var setarchAliases = [...]string{"linux32", "linux64", "i386", "x86_64", "uname26"}
 
-var flagOptions = map[string]map[string]bool{
-	"time":    set("-p", "--portability", "-v", "--verbose", "-a", "--append", "-q", "--quiet"),
-	"env":     set("-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling"),
-	"exec":    set("-c", "-l"),
-	"sudo":    set("-A", "--askpass", "-B", "--bell", "-P", "--preserve-groups", "-n", "--non-interactive", "-E", "--preserve-env", "-H", "--set-home", "-S", "--stdin", "-b", "--background", "-k", "--reset-timestamp", "-K", "--remove-timestamp", "-l", "--list", "-V", "--version", "-s", "--shell", "-i", "--login", "-e", "--edit", "-q", "--quiet", "-N", "--no-update"),
-	"timeout": set("-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose"),
-	"nohup":   set("--help", "--version"),
-	// Tcl takes any unambiguous prefix of a spawn option.
-	"unbuffer": set("-p", "-co", "-con", "-cons", "-conso", "-consol", "-console", "-noe", "-noec", "-noech", "-noecho",
-		"-nottyc", "-nottyco", "-nottycop", "-nottycopy", "-nottyi", "-nottyin", "-nottyini", "-nottyinit"),
-	"taskset":          set("-a", "--all-tasks", "-c", "--cpu-list"),
-	"setsid":           set("-c", "--ctty", "-f", "--fork", "-w", "--wait", "-h", "--help", "-V", "--version"),
-	"chrt":             set("-o", "--other", "-f", "--fifo", "-r", "--rr", "-b", "--batch", "-i", "--idle", "-d", "--deadline", "-R", "--reset-on-fork", "-a", "--all-tasks", "-m", "--max", "-v", "--verbose"),
-	"strace":           set("-A", "-C", "-f", "-ff", "-c", "-q", "-qq", "-T", "-tt", "-y", "-yy", "-D", "-d", "--debug", "-h", "-i", "-k", "-n", "-N", "-r", "-t", "-v", "-w", "-x", "-xx", "-z", "--successful-only", "-Z", "--failed-only", "-Y", "-V", "--absolute-timestamps", "--always-show-pid", "--follow-forks", "--daemonize", "--summary", "--summary-wall-clock", "--summary-only", "--quiet", "--instruction-pointer", "--syscall-number", "--arg-names", "--relative-timestamps", "--syscall-times", "--no-abbrev", "--strings-in-hex", "--stack-trace", "--decode-fds", "--namespace", "--secontext", "--kill-on-exit", "--output-append-mode", "--output-separately", "--seccomp-bpf", "--tips", "--help", "--version"),
-	"unshare":          set("-r", "--map-root-user", "-c", "--map-current-user", "--map-subids", "-U", "--user", "-f", "--fork", "-m", "--mount", "-p", "--pid", "-n", "--net", "-i", "--ipc", "-u", "--uts", "-C", "--cgroup", "-T", "--time", "--mount-proc", "--mount-binfmt", "--kill-child", "--map-auto", "--keep-caps"),
-	"setpriv":          set("--init-groups", "--clear-groups", "--no-new-privs", "--keep-caps", "--dump", "--list-caps"),
-	"watch":            set("-d", "--differences", "-t", "--no-title", "-c", "--color", "-g", "--chgexit", "-e", "--errexit", "-b", "--beep", "-p", "--precise", "-x", "--exec"),
-	"parallel":         set("-k", "--keep-order", "--tag", "-q", "--quote", "--ungroup", "--group", "--line-buffer", "--tagstring"),
-	"flock":            set("-x", "--exclusive", "-e", "-s", "--shared", "-u", "--unlock", "-n", "--nonblocking", "--nb", "-o", "--close", "-F", "--no-fork", "--fcntl", "--verbose", "-h", "--help", "-V", "--version"),
-	"systemd-run":      set("-r", "--remain-after-exit", "--slice-inherit", "--tty", "-q", "--quiet", "-t", "--pty", "-T", "--pty-late", "-P", "--pipe", "-G", "--collect", "-d", "--user", "--scope", "--wait", "--system", "--same-dir", "-R", "--same-root-dir", "--send-sighup", "--no-ask-password", "--no-block", "--no-pager", "--ignore-failure", "-S", "--shell", "-v", "--verbose", "--on-clock-change", "--on-timezone-change"),
-	"doas":             set("-n", "--non-interactive", "-s", "-L", "--"),
-	"ionice":           set("-t", "--ignore"),
-	"xargs":            set("-e", "-i", "-l", "--eof", "--replace", "--max-lines", "-r", "--no-run-if-empty", "-t", "--verbose", "-x", "--exit", "-0", "--null", "-p", "--interactive", "-o", "--open-tty", "--show-limits"),
-	"script":           set("-q", "--quiet", "-f", "--flush", "-V", "--version"),
-	"command":          set("-p", "-x"),
-	"tmux":             set("-2", "-8", "-C", "-D", "-N", "-V", "-v", "-q", "-u"),
-	"su":               set("-l", "--login", "-m", "--preserve-environment", "-p", "--preserve-environment", "-f", "--fast"),
-	"runuser":          set("-l", "--login", "-m", "--preserve-environment", "-p", "--preserve-environment", "-f", "--fast", "-P", "--pty", "-T", "--no-pty", "--close-session", "--reset-environment"),
-	"prlimit":          set("--noheadings", "--raw", "--verbose", "-h", "--help", "-V", "--version"),
-	"systemd-inhibit":  set("--no-ask-password", "--no-pager", "--no-legend", "--list", "-h", "--help", "--version"),
-	"dbus-run-session": set("--", "--help", "--version"),
-	"run0":             set("--no-ask-password", "--slice-inherit", "--via-shell", "-i", "--pty", "--pty-late", "--pipe", "--empower", "-h", "--help", "-V", "--version"),
-	"pkexec":           set("--disable-internal-agent", "--help", "--version", "--keep-cwd"),
-	"chroot":           set("--skip-chdir"),
-	"setarch":          set("-B", "--32bit", "-F", "--fdpic-funcptrs", "-I", "--short-inode", "-L", "--addr-compat-layout", "-R", "--addr-no-randomize", "-S", "--whole-seconds", "-T", "--sticky-timeouts", "-X", "--read-implies-exec", "-Z", "--mmap-page-zero", "-3", "--3gb", "--4gb", "--uname-2.6", "-v", "--verbose", "--list", "-h", "--help", "-V", "--version"),
-	"nsenter":          set("-a", "--all", "--user-parent", "--preserve-credentials", "--keep-caps", "-e", "--env", "-F", "--no-fork", "-c", "--join-cgroup", "-Z", "--follow-context", "-h", "--help", "-V", "--version"),
-	"ssh-agent":        set("-c", "-D", "-d", "-k", "-s", "-T", "-U", "--"),
-}
+var buildValueOptions = sync.OnceValue(func() map[string]map[string]bool {
+	options := map[string]map[string]bool{
+		"timeout":          set("-s", "--signal", "-k", "--kill-after"),
+		"env":              set("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"),
+		"sudo":             set("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-R", "--chroot"),
+		"nice":             set("-n", "--adjustment"),
+		"unbuffer":         set("-ig", "-ign", "-igno", "-ignor", "-ignore"),
+		"ionice":           set("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"),
+		"stdbuf":           set("-i", "--input", "-o", "--output", "-e", "--error"),
+		"time":             set("-f", "--format", "-o", "--output"),
+		"exec":             set("-a"),
+		"xargs":            set("-I", "-n", "--max-args", "-P", "--max-procs", "-L", "-d", "--delimiter", "-E", "-s", "--max-chars", "-a", "--arg-file", "--process-slot-var"),
+		"ssh":              set("-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"),
+		"taskset":          set("-p", "--pid"),
+		"setsid":           set(),
+		"chrt":             set("-p", "--pid", "-P", "-T", "-D", "--sched-period", "--sched-runtime", "--sched-deadline"),
+		"strace":           set("-o", "--output", "-e", "-p", "--attach", "-u", "-s", "-O", "--summary-syscall-overhead", "-I", "-E", "-P", "-a", "-S", "-X", "-b", "--detach-on", "-U", "--summary-columns", "--argv0", "--trace", "--trace-fds", "--trace-path", "--abbrev", "--verbose", "--signal", "--status", "--inject", "--fault", "--syscall-limit", "--read", "--write", "--user", "--string-limit", "--env", "--columns", "--const-print-style", "--stack-trace-frame-limit", "--summary-sort-by", "--interruptible", "--decode-pids", "--raw", "--kvm", "--color"),
+		"setpriv":          set("--reuid", "--ruid", "--euid", "--regid", "--rgid", "--egid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set", "--securebits", "--apparmor-profile", "--selinux-label", "--pdeathsig", "--ptracer", "--landlock-access", "--landlock-rule", "--landlock-restrict", "--seccomp-filter"),
+		"unshare":          set("-S", "-G", "-R", "-w", "-l", "--setuid", "--setgid", "--setgroups", "--root", "--wd", "--load-interp", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime", "--propagation"),
+		"flock":            set("-E", "--conflict-exit-code", "-w", "--wait", "--timeout"),
+		"systemd-run":      set("--unit", "--description", "--slice", "--property", "-p", "--uid", "--gid", "--working-directory", "--service-type", "-E", "--setenv", "-u", "-M", "-H", "--host", "--machine", "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--timer-property", "--nice", "--root-directory", "--json", "--job-mode", "--path-property", "--socket-property", "--background", "--expand-environment", "-C", "--capsule"),
+		"prlimit":          set("-o", "--output", "-p", "--pid"),
+		"systemd-inhibit":  set("--what", "--who", "--why", "--mode"),
+		"dbus-run-session": set("--config-file", "--dbus-daemon"),
+		"run0":             set("-u", "--user", "-g", "--group", "--machine", "--unit", "--property", "--description", "--slice", "--nice", "-D", "--chdir", "--setenv", "--background", "--shell-prompt-prefix", "--lightweight", "--area"),
+		"pkexec":           set("--user"),
+		"chroot":           set("--userspec", "--groups"),
+		"nsenter":          set("-t", "--target", "-N", "--net-socket", "-S", "--setuid", "-G", "--setgid"),
+		"ssh-agent":        set("-E", "-a", "-O", "-P", "-t"),
+		"runuser":          set("-u", "--user", "-g", "--group", "-G", "--supp-group", "-c", "--command", "--session-command", "-s", "--shell", "-w", "--whitelist-environment"),
+		"su":               set("-c", "--command", "--session-command", "-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment"),
+		"doas":             set("-u", "--user", "-a", "--auth-type", "-C", "--config"),
+		"watch":            set("-n", "--interval", "-q", "--equexit"),
+		"script":           set("-c", "--command", "-E", "--echo", "-I", "--log-in", "-O", "--log-out", "-T", "--log-timing", "-B", "--log-io", "-m", "--logging-format", "-o", "--output-limit"),
+		"parallel":         set("-j", "--jobs", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-S", "--sshlogin", "-a", "--arg-file", "--sshloginfile", "--joblog", "--results", "--workdir", "--env", "--block", "--recstart", "--recend", "--regexp", "--tagstring", "--halt", "--timeout", "--delay", "--memfree", "--load", "--nice", "--filter", "--return", "--transferfile", "--cleanup", "--trc", "--basefile", "--record-env", "-C", "--colsep", "-I", "-E", "--retries", "--tmpdir", "--header", "--termseq", "--sshdelay", "--group-by", "--compress-program", "--limit", "--memsuspend"),
+		"tmux":             set("-L", "-S", "-f", "-c", "-t", "-s", "-n", "-x", "-y", "-e", "-F", "-B", "-l", "-m", "-R", "-T", "-p"),
+	}
+	for _, alias := range setarchAliases {
+		options[alias] = options["setarch"]
+	}
+	return options
+})
+
+var buildFlagOptions = sync.OnceValue(func() map[string]map[string]bool {
+	options := map[string]map[string]bool{
+		"time":    set("-p", "--portability", "-v", "--verbose", "-a", "--append", "-q", "--quiet"),
+		"env":     set("-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling"),
+		"exec":    set("-c", "-l"),
+		"sudo":    set("-A", "--askpass", "-B", "--bell", "-P", "--preserve-groups", "-n", "--non-interactive", "-E", "--preserve-env", "-H", "--set-home", "-S", "--stdin", "-b", "--background", "-k", "--reset-timestamp", "-K", "--remove-timestamp", "-l", "--list", "-V", "--version", "-s", "--shell", "-i", "--login", "-e", "--edit", "-q", "--quiet", "-N", "--no-update"),
+		"timeout": set("-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose"),
+		"nohup":   set("--help", "--version"),
+		// Tcl takes any unambiguous prefix of a spawn option.
+		"unbuffer": set("-p", "-co", "-con", "-cons", "-conso", "-consol", "-console", "-noe", "-noec", "-noech", "-noecho",
+			"-nottyc", "-nottyco", "-nottycop", "-nottycopy", "-nottyi", "-nottyin", "-nottyini", "-nottyinit"),
+		"taskset":          set("-a", "--all-tasks", "-c", "--cpu-list"),
+		"setsid":           set("-c", "--ctty", "-f", "--fork", "-w", "--wait", "-h", "--help", "-V", "--version"),
+		"chrt":             set("-o", "--other", "-f", "--fifo", "-r", "--rr", "-b", "--batch", "-i", "--idle", "-d", "--deadline", "-R", "--reset-on-fork", "-a", "--all-tasks", "-m", "--max", "-v", "--verbose"),
+		"strace":           set("-A", "-C", "-f", "-ff", "-c", "-q", "-qq", "-T", "-tt", "-y", "-yy", "-D", "-d", "--debug", "-h", "-i", "-k", "-n", "-N", "-r", "-t", "-v", "-w", "-x", "-xx", "-z", "--successful-only", "-Z", "--failed-only", "-Y", "-V", "--absolute-timestamps", "--always-show-pid", "--follow-forks", "--daemonize", "--summary", "--summary-wall-clock", "--summary-only", "--quiet", "--instruction-pointer", "--syscall-number", "--arg-names", "--relative-timestamps", "--syscall-times", "--no-abbrev", "--strings-in-hex", "--stack-trace", "--decode-fds", "--namespace", "--secontext", "--kill-on-exit", "--output-append-mode", "--output-separately", "--seccomp-bpf", "--tips", "--help", "--version"),
+		"unshare":          set("-r", "--map-root-user", "-c", "--map-current-user", "--map-subids", "-U", "--user", "-f", "--fork", "-m", "--mount", "-p", "--pid", "-n", "--net", "-i", "--ipc", "-u", "--uts", "-C", "--cgroup", "-T", "--time", "--mount-proc", "--mount-binfmt", "--kill-child", "--map-auto", "--keep-caps"),
+		"setpriv":          set("--init-groups", "--clear-groups", "--no-new-privs", "--keep-caps", "--dump", "--list-caps"),
+		"watch":            set("-d", "--differences", "-t", "--no-title", "-c", "--color", "-g", "--chgexit", "-e", "--errexit", "-b", "--beep", "-p", "--precise", "-x", "--exec"),
+		"parallel":         set("-k", "--keep-order", "--tag", "-q", "--quote", "--ungroup", "--group", "--line-buffer", "--tagstring"),
+		"flock":            set("-x", "--exclusive", "-e", "-s", "--shared", "-u", "--unlock", "-n", "--nonblocking", "--nb", "-o", "--close", "-F", "--no-fork", "--fcntl", "--verbose", "-h", "--help", "-V", "--version"),
+		"systemd-run":      set("-r", "--remain-after-exit", "--slice-inherit", "--tty", "-q", "--quiet", "-t", "--pty", "-T", "--pty-late", "-P", "--pipe", "-G", "--collect", "-d", "--user", "--scope", "--wait", "--system", "--same-dir", "-R", "--same-root-dir", "--send-sighup", "--no-ask-password", "--no-block", "--no-pager", "--ignore-failure", "-S", "--shell", "-v", "--verbose", "--on-clock-change", "--on-timezone-change"),
+		"doas":             set("-n", "--non-interactive", "-s", "-L", "--"),
+		"ionice":           set("-t", "--ignore"),
+		"xargs":            set("-e", "-i", "-l", "--eof", "--replace", "--max-lines", "-r", "--no-run-if-empty", "-t", "--verbose", "-x", "--exit", "-0", "--null", "-p", "--interactive", "-o", "--open-tty", "--show-limits"),
+		"script":           set("-q", "--quiet", "-f", "--flush", "-V", "--version"),
+		"command":          set("-p", "-x"),
+		"tmux":             set("-2", "-8", "-C", "-D", "-N", "-V", "-v", "-q", "-u"),
+		"su":               set("-l", "--login", "-m", "--preserve-environment", "-p", "--preserve-environment", "-f", "--fast"),
+		"runuser":          set("-l", "--login", "-m", "--preserve-environment", "-p", "--preserve-environment", "-f", "--fast", "-P", "--pty", "-T", "--no-pty", "--close-session", "--reset-environment"),
+		"prlimit":          set("--noheadings", "--raw", "--verbose", "-h", "--help", "-V", "--version"),
+		"systemd-inhibit":  set("--no-ask-password", "--no-pager", "--no-legend", "--list", "-h", "--help", "--version"),
+		"dbus-run-session": set("--", "--help", "--version"),
+		"run0":             set("--no-ask-password", "--slice-inherit", "--via-shell", "-i", "--pty", "--pty-late", "--pipe", "--empower", "-h", "--help", "-V", "--version"),
+		"pkexec":           set("--disable-internal-agent", "--help", "--version", "--keep-cwd"),
+		"chroot":           set("--skip-chdir"),
+		"setarch":          set("-B", "--32bit", "-F", "--fdpic-funcptrs", "-I", "--short-inode", "-L", "--addr-compat-layout", "-R", "--addr-no-randomize", "-S", "--whole-seconds", "-T", "--sticky-timeouts", "-X", "--read-implies-exec", "-Z", "--mmap-page-zero", "-3", "--3gb", "--4gb", "--uname-2.6", "-v", "--verbose", "--list", "-h", "--help", "-V", "--version"),
+		"nsenter":          set("-a", "--all", "--user-parent", "--preserve-credentials", "--keep-caps", "-e", "--env", "-F", "--no-fork", "-c", "--join-cgroup", "-Z", "--follow-context", "-h", "--help", "-V", "--version"),
+		"ssh-agent":        set("-c", "-D", "-d", "-k", "-s", "-T", "-U", "--"),
+	}
+	for _, alias := range setarchAliases {
+		options[alias] = options["setarch"]
+	}
+	return options
+})
 
 // optionalValueOptions are accepted either without a value or with an attached value.
 // util-linux prlimit resource limits require attached values; nsenter namespace options
 // accept an optional attached path or ID.
-var optionalValueOptions = map[string]map[string]bool{
-	"prlimit": set("-c", "--core", "-d", "--data", "-e", "--nice", "-f", "--fsize", "-i", "--sigpending", "-l", "--memlock", "-m", "--rss", "-n", "--nofile", "-q", "--msgqueue", "-r", "--rtprio", "-s", "--stack", "-t", "--cpu", "-u", "--nproc", "-v", "--as", "-x", "--locks", "-y", "--rttime"),
-	"nsenter": set("-m", "--mount", "-u", "--uts", "-i", "--ipc", "-n", "--net", "-p", "--pid", "-C", "--cgroup", "-U", "--user", "-T", "--time", "-r", "--root", "-w", "--wd", "-W", "--wdns"),
-	"setarch": set("--show"),
-}
-
-func init() {
-	for _, alias := range []string{"linux32", "linux64", "i386", "x86_64", "uname26"} {
-		valueOptions[alias] = valueOptions["setarch"]
-		flagOptions[alias] = flagOptions["setarch"]
-		optionalValueOptions[alias] = optionalValueOptions["setarch"]
+var buildOptionalValueOptions = sync.OnceValue(func() map[string]map[string]bool {
+	options := map[string]map[string]bool{
+		"prlimit": set("-c", "--core", "-d", "--data", "-e", "--nice", "-f", "--fsize", "-i", "--sigpending", "-l", "--memlock", "-m", "--rss", "-n", "--nofile", "-q", "--msgqueue", "-r", "--rtprio", "-s", "--stack", "-t", "--cpu", "-u", "--nproc", "-v", "--as", "-x", "--locks", "-y", "--rttime"),
+		"nsenter": set("-m", "--mount", "-u", "--uts", "-i", "--ipc", "-n", "--net", "-p", "--pid", "-C", "--cgroup", "-U", "--user", "-T", "--time", "-r", "--root", "-w", "--wd", "-W", "--wdns"),
+		"setarch": set("--show"),
 	}
-}
+	for _, alias := range setarchAliases {
+		options[alias] = options["setarch"]
+	}
+	return options
+})
 
 func set(items ...string) map[string]bool {
 	out := make(map[string]bool, len(items))
@@ -13608,7 +13651,7 @@ func set(items ...string) map[string]bool {
 
 // optionValue — следующее слово — значение опции: `-u`, и в сцепке `-iu` (у `-uroot` значение внутри).
 func optionValue(wrapper, option string) bool {
-	if valueOptions[wrapper][option] {
+	if valueOptionSet[wrapper][option] {
 		return true
 	}
 	if len(option) < 3 || option[0] != '-' || option[1] == '-' {
@@ -13666,7 +13709,7 @@ func zshDashModifierRoute(via []string) bool {
 		if zshDashScriptBoundary(name) {
 			return true
 		}
-		if wrappers[name] && name != "time" && name != "-" && !zshPrecommandModifier(name) {
+		if wrapperSet[name] && name != "time" && name != "-" && !zshPrecommandModifier(name) {
 			return false
 		}
 	}

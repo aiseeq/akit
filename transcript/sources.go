@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -72,7 +71,7 @@ func SubAgentID(path string) string {
 // IsRollout reports whether a transcript path uses Codex's rollout filename form.
 func IsRollout(path string) bool { return strings.HasPrefix(filepath.Base(path), "rollout-") }
 
-var sourceUUIDTail = regexp.MustCompile(`([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$`)
+var sourceUUIDTail = newLazyRegexp(`([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$`)
 
 // NewSource describes a transcript path, extracting its session id when present.
 func NewSource(path string) Source {

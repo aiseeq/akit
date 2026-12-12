@@ -3,7 +3,6 @@ package timearg
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +51,6 @@ func Parse(s string, now time.Time) (time.Time, error) {
 }
 
 // agoArg — «N единиц назад»: 90s, 30m, 2h, 3d.
-var agoArg = regexp.MustCompile(`^([0-9]{1,6})([smhd])$`)
+var agoArg = newLazyRegexp(`^([0-9]{1,6})([smhd])$`)
 
 var agoUnits = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}

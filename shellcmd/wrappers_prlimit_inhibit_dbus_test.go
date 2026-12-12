@@ -100,8 +100,9 @@ func TestWrappersReadCommandsFromStdin(t *testing.T) {
 }
 
 func TestNewWrapperOptionAndRouteDetails(t *testing.T) {
+	initShellTables()
 	for _, name := range []string{"chroot", "ssh-agent", "linux32", "linux64", "x86_64", "i386", "uname26"} {
-		if !wrappers[name] {
+		if !wrapperSet[name] {
 			t.Errorf("wrappers missing %q", name)
 		}
 	}

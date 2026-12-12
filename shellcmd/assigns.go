@@ -1,7 +1,6 @@
 package shellcmd
 
 import (
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -115,6 +114,7 @@ func (a Assign) VisibleAt(off int) bool {
 // and may omit implicit write records. Malformed top-level input is an error; malformed script
 // text in a recognized nested shell marks names Unknown without returning the nested parse error.
 func Assigns(cmd string) ([]Assign, error) {
+	initShellTables()
 	file, full, err := parseShellVariant(cmd, false)
 	if err != nil {
 		return nil, err
@@ -151,11 +151,11 @@ func Assigns(cmd string) ([]Assign, error) {
 	return out, nil
 }
 
-var shellVarName = regexp.MustCompile(`^[[:alpha:]_][[:alnum:]_]*$`)
-var numericValue = regexp.MustCompile(`^[+-]?[0-9]+$`)
-var integerDeclOption = regexp.MustCompile(`(^|[[:space:]])-[[:alpha:]]*i[[:alpha:]]*([[:space:]]|$)`)
-var namerefDeclOption = regexp.MustCompile(`(^|[[:space:]])-[[:alpha:]]*n[[:alpha:]]*([[:space:]]|$)`)
-var caseTransformDeclOption = regexp.MustCompile(`(^|[[:space:]])-[[:alpha:]]*[ulc][[:alpha:]]*([[:space:]]|$)`)
+var shellVarName = newLazyRegexp(`^[[:alpha:]_][[:alnum:]_]*$`)
+var numericValue = newLazyRegexp(`^[+-]?[0-9]+$`)
+var integerDeclOption = newLazyRegexp(`(^|[[:space:]])-[[:alpha:]]*i[[:alpha:]]*([[:space:]]|$)`)
+var namerefDeclOption = newLazyRegexp(`(^|[[:space:]])-[[:alpha:]]*n[[:alpha:]]*([[:space:]]|$)`)
+var caseTransformDeclOption = newLazyRegexp(`(^|[[:space:]])-[[:alpha:]]*[ulc][[:alpha:]]*([[:space:]]|$)`)
 
 // suspiciousAssignNames makes one syntax-tree pass and records names whose value can be
 // affected by constructs Assigns deliberately does not execute or interpret.
@@ -940,7 +940,7 @@ func shellCommandIndex(args []string) (int, bool) {
 		if IsShell(name) {
 			return i, true
 		}
-		if !wrappers[name] {
+		if !wrapperSet[name] {
 			return 0, false
 		}
 		rest := args[i+1:]
@@ -1472,6 +1472,7 @@ func arrayAssignmentTilde(array *syntax.ArrayExpr, src string, mode shellModes) 
 // Trap, mapfile -C, aliases and lastpipe are left to consumers to infer from the
 // returned kinds and bounds.
 func Scopes(cmd string) ([]Scope, error) {
+	initShellTables()
 	file, _, err := parseShellVariant(cmd, false)
 	if err != nil {
 		return nil, err

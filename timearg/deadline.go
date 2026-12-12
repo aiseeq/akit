@@ -2,7 +2,6 @@ package timearg
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +9,7 @@ import (
 )
 
 // waitAgo — «назад» (30m, 2h): timearg его понимает, сроком ожидания он не бывает.
-var waitAgo = regexp.MustCompile(`^[0-9]+[smhd]$`)
+var waitAgo = newLazyRegexp(`^[0-9]+[smhd]$`)
 
 // NormalizeSpaces returns a parse-only copy with Unicode space separators and tabs folded to ASCII spaces.
 func NormalizeSpaces(value string) string {
@@ -22,22 +21,22 @@ func NormalizeSpaces(value string) string {
 	}, value)
 }
 
-var leadingDateToken = regexp.MustCompile(`^([0-9]{1,2}\.[0-9]{1,2}|[0-9]{4}-[0-9]{2}-[0-9]{2})`)
+var leadingDateToken = newLazyRegexp(`^([0-9]{1,2}\.[0-9]{1,2}|[0-9]{4}-[0-9]{2}-[0-9]{2})`)
 
 // HasLeadingDate reports whether a date-shaped token starts the value, even when its date is impossible.
 func HasLeadingDate(value string) bool { return leadingDateToken.MatchString(value) }
 
 // waitISO — дата и часы через T, без пояса или с Z (2026-10-31T12:00, 2026-10-31T12:00Z), не RFC3339.
-var waitISO = regexp.MustCompile(`(?i)^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)((?:UTC|GMT)?[+-][0-9]{1,2}(?::?[0-9]{2})?|[Zz])?$`)
+var waitISO = newLazyRegexp(`(?i)^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)((?:UTC|GMT)?[+-][0-9]{1,2}(?::?[0-9]{2})?|[Zz])?$`)
 
 // isoDatePattern — дата ГГГГ-ММ-ДД в начале, часы после неё — как у dayMonthPattern.
-var isoDatePattern = regexp.MustCompile(`(?is)^[\s\p{Zs}]*([0-9]{4}-[0-9]{2}-[0-9]{2})(?:(?:T|[,:;][\s\p{Zs}]*|[\s\p{Zs}]+)([0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2})?))?(.*)$`)
+var isoDatePattern = newLazyRegexp(`(?is)^[\s\p{Zs}]*([0-9]{4}-[0-9]{2}-[0-9]{2})(?:(?:T|[,:;][\s\p{Zs}]*|[\s\p{Zs}]+)([0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2})?))?(.*)$`)
 
 // Часы после даты — через пробел или разделитель с пробелом или без; минуты и секунды одной цифрой берутся как часы,
 // чтобы At отверг их, а не оставил полночь даты.
-var dayMonthPattern = regexp.MustCompile(`(?is)^[\s\p{Zs}]*([0-9]{1,2}\.[0-9]{1,2})(?:(?:T|[,:;][\s\p{Zs}]*|[\s\p{Zs}]+)([0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2})?))?(.*)$`)
-var leadingClockPattern = regexp.MustCompile(`^[\s\p{Zs}]*((?:[01]?[0-9]|2[0-3]):[0-5][0-9])`)
-var fractionalClockTail = regexp.MustCompile(`^[.,][0-9]+`)
+var dayMonthPattern = newLazyRegexp(`(?is)^[\s\p{Zs}]*([0-9]{1,2}\.[0-9]{1,2})(?:(?:T|[,:;][\s\p{Zs}]*|[\s\p{Zs}]+)([0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2})?))?(.*)$`)
+var leadingClockPattern = newLazyRegexp(`^[\s\p{Zs}]*((?:[01]?[0-9]|2[0-3]):[0-5][0-9])`)
+var fractionalClockTail = newLazyRegexp(`^[.,][0-9]+`)
 
 // DayMonth — дата ДД.ММ без года из начала строки: Date («31.10»), Clock («12:00» или ""), Rest — текст после.
 type DayMonth struct {
@@ -56,7 +55,7 @@ func LeadingClockSpan(value string) (int, int, bool) {
 // LeadingClockMatch returns regexp-style spans for date, hour and minute captures at the start of value.
 func LeadingClockMatch(value string) []int {
 	var match []int
-	for _, pattern := range []*regexp.Regexp{dayMonthPattern, isoDatePattern} {
+	for _, pattern := range []*lazyRegexp{dayMonthPattern, isoDatePattern} {
 		match = pattern.FindStringSubmatchIndex(value)
 		if match != nil && match[4] >= 0 {
 			break
@@ -81,12 +80,12 @@ func LeadingClockMatch(value string) []int {
 }
 
 // clockLike — слово-часы после даты (ЧЧ:ММ[:СС]), даже невозможные.
-var clockLike = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{1,2}(:[0-9]{1,2})?$`)
-var guessedClockRE = regexp.MustCompile(`(?i)(?:^|[^\p{N}:])((?:[01]?\d|2[0-3]):[0-5][xх])(?:$|[^a-z0-9])`)
-var dateTokenRE = regexp.MustCompile(`^(?:[0-9]{1,2}\.[0-9]{1,2}|[0-9]{4}-[0-9]{2}-[0-9]{2})$`)
-var leadingClockZoneRE = regexp.MustCompile(`(?i)^([ ]*(?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\.[0-9]{1,2})(?:T|[,:; ]+))?)([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)([^ ]*)(.*)$`)
-var clockOffsetRE = regexp.MustCompile(`(?i)^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)((?:UTC|GMT)?[+-][0-9]{1,2}(?::?[0-9]{2})?)$`)
-var clockZRE = regexp.MustCompile(`(?i)^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)(Z|UTC|GMT|CET|CEST)$`)
+var clockLike = newLazyRegexp(`^[0-9]{1,2}:[0-9]{1,2}(:[0-9]{1,2})?$`)
+var guessedClockRE = newLazyRegexp(`(?i)(?:^|[^\p{N}:])((?:[01]?\d|2[0-3]):[0-5][xх])(?:$|[^a-z0-9])`)
+var dateTokenRE = newLazyRegexp(`^(?:[0-9]{1,2}\.[0-9]{1,2}|[0-9]{4}-[0-9]{2}-[0-9]{2})$`)
+var leadingClockZoneRE = newLazyRegexp(`(?i)^([ ]*(?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\.[0-9]{1,2})(?:T|[,:; ]+))?)([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)([^ ]*)(.*)$`)
+var clockOffsetRE = newLazyRegexp(`(?i)^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)((?:UTC|GMT)?[+-][0-9]{1,2}(?::?[0-9]{2})?)$`)
+var clockZRE = newLazyRegexp(`(?i)^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)(Z|UTC|GMT|CET|CEST)$`)
 var tzRegions = map[string]bool{
 	"africa": true, "america": true, "antarctica": true, "arctic": true, "asia": true,
 	"atlantic": true, "australia": true, "europe": true, "indian": true, "pacific": true, "etc": true,
