@@ -1610,8 +1610,8 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 }
 
 func refName(ref eventRef, home string) string {
-	if strings.HasPrefix(ref.id, idPrefix) {
-		return strings.TrimPrefix(ref.id, idPrefix)
+	if after, ok := strings.CutPrefix(ref.id, idPrefix); ok {
+		return after
 	}
 	if looksLikeSessionID(ref.id) {
 		return idPrefix + ref.id
