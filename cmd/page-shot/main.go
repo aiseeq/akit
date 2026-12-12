@@ -107,6 +107,7 @@ func exitCode(err error) int {
 }
 
 func run() error {
+	cleanupStaleChromeTmp(time.Now())
 	fs := flag.NewFlagSet("page-shot", flag.ContinueOnError)
 	fs.Usage = func() { printUsage(fs) }
 	at := fs.String("at", "1s", "моменты съёмки после загрузки через запятую (анимация - несколько)")
@@ -208,6 +209,7 @@ func newAllocator(ctx context.Context, opts ...chromedp.ExecAllocatorOption) (co
 		fmt.Fprintf(os.Stderr, "page-shot: временная папка Chrome: %v; Chrome пишет прямо в TMPDIR\n", err)
 	} else {
 		opts = append(opts, chromedp.Env("TMPDIR="+chromeTmp))
+		opts = append(opts, chromedp.UserDataDir(chromeTmp))
 	}
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
 	return allocCtx, func() {
@@ -220,6 +222,34 @@ func newAllocator(ctx context.Context, opts ...chromedp.ExecAllocatorOption) (co
 
 // shortTmpRoot holds the temp folder of Chrome when TMPDIR is too long for it.
 var shortTmpRoot = "/tmp"
+
+const staleChromeTmpAge = 24 * time.Hour
+
+// cleanupStaleChromeTmp removes abandoned run folders from the same roots used by chromeTempDir.
+func cleanupStaleChromeTmp(now time.Time) {
+	roots := []string{os.TempDir(), shortTmpRoot}
+	seen := make(map[string]struct{}, len(roots))
+	for _, root := range roots {
+		if _, ok := seen[root]; ok {
+			continue
+		}
+		seen[root] = struct{}{}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pshot") {
+				continue
+			}
+			path := filepath.Join(root, entry.Name())
+			info, err := entry.Info()
+			if err == nil && now.Sub(info.ModTime()) > staleChromeTmpAge {
+				_ = os.RemoveAll(path)
+			}
+		}
+	}
+}
 
 // chromeTempDir makes the temp folder of Chrome under TMPDIR, or under shortTmpRoot when the singleton socket path
 // under TMPDIR would be too long.
