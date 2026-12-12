@@ -18,9 +18,6 @@ func New(pattern string) *Regexp {
 
 func (r *Regexp) Get() *regexp.Regexp { return r.get() }
 
-func (r *Regexp) FindAllStringIndex(s string, n int) [][]int {
-	return r.get().FindAllStringIndex(s, n)
-}
 func (r *Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
 	return r.get().FindAllStringSubmatchIndex(s, n)
 }
