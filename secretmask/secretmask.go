@@ -80,10 +80,12 @@
 package secretmask
 
 import (
+	"github.com/aiseeq/akit/internal/lazyregexp"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -91,18 +93,20 @@ import (
 const contextRussianNamePattern = `(?:(?:\*\*|__|\x60|["'«])?)(?:[Пп][Аа][Рр][Оо][Лл][\p{L}]*|[Тт][Оо][Кк][Ее][Нн][\p{L}]*|[Кк][Лл][Юю][Чч][\p{L}]*)(?:["'»]|(?:\*\*|__|\x60))?(?:[ \t]+[\p{L}\p{N}]+){0,4}[ \t]*(?::=|=>|=|:|—|–| - )(?:(?:\*\*|__|\x60)[ \t]+)?`
 const contextEnglishPasswordPattern = `(?i)\A(?:((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\[|«|")?)(?:[a-z0-9'-]+(?:[ \t]+|[ \t]*\r?\n[ \t]*|_)){0,2}(password|passwd|pwd|passphrase)(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:for|of)(?:[ \t]*=[ \t]*)?(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:\([a-z0-9_]+(?:['-][a-z0-9_]+)*\)|[a-z0-9_]+(?:['-][a-z0-9_]+)*)){1,4})?(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?[ \t]*(?:\r?\n[ \t]*)?(:=|=>|=|:)(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?[ \t]*|(?:[a-z0-9'-]+(?:[ \t]+|_)){0,2}(password|passwd|pwd|passphrase)(?:[ \t]+-[ \t]+the[ \t]+account)(:)[ \t]*)`
 
-var (
-	privateKeyRE               = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
-	awsRE                      = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
-	escapeRE                   = regexp.MustCompile(`(?:\\[A-Za-z]|\\[0-7]{1,3}|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\}|\\U[0-9A-Fa-f]{8}|%(?:25)*[0-9A-Fa-f]{2}|=[0-9A-F]{2}|&#[0-9]+;?|&#x[0-9A-Fa-f]+;?|(?:\x1b|\\[eE]|\\033|\\33|\\x1[bB]|\\u001[bB]|\^\[|␛)\[[0-9;?]*[A-Za-z]|\x1b\(B|\[[0-9;]+m)$`)
-	contextNameRE              = regexp.MustCompile(`(?i)([a-z0-9_.-]+)(?:\\*["'])?([ \t]*)(:=|=>|=|:)`)
-	contextRussianNameRE       = regexp.MustCompile(contextRussianNamePattern)
-	contextRussianNameAtRE     = regexp.MustCompile(`\A` + contextRussianNamePattern)
-	contextEnglishPasswordAtRE = regexp.MustCompile(contextEnglishPasswordPattern)
-	contextMarkdownLabelAtRE   = regexp.MustCompile(`(?i)\A((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\[|«|")?)([a-z0-9]+(?:[_.-][a-z0-9]+)*)((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?)[ \t]*(?:\r?\n[ \t]*)?(:=|=>|=|:)(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?[ \t]*`)
+var newLazyRegexp = lazyregexp.New
 
-	headerRE = regexp.MustCompile(`(?im)(?:proxy-)?authorization(?:\\*["'])?[ \t]*[:=][ \t]*((?:\\*["'])?(?:bearer|basic|token|digest|negotiate)(?:[ \t]+|\r?$))?`)
-	flagRE   = regexp.MustCompile("(?i)(?:^|[ \\t\\r\\n'\"`])--?([a-z0-9_.-]+)")
+var (
+	privateKeyRE               = newLazyRegexp(`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+	awsRE                      = newLazyRegexp(`AKIA[0-9A-Z]{16}`)
+	escapeRE                   = newLazyRegexp(`(?:\\[A-Za-z]|\\[0-7]{1,3}|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\}|\\U[0-9A-Fa-f]{8}|%(?:25)*[0-9A-Fa-f]{2}|=[0-9A-F]{2}|&#[0-9]+;?|&#x[0-9A-Fa-f]+;?|(?:\x1b|\\[eE]|\\033|\\33|\\x1[bB]|\\u001[bB]|\^\[|␛)\[[0-9;?]*[A-Za-z]|\x1b\(B|\[[0-9;]+m)$`)
+	contextNameRE              = newLazyRegexp(`(?i)([a-z0-9_.-]+)(?:\\*["'])?([ \t]*)(:=|=>|=|:)`)
+	contextRussianNameRE       = newLazyRegexp(contextRussianNamePattern)
+	contextRussianNameAtRE     = newLazyRegexp(`\A` + contextRussianNamePattern)
+	contextEnglishPasswordAtRE = newLazyRegexp(contextEnglishPasswordPattern)
+	contextMarkdownLabelAtRE   = newLazyRegexp(`(?i)\A((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\[|«|")?)([a-z0-9]+(?:[_.-][a-z0-9]+)*)((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?)[ \t]*(?:\r?\n[ \t]*)?(:=|=>|=|:)(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?[ \t]*`)
+
+	headerRE = newLazyRegexp(`(?im)(?:proxy-)?authorization(?:\\*["'])?[ \t]*[:=][ \t]*((?:\\*["'])?(?:bearer|basic|token|digest|negotiate)(?:[ \t]+|\r?$))?`)
+	flagRE   = newLazyRegexp("(?i)(?:^|[ \\t\\r\\n'\"`])--?([a-z0-9_.-]+)")
 )
 
 // Anchor groups say which context rules can find anything in a text. A text
@@ -211,7 +215,7 @@ var anchorFold = func() (fold [256]byte) {
 	return fold
 }()
 
-var contextAnchorAutomaton = buildAnchorAutomaton()
+var contextAnchorAutomaton = sync.OnceValue(buildAnchorAutomaton)
 
 func buildAnchorAutomaton() anchorAutomaton {
 	children := [][128]uint16{{}}
@@ -274,7 +278,7 @@ func contextAnchorScan(text string) (anchorGroup, []int, []englishAnchorStart) {
 	var russianStarts []int
 	var englishCandidates []englishAnchorStart
 	searchThrough, nextDelimiter := 0, -1
-	automaton := &contextAnchorAutomaton
+	automaton := contextAnchorAutomaton()
 	state := uint16(0)
 	for i := 0; i < len(text); i++ {
 		folded := anchorFold[text[i]]
@@ -512,17 +516,19 @@ type tokenVariant struct {
 
 // patterns is the single ordered source for all secret kinds. Generic sk is
 // last so it sees the text after more specific tokens have been replaced.
-var patterns = [...]pattern{
-	{kind: "private-key", re: privateKeyRE},
-	{kind: liveKeyKind, variants: []tokenVariant{{"sk_live_", alphaNum, 24}, {"sk_test_", alphaNum, 24}, {"rk_live_", alphaNum, 24}, {"rk_test_", alphaNum, 24}, {"pk_live_", alphaNum, 24}, {"pk_test_", alphaNum, 24}}, acceptance: acceptAlsoStandingAlone},
-	{kind: "sk", variants: []tokenVariant{{"sk-proj-", tokenChars, 28}, {"sk-ant-", tokenChars, skAntMinimumLength}}, acceptance: acceptDigitAndRun},
-	{kind: "github", variants: []tokenVariant{{"github_pat_", alphaUnderscore, githubPatMinimumLength}}, acceptance: acceptDigitAndRun},
-	{kind: "github", variants: []tokenVariant{{"ghp_", alphaNum, githubTokenMinimumLength}, {"gho_", alphaNum, githubTokenMinimumLength}, {"ghu_", alphaNum, githubTokenMinimumLength}, {"ghs_", alphaNum, githubTokenMinimumLength}, {"ghr_", alphaNum, githubTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
-	{kind: "slack", variants: []tokenVariant{{"xoxa-", alphaDash, 15}, {"xoxb-", alphaDash, 15}, {"xoxe-", alphaDash, 15}, {"xoxo-", alphaDash, 15}, {"xoxp-", alphaDash, 15}, {"xoxr-", alphaDash, 15}, {"xoxs-", alphaDash, 15}}, acceptance: acceptDigitAndRun},
-	{kind: "aws", re: awsRE},
-	{kind: "google", variants: []tokenVariant{{"AIza", tokenChars, googleTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
-	{kind: "sk", variants: []tokenVariant{{"sk-", tokenChars, 23}, {"sk_", tokenChars, 23}}, acceptance: acceptGenericSk},
-}
+var patterns = sync.OnceValue(func() [9]pattern {
+	return [...]pattern{
+		{kind: "private-key", re: privateKeyRE.Get()},
+		{kind: liveKeyKind, variants: []tokenVariant{{"sk_live_", alphaNum, 24}, {"sk_test_", alphaNum, 24}, {"rk_live_", alphaNum, 24}, {"rk_test_", alphaNum, 24}, {"pk_live_", alphaNum, 24}, {"pk_test_", alphaNum, 24}}, acceptance: acceptAlsoStandingAlone},
+		{kind: "sk", variants: []tokenVariant{{"sk-proj-", tokenChars, 28}, {"sk-ant-", tokenChars, skAntMinimumLength}}, acceptance: acceptDigitAndRun},
+		{kind: "github", variants: []tokenVariant{{"github_pat_", alphaUnderscore, githubPatMinimumLength}}, acceptance: acceptDigitAndRun},
+		{kind: "github", variants: []tokenVariant{{"ghp_", alphaNum, githubTokenMinimumLength}, {"gho_", alphaNum, githubTokenMinimumLength}, {"ghu_", alphaNum, githubTokenMinimumLength}, {"ghs_", alphaNum, githubTokenMinimumLength}, {"ghr_", alphaNum, githubTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
+		{kind: "slack", variants: []tokenVariant{{"xoxa-", alphaDash, 15}, {"xoxb-", alphaDash, 15}, {"xoxe-", alphaDash, 15}, {"xoxo-", alphaDash, 15}, {"xoxp-", alphaDash, 15}, {"xoxr-", alphaDash, 15}, {"xoxs-", alphaDash, 15}}, acceptance: acceptDigitAndRun},
+		{kind: "aws", re: awsRE.Get()},
+		{kind: "google", variants: []tokenVariant{{"AIza", tokenChars, googleTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
+		{kind: "sk", variants: []tokenVariant{{"sk-", tokenChars, 23}, {"sk_", tokenChars, 23}}, acceptance: acceptGenericSk},
+	}
+})
 
 // Mask replaces every secret in text with [скрыто:<kind>] and returns the text
 // and the number of matches by kind (empty, not nil, when there are none).
@@ -543,7 +549,7 @@ type masking struct {
 
 func (m *masking) mask(text string) string {
 	var scan *scanIndex
-	for _, p := range patterns {
+	for _, p := range patterns() {
 		var indices [][]int
 		if p.re != nil {
 			indices = p.re.FindAllStringIndex(text, -1)

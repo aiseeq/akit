@@ -379,13 +379,15 @@ func TestReviewOptionalWrapperFormsKeepKillAtProgramPosition(t *testing.T) {
 }
 
 func TestStraceRemovedNonHelpOption(t *testing.T) {
-	if valueOptions["strace"]["--qualify"] || flagOptions["strace"]["--qualify"] {
+	initShellTables()
+	if valueOptionSet["strace"]["--qualify"] || flagOptionSet["strace"]["--qualify"] {
 		t.Fatal("strace --qualify is not in this machine's --help")
 	}
 }
 
 func TestRunuserRemovedNonHelpOption(t *testing.T) {
-	if valueOptions["runuser"]["--groups"] || flagOptions["runuser"]["--groups"] {
+	initShellTables()
+	if valueOptionSet["runuser"]["--groups"] || flagOptionSet["runuser"]["--groups"] {
 		t.Fatal("runuser --groups is not in this machine's --help")
 	}
 }

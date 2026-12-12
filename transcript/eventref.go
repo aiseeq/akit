@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +17,7 @@ import (
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
-var eventReference = regexp.MustCompile(`^(.+):([1-9][0-9]{0,8})$`)
+var eventReference = newLazyRegexp(`^(.+):([1-9][0-9]{0,8})$`)
 
 // ErrLiveSessionNotInCandidates means a live session is missing from an authoritative candidate set.
 var ErrLiveSessionNotInCandidates = errors.New("live session transcript is not in the candidate set")

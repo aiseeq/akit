@@ -36,7 +36,7 @@ func processSubstitutionCallKind(call *syntax.CallExpr, src string, vars map[str
 		}
 		return true, true
 	}
-	return false, isShell(name) || wrappers[name] || !literal
+	return false, isShell(name) || wrapperSet[name] || !literal
 }
 
 func (index *processSubstitutionIndex) add(subst *syntax.ProcSubst) {

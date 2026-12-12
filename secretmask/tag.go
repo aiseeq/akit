@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -21,7 +22,7 @@ const tagBytes = 3
 // renderedRE is a marker Tagger.Mask has drawn: its spaces would let the
 // context rules read it as a value, so a second pass keeps it whole. Kinds are
 // lowercase words, so a key standing where the kind goes is no drawn marker.
-var renderedRE = regexp.MustCompile(`\[скрыто:[a-z_-]{1,20} len=[0-9]+ #[0-9a-f]{1,16}\]`)
+var renderedRE = newLazyRegexp(`\[скрыто:[a-z_-]{1,20} len=[0-9]+ #[0-9a-f]{1,16}\]`)
 
 // placeholders are the markers written while the passes run: [скрыто:<kind>
 // value-separator <number>] for a value hidden in this call and [скрыто:
@@ -33,7 +34,7 @@ type placeholders struct {
 	re          *regexp.Regexp
 }
 
-var defaultPlaceholders = newPlaceholders('', '')
+var defaultPlaceholders = sync.OnceValue(func() *placeholders { return newPlaceholders('', '') })
 
 func newPlaceholders(value, kept rune) *placeholders {
 	v, k := regexp.QuoteMeta(string(value)), regexp.QuoteMeta(string(kept))
@@ -47,7 +48,7 @@ func newPlaceholders(value, kept rune) *placeholders {
 // private-use rune of the basic plane but one.
 func placeholdersFor(text string) *placeholders {
 	if !strings.ContainsRune(text, '') && !strings.ContainsRune(text, '') {
-		return defaultPlaceholders
+		return defaultPlaceholders()
 	}
 	var free []rune
 	for r := ''; r <= '' && len(free) < 2; r++ {
