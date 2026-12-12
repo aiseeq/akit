@@ -24,8 +24,9 @@ func TestStoppedShadowLauncherStopsTheRepeatAndRemovesSpec(t *testing.T) {
 	stopped := filepath.Join(dir, "stopped")
 	old := shadowCommand
 	shadowCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		// graft waiting in the queue: it ends on an interrupt
-		return exec.CommandContext(ctx, "/bin/sh", "-c", `trap ': > "$2"; exit 130' INT; : > "$1"; while :; do sleep 0.01; done`, "sh", started, stopped)
+		// graft waiting in the queue: it ends on an interrupt; the loop also ends once the test's temp dir is gone
+		// or after about a minute, so a failed run leaves no endless process behind
+		return exec.CommandContext(ctx, "/bin/sh", "-c", `trap ': > "$2"; exit 130' INT; : > "$1"; i=0; while [ -e "$1" ] && [ "$i" -lt 6000 ]; do sleep 0.01; i=$((i+1)); done`, "sh", started, stopped)
 	}
 	t.Cleanup(func() { shadowCommand = old })
 	specPath, _ := launchSpec(t, filepath.Join(dir, "slots"), "--all")
