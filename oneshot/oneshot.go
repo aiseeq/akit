@@ -211,7 +211,7 @@ var codexOff = []string{"apps", "browser_use", "browser_use_external", "computer
 func askCodex(ctx context.Context, req Request, id, tmp string) (string, price.Usage, error) {
 	args := []string{"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
 		"--ignore-rules", "--sandbox", "read-only", "-m", id, "-c", `web_search="disabled"`,
-		"-c", "project_doc_max_bytes=0", "-c", "include_apply_patch_tool=false"}
+		"-c", "project_doc_max_bytes=0"}
 	for _, f := range codexOff {
 		args = append(args, "--disable", f)
 	}

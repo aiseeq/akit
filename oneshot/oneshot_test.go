@@ -212,10 +212,14 @@ func TestCodex(t *testing.T) {
 	}
 	args := read(t, dir+"/args")
 	for _, a := range []string{"-m\ngpt-6.1-sol\n", "model_reasoning_effort=\"high\"\n", "--sandbox\nread-only\n",
-		"--disable\nshell_tool\n", "include_apply_patch_tool=false\n", "--output-schema\n", "model_instructions_file="} {
+		"--disable\nshell_tool\n", "--output-schema\n", "model_instructions_file="} {
 		if !strings.Contains(args, a) {
 			t.Errorf("args lack %q:\n%s", a, args)
 		}
+	}
+	// codex 0.177 rejects config keys it does not know, and every call fails.
+	if strings.Contains(args, "include_apply_patch_tool") {
+		t.Errorf("args pass include_apply_patch_tool, unknown to codex 0.177:\n%s", args)
 	}
 	if s := read(t, dir+"/stdin"); s != "вопрос" {
 		t.Errorf("stdin %q", s)
