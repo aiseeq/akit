@@ -13,9 +13,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
@@ -68,6 +70,29 @@ type loader struct {
 	// totals of this run, for the --once summary
 	rawRows, evRows int
 	rawBytes        int64
+	firstInsert     time.Duration
+	firstInsertFeed time.Duration
+	firstLoad       time.Duration
+	feeding         int
+	firstVisit      time.Duration
+	firstStat       time.Duration
+	firstLookup     time.Duration
+	firstSourceRead time.Duration
+	firstDescribe   time.Duration
+	firstTail       time.Duration
+	firstFlushCheck time.Duration
+	firstSettle     time.Duration
+	firstSchema     time.Duration
+	firstKnown      time.Duration
+	firstAdoptScan  time.Duration
+	firstList       time.Duration
+	firstCWDTime    time.Duration
+	firstCWD        map[string]cwdResult
+}
+
+type cwdResult struct {
+	cwd string
+	err error
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
@@ -386,9 +411,63 @@ func (l *loader) listAll() ([]string, error) {
 	return out, nil
 }
 
+// preloadCWD reads Codex metadata concurrently before the serial visit pass.
+func (l *loader) preloadCWD(paths []string) {
+	l.firstCWD = make(map[string]cwdResult)
+	type job struct{ path string }
+	jobs := make(chan job)
+	results := make(chan struct {
+		path string
+		cwdResult
+	})
+	workers := min(max(runtime.GOMAXPROCS(0), 1), 8)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for j := range jobs {
+				cwd, err := transcript.CodexProjectCWD(j.path)
+				results <- struct {
+					path string
+					cwdResult
+				}{j.path, cwdResult{cwd: cwd, err: err}}
+			}
+		})
+	}
+	go func() {
+		for _, path := range paths {
+			if l.files[path] != nil {
+				continue
+			}
+			kind, _ := kindOf(l.cfg.home, transcript.Source{Path: path})
+			if transcriptdb.IsCodexKind(kind) {
+				jobs <- job{path: path}
+			}
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+	for result := range results {
+		l.firstCWD[result.path] = result.cwdResult
+	}
+}
+
+func (l *loader) describe(f *file, src transcript.Source) error {
+	// A prefetched answer serves one describe; a failed prefetch is read again, the file may have grown its header since.
+	if result, ok := l.firstCWD[src.Path]; ok {
+		delete(l.firstCWD, src.Path)
+		if result.err == nil {
+			return f.describeWithCWD(l.cfg.home, src, result.cwd, nil)
+		}
+	}
+	return f.describe(l.cfg.home, src)
+}
+
 // visit looks at one path and loads what is new in it.
 func (l *loader) visit(path string) error {
+	started := time.Now()
 	st, err := os.Stat(path)
+	l.firstStat += time.Since(started)
 	if err != nil {
 		l.fileErr(path, err)
 		l.vanished(path)
@@ -398,7 +477,9 @@ func (l *loader) visit(path string) error {
 		l.vanished(path)
 		return nil
 	}
+	started = time.Now()
 	f, err := l.lookup(path, st)
+	l.firstLookup += time.Since(started)
 	if err != nil {
 		l.logf("%v", err)
 		return nil
@@ -406,7 +487,10 @@ func (l *loader) visit(path string) error {
 	if st.Size() == f.size && st.ModTime().UnixMilli() == f.mtime.UnixMilli() && transcript.Inode(st) == f.inode && f.complete <= f.ingested && f.evLines >= f.lines && !f.stale {
 		return nil
 	}
-	if err := l.checkTail(f, st.Size()); err != nil {
+	started = time.Now()
+	err = l.checkTail(f, st.Size())
+	l.firstTail += time.Since(started)
+	if err != nil {
 		return err
 	}
 	changed := f.inode != transcript.Inode(st) || f.mtime.UnixMilli() != st.ModTime().UnixMilli() || f.size != st.Size()
@@ -417,7 +501,12 @@ func (l *loader) visit(path string) error {
 	if changed && f.id != 0 {
 		l.batch.touch(f) // the file row records the new size, time and inode
 	}
-	return l.load(f)
+	l.feeding++
+	started = time.Now()
+	err = l.load(f)
+	l.firstLoad += time.Since(started)
+	l.feeding--
+	return err
 }
 
 // fileErr logs a transcript that cannot be read; one that is gone is not an error: transcripts come and go.
@@ -443,7 +532,9 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		if filepath.Base(filepath.Dir(path)) == "subagents" {
 			l.rememberSubMetaPath(meta, path)
 		}
+		started := time.Now()
 		src, err := l.readSource(path)
+		l.firstSourceRead += time.Since(started)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -452,9 +543,11 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		}
 		if f == nil {
 			f = &file{}
-			if err := f.describe(l.cfg.home, src); err != nil {
+			started = time.Now()
+			if err := l.describe(f, src); err != nil {
 				l.logf("%v", err)
 			}
+			l.firstDescribe += time.Since(started)
 			if f.kind == "sub" {
 				f.metaSeen, f.metaExists = meta.metaSeen, meta.metaExists
 				f.metaSize, f.metaMTime, f.metaInode = meta.metaSize, meta.metaMTime, meta.metaInode
@@ -558,7 +651,7 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 			}
 		}
 		oldKind := f.kind
-		if err := f.describe(l.cfg.home, src); err != nil {
+		if err := l.describe(f, src); err != nil {
 			l.logf("%v", err)
 		}
 		f.gone = false
@@ -1157,6 +1250,14 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 // late insert of a stopped loader adds nothing after the next start's cleanup, nor the insert of a loader whose
 // files another one has taken on.
 func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
+	started := time.Now()
+	defer func() {
+		elapsed := time.Since(started)
+		l.firstInsert += elapsed
+		if l.feeding > 0 {
+			l.firstInsertFeed += elapsed
+		}
+	}()
 	q := fmt.Sprintf("INSERT INTO %s.%s (%s) SELECT * FROM input() WHERE %s FORMAT TabSeparated", l.cfg.db, table, columns, where)
 	// wait_end_of_query: the answer, with its summary of written rows, comes once the insert is over
 	settings := url.Values{"insert_deduplication_token": {tok}, "async_insert": {"0"}, "wait_end_of_query": {"1"}}
@@ -1222,7 +1323,10 @@ func (l *loader) visitAll(paths []string) error {
 		if err := l.visit(p); err != nil {
 			return err
 		}
-		if err := l.flushFull(); err != nil {
+		started := time.Now()
+		err := l.flushFull()
+		l.firstFlushCheck += time.Since(started)
+		if err != nil {
 			return err
 		}
 		if l.cfg.once {
@@ -1231,5 +1335,8 @@ func (l *loader) visitAll(paths []string) error {
 			}
 		}
 	}
-	return l.settle()
+	started := time.Now()
+	err := l.settle()
+	l.firstSettle += time.Since(started)
+	return err
 }

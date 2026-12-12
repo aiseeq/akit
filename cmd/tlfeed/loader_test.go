@@ -998,6 +998,42 @@ func TestCodexCWDStoredInFilesRow(t *testing.T) {
 	}
 }
 
+func TestPreloadCWDUsesWorkerMetadataFallback(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "11", "24", "rollout-test.jsonl")
+	write(t, path, []byte(`{"type":"session_meta","payload":{"id":"test"}}`+"\n"))
+	write(t, filepath.Join(home, ".local", "state", "worker", "task", "job.json"), []byte(`{"dir":"/work/synthetic"}`))
+
+	l := &loader{cfg: config{home: home}, files: map[string]*file{}}
+	l.preloadCWD([]string{path})
+	f := &file{}
+	if err := l.describe(f, transcript.Source{Path: path, ID: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.cwd != "/work/synthetic" {
+		t.Fatalf("preloaded cwd %q", f.cwd)
+	}
+}
+
+func TestPreloadCWDFailureIsReadAgain(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "11", "24", "rollout-late.jsonl")
+	l := &loader{cfg: config{home: home}, files: map[string]*file{}}
+	l.preloadCWD([]string{path}) // the rollout does not exist yet
+	if l.firstCWD[path].err == nil {
+		t.Fatal("prefetch of a missing rollout did not fail")
+	}
+	write(t, path, []byte(`{"type":"session_meta","payload":{"id":"late"}}`+"\n"))
+	write(t, filepath.Join(home, ".local", "state", "worker", "task", "job.json"), []byte(`{"dir":"/work/late"}`))
+	f := &file{}
+	if err := l.describe(f, transcript.Source{Path: path, ID: "late"}); err != nil {
+		t.Fatalf("describe kept the prefetch failure: %v", err)
+	}
+	if f.cwd != "/work/late" {
+		t.Fatalf("cwd %q", f.cwd)
+	}
+}
+
 func TestRestoreMetadataPersistsLegacyCWD(t *testing.T) {
 	l := &loader{}
 	f := &file{src: transcript.Source{Path: "/p/rollout.jsonl"}, cwd: "/work/akit"}

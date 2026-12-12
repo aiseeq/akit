@@ -118,12 +118,21 @@ func (s *startScan) add(n int, raw []byte) {
 
 // describe sets the source fields that come from the path.
 func (f *file) describe(home string, src transcript.Source) error {
+	kind, _ := kindOf(home, src)
+	var cwd string
+	var err error
+	if transcriptdb.IsCodexKind(kind) {
+		cwd, err = transcript.CodexProjectCWD(src.Path)
+	}
+	return f.describeWithCWD(home, src, cwd, err)
+}
+
+func (f *file) describeWithCWD(home string, src transcript.Source, cwd string, cwdErr error) error {
 	f.src = src
 	f.kind, f.project = kindOf(home, src)
 	if transcriptdb.IsCodexKind(f.kind) {
-		cwd, err := transcript.CodexProjectCWD(src.Path)
-		if err != nil {
-			return fmt.Errorf("codex cwd %s: %w", src.Path, err)
+		if cwdErr != nil {
+			return fmt.Errorf("codex cwd %s: %w", src.Path, cwdErr)
 		}
 		f.cwd = cwd
 		f.setCodexExtProject()
