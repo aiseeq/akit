@@ -61,19 +61,27 @@ func (l *loader) start() ([]string, error) {
 	if err := l.lock(); err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	if err := l.ensureSchema(); err != nil {
 		return nil, err
 	}
+	l.firstSchema += time.Since(started)
+	started = time.Now()
 	if err := l.loadKnown(); err != nil {
 		return nil, err
 	}
+	l.firstKnown += time.Since(started)
+	started = time.Now()
 	if err := l.findAdopt(); err != nil {
 		return nil, err
 	}
+	l.firstAdoptScan += time.Since(started)
+	started = time.Now()
 	paths, err := l.listAll()
 	if err != nil {
 		return nil, err
 	}
+	l.firstList += time.Since(started)
 	l.dirs.watchClaude()
 	seen := map[string]bool{}
 	for _, p := range paths {
@@ -84,23 +92,47 @@ func (l *loader) start() ([]string, error) {
 			paths = append(paths, f.src.Path) // known but not listed: gone, or renamed while the loader was down
 		}
 	}
+	started = time.Now()
+	l.preloadCWD(paths)
+	l.firstCWDTime += time.Since(started)
 	return paths, nil
 }
 
 // once loads everything there is and returns.
 func (l *loader) once() error {
+	totalStarted := time.Now()
 	passStart := l.now()
+	prescanStarted := time.Now()
 	paths, err := l.start()
 	if err != nil {
 		return err
 	}
+	prescan := time.Since(prescanStarted)
 	l.logf("first pass over %d files (%d known in %s.files)", len(paths), len(l.all), l.cfg.db)
+	visitStarted := time.Now()
 	err = l.visitAll(paths)
+	l.firstVisit += time.Since(visitStarted)
+	l.firstCWD = nil
+	reportStarted := time.Now()
 	l.report()
+	reportTime := time.Since(reportStarted)
+	var completeTime, adoptTime time.Duration
 	if err == nil {
+		completeStarted := time.Now()
 		l.completePass(passStart)
+		completeTime = time.Since(completeStarted)
+		adoptStarted := time.Now()
 		err = l.adoptWaits(0)
+		adoptTime = time.Since(adoptStarted)
 	}
+	total := time.Since(totalStarted)
+	feed := max(l.firstLoad-l.firstInsertFeed, 0)
+	other := max(total-prescan-feed-l.firstInsert, 0)
+	visitOther := max(l.firstVisit-l.firstLoad-(l.firstInsert-l.firstInsertFeed), 0)
+	visitRemainder := max(visitOther-l.firstStat-l.firstLookup-l.firstTail, 0)
+	otherResidual := max(other-visitOther-reportTime-completeTime-adoptTime, 0)
+	l.logf("first fill duration=%s prescan=%s feed=%s insert=%s other=%s", total.Round(time.Millisecond), prescan.Round(time.Millisecond), feed.Round(time.Millisecond), l.firstInsert.Round(time.Millisecond), other.Round(time.Millisecond))
+	l.logf("first fill other: schema=%s known=%s adopt_scan=%s list=%s cwd_prefetch=%s visit=%s stat=%s lookup=%s source_read=%s describe=%s tail=%s visit_remainder=%s flush_check=%s settle=%s report=%s complete=%s adopt=%s residual=%s", l.firstSchema.Round(time.Millisecond), l.firstKnown.Round(time.Millisecond), l.firstAdoptScan.Round(time.Millisecond), l.firstList.Round(time.Millisecond), l.firstCWDTime.Round(time.Millisecond), visitOther.Round(time.Millisecond), l.firstStat.Round(time.Millisecond), l.firstLookup.Round(time.Millisecond), l.firstSourceRead.Round(time.Millisecond), l.firstDescribe.Round(time.Millisecond), l.firstTail.Round(time.Millisecond), visitRemainder.Round(time.Millisecond), l.firstFlushCheck.Round(time.Millisecond), l.firstSettle.Round(time.Millisecond), reportTime.Round(time.Millisecond), completeTime.Round(time.Millisecond), adoptTime.Round(time.Millisecond), otherResidual.Round(time.Millisecond))
 	return err
 }
 
@@ -112,7 +144,9 @@ func (l *loader) follow() error {
 		return err
 	}
 	l.logf("following %d files (%d known in %s.files), inotify %t", len(paths), len(l.all), l.cfg.db, l.dirs.w.active())
-	if err := l.visitAll(paths); err != nil {
+	err = l.visitAll(paths)
+	l.firstCWD = nil // the prefetch is for the first pass; later describes read the file
+	if err != nil {
 		return err
 	}
 	l.report()
