@@ -147,6 +147,9 @@ func TestPageShotHelperProcess(t *testing.T) {
 	if args == "" {
 		t.Skip("runs as a child of the page-shot process tests")
 	}
+	if root := os.Getenv("PAGE_SHOT_TEST_SHORT_TMP_ROOT"); root != "" {
+		shortTmpRoot = root
+	}
 	os.Args = append([]string{"page-shot"}, strings.Split(args, "\n")...)
 	os.Exit(exitCode(run()))
 }

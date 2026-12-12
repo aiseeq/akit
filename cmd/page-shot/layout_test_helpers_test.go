@@ -22,6 +22,7 @@ var (
 	sharedRootCancel    context.CancelFunc
 	sharedChromeErr     error
 	sharedTestOnce      sync.Once
+	sharedChromeTmp     string
 )
 
 type layoutTestCase struct {
@@ -38,6 +39,7 @@ func TestMain(m *testing.M) {
 		sharedAllocCancel()
 		sharedRootCancel()
 	}
+	removeChromeTmp(sharedChromeTmp)
 	os.Exit(code)
 }
 
@@ -54,13 +56,20 @@ func startSharedTestBrowser() {
 	} else {
 		base, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		sharedRootCancel = cancel
-		sharedTestAllocator, sharedAllocCancel = newAllocator(base, chromedp.ExecPath(chrome), chromedp.NoSandbox)
+		sharedChromeTmp, sharedChromeErr = chromeTempDir()
+		if sharedChromeErr != nil {
+			return
+		}
+		opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(chrome), chromedp.NoSandbox, chromedp.Env("TMPDIR="+sharedChromeTmp))
+		sharedTestAllocator, sharedAllocCancel = chromedp.NewExecAllocator(base, opts...)
 		sharedTestBrowser, sharedTestCancel = chromedp.NewContext(sharedTestAllocator)
 		if err := chromedp.Do(sharedTestBrowser); err != nil {
 			sharedChromeErr = fmt.Errorf("запустить Chrome: %w", err)
 			sharedTestCancel()
 			sharedAllocCancel()
 			sharedRootCancel()
+			removeChromeTmp(sharedChromeTmp)
+			sharedChromeTmp = ""
 			sharedTestBrowser, sharedTestAllocator = nil, nil
 		}
 	}
