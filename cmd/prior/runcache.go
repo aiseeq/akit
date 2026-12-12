@@ -29,11 +29,11 @@ import (
 )
 
 const (
-	runCacheVersion        = 13
+	runCacheVersion        = 14
 	transcriptCacheVersion = 6
 	cacheDirMode           = 0700
 	// The index keeps the full per-report bloom, so rejected reports need no per-report cache files.
-	runBloomBytes      = 768
+	runBloomBytes      = 4096
 	runIndexBloomBytes = runBloomBytes
 	// Two probes reduce false positives for long reports at the fixed index size.
 	runBloomHashes        = 2
@@ -45,7 +45,7 @@ const (
 	accessWrite           = 2
 )
 
-var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '8'}
+var runIndexMagic = [8]byte{'P', 'R', 'I', 'D', 'X', '0', '1', '9'}
 
 // runIndexName is the report index file. Its absence marks a cache that may still hold files of earlier layouts:
 // the call that writes the index first removes them (removeOldLayoutCacheFiles).

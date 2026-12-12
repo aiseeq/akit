@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,6 +16,68 @@ import (
 	"testing"
 	"time"
 )
+
+func TestWarmRunBloomRejectsBeforeReadingAndKeepsMatches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.md")
+	data := []byte("ordinary report line\nspecialneedle appears here\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		f.Close()
+		t.Fatal("report stat has no system identity")
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source := &runSource{stat: *stat, modTimeNanos: info.ModTime().UnixNano(), changeNanos: stat.Ctim.Sec*1e9 + stat.Ctim.Nsec}
+	entry := newRunIndexEntry(source, data)
+	var compressed bytes.Buffer
+	w := gzip.NewWriter(&compressed)
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entry.ContentSize = uint64(compressed.Len())
+	index := runIndexManifest{content: compressed.Bytes()}
+	var reads int
+	runEntryReadHook = func(got string) {
+		if got == path {
+			reads++
+		}
+	}
+	t.Cleanup(func() { runEntryReadHook = nil })
+
+	miss, err := newQuery([]string{"certainlyabsent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, valid := matchWarmRunIndex(miss, path, entry, index, &runContentReads{entries: make(map[[16]byte]*runContentRead)})
+	if !valid || line != "" || reads != 0 {
+		t.Fatalf("negative bloom result = %q, valid=%t, reads=%d; want no match without reading content", line, valid, reads)
+	}
+
+	hit, err := newQuery([]string{"specialneedle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, valid = matchWarmRunIndex(hit, path, entry, index, &runContentReads{entries: make(map[[16]byte]*runContentRead)})
+	if !valid || line != "specialneedle appears here" || reads != 1 {
+		t.Fatalf("positive bloom result = %q, valid=%t, reads=%d; want matching line after one content read", line, valid, reads)
+	}
+}
 
 // runReports indexes and searches the reports under dir with the cache, and returns line or error per report.
 func runReports(t *testing.T, dir string, words ...string) map[string]runFileResult {
