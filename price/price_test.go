@@ -96,6 +96,9 @@ func TestTerra(t *testing.T) {
 	if c, ok := Cost("gpt-6.2-sol", u); !ok || !near(c, 12.1) {
 		t.Errorf("sol 6.2: %v %v", c, ok)
 	}
+	if c, ok := Cost("gpt-6.3-astra", u); !ok || !near(c, 48.4) {
+		t.Errorf("astra 6.3: %v %v", c, ok)
+	}
 }
 
 func TestGatewayFlashModels(t *testing.T) {
