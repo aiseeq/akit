@@ -753,6 +753,10 @@ func launchShadow(specPath, logPath, primary string) error {
 		cmd.Cancel = stop
 	}
 	cmd.WaitDelay = shadowStopDelay
+	// graft names a queued run by the repository or folder it starts in. The repeat reads nothing relative to the
+	// working directory, so it starts in its slots: the queue knows it as a repeat of tl, not as a run of the job
+	// that made the call.
+	cmd.Dir = spec.Slots
 	values := map[string]string{shadowChildEnv: specPath, "TL_SHADOW_SLOTS_HELD": "1", "TL_SHADOW_LAUNCH": "", "TL_SHADOW_LOG": "", "TL_SHADOW_PRIMARY": ""}
 	if primary == backendDB {
 		values["TL_BACKEND"] = backendFiles

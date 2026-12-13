@@ -570,3 +570,32 @@ func TestShadowLauncherWarnsAboutRepeatOutsideTheQueue(t *testing.T) {
 		})
 	}
 }
+
+// graft names a queued run by the folder it starts in; the repeat starts in its slots, so the queue does not count it
+// as a run of whatever job made the call.
+func TestHeavyShadowStartsGraftInItsSlots(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\npwd -P > \"$(dirname \"$0\")/cwd\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	stubShadowReadSize(t, heavyThreshold)
+	caller := t.TempDir()
+	t.Chdir(caller)
+	slots := filepath.Join(t.TempDir(), shadowSlotsDirName)
+	specPath, _ := launchSpec(t, slots, "--all", "--grep", "x")
+	if err := runShadowLauncher(specPath, slotsLog(specPath), backendDB); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(bin, "cwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir := strings.TrimSpace(string(got)); dir != want {
+		t.Fatalf("graft of the heavy repeat started in %s, want the slots %s", dir, want)
+	}
+}
