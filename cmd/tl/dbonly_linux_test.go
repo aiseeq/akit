@@ -301,6 +301,50 @@ func TestDBOnlyLiveTailRangeSkipsServiceLine(t *testing.T) {
 	}
 }
 
+func TestDBOnlyLiveTailRejectsLinesPastEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		refs  func(int) string
+		mixed bool
+	}{
+		{name: "single", refs: func(last int) string { return fmt.Sprintf("%s:%d", dbOtherSession, last+1) }},
+		{name: "list", refs: func(last int) string { return fmt.Sprintf("%s:%d,%d", dbOtherSession, last+1, last+2) }},
+		{name: "range", refs: func(last int) string { return fmt.Sprintf("%s:%d-%d", dbOtherSession, last+1, last+2) }},
+		{name: "mixed list", refs: func(last int) string { return fmt.Sprintf("%s:%d,%d", dbOtherSession, last, last+1) }, mixed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, unloaded := dbCorpus(t)
+			unloaded[paths[1]] = 1
+			ch := newFakeCH(t, paths, unloaded)
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			nameLiveSession(t, e.home, "active-eof", dbOtherSession)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			opened := watchTranscriptOpens(t, paths[1])
+			last := len(ch.files[1].raw)
+			var out, stderr bytes.Buffer
+			code := start([]string{tc.refs(last)}, e.now, &out, &stderr)
+			if code != exitUsage || !opened() {
+				t.Fatalf("past-EOF tail line was not refused: exit=%d stdout=%q stderr=%q opened=%v", code, out.String(), stderr.String(), opened())
+			}
+			records := readShadowRecords(t, journal)
+			wantTail := 0
+			if tc.mixed {
+				wantTail = 1
+			}
+			if len(records) != 1 || len(records[0].Refused) == 0 || len(records[0].Tail) != wantTail || records[0].DBCode != code {
+				t.Fatalf("past-EOF tail journal: %+v", records)
+			}
+			if tc.mixed && !strings.Contains(records[0].Tail[0], fmt.Sprintf("lines=%d", last)) {
+				t.Fatalf("mixed refs did not retain the existing tail line: %+v", records[0].Tail)
+			}
+		})
+	}
+}
+
 func TestDBOnlyFullUUIDCodexRefMatchesFiles(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)

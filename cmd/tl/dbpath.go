@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -82,13 +83,14 @@ type dbFile struct {
 }
 
 type dbPath struct {
-	c             *chClient
-	ctx           context.Context
-	opts          options
-	e             env
-	f             *filter
-	files         map[string]*dbFile
-	answerSources []source
+	c              *chClient
+	ctx            context.Context
+	opts           options
+	e              env
+	f              *filter
+	files          map[string]*dbFile
+	tailLineCounts map[string]tailLineCount
+	answerSources  []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines      *transcriptdb.Table
 	trace         io.Writer
@@ -96,6 +98,11 @@ type dbPath struct {
 	waitReadAll   bool // a failed completion comparison requires the lines, including transcripts the event index missed
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
+}
+
+type tailLineCount struct {
+	lines int
+	err   error
 }
 
 // runDB answers the call through the database into stdout and stderr; an error means no answer was printed and
@@ -1804,6 +1811,13 @@ func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.E
 	if file == nil || ref.line <= file.evLines {
 		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
 	}
+	lineCount := d.physicalTailLineCount(file.path)
+	if lineCount.err != nil {
+		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("read transcript lines: %w", lineCount.err)
+	}
+	if ref.line > lineCount.lines {
+		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("no line %d in transcript (last line %d)", ref.line, lineCount.lines)
+	}
 	roots := transcript.EventRootsForHome(d.e.home)
 	roots.DatabaseSemantics = true
 	_, _, events, err := transcript.FindEvents(fmt.Sprintf("%s:%d", file.path, ref.line), roots, []transcript.Source{src})
@@ -1812,6 +1826,53 @@ func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.E
 	}
 	detail := dbOnlyTail{id: id, path: file.path, evLines: file.evLines, lines: []int{ref.line}}
 	return src, events, detail, true, nil
+}
+
+// physicalTailLineCount caches one physical line count per transcript for all REF lines in this call.
+func (d *dbPath) physicalTailLineCount(path string) tailLineCount {
+	if count, ok := d.tailLineCounts[path]; ok {
+		return count
+	}
+	count := tailLineCount{}
+	f, err := os.Open(path)
+	if err != nil {
+		count.err = err
+	} else {
+		reader := bufio.NewReader(f)
+		partial := false
+	forRead:
+		for {
+			chunk, readErr := reader.ReadSlice('\n')
+			if len(chunk) != 0 {
+				if chunk[len(chunk)-1] == '\n' {
+					count.lines++
+					partial = false
+				} else {
+					partial = true
+				}
+			}
+			switch readErr {
+			case nil, bufio.ErrBufferFull:
+				continue
+			case io.EOF:
+				if partial {
+					count.lines++
+				}
+				break forRead
+			default:
+				count.err = readErr
+				break forRead
+			}
+		}
+		if closeErr := f.Close(); count.err == nil && closeErr != nil {
+			count.err = closeErr
+		}
+	}
+	if d.tailLineCounts == nil {
+		d.tailLineCounts = make(map[string]tailLineCount)
+	}
+	d.tailLineCounts[path] = count
+	return count
 }
 
 func fullClaudeSessionID(id string) bool {
