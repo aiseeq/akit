@@ -455,6 +455,71 @@ func TestDBOnlyWaitPartialTranscriptUsesDiskOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
+func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
+	for _, form := range [][]string{
+		{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
+		{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
+	} {
+		t.Run(form[len(form)-1], func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
+				if f.path == files["plain"] {
+					row.dirty = 1
+				}
+			}
+			tail := userRecord("2026-10-25T11:59:00Z", "unloaded physical tail")
+			found := false
+			for i := range ch.files {
+				if ch.files[i].path == files["plain"] {
+					ch.files[i].raw = append(ch.files[i].raw, tail)
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatal("plain transcript not found in fake database")
+			}
+			f, err := os.OpenFile(files["plain"], os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, writeErr := fmt.Fprintln(f, tail)
+			if err := errors.Join(writeErr, f.Close()); err != nil {
+				t.Fatal(err)
+			}
+			through := time.Now().Add(-time.Minute).Truncate(time.Second)
+			state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Home: e.home}
+			data, _ := json.Marshal(state)
+			statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+			if err := os.WriteFile(statePath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			e.backend = backendDBOnly
+			opened := watchTranscriptOpens(t, files["plain"])
+			opts, err := parseArgs(form, e.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			code, ok, err := runOutputDB(opts, e, nil, &out, &stderr)
+			if err != nil || !ok || code >= exitUsage {
+				t.Fatalf("dirty db-only wait: code=%d ok=%v err=%v stderr=%q", code, ok, err, stderr.String())
+			}
+			if opened() {
+				t.Fatal("db-only opened a dirty transcript instead of reading loaded lines")
+			}
+			if strings.Contains(out.String(), "unloaded physical tail") {
+				t.Fatalf("dirty wait included a line past files.lines: %q", out.String())
+			}
+			wantFresh := "данные актуальны на " + through.Local().Format("15:04:05")
+			if !strings.Contains(stderr.String(), wantFresh) {
+				t.Fatalf("freshness did not use db_through %v: %q", through, stderr.String())
+			}
+		})
+	}
+}
+
 func TestWaitLoopExclusionsReportedForFilesAndDB(t *testing.T) {
 	e := fakeHome(t)
 	var rows []string

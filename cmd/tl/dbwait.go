@@ -717,14 +717,7 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 		defer cancel(nil)
 		stall := time.AfterFunc(dbWaitStall, func() { cancel(errWaitStalled) })
 		defer stall.Stop()
-		open := d.c.OpenLoaded
-		if f.part != "" {
-			if d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
-				return fmt.Errorf("transcript is loaded in part (%s)", f.part)
-			}
-			open = d.c.Open
-		}
-		lines, err := open(ctx, f.row)
+		lines, err := d.openWaitTranscript(ctx, f)
 		if err == nil {
 			defer lines.Close()
 			head := &headLines{}
@@ -739,6 +732,21 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 		return err
 	})
 	return events, err
+}
+
+// openWaitTranscript chooses the stored raw for db-only even when a dirty row says that a later batch may not be
+// complete. The stored line boundary is authoritative; disk is used only by the ordinary db backend.
+func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadCloser, error) {
+	if d.e.backend == backendDBOnly && f.row.Dirty != 0 {
+		return d.c.OpenLoaded(ctx, f.row)
+	}
+	if f.part != "" && d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
+		return nil, fmt.Errorf("transcript is loaded in part (%s)", f.part)
+	}
+	if f.part != "" {
+		return d.c.Open(ctx, f.row)
+	}
+	return d.c.OpenLoaded(ctx, f.row)
 }
 
 // stallReader keeps the timer to the time a read waits for the server.
