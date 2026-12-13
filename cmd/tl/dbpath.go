@@ -1651,8 +1651,20 @@ func (d *dbPath) fileAt(path string) *dbFile {
 
 func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error) {
 	id := strings.TrimPrefix(ref.id, idPrefix)
-	if looksLikeSessionID(id) {
-		var match *dbFile
+	var match *dbFile
+	if fullClaudeSessionID(id) {
+		for _, file := range d.files {
+			if filepath.Base(file.path) != id+".jsonl" || transcriptdb.IsCodexKind(file.kind) ||
+				strings.Contains(filepath.ToSlash(file.path), "/subagents/") {
+				continue
+			}
+			if match == nil || file.mtime.After(match.mtime) ||
+				(file.mtime.Equal(match.mtime) && file.id > match.id) {
+				match = file
+			}
+		}
+	}
+	if match == nil && looksLikeSessionID(id) {
 		for _, file := range d.files {
 			if !strings.HasPrefix(file.session, id) {
 				continue
@@ -1663,9 +1675,9 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 			}
 			match = file
 		}
-		if match != nil {
-			return transcript.Source{Path: match.path, ID: match.session, ParentID: match.parent, Description: match.desc}, nil
-		}
+	}
+	if match != nil {
+		return transcript.Source{Path: match.path, ID: match.session, ParentID: match.parent, Description: match.desc}, nil
 	}
 	src, _, _, err := d.findEvents(name)
 	return src, err
@@ -1706,6 +1718,17 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			return failureCode(err), nil
 		}
 		if d.e.backend == backendDBOnly {
+			if errors.Is(err, transcript.ErrEventQuery) {
+				tailSrc, tailEvents, detail, ok, tailErr := d.dbOnlyLiveTail(ref)
+				if ok && tailErr == nil {
+					addDBOnlyTail(d.e, detail)
+					src, events = tailSrc, tailEvents
+					goto printReference
+				}
+				if ok {
+					err = fmt.Errorf("REF %s:%d: live tail: %w", ref.id, ref.line, tailErr)
+				}
+			}
 			err = fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
 			addDBOnlyRefusal(d.e, err.Error())
 			return 0, err
@@ -1738,6 +1761,8 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
 		src, events = fileSrc, fileEvents
 	}
+
+printReference:
 	var found []sortedHit
 	for i := range events {
 		found = append(found, sortedHit{hit: hit{src: source{Path: src.Path, ID: src.ID, ParentID: src.ParentID}, ev: events[i]}, off: uint64(i)})
@@ -1749,6 +1774,63 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 	}
 	return printRef(ref.id, ref.line, width, found, w), nil
+}
+
+// dbOnlyLiveTail reads only lines beyond the database boundary for a full, exactly live Claude session ID.
+func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.Event, string, bool, error) {
+	id := ref.id
+	if !fullClaudeSessionID(id) || ref.line < 1 {
+		return transcript.Source{}, nil, "", false, nil
+	}
+	alive, err := session.ForHome(d.e.home).Alive()
+	if err != nil {
+		return transcript.Source{}, nil, "", true, fmt.Errorf("live sessions: %w", err)
+	}
+	live := false
+	for i := range alive {
+		if alive[i].SessionID == id {
+			live = true
+			break
+		}
+	}
+	if !live {
+		return transcript.Source{}, nil, "", false, nil
+	}
+	src, err := d.refSource(eventRef{id: id, line: ref.line}, refName(eventRef{id: id, line: ref.line}, d.e.home))
+	if err != nil {
+		return transcript.Source{}, nil, "", true, err
+	}
+	file := d.fileAt(src.Path)
+	if file == nil || ref.line <= file.evLines {
+		return transcript.Source{}, nil, "", false, nil
+	}
+	roots := transcript.EventRootsForHome(d.e.home)
+	roots.DatabaseSemantics = true
+	_, _, events, err := transcript.FindEvents(fmt.Sprintf("%s:%d", file.path, ref.line), roots, []transcript.Source{src})
+	if err != nil {
+		return transcript.Source{}, nil, "", true, err
+	}
+	if len(events) == 0 {
+		return transcript.Source{}, nil, "", true, fmt.Errorf("no event at line %d", ref.line)
+	}
+	detail := fmt.Sprintf("id=%s path=%s evLines=%d lines=%d", id, file.path, file.evLines, ref.line)
+	return src, events, detail, true, nil
+}
+
+func fullClaudeSessionID(id string) bool {
+	if len(id) != 36 || !looksLikeSessionID(id) {
+		return false
+	}
+	for i := range id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if id[i] != '-' {
+				return false
+			}
+		} else if (id[i] < '0' || id[i] > '9') && (id[i] < 'a' || id[i] > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func unknownDBRefID(ref eventRef, home string) error {
@@ -1776,6 +1858,24 @@ func sessionIDRef(ref string) bool {
 }
 
 func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Event, error) {
+	if d.e.backend == backendDBOnly {
+		refs, parseErr := splitRefs([]string{ref})
+		if parseErr == nil && len(refs) == 1 && fullClaudeSessionID(strings.TrimPrefix(refs[0].id, idPrefix)) {
+			src, sourceErr := d.refSource(refs[0], refName(refs[0], d.e.home))
+			if sourceErr != nil {
+				return src, refs[0].line, nil, sourceErr
+			}
+			file := d.fileAt(src.Path)
+			if file == nil || file.id == 0 || refs[0].line < 1 || refs[0].line > file.evLines {
+				return src, refs[0].line, nil, transcript.ErrEventQuery
+			}
+			byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
+			if queryErr != nil {
+				return src, refs[0].line, nil, queryErr
+			}
+			return src, refs[0].line, byLine[refs[0].line], nil
+		}
+	}
 	roots := transcript.EventRootsForHome(d.e.home)
 	roots.CompactAmbiguous = true
 	roots.DatabaseSemantics = true

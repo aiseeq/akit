@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -131,8 +132,9 @@ markers are [скрыто:KIND] and stderr says why.
 Database: tl answers --all, --grep, --raw, --usage, --wait, --wait-all, SESSION and REF from
 the ClickHouse tables of the transcript loader (TL_CLICKHOUSE_URL, default
 http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Files missing
-from the database are not visible. A REF to a line not yet in the database is refused; get the line number from
-tl output. Every database answer reports its freshness time in local time.
+from the database are not visible. A REF beyond loaded lines is read from disk only for a full UUID of an exactly
+live Claude session and its latest database transcript; all other unloaded lines are refused. Get the line number
+from tl output. Every database answer reports its freshness time in local time.
 If the database is missing, stale, unhealthy, for another home, or fails, tl refuses with a reason instead of
 reading files. The same refusal applies to forms that need transcript files. Empty TL_BACKEND, db, and db-only
 all select this database only behavior. TL_BACKEND=files selects the file path. Refusals are appended to
@@ -262,13 +264,13 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		backend = backendFiles
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
-		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}}
+		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}, tails: &[]string{}}
 	if os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = stderr
 	}
 	prepareShadow(opts, &e, stderr)
 	code := run(opts, e, stdout, stderr)
-	if e.backend == backendDBOnly && len(*e.refusals) > 0 {
+	if e.backend == backendDBOnly && (len(*e.refusals) > 0 || len(*e.tails) > 0) {
 		journalDBOnly(opts.originalArgs, e, code, stderr)
 	}
 	shadowAfter(e.collect, opts, e, code, time.Since(begin), stderr)
@@ -334,6 +336,7 @@ type env struct {
 	dbTrace       io.Writer // TL_DB_TRACE: the time of each database query
 	warn          io.Writer // the stderr of the call, unbuffered: a fallback to the files is told before they are read
 	refusals      *[]string // distinct reasons to journal once the call has finished
+	tails         *[]string // distinct live-tail reads to journal once the call has finished
 }
 
 type fallbackState struct {
@@ -837,6 +840,32 @@ func addDBOnlyRefusal(e env, reason string) {
 		return
 	}
 	*e.refusals = append(*e.refusals, reason)
+}
+
+func addDBOnlyTail(e env, detail string) {
+	if e.tails == nil {
+		return
+	}
+	prefix, line, _ := strings.Cut(detail, " lines=")
+	for i, old := range *e.tails {
+		oldPrefix, oldLines, ok := strings.Cut(old, " lines=")
+		if !ok || oldPrefix != prefix {
+			continue
+		}
+		lines := strings.Split(oldLines, ",")
+		if !slices.Contains(lines, line) {
+			lines = append(lines, line)
+			slices.SortFunc(lines, func(a, b string) int {
+				if len(a) != len(b) {
+					return cmp.Compare(len(a), len(b))
+				}
+				return strings.Compare(a, b)
+			})
+			(*e.tails)[i] = prefix + " lines=" + strings.Join(lines, ",")
+		}
+		return
+	}
+	*e.tails = append(*e.tails, detail)
 }
 
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.

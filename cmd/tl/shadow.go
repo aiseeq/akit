@@ -207,6 +207,7 @@ type shadowRecord struct {
 	Time      string   `json:"time"`
 	Primary   string   `json:"primary"`
 	Refused   string   `json:"refused,omitempty"`
+	Tail      string   `json:"tail,omitempty"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
 	Lines     string   `json:"lines,omitempty"`    // why a wait call parsed the stored lines of all its transcripts
@@ -230,11 +231,17 @@ func journalDBOnly(args []string, e env, code int, stderr io.Writer) {
 	if e.backend != backendDBOnly {
 		return
 	}
-	if e.refusals == nil || len(*e.refusals) == 0 {
+	if (e.refusals == nil || len(*e.refusals) == 0) && (e.tails == nil || len(*e.tails) == 0) {
 		return
 	}
 	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly,
-		Args: hideArgs(args), Refused: hideSafe(strings.Join(*e.refusals, "; ")), Diff: -1, DBCode: code}
+		Args: hideArgs(args), Diff: -1, DBCode: code}
+	if e.refusals != nil {
+		rec.Refused = hideSafe(strings.Join(*e.refusals, "; "))
+	}
+	if e.tails != nil {
+		rec.Tail = hideSafe(strings.Join(*e.tails, "; "))
+	}
 	if err := appendJournal(shadowJournal(e.home), rec); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: shadow journal: %v\n", err))
 	}

@@ -156,7 +156,7 @@ func TestDBOnlyQueryFailureDoesNotReadLiveFile(t *testing.T) {
 	}
 }
 
-func TestDBOnlyLiveUnloadedLineIsRefusedWithoutOpeningFile(t *testing.T) {
+func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	unloaded[paths[1]] = 1
 	ch := newFakeCH(t, paths, unloaded)
@@ -168,15 +168,98 @@ func TestDBOnlyLiveUnloadedLineIsRefusedWithoutOpeningFile(t *testing.T) {
 	t.Setenv("TL_SHADOW_JOURNAL", journal)
 	t.Setenv("TL_SHADOW_RATE", "0")
 	opened := watchTranscriptOpens(t, paths[1])
-	ref := fmt.Sprintf("active-fixture:%d", len(ch.files[1].raw))
+	for _, tc := range []struct {
+		ref  string
+		want string
+	}{
+		{fmt.Sprintf("%s:%d", dbOtherSession, len(ch.files[1].raw)), "Готово и хвост"},
+		{fmt.Sprintf("%s:2-%d", dbOtherSession, len(ch.files[1].raw)), "простое решение"},
+	} {
+		if err := os.Remove(journal); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := start([]string{tc.ref}, e.now, &out, &stderr)
+		if code != 0 || !strings.Contains(out.String(), tc.want) || !opened() {
+			t.Fatalf("live full-ID tail failed for %q: exit=%d stdout=%q stderr=%q opened=%v", tc.ref, code, out.String(), stderr.String(), opened())
+		}
+		records := readShadowRecords(t, journal)
+		if len(records) != 1 || records[0].Tail == "" || records[0].Refused != "" || records[0].DBCode != code {
+			t.Fatalf("live tail journal: %+v", records)
+		}
+	}
+}
+
+func TestDBOnlyLiveTailRejectsNonFullRefsAndDeadSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ref  string
+		live bool
+	}{
+		{"prefix", dbOtherSession[:8] + ":99", true},
+		{"live name", "active-fixture:99", true},
+		{"path", "PATH:99", true},
+		{"dead full id", dbOtherSession + ":99", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, unloaded := dbCorpus(t)
+			unloaded[paths[1]] = 1
+			ch := newFakeCH(t, paths, unloaded)
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			if tc.live {
+				nameLiveSession(t, e.home, "active-fixture", dbOtherSession)
+			}
+			ref := tc.ref
+			if tc.name == "path" {
+				ref = paths[1] + ":99"
+			}
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			opened := watchTranscriptOpens(t, paths[1])
+			var out, stderr bytes.Buffer
+			code := start([]string{ref}, e.now, &out, &stderr)
+			if code == 0 || out.Len() != 0 || opened() {
+				t.Fatalf("invalid tail REF was read: exit=%d stdout=%q stderr=%q opened=%v", code, out.String(), stderr.String(), opened())
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || records[0].Refused == "" || records[0].Tail != "" {
+				t.Fatalf("invalid tail refusal journal: %+v", records)
+			}
+		})
+	}
+}
+
+func TestDBOnlyLiveTailUsesLatestDatabaseCopy(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	unloaded[paths[1]] = 1
+	latest := writeReviewClaude(t, e, "-home-x-newer", dbOtherSession,
+		userRecord("2026-10-25T11:09:00.000Z", "loaded live copy"),
+		userRecord("2026-10-25T11:10:00.000Z", "latest live copy"))
+	paths = append(paths, latest)
+	unloaded[latest] = 1
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	nameLiveSession(t, e.home, "active-fixture", dbOtherSession)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	oldOpened := watchTranscriptOpens(t, paths[1])
+	latestOpened := watchTranscriptOpens(t, latest)
 	var out, stderr bytes.Buffer
-	code := start([]string{ref}, e.now, &out, &stderr)
-	if code == 0 || out.Len() != 0 || opened() {
-		t.Fatalf("live unloaded REF was read from disk: exit=%d stdout=%q stderr=%q opened=%v", code, out.String(), stderr.String(), opened())
+	code := start([]string{dbOtherSession + ":2"}, e.now, &out, &stderr)
+	if code != 0 || !strings.Contains(out.String(), "latest live copy") || strings.Contains(out.String(), "простое решение") || oldOpened() || !latestOpened() {
+		t.Fatalf("latest database copy was not used: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+	if _, err := os.Stat(paths[1]); err != nil {
+		t.Fatal(err)
 	}
 	records := readShadowRecords(t, journal)
-	if len(records) != 1 || !strings.Contains(records[0].Refused, "beyond the loaded event boundary") || records[0].DBCode != code {
-		t.Fatalf("live unloaded REF journal: %+v", records)
+	if len(records) != 1 || !strings.Contains(records[0].Tail, latest) {
+		t.Fatalf("latest copy tail journal: %+v", records)
 	}
 }
 
