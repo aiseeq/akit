@@ -1642,7 +1642,7 @@ func refName(ref eventRef, home string) string {
 }
 
 func canReadRefFiles(err error) bool {
-	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || errors.Is(err, errNonRegularTranscript)
+	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase)
 }
 
 func refNamesPath(ref string) bool {
@@ -1701,7 +1701,7 @@ func (d *dbPath) liveRefSource(ref string, selected transcript.Source) (*session
 		}
 		match := false
 		if selected.Path != "" {
-			match = info.SessionID == selected.ID || filepath.Clean(path) == filepath.Clean(selected.Path)
+			match = filepath.Clean(path) == filepath.Clean(selected.Path)
 		} else if byPath {
 			match = filepath.Clean(path) == filepath.Clean(id)
 		} else {
@@ -1737,6 +1737,8 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		if !canReadRefFiles(err) && !pathNotInDB {
 			if d.e.backend != backendDBOnly {
 				err = refError(ref, d.e.home, err)
+			} else {
+				journalDBOnly(d.opts.originalArgs, d.e, "refused", err.Error(), stderr)
 			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err), nil

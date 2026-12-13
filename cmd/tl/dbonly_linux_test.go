@@ -156,6 +156,91 @@ func TestDBOnlyLiveTailResolvesUnloadedSessionByNameIDAndPath(t *testing.T) {
 	}
 }
 
+func TestDBOnlyTailRequiresSelectedPathToBeLivePath(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	unloaded[paths[1]] = 1
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	livePath := writeReviewClaude(t, e, "-home-x-live-copy", dbOtherSession,
+		userRecord("2026-10-25T10:10:00.000Z", "live duplicate path marker"))
+	nameLiveSession(t, e.home, "active-duplicate", dbOtherSession)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	oldPath := paths[1]
+	oldOpen := watchTranscriptOpens(t, oldPath)
+	var out, stderr bytes.Buffer
+	line := len(ch.files[1].raw)
+	code := start([]string{fmt.Sprintf("%s:%d", oldPath, line)}, e.now, &out, &stderr)
+	if code == 0 || out.Len() != 0 || oldOpen() {
+		t.Fatalf("old transcript copy was read as live: exit=%d stdout=%q stderr=%q opened=%v", code, out.String(), stderr.String(), oldOpen())
+	}
+	records := readShadowRecords(t, journal)
+	if len(records) != 1 || records[0].Refused == "" || records[0].Tail != "" {
+		t.Fatalf("old path refusal journal: %+v", records)
+	}
+
+	var liveOut, liveErr bytes.Buffer
+	code = start([]string{fmt.Sprintf("%s:1", livePath)}, e.now, &liveOut, &liveErr)
+	if code != 0 || !strings.Contains(liveOut.String(), "live duplicate path marker") {
+		t.Fatalf("live path was not read: exit=%d stdout=%q stderr=%q", code, liveOut.String(), liveErr.String())
+	}
+	records = readShadowRecords(t, journal)
+	if len(records) != 2 || records[1].Tail == "" {
+		t.Fatalf("live path tail was not journaled exactly once: %+v", records)
+	}
+}
+
+func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		setup func(*testing.T, env, []string) []string
+	}{
+		{
+			name: "missing live path",
+			args: []string{"active-gone:99"},
+			setup: func(t *testing.T, e env, paths []string) []string {
+				nameLiveSession(t, e.home, "active-gone", "abcdef12-0000-4000-8000-000000000123")
+				return paths
+			},
+		},
+		{
+			name: "ambiguous prefix",
+			args: []string{"12345678:3"},
+			setup: func(t *testing.T, e env, paths []string) []string {
+				first := writeReviewClaude(t, e, "-home-x-duplicate-a", "12345678-0000-4000-8000-000000000001", userRecord("2026-10-25T10:10:00.000Z", "ambiguous candidate one"))
+				second := writeReviewClaude(t, e, "-home-x-duplicate-b", "12345678-0000-4000-8000-000000000002", userRecord("2026-10-25T10:10:01.000Z", "ambiguous candidate two"))
+				return append(paths, first, second)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			paths = tc.setup(t, e, paths)
+			ch := newFakeCH(t, paths, nil)
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			args := append(append([]string{}, tc.args...), "--width", "90")
+			var out, stderr bytes.Buffer
+			code := start(args, e.now, &out, &stderr)
+			if code == 0 || out.Len() != 0 {
+				t.Fatalf("REF was not refused: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || records[0].Refused == "" || records[0].Tail != "" || strings.Join(records[0].Args, " ") != strings.Join(args, " ") {
+				t.Fatalf("refusal journal must contain exactly one record with full args: %+v", records)
+			}
+		})
+	}
+}
+
 func TestDBOnlyQueryFailureIsNotTreatedAsLiveTail(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)

@@ -2283,6 +2283,9 @@ func TestMissingDatabaseTranscriptAllowsFileFallback(t *testing.T) {
 	if !canReadRefFiles(missing) {
 		t.Fatal("missing database transcript was not recognized for file fallback")
 	}
+	if canReadRefFiles(errNonRegularTranscript) {
+		t.Fatal("non-regular transcript error allowed file fallback")
+	}
 	if canReadRefFiles(errors.New("unrelated lookup failure")) {
 		t.Fatal("unrelated lookup failure allowed file fallback")
 	}
