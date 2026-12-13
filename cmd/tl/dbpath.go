@@ -1777,14 +1777,14 @@ printReference:
 }
 
 // dbOnlyLiveTail reads only lines beyond the database boundary for a full, exactly live Claude session ID.
-func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.Event, string, bool, error) {
+func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.Event, dbOnlyTail, bool, error) {
 	id := ref.id
 	if !fullClaudeSessionID(id) || ref.line < 1 {
-		return transcript.Source{}, nil, "", false, nil
+		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
 	}
 	alive, err := session.ForHome(d.e.home).Alive()
 	if err != nil {
-		return transcript.Source{}, nil, "", true, fmt.Errorf("live sessions: %w", err)
+		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("live sessions: %w", err)
 	}
 	live := false
 	for i := range alive {
@@ -1794,26 +1794,23 @@ func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.E
 		}
 	}
 	if !live {
-		return transcript.Source{}, nil, "", false, nil
+		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
 	}
 	src, err := d.refSource(eventRef{id: id, line: ref.line}, refName(eventRef{id: id, line: ref.line}, d.e.home))
 	if err != nil {
-		return transcript.Source{}, nil, "", true, err
+		return transcript.Source{}, nil, dbOnlyTail{}, true, err
 	}
 	file := d.fileAt(src.Path)
 	if file == nil || ref.line <= file.evLines {
-		return transcript.Source{}, nil, "", false, nil
+		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
 	}
 	roots := transcript.EventRootsForHome(d.e.home)
 	roots.DatabaseSemantics = true
 	_, _, events, err := transcript.FindEvents(fmt.Sprintf("%s:%d", file.path, ref.line), roots, []transcript.Source{src})
 	if err != nil {
-		return transcript.Source{}, nil, "", true, err
+		return transcript.Source{}, nil, dbOnlyTail{}, true, err
 	}
-	if len(events) == 0 {
-		return transcript.Source{}, nil, "", true, fmt.Errorf("no event at line %d", ref.line)
-	}
-	detail := fmt.Sprintf("id=%s path=%s evLines=%d lines=%d", id, file.path, file.evLines, ref.line)
+	detail := dbOnlyTail{id: id, path: file.path, evLines: file.evLines, lines: []int{ref.line}}
 	return src, events, detail, true, nil
 }
 
@@ -1866,14 +1863,17 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 				return src, refs[0].line, nil, sourceErr
 			}
 			file := d.fileAt(src.Path)
-			if file == nil || file.id == 0 || refs[0].line < 1 || refs[0].line > file.evLines {
-				return src, refs[0].line, nil, transcript.ErrEventQuery
+			if file != nil && file.kind == "claude" && filepath.Base(file.path) == strings.TrimPrefix(refs[0].id, idPrefix)+".jsonl" {
+				if file.id == 0 || refs[0].line < 1 || refs[0].line > file.evLines {
+					return src, refs[0].line, nil, transcript.ErrEventQuery
+				}
+				byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
+				if queryErr != nil {
+					return src, refs[0].line, nil, queryErr
+				}
+				return src, refs[0].line, byLine[refs[0].line], nil
 			}
-			byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
-			if queryErr != nil {
-				return src, refs[0].line, nil, queryErr
-			}
-			return src, refs[0].line, byLine[refs[0].line], nil
+			// Codex event refs need context from the file reader (for example, exec/tool-call roles).
 		}
 	}
 	roots := transcript.EventRootsForHome(d.e.home)

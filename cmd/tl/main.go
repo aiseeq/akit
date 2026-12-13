@@ -9,7 +9,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,7 +138,7 @@ If the database is missing, stale, unhealthy, for another home, or fails, tl ref
 reading files. The same refusal applies to forms that need transcript files. Empty TL_BACKEND, db, and db-only
 all select this database only behavior. TL_BACKEND=files selects the file path. Refusals are appended to
 TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl), independent of TL_SHADOW_RATE;
-args are masked, and refused holds the reason. TL_SHADOW_RATE controls optional
+args are masked, refused is an array of distinct reasons, and tail is an array of disk-read details. TL_SHADOW_RATE controls optional
 shadow repeats only when using the file backend. TL_DB_TRACE=1 prints the time of each query.
 Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 4 read or write error.
@@ -264,7 +263,7 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		backend = backendFiles
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
-		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}, tails: &[]string{}}
+		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}, tails: &[]dbOnlyTail{}}
 	if os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = stderr
 	}
@@ -333,10 +332,17 @@ type env struct {
 	shadowPicked  bool
 	fallback      *fallbackState
 	fallbackChild bool
-	dbTrace       io.Writer // TL_DB_TRACE: the time of each database query
-	warn          io.Writer // the stderr of the call, unbuffered: a fallback to the files is told before they are read
-	refusals      *[]string // distinct reasons to journal once the call has finished
-	tails         *[]string // distinct live-tail reads to journal once the call has finished
+	dbTrace       io.Writer     // TL_DB_TRACE: the time of each database query
+	warn          io.Writer     // the stderr of the call, unbuffered: a fallback to the files is told before they are read
+	refusals      *[]string     // distinct reasons to journal once the call has finished
+	tails         *[]dbOnlyTail // distinct live-tail reads to journal once the call has finished
+}
+
+type dbOnlyTail struct {
+	id      string
+	path    string
+	evLines int
+	lines   []int
 }
 
 type fallbackState struct {
@@ -842,30 +848,25 @@ func addDBOnlyRefusal(e env, reason string) {
 	*e.refusals = append(*e.refusals, reason)
 }
 
-func addDBOnlyTail(e env, detail string) {
+func addDBOnlyTail(e env, tail dbOnlyTail) {
 	if e.tails == nil {
 		return
 	}
-	prefix, line, _ := strings.Cut(detail, " lines=")
-	for i, old := range *e.tails {
-		oldPrefix, oldLines, ok := strings.Cut(old, " lines=")
-		if !ok || oldPrefix != prefix {
+	for i := range *e.tails {
+		old := &(*e.tails)[i]
+		if old.id != tail.id || old.path != tail.path || old.evLines != tail.evLines {
 			continue
 		}
-		lines := strings.Split(oldLines, ",")
-		if !slices.Contains(lines, line) {
-			lines = append(lines, line)
-			slices.SortFunc(lines, func(a, b string) int {
-				if len(a) != len(b) {
-					return cmp.Compare(len(a), len(b))
-				}
-				return strings.Compare(a, b)
-			})
-			(*e.tails)[i] = prefix + " lines=" + strings.Join(lines, ",")
+		for _, line := range tail.lines {
+			if !slices.Contains(old.lines, line) {
+				old.lines = append(old.lines, line)
+			}
 		}
+		slices.Sort(old.lines)
 		return
 	}
-	*e.tails = append(*e.tails, detail)
+	slices.Sort(tail.lines)
+	*e.tails = append(*e.tails, tail)
 }
 
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.

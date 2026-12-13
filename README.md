@@ -392,7 +392,8 @@ for `--q`, 4 read or write error.
 The default backend reads only the transcript database. Empty `TL_BACKEND`, `TL_BACKEND=db`, and
 `TL_BACKEND=db-only` have the same behavior: database failures and forms that need files are refused with a reason.
 A REF beyond loaded lines is read from disk only for a full UUID of an exactly live Claude session and its latest database transcript; all other unloaded lines are refused. Get the line number from `tl` output. Refusals are recorded
-in `$XDG_STATE_HOME/akit/tl-shadow.jsonl` (or the default state directory), even when `TL_SHADOW_RATE=0`.
+in `$XDG_STATE_HOME/akit/tl-shadow.jsonl` (or the default state directory), even when `TL_SHADOW_RATE=0`;
+`refused` and `tail` are arrays in each journal entry.
 Set `TL_BACKEND=files` to use the file backend.
 
     tl backend --since 12:00               # the conversation of a live session since noon

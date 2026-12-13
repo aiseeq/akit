@@ -61,7 +61,7 @@ func TestDBOnlyRefusesTranscriptReads(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatal(err)
 		}
-		if rec.Primary != backendDBOnly || rec.Refused == "" {
+		if rec.Primary != backendDBOnly || len(rec.Refused) == 0 {
 			t.Fatalf("non-live db-only REF/refusal journal record: %+v", rec)
 		}
 	}
@@ -124,7 +124,7 @@ func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 				t.Fatalf("REF was not refused: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
 			}
 			records := readShadowRecords(t, journal)
-			if len(records) != 1 || records[0].Refused == "" || records[0].DBCode != code || strings.Join(records[0].Args, " ") != strings.Join(args, " ") {
+			if len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != code || strings.Join(records[0].Args, " ") != strings.Join(args, " ") {
 				t.Fatalf("refusal journal must contain exactly one record with full args: %+v", records)
 			}
 		})
@@ -151,7 +151,7 @@ func TestDBOnlyQueryFailureDoesNotReadLiveFile(t *testing.T) {
 		t.Fatalf("query failure test did not issue a raw query: %v", ch.requests())
 	}
 	records := readShadowRecords(t, journal)
-	if len(records) != 1 || records[0].Refused == "" {
+	if len(records) != 1 || len(records[0].Refused) == 0 {
 		t.Fatalf("query failure journal: %+v", records)
 	}
 }
@@ -184,7 +184,7 @@ func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 			t.Fatalf("live full-ID tail failed for %q: exit=%d stdout=%q stderr=%q opened=%v", tc.ref, code, out.String(), stderr.String(), opened())
 		}
 		records := readShadowRecords(t, journal)
-		if len(records) != 1 || records[0].Tail == "" || records[0].Refused != "" || records[0].DBCode != code {
+		if len(records) != 1 || len(records[0].Tail) == 0 || len(records[0].Refused) != 0 || records[0].DBCode != code {
 			t.Fatalf("live tail journal: %+v", records)
 		}
 	}
@@ -225,7 +225,7 @@ func TestDBOnlyLiveTailRejectsNonFullRefsAndDeadSession(t *testing.T) {
 				t.Fatalf("invalid tail REF was read: exit=%d stdout=%q stderr=%q opened=%v", code, out.String(), stderr.String(), opened())
 			}
 			records := readShadowRecords(t, journal)
-			if len(records) != 1 || records[0].Refused == "" || records[0].Tail != "" {
+			if len(records) != 1 || len(records[0].Refused) == 0 || len(records[0].Tail) != 0 {
 				t.Fatalf("invalid tail refusal journal: %+v", records)
 			}
 		})
@@ -258,8 +258,93 @@ func TestDBOnlyLiveTailUsesLatestDatabaseCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := readShadowRecords(t, journal)
-	if len(records) != 1 || !strings.Contains(records[0].Tail, latest) {
+	if len(records) != 1 || len(records[0].Tail) != 1 || !strings.Contains(records[0].Tail[0], latest) {
 		t.Fatalf("latest copy tail journal: %+v", records)
+	}
+}
+
+func TestDBOnlyLiveTailRangeSkipsServiceLine(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	id := "abcdef00-0000-4000-8000-000000000099"
+	path := writeReviewClaude(t, e, "-home-x-tail-gap", id,
+		userRecord("2026-10-25T10:10:00.000Z", "loaded event"),
+		`{"type":"queue-operation"}`,
+		userRecord("2026-10-25T10:10:02.000Z", "event after service line"))
+	paths[1] = path
+	unloaded[path] = 2
+	ch := newFakeCH(t, paths, unloaded)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	nameLiveSession(t, e.home, "active-gap", id)
+	ref := id + ":2-3"
+
+	t.Setenv("TL_BACKEND", backendFiles)
+	var filesOut, filesErr bytes.Buffer
+	filesCode := start([]string{ref}, e.now, &filesOut, &filesErr)
+	t.Setenv("TL_BACKEND", backendDBOnly)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	opened := watchTranscriptOpens(t, path)
+	var dbOut, dbErr bytes.Buffer
+	dbCode := start([]string{ref}, e.now, &dbOut, &dbErr)
+	if dbCode != filesCode || dbCode != exitNone || dbOut.String() != filesOut.String() || !strings.Contains(dbOut.String(), "event after service line") || !strings.Contains(dbOut.String(), "no event") {
+		t.Fatalf("tail range across service line differs from files: db exit=%d stdout=%q stderr=%q; files exit=%d stdout=%q stderr=%q",
+			dbCode, dbOut.String(), dbErr.String(), filesCode, filesOut.String(), filesErr.String())
+	}
+	if !opened() {
+		t.Fatalf("tail file was not read: opened=%v", opened())
+	}
+	records := readShadowRecords(t, journal)
+	if len(records) != 1 || len(records[0].Refused) != 0 || len(records[0].Tail) != 1 || !strings.Contains(records[0].Tail[0], "lines=2,3") {
+		t.Fatalf("service line range journal: %+v", records)
+	}
+}
+
+func TestDBOnlyFullUUIDCodexRefMatchesFiles(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	id := "0199aaaa-0000-7000-8000-000000000001"
+	ref := id + ":5"
+	t.Setenv("TL_BACKEND", backendFiles)
+	var filesOut, filesErr bytes.Buffer
+	filesCode := start([]string{ref}, e.now, &filesOut, &filesErr)
+	t.Setenv("TL_BACKEND", backendDBOnly)
+	var dbOut, dbErr bytes.Buffer
+	dbCode := start([]string{ref}, e.now, &dbOut, &dbErr)
+	if dbCode != filesCode || dbOut.String() != filesOut.String() || !strings.Contains(filesOut.String(), "out exec") {
+		t.Fatalf("full UUID Codex REF differs from files or lost exec context: db exit=%d stdout=%q stderr=%q; files exit=%d stdout=%q stderr=%q",
+			dbCode, dbOut.String(), dbErr.String(), filesCode, filesOut.String(), filesErr.String())
+	}
+}
+
+func TestDBOnlyJournalRefusedAndNumericTailLinesAreArrays(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	refusals := []string{"first reason", "second reason"}
+	tails := []dbOnlyTail{}
+	e := env{home: t.TempDir(), backend: backendDBOnly, refusals: &refusals, tails: &tails}
+	addDBOnlyTail(e, dbOnlyTail{id: dbOtherSession, path: "/transcript.jsonl", evLines: 8, lines: []int{10}})
+	addDBOnlyTail(e, dbOnlyTail{id: dbOtherSession, path: "/transcript.jsonl", evLines: 8, lines: []int{9}})
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	journalDBOnly([]string{dbOtherSession + ":9,10"}, e, exitUsage, &bytes.Buffer{})
+	data, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(data), &row); err != nil {
+		t.Fatal(err)
+	}
+	var gotRefused []string
+	if err := json.Unmarshal(row["refused"], &gotRefused); err != nil || !slices.Equal(gotRefused, refusals) {
+		t.Fatalf("refused must be an ordered array: got %s err=%v", row["refused"], err)
+	}
+	var gotTail []string
+	if err := json.Unmarshal(row["tail"], &gotTail); err != nil || len(gotTail) != 1 || !strings.HasSuffix(gotTail[0], "lines=9,10") {
+		t.Fatalf("tail must be an array with numeric line ordering: got %s err=%v", row["tail"], err)
 	}
 }
 
@@ -279,7 +364,7 @@ func TestDBOnlyRangeRefusalsAreCombinedInOneJournalRow(t *testing.T) {
 		t.Fatalf("invalid range accepted: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
 	}
 	records := readShadowRecords(t, journal)
-	if len(records) != 1 || records[0].DBCode != code || !strings.Contains(records[0].Refused, "; ") {
+	if len(records) != 1 || records[0].DBCode != code || len(records[0].Refused) != 2 {
 		t.Fatalf("distinct causes were not combined into one row: %+v stderr=%q", records, stderr.String())
 	}
 }
@@ -319,7 +404,7 @@ func TestDBOnlyCheckArgsJournalsFullMaskedArgumentsOnce(t *testing.T) {
 	}
 	records := readShadowRecords(t, journal)
 	wantArgs := strings.Join(hideArgs([]string{secretArg, "unknown-live-name"}), " ")
-	if len(records) != 1 || records[0].Refused == "" || records[0].DBCode != code || strings.Join(records[0].Args, " ") != wantArgs || strings.Contains(strings.Join(records[0].Args, " "), dbOnlySyntheticKey) {
+	if len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != code || strings.Join(records[0].Args, " ") != wantArgs || strings.Contains(strings.Join(records[0].Args, " "), dbOnlySyntheticKey) {
 		t.Fatalf("unknown session journal did not contain one masked full call: %+v", records)
 	}
 }
@@ -397,7 +482,7 @@ func TestDefaultAndDBBackendRefuseDatabaseOutageWithoutReadingFiles(t *testing.T
 			if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
 				t.Fatal(err)
 			}
-			if rec.Primary != backendDBOnly || rec.Refused == "" || rec.DBCode != code || strings.Join(rec.Args, " ") != "--all --grep needle" {
+			if rec.Primary != backendDBOnly || len(rec.Refused) == 0 || rec.DBCode != code || strings.Join(rec.Args, " ") != "--all --grep needle" {
 				t.Fatalf("refusal journal record: %+v", rec)
 			}
 		})

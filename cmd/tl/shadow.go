@@ -206,8 +206,8 @@ type shadowSpec struct {
 type shadowRecord struct {
 	Time      string   `json:"time"`
 	Primary   string   `json:"primary"`
-	Refused   string   `json:"refused,omitempty"`
-	Tail      string   `json:"tail,omitempty"`
+	Refused   []string `json:"refused,omitempty"`
+	Tail      []string `json:"tail,omitempty"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
 	Lines     string   `json:"lines,omitempty"`    // why a wait call parsed the stored lines of all its transcripts
@@ -237,10 +237,20 @@ func journalDBOnly(args []string, e env, code int, stderr io.Writer) {
 	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly,
 		Args: hideArgs(args), Diff: -1, DBCode: code}
 	if e.refusals != nil {
-		rec.Refused = hideSafe(strings.Join(*e.refusals, "; "))
+		rec.Refused = make([]string, 0, len(*e.refusals))
+		for _, reason := range *e.refusals {
+			rec.Refused = append(rec.Refused, hideSafe(reason))
+		}
 	}
 	if e.tails != nil {
-		rec.Tail = hideSafe(strings.Join(*e.tails, "; "))
+		rec.Tail = make([]string, 0, len(*e.tails))
+		for _, tail := range *e.tails {
+			lines := make([]string, len(tail.lines))
+			for i, line := range tail.lines {
+				lines[i] = strconv.Itoa(line)
+			}
+			rec.Tail = append(rec.Tail, hideSafe(fmt.Sprintf("id=%s path=%s evLines=%d lines=%s", tail.id, tail.path, tail.evLines, strings.Join(lines, ","))))
+		}
 	}
 	if err := appendJournal(shadowJournal(e.home), rec); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: shadow journal: %v\n", err))

@@ -715,7 +715,7 @@ func TestDBOnlyRefusalJournalFromStartAtZeroRate(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Primary != backendDBOnly || rec.Refused == "" || rec.Diff != -1 {
+	if rec.Primary != backendDBOnly || len(rec.Refused) == 0 || rec.Diff != -1 {
 		t.Fatalf("db-only refusal record: %+v", rec)
 	}
 }
@@ -744,7 +744,7 @@ func TestDBOnlyRefusalIgnoresFallbackChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rec shadowRecord
-	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || rec.Refused == "" {
+	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || len(rec.Refused) == 0 {
 		t.Fatalf("db-only refusal record=%+v err=%v", rec, err)
 	}
 	if got := len(ch.requests()); got == 0 {
@@ -886,7 +886,7 @@ func TestNoLoaderWritesDBOnlyRefusalJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rec shadowRecord
-	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || rec.Refused == "" || rec.Primary != backendDBOnly {
+	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || len(rec.Refused) == 0 || rec.Primary != backendDBOnly {
 		t.Fatalf("NoLoader refusal record=%+v err=%v", rec, err)
 	}
 }
