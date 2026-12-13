@@ -193,11 +193,13 @@ type shadowSpec struct {
 	// Unpinned is why some session arguments have no id in Sessions.
 	Unpinned string `json:"unpinned,omitempty"`
 	// Paths are the transcripts the session arguments named for the answer.
-	Paths    []string  `json:"paths,omitempty"`
-	Started  time.Time `json:"started"`
-	Journal  string    `json:"journal"`
-	Slots    string    `json:"slots"`
-	ResultID string    `json:"result_id,omitempty"`
+	Paths   []string  `json:"paths,omitempty"`
+	Started time.Time `json:"started"`
+	// Dir is the caller's working directory: relative paths of the arguments and of the journal are its.
+	Dir      string `json:"dir,omitempty"`
+	Journal  string `json:"journal"`
+	Slots    string `json:"slots"`
+	ResultID string `json:"result_id,omitempty"`
 }
 
 // shadowRecord is one line of the journal.
@@ -393,6 +395,11 @@ func startShadow(spec shadowSpec, form string) error {
 	}
 	if spec.Started.IsZero() {
 		spec.Started = time.Now()
+	}
+	if spec.Dir == "" {
+		if dir, err := os.Getwd(); err == nil {
+			spec.Dir = dir
+		}
 	}
 	for _, slot := range []struct {
 		prefix string
@@ -753,10 +760,12 @@ func launchShadow(specPath, logPath, primary string) error {
 		cmd.Cancel = stop
 	}
 	cmd.WaitDelay = shadowStopDelay
-	// graft names a queued run by the repository or folder it starts in. The repeat reads nothing relative to the
-	// working directory, so it starts in its slots: the queue knows it as a repeat of tl, not as a run of the job
-	// that made the call.
-	cmd.Dir = spec.Slots
+	// graft names a queued run by the repository or folder it starts in: the queued repeat starts in its slots, so
+	// the queue knows it as a repeat of tl, not as a run of the job that made the call. The repeat goes back to the
+	// caller's folder itself.
+	if plan.queued {
+		cmd.Dir = spec.Slots
+	}
 	values := map[string]string{shadowChildEnv: specPath, "TL_SHADOW_SLOTS_HELD": "1", "TL_SHADOW_LAUNCH": "", "TL_SHADOW_LOG": "", "TL_SHADOW_PRIMARY": ""}
 	if primary == backendDB {
 		values["TL_BACKEND"] = backendFiles
@@ -1055,6 +1064,11 @@ func runShadowChild(specPath string) error {
 	var spec shadowSpec
 	if err := json.Unmarshal(data, &spec); err != nil {
 		return fmt.Errorf("shadow spec %s: %w", specPath, err)
+	}
+	if spec.Dir != "" {
+		if err := os.Chdir(spec.Dir); err != nil {
+			return fmt.Errorf("shadow: the caller's folder: %w", err)
+		}
 	}
 	slotsHeld, err := parseBoolEnv("TL_SHADOW_SLOTS_HELD")
 	if err != nil {

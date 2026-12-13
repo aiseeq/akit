@@ -1484,3 +1484,27 @@ func TestShadowFormSkipsFlagValues(t *testing.T) {
 		t.Fatalf("shadow form %q, want %q", got, want)
 	}
 }
+
+// The queued repeat starts in the slots; relative paths of the call are the caller's, so the repeat reads and writes
+// them there.
+func TestShadowChildGoesBackToTheCallersFolder(t *testing.T) {
+	keepMask(t)
+	caller, dir := t.TempDir(), t.TempDir()
+	spec := shadowSpec{Args: []string{"--unknown-shadow-test-flag"}, Primary: backendDB,
+		Journal: "journal.jsonl", Slots: filepath.Join(dir, "slots"), Dir: caller}
+	if err := os.MkdirAll(spec.Slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	specPath, err := writeSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(spec.Slots)
+	t.Setenv("TL_SHADOW_SLOTS_HELD", "")
+	if err := runShadowChild(specPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := countLines(t, filepath.Join(caller, spec.Journal)); got != 1 {
+		t.Fatalf("repeat wrote %d rows to the caller's journal, want 1", got)
+	}
+}
