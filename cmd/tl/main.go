@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,13 +131,13 @@ markers are [скрыто:KIND] and stderr says why.
 Database: tl answers --all, --grep, --raw, --usage, --wait, --wait-all, SESSION and REF from
 the ClickHouse tables of the transcript loader (TL_CLICKHOUSE_URL, default
 http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Files missing
-from the database are not visible. REF may read a requested line from disk when its session is live
-and the line is beyond the loaded database tail. Every database answer reports its freshness time in local time.
+from the database are not visible. A REF to a line not yet in the database is refused; get the line number from
+tl output. Every database answer reports its freshness time in local time.
 If the database is missing, stale, unhealthy, for another home, or fails, tl refuses with a reason instead of
 reading files. The same refusal applies to forms that need transcript files. Empty TL_BACKEND, db, and db-only
-all select this database only behavior. TL_BACKEND=files selects the file path. Refusals and live tail reads
-are appended to TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl), independent of
-TL_SHADOW_RATE; args are masked, and refused or tail holds the reason. TL_SHADOW_RATE controls optional
+all select this database only behavior. TL_BACKEND=files selects the file path. Refusals are appended to
+TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl), independent of TL_SHADOW_RATE;
+args are masked, and refused holds the reason. TL_SHADOW_RATE controls optional
 shadow repeats only when using the file backend. TL_DB_TRACE=1 prints the time of each query.
 Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 4 read or write error.
@@ -261,12 +262,15 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		backend = backendFiles
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
-		backend: backend, warn: stderr, fallbackChild: fallbackChild, refused: new(bool)}
+		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}}
 	if os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = stderr
 	}
 	prepareShadow(opts, &e, stderr)
 	code := run(opts, e, stdout, stderr)
+	if e.backend == backendDBOnly && len(*e.refusals) > 0 {
+		journalDBOnly(opts.originalArgs, e, code, stderr)
+	}
 	shadowAfter(e.collect, opts, e, code, time.Since(begin), stderr)
 	return code
 }
@@ -329,7 +333,7 @@ type env struct {
 	fallbackChild bool
 	dbTrace       io.Writer // TL_DB_TRACE: the time of each database query
 	warn          io.Writer // the stderr of the call, unbuffered: a fallback to the files is told before they are read
-	refused       *bool     // a refusal of this call is journaled: a range REF refused line by line gives one row
+	refusals      *[]string // distinct reasons to journal once the call has finished
 }
 
 type fallbackState struct {
@@ -746,7 +750,7 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
 	}
-	refs, refused := argRefs(opts.args, opts.originalArgs, e, stderr)
+	refs, refused := argRefs(opts.args, e, stderr)
 	if refused != 0 {
 		return refused
 	}
@@ -812,7 +816,9 @@ func (e env) usesDB() bool {
 }
 
 func refuseFiles(opts options, e env, stderr io.Writer, reason string) int {
-	journalDBOnly(opts.originalArgs, e, "refused", reason, stderr)
+	if e.refusals == nil || len(*e.refusals) == 0 {
+		addDBOnlyRefusal(e, reason)
+	}
 	form := strings.Join(opts.originalArgs, " ")
 	if form == "" {
 		form = "current SESSION"
@@ -822,15 +828,26 @@ func refuseFiles(opts options, e env, stderr io.Writer, reason string) int {
 	return exitUsage
 }
 
+func addDBOnlyRefusal(e env, reason string) {
+	if e.backend != backendDBOnly || e.refusals == nil {
+		return
+	}
+	reason = strings.Join(strings.Fields(reason), " ")
+	if slices.Contains(*e.refusals, reason) {
+		return
+	}
+	*e.refusals = append(*e.refusals, reason)
+}
+
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
-func argRefs(args, originalArgs []string, e env, stderr io.Writer) ([]eventRef, int) {
+func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 	refs, err := splitRefs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return nil, exitUsage
 	}
 	if e.usesDB() {
-		return refs, checkDBArgs(args, originalArgs, refs, e, stderr)
+		return refs, checkDBArgs(args, refs, e, stderr)
 	}
 	return refs, 0
 }
@@ -838,20 +855,20 @@ func argRefs(args, originalArgs []string, e env, stderr io.Writer) ([]eventRef, 
 // checkDBArgs refuses at once, without reading files, the arguments the database cannot know: not a session id, a live
 // session name, a path or a REF. It returns 0 when every argument may name a transcript.
 // REF validation uses the live registry and never reads transcript contents.
-func checkDBArgs(args, originalArgs []string, refs []eventRef, e env, stderr io.Writer) int {
+func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
 	home := e.home
 	if len(refs) == 0 {
 		invalid, err := invalidDBSessionArg(args, home)
 		if err != nil { // the only failure is reading the registry of live sessions
 			if e.backend == backendDBOnly {
-				journalDBOnly(originalArgs, e, "refused", err.Error(), stderr)
+				addDBOnlyRefusal(e, err.Error())
 			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return exitRead
 		}
 		if invalid {
 			if e.backend == backendDBOnly {
-				journalDBOnly(originalArgs, e, "refused", "unknown SESSION", stderr)
+				addDBOnlyRefusal(e, "unknown SESSION")
 			}
 			fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
 			return exitUsage
@@ -860,7 +877,7 @@ func checkDBArgs(args, originalArgs []string, refs []eventRef, e env, stderr io.
 	for _, ref := range refs {
 		if err := unknownDBRefID(ref, home); err != nil {
 			if e.backend == backendDBOnly {
-				journalDBOnly(originalArgs, e, "refused", err.Error(), stderr)
+				addDBOnlyRefusal(e, err.Error())
 			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err)

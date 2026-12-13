@@ -121,39 +121,6 @@ func shadowCallEnv(t *testing.T, e env, serverURL, backend string) {
 	t.Setenv("TL_SHADOW_RATE", "1")
 }
 
-func reverseShadowFromStart(t *testing.T, e env, serverURL string, args []string) shadowRecord {
-	t.Helper()
-	keepMask(t)
-	shadowCallEnv(t, e, serverURL, backendDB)
-	var rec shadowRecord
-	runs := 0
-	old := shadowSpawner
-	shadowSpawner = func(specPath, _, _ string) error {
-		data, err := os.ReadFile(specPath)
-		if err != nil {
-			return err
-		}
-		var spec shadowSpec
-		if err := json.Unmarshal(data, &spec); err != nil {
-			return err
-		}
-		if err := removeSpec(specPath); err != nil {
-			return err
-		}
-		rec = shadowRepeat(spec, e.home)
-		runs++
-		return nil
-	}
-	t.Cleanup(func() { shadowSpawner = old })
-	if code := start(args, e.now, io.Discard, io.Discard); code != 0 {
-		t.Fatalf("primary database code=%d", code)
-	}
-	if runs != 1 {
-		t.Fatalf("reverse repeats=%d, want 1", runs)
-	}
-	return rec
-}
-
 func countOf(list []string, name string) int {
 	n := 0
 	for _, s := range list {
@@ -748,7 +715,7 @@ func TestDBOnlyRefusalJournalFromStartAtZeroRate(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Primary != backendDBOnly || rec.Refused == "" || rec.Tail != "" || rec.Diff != -1 {
+	if rec.Primary != backendDBOnly || rec.Refused == "" || rec.Diff != -1 {
 		t.Fatalf("db-only refusal record: %+v", rec)
 	}
 }

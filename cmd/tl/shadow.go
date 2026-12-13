@@ -207,7 +207,6 @@ type shadowRecord struct {
 	Time      string   `json:"time"`
 	Primary   string   `json:"primary"`
 	Refused   string   `json:"refused,omitempty"`
-	Tail      string   `json:"tail,omitempty"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
 	Lines     string   `json:"lines,omitempty"`    // why a wait call parsed the stored lines of all its transcripts
@@ -226,30 +225,17 @@ type shadowRecord struct {
 	Error     string   `json:"error,omitempty"`
 }
 
-// journalDBOnly records a refusal or a live transcript tail read. It is independent of shadow sampling.
-func journalDBOnly(args []string, e env, field, reason string, stderr io.Writer) {
+// journalDBOnly records a call's distinct database-only refusal reasons independent of shadow sampling.
+func journalDBOnly(args []string, e env, code int, stderr io.Writer) {
 	if e.backend != backendDBOnly {
 		return
 	}
-	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly, Args: hideArgs(args), Diff: -1}
-	switch field {
-	case "refused":
-		if e.refused != nil {
-			if *e.refused {
-				return
-			}
-			*e.refused = true
-		}
-		rec.Refused = hideSafe(strings.Join(strings.Fields(reason), " "))
-	case "tail":
-		rec.Tail = hideSafe(strings.Join(strings.Fields(reason), " "))
-	default:
+	if e.refusals == nil || len(*e.refusals) == 0 {
 		return
 	}
+	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly,
+		Args: hideArgs(args), Refused: hideSafe(strings.Join(*e.refusals, "; ")), Diff: -1, DBCode: code}
 	if err := appendJournal(shadowJournal(e.home), rec); err != nil {
-		if e.warn != nil {
-			stderr = e.warn
-		}
 		printMasked(stderr, fmt.Sprintf("tl: shadow journal: %v\n", err))
 	}
 }

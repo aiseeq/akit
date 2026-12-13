@@ -391,7 +391,7 @@ for `--q`, 4 read or write error.
 
 The default backend reads only the transcript database. Empty `TL_BACKEND`, `TL_BACKEND=db`, and
 `TL_BACKEND=db-only` have the same behavior: database failures and forms that need files are refused with a reason.
-A REF to an unloaded line in a live session reads that tail from disk. Refusals and live tail reads are recorded
+A REF to a line not yet in the database is refused; get the line number from `tl` output. Refusals are recorded
 in `$XDG_STATE_HOME/akit/tl-shadow.jsonl` (or the default state directory), even when `TL_SHADOW_RATE=0`.
 Set `TL_BACKEND=files` to use the file backend.
 
