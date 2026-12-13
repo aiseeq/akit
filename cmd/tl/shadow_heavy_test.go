@@ -576,7 +576,7 @@ func TestShadowLauncherWarnsAboutRepeatOutsideTheQueue(t *testing.T) {
 // as a run of whatever job made the call.
 func TestHeavyShadowStartsGraftInItsSlots(t *testing.T) {
 	bin := t.TempDir()
-	script := "#!/bin/sh\nd=$(dirname \"$0\")\npwd -P > \"$d/cwd\"\nenv | grep '^GIT_' > \"$d/git\"\nexit 0\n"
+	script := "#!/bin/sh\nd=$(dirname \"$0\")\npwd -P > \"$d/cwd\"\nenv | grep -E '^GIT_(DIR|WORK_TREE)=' > \"$d/git\"\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "graft"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

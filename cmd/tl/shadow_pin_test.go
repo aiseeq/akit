@@ -387,3 +387,32 @@ func TestShadowPinListsNoTranscripts(t *testing.T) {
 		})
 	}
 }
+
+// The queued repeat starts in the slots: a transcript the call named by a relative path is read from the caller's
+// folder, before the repeat parses the arguments.
+func TestShadowChildReadsARelativePathFromTheCallersFolder(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+	defer srv.Close()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", dbOtherSession)
+	t.Chdir(filepath.Dir(paths[1]))
+	spec, code := shadowAnswer(t, e, srv.URL, backendDB, []string{"--role", "all", "--max", "0", filepath.Base(paths[1])})
+	if code != 0 || len(spec.Keys) == 0 {
+		t.Fatalf("primary code=%d keys=%d: the test compares nothing", code, len(spec.Keys))
+	}
+	dir := t.TempDir()
+	spec.Slots, spec.Journal = filepath.Join(dir, "slots"), filepath.Join(dir, "journal.jsonl")
+	mustDo(t, os.MkdirAll(spec.Slots, 0o700))
+	specPath, err := writeSpec(spec)
+	mustDo(t, err)
+	t.Chdir(spec.Slots)
+	t.Setenv("TL_SHADOW_SLOTS_HELD", "")
+	mustDo(t, runShadowChild(specPath))
+	data, err := os.ReadFile(spec.Journal)
+	mustDo(t, err)
+	var rec shadowRecord
+	mustDo(t, json.Unmarshal(data, &rec))
+	if rec.Error != "" || rec.Diff != 0 || rec.FilesKeys != len(spec.Keys) {
+		t.Fatalf("repeat of a relative path from the slots: %+v, want the %d keys of the answer", rec, len(spec.Keys))
+	}
+}
