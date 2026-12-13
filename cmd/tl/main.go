@@ -261,7 +261,7 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		backend = backendFiles
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
-		backend: backend, warn: stderr, fallbackChild: fallbackChild}
+		backend: backend, warn: stderr, fallbackChild: fallbackChild, refused: new(bool)}
 	if os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = stderr
 	}
@@ -329,6 +329,7 @@ type env struct {
 	fallbackChild bool
 	dbTrace       io.Writer // TL_DB_TRACE: the time of each database query
 	warn          io.Writer // the stderr of the call, unbuffered: a fallback to the files is told before they are read
+	refused       *bool     // a refusal of this call is journaled: a range REF refused line by line gives one row
 }
 
 type fallbackState struct {

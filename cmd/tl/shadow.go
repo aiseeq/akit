@@ -234,6 +234,12 @@ func journalDBOnly(args []string, e env, field, reason string, stderr io.Writer)
 	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly, Args: hideArgs(args), Diff: -1}
 	switch field {
 	case "refused":
+		if e.refused != nil {
+			if *e.refused {
+				return
+			}
+			*e.refused = true
+		}
 		rec.Refused = hideSafe(strings.Join(strings.Fields(reason), " "))
 	case "tail":
 		rec.Tail = hideSafe(strings.Join(strings.Fields(reason), " "))

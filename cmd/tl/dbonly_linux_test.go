@@ -60,7 +60,7 @@ func TestDBOnlyRefusesTranscriptReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(rows)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(rows)), "\n") {
 		var rec shadowRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatal(err)
@@ -160,6 +160,7 @@ func TestDBOnlyTailRequiresSelectedPathToBeLivePath(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	unloaded[paths[1]] = 1
 	ch := newFakeCH(t, paths, unloaded)
+	ch.files[1].session = dbOtherSession // the full id, so only the path tells the old copy from the live one
 	srv := httptest.NewServer(ch)
 	t.Cleanup(srv.Close)
 	dbOnlyEnvironment(t, e, srv.URL)
@@ -210,6 +211,15 @@ func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 		{
 			name: "ambiguous prefix",
 			args: []string{"12345678:3"},
+			setup: func(t *testing.T, e env, paths []string) []string {
+				first := writeReviewClaude(t, e, "-home-x-duplicate-a", "12345678-0000-4000-8000-000000000001", userRecord("2026-10-25T10:10:00.000Z", "ambiguous candidate one"))
+				second := writeReviewClaude(t, e, "-home-x-duplicate-b", "12345678-0000-4000-8000-000000000002", userRecord("2026-10-25T10:10:01.000Z", "ambiguous candidate two"))
+				return append(paths, first, second)
+			},
+		},
+		{
+			name: "ambiguous prefix range",
+			args: []string{"12345678:1-2"},
 			setup: func(t *testing.T, e env, paths []string) []string {
 				first := writeReviewClaude(t, e, "-home-x-duplicate-a", "12345678-0000-4000-8000-000000000001", userRecord("2026-10-25T10:10:00.000Z", "ambiguous candidate one"))
 				second := writeReviewClaude(t, e, "-home-x-duplicate-b", "12345678-0000-4000-8000-000000000002", userRecord("2026-10-25T10:10:01.000Z", "ambiguous candidate two"))
@@ -366,7 +376,7 @@ func readShadowRecords(t *testing.T, path string) []shadowRecord {
 		t.Fatal(err)
 	}
 	var records []shadowRecord
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var rec shadowRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatal(err)
