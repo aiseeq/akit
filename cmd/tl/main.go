@@ -130,28 +130,14 @@ markers are [скрыто:KIND] and stderr says why.
 Database: tl answers --all, --grep, --raw, --usage, --wait, --wait-all, SESSION and REF from
 the ClickHouse tables of the transcript loader (TL_CLICKHOUSE_URL, default
 http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Files missing
-from the database are not visible. REF may read its requested line from disk.
-Every database answer reports its freshness time in local time. If its state is missing, stale,
-unhealthy, for another home, or the database fails, stderr says so and tl reads
-the files; with no loader state and no server answering (a machine without the
-database) tl reads the files quietly when TL_BACKEND is unset. A share of calls
-(TL_SHADOW_RATE, default 0.1, 0 off) is repeated through the other path in a
-background process after the answer: database answers through the files,
-TL_BACKEND=files answers through the database. The first call form not yet
-recorded in seen-forms is always repeated when the share is above zero; later
-calls use the share. The files repeat runs in the heavy queue and is limited to
-the database's captured line counts. A database
-fallback is always journaled, independent of the share; expected retention
-fallbacks are marked. A --wait call the wait records of the loader do not answer is
-journaled too, with the reason in "lines". A repeat looks a session argument up by the session id it
-named for the answer; one it could not pin (an id prefix of another id than the transcript the answer
-read, an unreadable live-session registry) is looked up anew, with the reason in "unpinned". Each
-result appends one JSON line with its primary path to
-TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl): event
-counts of both paths up to the call's start or --until, "diff" (-1 when the
-repeat failed), both times. --usage, --wait and --wait-all are not shadowed. TL_DB_TRACE=1 prints the
-time of each query.
-TL_BACKEND=db-only refuses forms that need transcript files and disables shadow repeats.
+from the database are not visible. REF may read a requested line from disk when its session is live
+and the line is beyond the loaded database tail. Every database answer reports its freshness time in local time.
+If the database is missing, stale, unhealthy, for another home, or fails, tl refuses with a reason instead of
+reading files. The same refusal applies to forms that need transcript files. Empty TL_BACKEND, db, and db-only
+all select this database only behavior. TL_BACKEND=files selects the file path. Refusals and live tail reads
+are appended to TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl), independent of
+TL_SHADOW_RATE; args are masked, and refused or tail holds the reason. TL_SHADOW_RATE controls optional
+shadow repeats only when using the file backend. TL_DB_TRACE=1 prints the time of each query.
 Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 4 read or write error.
 `
@@ -212,7 +198,7 @@ var machineHelp = func() clihelp.Help {
 }()
 
 func main() {
-	if os.Getenv("TL_BACKEND") != backendDBOnly {
+	if shadowLaunchAllowed() {
 		if spec := os.Getenv("TL_SHADOW_LAUNCH"); spec != "" {
 			if err := runShadowLauncher(spec, os.Getenv("TL_SHADOW_LOG"), os.Getenv("TL_SHADOW_PRIMARY")); err != nil {
 				fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
@@ -229,6 +215,10 @@ func main() {
 		}
 	}
 	os.Exit(start(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
+}
+
+func shadowLaunchAllowed() bool {
+	return backendFromEnv(io.Discard) != backendDBOnly
 }
 
 // start parses the arguments and runs tl. What it prints itself is masked like the output of run: an
@@ -306,8 +296,11 @@ func prepareShadow(opts options, e *env, stderr io.Writer) {
 
 // backendFromEnv reads TL_BACKEND. Only tl supports db-only.
 func backendFromEnv(stderr io.Writer) string {
-	if os.Getenv("TL_BACKEND") == backendDBOnly {
+	switch os.Getenv("TL_BACKEND") {
+	case "", string(transcriptdb.DB), backendDBOnly:
 		return backendDBOnly
+	case backendFiles:
+		return backendFiles
 	}
 	src, err := transcriptdb.SourceFromEnv()
 	if err != nil {
@@ -752,7 +745,7 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
 	}
-	refs, refused := argRefs(opts.args, e, stderr)
+	refs, refused := argRefs(opts.args, opts.originalArgs, e, stderr)
 	if refused != 0 {
 		return refused
 	}
@@ -785,9 +778,9 @@ func answerThroughDB(opts options, e env, refs []eventRef, stdout, stderr io.Wri
 			return 0, false
 		}
 		if !dbForm(opts) {
-			return refuseFiles(opts, stderr, "--usage with -C is only implemented for the file backend"), true
+			return refuseFiles(opts, e, stderr, "--usage with -C is only implemented for the file backend"), true
 		}
-		return refuseFiles(opts, stderr, "REF combined with --all uses the file backend"), true
+		return refuseFiles(opts, e, stderr, "REF combined with --all uses the file backend"), true
 	}
 	code, ok, err := runOutputDB(opts, e, refs, stdout, stderr)
 	if !ok && e.backend == backendDBOnly {
@@ -795,7 +788,7 @@ func answerThroughDB(opts options, e env, refs []eventRef, stdout, stderr io.Wri
 		if err != nil {
 			reason = err.Error()
 		}
-		return refuseFiles(opts, stderr, reason), true
+		return refuseFiles(opts, e, stderr, reason), true
 	}
 	if err != nil && !e.fallbackChild {
 		warn := stderr
@@ -817,7 +810,8 @@ func (e env) usesDB() bool {
 	return e.backend == backendDB || e.backend == backendDBOnly
 }
 
-func refuseFiles(opts options, stderr io.Writer, reason string) int {
+func refuseFiles(opts options, e env, stderr io.Writer, reason string) int {
+	journalDBOnly(opts.originalArgs, e, "refused", reason, stderr)
 	form := strings.Join(opts.originalArgs, " ")
 	if form == "" {
 		form = "current SESSION"
@@ -828,34 +822,45 @@ func refuseFiles(opts options, stderr io.Writer, reason string) int {
 }
 
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
-func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
+func argRefs(args, originalArgs []string, e env, stderr io.Writer) ([]eventRef, int) {
 	refs, err := splitRefs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return nil, exitUsage
 	}
 	if e.usesDB() {
-		return refs, checkDBArgs(args, refs, e.home, stderr)
+		return refs, checkDBArgs(args, originalArgs, refs, e, stderr)
 	}
 	return refs, 0
 }
 
 // checkDBArgs refuses at once, without reading files, the arguments the database cannot know: not a session id, a live
 // session name, a path or a REF. It returns 0 when every argument may name a transcript.
-func checkDBArgs(args []string, refs []eventRef, home string, stderr io.Writer) int {
+// REF validation uses the live registry and never reads transcript contents.
+func checkDBArgs(args, originalArgs []string, refs []eventRef, e env, stderr io.Writer) int {
+	home := e.home
 	if len(refs) == 0 {
 		invalid, err := invalidDBSessionArg(args, home)
 		if err != nil { // the only failure is reading the registry of live sessions
+			if e.backend == backendDBOnly {
+				journalDBOnly(originalArgs, e, "refused", err.Error(), stderr)
+			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return exitRead
 		}
 		if invalid {
+			if e.backend == backendDBOnly {
+				journalDBOnly(originalArgs, e, "refused", "unknown SESSION", stderr)
+			}
 			fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
 			return exitUsage
 		}
 	}
 	for _, ref := range refs {
 		if err := unknownDBRefID(ref, home); err != nil {
+			if e.backend == backendDBOnly {
+				journalDBOnly(originalArgs, e, "refused", err.Error(), stderr)
+			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err)
 		}

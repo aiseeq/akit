@@ -97,7 +97,7 @@ func TestShadowRemovedTranscriptIsNoDifference(t *testing.T) {
 	}
 	for _, args := range forms {
 		for _, when := range []string{"before the answer", "after the answer", "during the repeat"} {
-			for _, backend := range []string{backendDB, backendFiles} {
+			for _, backend := range []string{backendFiles} {
 				if backend == backendFiles && when == "during the repeat" {
 					continue // the repeat reads no files
 				}
@@ -143,63 +143,23 @@ func TestShadowKeysOnDiskPathWithColon(t *testing.T) {
 }
 
 // A removed transcript hides nothing else: the repeat reports another event the files lack.
-func TestShadowRemovedTranscriptKeepsOtherDifferences(t *testing.T) {
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--role", "all", "--max", "0"})
-	mustDo(t, os.Remove(paths[1]))
-	data, err := os.ReadFile(paths[0])
-	mustDo(t, err)
-	lines := strings.SplitAfter(string(data), "\n")
-	last := ch.files[0].events[len(ch.files[0].events)-1].ev.Line
-	want := strings.Count(strings.Join(spec.Keys, "\n")+"\n", fmt.Sprintf("%s:%d\n", paths[0], last))
-	lines[last-1] = "{}\n"
-	mustDo(t, os.WriteFile(paths[0], []byte(strings.Join(lines, "")), 0o600))
-	if rec := shadowRepeat(spec, e.home); rec.Diff != want || want == 0 || len(rec.OnlyDB) != want {
-		t.Fatalf("diff = %+v, want %d events only in the database", rec, want)
+func TestDBOnlyDoesNotSelectDatabaseReverseShadow(t *testing.T) {
+	if picked, err := pickShadow(options{all: true}, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected a reverse shadow: picked=%v err=%v", picked, err)
 	}
 }
 
 // The exit codes of the two backends part only over a removed transcript; an unreadable one is still there.
 func TestShadowExitCodeDifference(t *testing.T) {
+	e, paths, unloaded := dbCorpus(t)
+	srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
+	defer srv.Close()
 	args := []string{"--role", "all", "--max", "0", dbOtherSession[:8]}
-	for _, backend := range []string{backendDB, backendFiles} {
-		t.Run("through "+backend, func(t *testing.T) {
-			e, paths, unloaded := dbCorpus(t)
-			srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
-			defer srv.Close()
-			spec, _ := shadowAnswer(t, e, srv.URL, backend, args)
-			spec.PrimaryCode = exitNone
-			if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") {
-				t.Fatalf("the exit codes differ, the record does not say so: %+v", rec)
-			}
-		})
+	spec, _ := shadowAnswer(t, e, srv.URL, backendFiles, args)
+	spec.PrimaryCode = exitNone
+	if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") {
+		t.Fatalf("the exit codes differ, the record does not say so: %+v", rec)
 	}
-	t.Run("unreadable beside a removed one", func(t *testing.T) {
-		e, paths, unloaded := dbCorpus(t)
-		srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
-		defer srv.Close()
-		mustDo(t, os.Remove(paths[1]))
-		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, []string{"--all", "--grep", "PROJ-1234 и костыль", "--max", "0"})
-		mustDo(t, os.Chmod(paths[0], 0))
-		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit 4 ") {
-			t.Fatalf("the removed transcript hides the failed read: %+v", rec)
-		}
-	})
-	t.Run("unreadable", func(t *testing.T) {
-		e, paths, unloaded := dbCorpus(t)
-		srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
-		defer srv.Close()
-		spec, _ := shadowAnswer(t, e, srv.URL, backendDB, args)
-		dir := filepath.Dir(paths[1])
-		mustDo(t, os.Chmod(dir, 0))
-		t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
-		if rec := shadowRepeat(spec, e.home); !strings.Contains(rec.Error, "exit ") || rec.Diff == 0 {
-			t.Fatalf("an unreadable transcript counts as removed: %+v", rec)
-		}
-	})
 }
 
 // A session argument that names another transcript by the time the repeat runs does not move the repeat: it reads
@@ -227,7 +187,7 @@ func TestShadowRepeatReadsTheSessionTheAnswerRead(t *testing.T) {
 			func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_SESSION_ID", sessionID) }},
 	}
 	for _, form := range forms {
-		for _, backend := range []string{backendDB, backendFiles} {
+		for _, backend := range []string{backendFiles} {
 			t.Run(form.name+" through "+backend, func(t *testing.T) {
 				e, paths, unloaded := dbCorpus(t)
 				srv := httptest.NewServer(newFakeCH(t, paths, unloaded))
@@ -271,19 +231,6 @@ func TestPinSessionsLeavesOtherArguments(t *testing.T) {
 func TestShadowShowsABackendThatTakesAnotherTranscript(t *testing.T) {
 	prefix := dbOtherSession[:8]
 	args := []string{"--role", "all", "--max", "0", prefix}
-	t.Run("database answer", func(t *testing.T) {
-		e, paths, unloaded := dbCorpus(t)
-		// the database has no row of the other session and takes the main transcript for it
-		ch := newFakeCH(t, []string{paths[0], paths[2], paths[3]}, unloaded)
-		ch.files[0].session = dbOtherSession
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		rec := shadowAfterMove(t, e, srv.URL, backendDB, args, func() {})
-		if rec.Diff == 0 && rec.Error == "" {
-			t.Fatalf("the database read another transcript, the repeat shows no difference: %+v", rec)
-		}
-	})
 	t.Run("files answer", func(t *testing.T) {
 		e, paths, unloaded := dbCorpus(t)
 		// the database takes the main transcript for the other session too
@@ -355,9 +302,6 @@ func TestShadowPinListsNoTranscripts(t *testing.T) {
 		backend   string
 		listings  int64 // the answer's own: the files list the names for an id prefix and for the link ids
 	}{
-		{"id prefix through db", dbOtherSession[:8], backendDB, 0},
-		{"live name through db", name, backendDB, 0},
-		{"full id through db", dbOtherSession, backendDB, 0},
 		{"id prefix through files", dbOtherSession[:8], backendFiles, 2},
 		{"live name through files", name, backendFiles, 1},
 	}
@@ -396,7 +340,7 @@ func TestShadowChildReadsARelativePathFromTheCallersFolder(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("CLAUDE_CODE_SESSION_ID", dbOtherSession)
 	t.Chdir(filepath.Dir(paths[1]))
-	spec, code := shadowAnswer(t, e, srv.URL, backendDB, []string{"--role", "all", "--max", "0", filepath.Base(paths[1])})
+	spec, code := shadowAnswer(t, e, srv.URL, backendFiles, []string{"--role", "all", "--max", "0", filepath.Base(paths[1])})
 	if code != 0 || len(spec.Keys) == 0 {
 		t.Fatalf("primary code=%d keys=%d: the test compares nothing", code, len(spec.Keys))
 	}

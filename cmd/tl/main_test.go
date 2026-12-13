@@ -167,7 +167,7 @@ func TestReadDBStateHealth(t *testing.T) {
 	}
 }
 
-func TestUnhealthyDBStateFallsBackToFiles(t *testing.T) {
+func TestUnhealthyDBStateRefusesWithoutReadingFiles(t *testing.T) {
 	e := fakeHome(t)
 	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
 	base := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
@@ -194,24 +194,10 @@ func TestUnhealthyDBStateFallsBackToFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// A home without a loader reads the files quietly unless TL_BACKEND=db names the database.
-			if tc.warning != "" {
-				t.Setenv("TL_BACKEND", backendDB)
-			} else {
-				t.Setenv("TL_BACKEND", "")
-			}
-			e.backend = backendFiles
-			wantCode, wantOut, _ := runTL(t, e, "--all", "--grep", "fixture")
-			e.backend = backendDB
+			e.backend = backendDBOnly
 			code, out, stderr := runTL(t, e, "--all", "--grep", "fixture")
-			if tc.warning == "" {
-				if code != wantCode || out != wantOut || stderr != "" {
-					t.Fatalf("no loader by default: code=%d out=%q stderr=%q; want code=%d out=%q and no warning", code, out, stderr, wantCode, wantOut)
-				}
-				return
-			}
-			if code != wantCode || out != wantOut || !strings.Contains(stderr, tc.warning) || !strings.Contains(stderr, "reading files instead") {
-				t.Fatalf("fallback code=%d out=%q stderr=%q; want code=%d out=%q warning %q", code, out, stderr, wantCode, wantOut, tc.warning)
+			if code == 0 || out != "" || !strings.Contains(stderr, "tlfeed") && tc.warning != "" {
+				t.Fatalf("unhealthy db was not refused: code=%d out=%q stderr=%q", code, out, stderr)
 			}
 		})
 	}
@@ -277,7 +263,7 @@ func TestReadFailureExitCodes(t *testing.T) {
 		{name: "no such file next to a closed project", args: "~/.claude/projects/missing/missing.jsonl:3", closed: filepath.Join(projects, "other"), code: exitUsage},
 		{name: "a call that says nothing to look for", args: "--all " + sessionID, closed: projects, code: exitUsage},
 	} {
-		for _, backend := range []string{backendFiles, backendDB} {
+		for _, backend := range []string{backendFiles} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				if os.Geteuid() == 0 && tc.closed != "" {
 					t.Skip("permission checks do not restrict root")
@@ -318,7 +304,7 @@ func TestUnreadableTranscriptWithHitsKeepsSuccessCode(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission checks do not restrict root")
 	}
-	for _, backend := range []string{backendFiles, backendDB} {
+	for _, backend := range []string{backendFiles} {
 		t.Run(backend, func(t *testing.T) {
 			e := fakeHome(t)
 			t.Setenv("HOME", e.home)

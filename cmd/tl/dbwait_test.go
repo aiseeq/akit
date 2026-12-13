@@ -415,6 +415,46 @@ func waitAnswer(t *testing.T, e env, backend string, args ...string) string {
 	return fmt.Sprintf("exit %d\n%s%s", code, out, errs)
 }
 
+func TestDBOnlyWaitPartialTranscriptUsesDiskOnlyWhenNeeded(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		change     func(*waitFileRow)
+		wantRefuse bool
+	}{
+		{"disk needed", func(row *waitFileRow) { row.size++ }, true},
+		{"raw complete despite event gap", func(row *waitFileRow) { row.evLines-- }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
+				if f.path == files["plain"] {
+					tc.change(row)
+				}
+			}
+			opened := watchTranscriptOpens(t, files["plain"])
+			args := []string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}
+			got := waitAnswer(t, e, backendDBOnly, args...)
+			if tc.wantRefuse {
+				if !strings.HasPrefix(got, "exit 2\n") || !strings.Contains(got, "needs transcript files") || !strings.Contains(got, "loaded in part") {
+					t.Fatalf("db-only --wait with disk-needed transcript: %s", got)
+				}
+				if opened() {
+					t.Fatal("db-only opened a transcript that NeedsDiskRead")
+				}
+				return
+			}
+			dbOpened := opened()
+			if gotFiles := waitAnswer(t, e, backendFiles, args...); got != gotFiles {
+				t.Fatalf("db-only wait from raw differs from files:\n%s\nwant:\n%s", got, gotFiles)
+			}
+			if dbOpened || !slices.Contains(ch.readNames(files), "plain") {
+				t.Fatalf("event gap did not use database raw: disk=%v reads=%v", opened(), ch.readNames(files))
+			}
+		})
+	}
+}
+
 func TestWaitLoopExclusionsReportedForFilesAndDB(t *testing.T) {
 	e := fakeHome(t)
 	var rows []string

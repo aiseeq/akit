@@ -1642,7 +1642,83 @@ func refName(ref eventRef, home string) string {
 }
 
 func canReadRefFiles(err error) bool {
-	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase)
+	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || errors.Is(err, errNonRegularTranscript)
+}
+
+func refNamesPath(ref string) bool {
+	id := strings.TrimPrefix(ref, idPrefix)
+	return strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator)
+}
+
+func (d *dbPath) dbOnlyLiveTail(ref eventRef, src transcript.Source, queryErr error) (transcript.Source, bool, error) {
+	if d.e.backend != backendDBOnly {
+		return transcript.Source{}, false, nil
+	}
+	file := d.fileAt(src.Path)
+	if errors.Is(queryErr, transcript.ErrEventQuery) || errors.Is(queryErr, errNonRegularTranscript) {
+		// ErrEventQuery also wraps actual database failures. Only a request beyond this
+		// selected row's event boundary is eligible for the live-session tail path.
+		if file == nil || ref.line <= file.evLines {
+			return transcript.Source{}, false, queryErr
+		}
+	} else if !errors.Is(queryErr, errLiveSessionNotLoaded) && !errors.Is(queryErr, transcript.ErrTranscriptIDNotInDatabase) &&
+		!(strings.Contains(queryErr.Error(), "transcript ") && strings.Contains(queryErr.Error(), " is not in the database")) {
+		return transcript.Source{}, false, queryErr
+	}
+
+	info, path, err := d.liveRefSource(ref.id, src)
+	if err != nil {
+		return transcript.Source{}, false, fmt.Errorf("live session lookup: %w", err)
+	}
+	if info == nil {
+		return transcript.Source{}, false, queryErr
+	}
+	if src.Path != "" {
+		return src, true, nil
+	}
+	return transcript.Source{Path: path, ID: info.SessionID}, true, nil
+}
+
+// liveRefSource resolves the requested ref to exactly one current live session. When
+// the database selected a source, its full id and path are the authority; a matching
+// prefix on another live session must not make that source live.
+func (d *dbPath) liveRefSource(ref string, selected transcript.Source) (*session.Info, string, error) {
+	live, err := session.ForHome(d.e.home).Alive()
+	if err != nil {
+		return nil, "", err
+	}
+	id := strings.TrimPrefix(ref, idPrefix)
+	byPath := refNamesPath(id)
+	if byPath {
+		id = transcript.RefName(id, d.e.home)
+	}
+	var matches []session.Info
+	var paths []string
+	for name, info := range live {
+		path, pathErr := session.TranscriptPath(session.ProjectsDir(d.e.home), info.SessionID)
+		if pathErr != nil {
+			continue
+		}
+		match := false
+		if selected.Path != "" {
+			match = info.SessionID == selected.ID || filepath.Clean(path) == filepath.Clean(selected.Path)
+		} else if byPath {
+			match = filepath.Clean(path) == filepath.Clean(id)
+		} else {
+			match = name == id || info.SessionID == id || looksLikeSessionID(id) && strings.HasPrefix(info.SessionID, id)
+		}
+		if match {
+			matches = append(matches, info)
+			paths = append(paths, path)
+		}
+	}
+	if len(matches) > 1 {
+		return nil, "", fmt.Errorf("%q matches multiple live sessions", ref)
+	}
+	if len(matches) == 0 {
+		return nil, "", nil
+	}
+	return &matches[0], paths[0], nil
 }
 
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
@@ -1656,21 +1732,32 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 	}
 	src, _, events, err := d.findEvents(fullRef)
 	if err != nil {
-		if !canReadRefFiles(err) {
+		pathNotInDB := d.e.backend == backendDBOnly && refNamesPath(ref.id) &&
+			strings.Contains(err.Error(), "transcript ") && strings.Contains(err.Error(), " is not in the database")
+		if !canReadRefFiles(err) && !pathNotInDB {
 			if d.e.backend != backendDBOnly {
 				err = refError(ref, d.e.home, err)
 			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err), nil
 		}
-		if d.e.backend == backendDBOnly {
+		liveSource, liveTail, refusal := d.dbOnlyLiveTail(ref, src, err)
+		if refusal != nil {
+			return 0, refusal
+		}
+		if d.e.backend == backendDBOnly && !liveTail {
 			return 0, fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
 		}
 		roots := transcript.EventRootsForHome(d.e.home)
 		var fileSrc transcript.Source
 		var fileEvents []transcript.Event
 		var fileErr error
-		if src.Path != "" {
+		if liveTail {
+			roots.DatabaseSemantics = true
+			roots.RequireLiveCandidate = true
+			fileRef := fmt.Sprintf("%s:%d", liveSource.Path, ref.line)
+			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fileRef, roots, []transcript.Source{liveSource})
+		} else if src.Path != "" {
 			roots.DatabaseSemantics = true
 			roots.RequireLiveCandidate = true
 			fileRef := fmt.Sprintf("%s:%d", src.Path, ref.line)
@@ -1679,19 +1766,30 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fullRef, roots)
 		}
 		if fileErr != nil {
-			if !sessionIDRef(fullRef) {
-				return exitUsage, fileErr
-			}
-			// A session id the files do not know either is the database's answer; any other file failure is a read error.
-			if errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
-				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, err))
-				return exitUsage, nil
+			if !liveTail && d.e.backend != backendDBOnly {
+				if !sessionIDRef(fullRef) {
+					return exitUsage, fileErr
+				}
+				if errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
+					fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, err))
+					return exitUsage, nil
+				}
 			}
 			fileErr = refError(ref, d.e.home, readError{fileErr})
+			if liveTail {
+				journalDBOnly(d.opts.originalArgs, d.e, "tail", fileErr.Error(), stderr)
+			}
 			fmt.Fprintf(stderr, "tl: %v\n", fileErr)
 			return failureCode(fileErr), nil //nolint:error-success-by-state the code carries the failure; an error here would only send the caller to the files that just failed (glint#error-success-by-state-exit-code)
 		}
-		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
+		if liveTail {
+			fmt.Fprintf(stderr, "tl: reading live session tail from files: %v\n", err)
+		} else {
+			fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
+		}
+		if liveTail {
+			journalDBOnly(d.opts.originalArgs, d.e, "tail", err.Error(), stderr)
+		}
 		src, events = fileSrc, fileEvents
 	}
 	var found []sortedHit

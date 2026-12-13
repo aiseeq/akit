@@ -206,6 +206,8 @@ type shadowSpec struct {
 type shadowRecord struct {
 	Time      string   `json:"time"`
 	Primary   string   `json:"primary"`
+	Refused   string   `json:"refused,omitempty"`
+	Tail      string   `json:"tail,omitempty"`
 	Fallback  string   `json:"fallback,omitempty"`
 	Expected  bool     `json:"expected,omitempty"`
 	Lines     string   `json:"lines,omitempty"`    // why a wait call parsed the stored lines of all its transcripts
@@ -222,6 +224,28 @@ type shadowRecord struct {
 	FilesCode int      `json:"files_code"`
 	DBCode    int      `json:"db_code"`
 	Error     string   `json:"error,omitempty"`
+}
+
+// journalDBOnly records a refusal or a live transcript tail read. It is independent of shadow sampling.
+func journalDBOnly(args []string, e env, field, reason string, stderr io.Writer) {
+	if e.backend != backendDBOnly {
+		return
+	}
+	rec := shadowRecord{Time: time.Now().Format(time.RFC3339), Primary: backendDBOnly, Args: hideArgs(args), Diff: -1}
+	switch field {
+	case "refused":
+		rec.Refused = hideSafe(strings.Join(strings.Fields(reason), " "))
+	case "tail":
+		rec.Tail = hideSafe(strings.Join(strings.Fields(reason), " "))
+	default:
+		return
+	}
+	if err := appendJournal(shadowJournal(e.home), rec); err != nil {
+		if e.warn != nil {
+			stderr = e.warn
+		}
+		printMasked(stderr, fmt.Sprintf("tl: shadow journal: %v\n", err))
+	}
 }
 
 // shadowCutoff is the moment both paths are compared up to.

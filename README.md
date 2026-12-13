@@ -389,6 +389,12 @@ all projects. Reads Claude Code transcripts, their subagents and codex rollouts.
 `id:line`; `tl id:line` prints that event in full. Exit 0 events found, 1 none, 2 usage or no such session, 3 too few events
 for `--q`, 4 read or write error.
 
+The default backend reads only the transcript database. Empty `TL_BACKEND`, `TL_BACKEND=db`, and
+`TL_BACKEND=db-only` have the same behavior: database failures and forms that need files are refused with a reason.
+A REF to an unloaded line in a live session reads that tail from disk. Refusals and live tail reads are recorded
+in `$XDG_STATE_HOME/akit/tl-shadow.jsonl` (or the default state directory), even when `TL_SHADOW_RATE=0`.
+Set `TL_BACKEND=files` to use the file backend.
+
     tl backend --since 12:00               # the conversation of a live session since noon
     tl --all --role user,ask --grep wfor   # what the human said about wfor, last 7 days
     tl --all --raw '"isSidechain":true'    # records marked as subagent events

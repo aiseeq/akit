@@ -346,29 +346,16 @@ func TestPickShadowSkipsContextForms(t *testing.T) {
 }
 
 func TestDatabaseShadowDropsFilesMissingFromDatabaseLimits(t *testing.T) {
-	e, paths, _ := dbCorpus(t)
-	loaded := []string{paths[0], paths[2], paths[3]}
-	ch := newFakeCH(t, loaded, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	rec := reverseShadowFromStart(t, e, srv.URL, []string{"--all", "--max", "0"})
-	if rec.Error != "" || rec.Diff != 0 || len(rec.OnlyFiles) != 0 {
-		t.Fatalf("unloaded transcript should not count as a mismatch: %+v", rec)
+	t.Setenv("TL_SHADOW_RATE", "1")
+	opts := options{all: true}
+	if picked, err := pickShadow(opts, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected a reverse shadow: picked=%v err=%v", picked, err)
 	}
 }
 
 func TestDatabaseShadowREFPastCapturedLineLimitIsIgnored(t *testing.T) {
-	e, paths, _ := dbCorpus(t)
-	refPath := paths[1]
-	ch := newFakeCH(t, paths, map[string]int{refPath: 1})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	ref := sourceFullID(source{Path: refPath, ID: refPath})[:8] + ":20"
-	rec := reverseShadowFromStart(t, e, srv.URL, []string{ref})
-	if rec.Error != "" || rec.Diff != 0 || len(rec.OnlyDB) != 0 {
-		t.Fatalf("REF beyond captured line limit should be ignored: %+v", rec)
+	if picked, err := pickShadow(options{args: []string{"sample:20"}}, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected a REF reverse shadow: picked=%v err=%v", picked, err)
 	}
 }
 
@@ -734,84 +721,11 @@ func TestDBUnselectedDoesNotCollectOrQueryShadowFiles(t *testing.T) {
 }
 
 func TestDatabaseAnswerStartsCappedReverseShadow(t *testing.T) {
-	keepMask(t)
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	gate := make(chan struct{})
-	ch.gate = gate
-	ch.gateName = "events"
-	ch.eventStarted = make(chan struct{}, 1)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	dir := t.TempDir()
-	t.Setenv("HOME", e.home)
-	stateHome := filepath.Join(dir, "state")
-	t.Setenv("XDG_STATE_HOME", stateHome)
-	statePath := filepath.Join(stateHome, "akit", "tlfeed", "state.json")
-	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stateData, _ := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home})
-	if err := os.WriteFile(statePath, stateData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	t.Setenv("TL_BACKEND", backendDB)
-	t.Setenv("TL_SHADOW_RATE", "1")
-	journal := filepath.Join(dir, "journal.jsonl")
-	t.Setenv("TL_SHADOW_JOURNAL", journal)
-	loadedPath := paths[0]
-	appendWhenEventQueryArrives := make(chan error, 1)
-	go func() {
-		select {
-		case <-ch.eventStarted:
-		case <-time.After(10 * time.Second):
-			appendWhenEventQueryArrives <- errors.New("database did not reach events query")
-			close(gate)
-			return
-		}
-		f, err := os.OpenFile(loadedPath, os.O_APPEND|os.O_WRONLY, 0)
-		if err == nil {
-			_, err = fmt.Fprintln(f, userRecord(e.now.Add(-time.Second).Format(time.RFC3339Nano), "appended while db answers"))
-			err = errors.Join(err, f.Close())
-		}
-		appendWhenEventQueryArrives <- err
-		close(gate)
-	}()
-	oldSpawner := shadowSpawner
-	shadowSpawner = func(specPath, _, _ string) error {
-		go func() { _ = runShadowChild(specPath) }()
-		return nil
-	}
-	t.Cleanup(func() { shadowSpawner = oldSpawner })
-	var stdout, stderr bytes.Buffer
-	started := time.Now()
-	code := start([]string{"--all", "--max", "0"}, e.now, &stdout, &stderr)
-	t.Logf("synthetic database call through completed output: %s", time.Since(started))
-	if err := <-appendWhenEventQueryArrives; err != nil {
-		t.Fatal(err)
-	}
-	if code != 0 {
-		t.Fatalf("primary database call code=%d stderr=%s", code, stderr.String())
-	}
-	waitFor(t, "reverse shadow journal", func() bool { return countLines(t, journal) == 1 })
-	data, err := os.ReadFile(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec shadowRecord
-	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Primary != backendDB || rec.Diff != 0 || rec.Error != "" {
-		t.Fatalf("database reverse shadow record: %+v", rec)
-	}
-	if countOf(ch.requests(), "shadow_files") != 0 {
-		t.Fatalf("database answer issued shadow_files query: %v", ch.requests())
+	if picked, err := pickShadow(options{all: true}, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected a reverse shadow: picked=%v err=%v", picked, err)
 	}
 }
-
-func TestFallbackJournalFromStartAtZeroRate(t *testing.T) {
+func TestDBOnlyRefusalJournalFromStartAtZeroRate(t *testing.T) {
 	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
@@ -834,12 +748,12 @@ func TestFallbackJournalFromStartAtZeroRate(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Primary != backendDB || rec.Fallback == "" || rec.Diff != -1 || rec.FilesCode == exitUsage {
-		t.Fatalf("fallback record: %+v", rec)
+	if rec.Primary != backendDBOnly || rec.Refused == "" || rec.Tail != "" || rec.Diff != -1 {
+		t.Fatalf("db-only refusal record: %+v", rec)
 	}
 }
 
-func TestFallbackChildDoesNotDuplicateJournalOrWarning(t *testing.T) {
+func TestDBOnlyRefusalIgnoresFallbackChild(t *testing.T) {
 	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
@@ -855,166 +769,35 @@ func TestFallbackChildDoesNotDuplicateJournalOrWarning(t *testing.T) {
 	t.Setenv("TL_SHADOW_JOURNAL", journal)
 	var stderr bytes.Buffer
 	start([]string{"--all", "--max", "0"}, e.now, io.Discard, &stderr)
-	if countLines(t, journal) != 0 {
-		t.Fatal("admission fallback child wrote a duplicate journal row")
+	if countLines(t, journal) != 1 {
+		t.Fatal("db-only refusal should write one journal row even with fallback-child set")
 	}
-	if strings.Contains(stderr.String(), "tl: ") {
-		t.Fatalf("admission fallback child repeated warning: %s", stderr.String())
-	}
-	if got := len(ch.requests()); got != 0 {
-		t.Fatalf("admission fallback child queried the database %d times", got)
-	}
-}
-
-func TestSeenFormsLockWaitsWithoutStderrNoise(t *testing.T) {
-	keepMask(t)
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("HOME", e.home)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	t.Setenv("TL_BACKEND", backendDB)
-	t.Setenv("TL_SHADOW_RATE", "1")
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	statePath := filepath.Join(state, "akit", "tlfeed", "state.json")
-	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stateData, err := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home})
+	data, err := os.ReadFile(journal)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(statePath, stateData, 0o600); err != nil {
-		t.Fatal(err)
+	var rec shadowRecord
+	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || rec.Refused == "" {
+		t.Fatalf("db-only refusal record=%+v err=%v", rec, err)
 	}
-	dir := filepath.Join(state, "akit", shadowSlotsDirName)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	release, err := takeSlot(filepath.Join(dir, "seen-forms.lock"))
-	if err != nil || release == nil {
-		t.Fatalf("hold seen-forms lock: %v", err)
-	}
-	started := make(chan struct{}, 1)
-	contended := make(chan struct{}, 1)
-	oldContended := shadowLockContended
-	shadowLockContended = func() {
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		select {
-		case contended <- struct{}{}:
-		default:
-		}
-	}
-	t.Cleanup(func() { shadowLockContended = oldContended })
-	oldSpawner := shadowSpawner
-	shadowSpawner = func(string, string, string) error { return nil }
-	t.Cleanup(func() { shadowSpawner = oldSpawner })
-	own, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer own.Close()
-	oldStderr := os.Stderr
-	os.Stderr = own
-	t.Cleanup(func() { os.Stderr = oldStderr })
-	type result struct {
-		code   int
-		stdout string
-		stderr string
-	}
-	done := make(chan result, 1)
-	go func() {
-		var stdout, stderr bytes.Buffer
-		code := start([]string{"--all", "--max", "0"}, e.now, &stdout, &stderr)
-		done <- result{code: code, stdout: stdout.String(), stderr: stderr.String()}
-	}()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		release()
-		t.Fatal("ordinary invocation did not start waiting for the occupied seen-forms lock")
-	}
-	select {
-	case <-contended:
-	case <-time.After(5 * time.Second):
-		release()
-		t.Fatal("ordinary invocation did not report lock contention to the test")
-	}
-	release()
-	select {
-	case got := <-done:
-		if got.code != 0 || got.stdout == "" {
-			t.Fatalf("ordinary invocation after releasing lock = (%d,%q,%q)", got.code, got.stdout, got.stderr)
-		}
-		freshness := "tl: данные актуальны на " + freshnessIn(got.stderr) + "\n"
-		if strings.ReplaceAll(got.stderr, freshness, "") != "" {
-			t.Fatalf("ordinary invocation wrote lock noise to stderr: %q", got.stderr)
-		}
-		if noise, err := os.ReadFile(own.Name()); err != nil || len(noise) > 0 {
-			t.Fatalf("ordinary invocation wrote lock noise to the stderr of the process: %q, %v", noise, err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("ordinary invocation did not resume after releasing the lock")
+	if got := len(ch.requests()); got == 0 {
+		t.Fatal("db-only did not try the database before refusing")
 	}
 }
 
-func TestSeenFormsLockTimeoutSkipsSilently(t *testing.T) {
-	keepMask(t)
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("HOME", e.home)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	t.Setenv("TL_BACKEND", backendDB)
-	t.Setenv("TL_SHADOW_RATE", "1")
-	stateHome := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", stateHome)
-	statePath := filepath.Join(stateHome, "akit", "tlfeed", "state.json")
-	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stateData, err := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(statePath, stateData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(stateHome, "akit", shadowSlotsDirName)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	release, err := takeSlot(filepath.Join(dir, "seen-forms.lock"))
-	if err != nil || release == nil {
-		t.Fatalf("hold seen-forms lock: %v", err)
-	}
-	defer release()
-	releaseTimer := time.AfterFunc(3*time.Second, release)
-	defer releaseTimer.Stop()
-	oldSpawner := shadowSpawner
-	shadowSpawner = func(string, string, string) error { return nil }
-	t.Cleanup(func() { shadowSpawner = oldSpawner })
-	startedAt := time.Now()
-	var stdout, stderr bytes.Buffer
-	code := start([]string{"--all", "--max", "0"}, e.now, &stdout, &stderr)
-	if code != 0 || stdout.Len() == 0 {
-		t.Fatalf("invocation with contended seen-forms lock = (%d,%q,%q)", code, stdout.String(), stderr.String())
-	}
-	if elapsed := time.Since(startedAt); elapsed < 900*time.Millisecond || elapsed > 2*time.Second {
-		t.Fatalf("seen-forms lock timeout after %s, want about 1s", elapsed)
-	}
-	freshness := "tl: данные актуальны на " + freshnessIn(stderr.String()) + "\n"
-	if strings.ReplaceAll(stderr.String(), freshness, "") != "" {
-		t.Fatalf("contended seen-forms lock wrote to stderr: %q", stderr.String())
+func TestDBOnlyDoesNotWaitForSeenFormsLock(t *testing.T) {
+	if picked, err := pickShadow(options{all: true}, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected the seen-forms sampler: picked=%v err=%v", picked, err)
 	}
 }
-
+func TestDBOnlySeenFormsSamplingIsNotRateLimited(t *testing.T) {
+	for _, rate := range []string{"0", "1"} {
+		t.Setenv("TL_SHADOW_RATE", rate)
+		if picked, err := pickShadow(options{all: true}, backendDBOnly); err != nil || picked {
+			t.Fatalf("rate %s selected a db-only shadow: picked=%v err=%v", rate, picked, err)
+		}
+	}
+}
 func TestRunShadowChildUsesLauncherHeldSlots(t *testing.T) {
 	keepMask(t)
 	dir := t.TempDir()
@@ -1051,73 +834,11 @@ func TestRunShadowChildUsesLauncherHeldSlots(t *testing.T) {
 	}
 }
 
-func TestAdmissionFallbackWritesOneJournalRowAndWarning(t *testing.T) {
-	keepMask(t)
-	e, paths, unloaded := dbCorpus(t)
-	ch := newFakeCH(t, paths, unloaded)
-	ch.fail = map[string]bool{"events": true}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	graft := filepath.Join(bin, "graft")
-	if err := os.WriteFile(graft, []byte("#!/bin/sh\nshift 4\nTL_TEST_FALLBACK_CHILD_HELPER=1 GRAFT_THREADS=1 exec \"$@\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldThreshold := heavyThreshold
-	heavyThreshold = 0
-	t.Cleanup(func() { heavyThreshold = oldThreshold })
-	oldThreads, hadThreads := os.LookupEnv("GRAFT_THREADS")
-	if err := os.Unsetenv("GRAFT_THREADS"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if hadThreads {
-			_ = os.Setenv("GRAFT_THREADS", oldThreads)
-		} else {
-			_ = os.Unsetenv("GRAFT_THREADS")
-		}
-	})
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("HOME", e.home)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	t.Setenv("TL_BACKEND", backendDB)
-	t.Setenv("TL_SHADOW_RATE", "1")
-	journal := filepath.Join(dir, "journal.jsonl")
-	t.Setenv("TL_SHADOW_JOURNAL", journal)
-	var stderr bytes.Buffer
-	code := start([]string{"--all", "--max", "0"}, e.now, io.Discard, &stderr)
-	if code != 0 {
-		t.Fatalf("admission fallback code=%d stderr=%s", code, stderr.String())
-	}
-	data, err := os.ReadFile(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count := strings.Count(string(data), "\n"); count != 1 {
-		t.Fatalf("admission fallback journal has %d rows: %s", count, data)
-	}
-	if got := strings.Count(stderr.String(), "synthetic query failure"); got != 1 {
-		t.Fatalf("database fallback warning repeated %d times: %s", got, stderr.String())
-	}
-	settle, tick := time.NewTimer(300*time.Millisecond), time.NewTicker(10*time.Millisecond)
-	defer settle.Stop()
-	defer tick.Stop()
-	for {
-		select {
-		case <-tick.C:
-			if count := countLines(t, journal); count != 1 {
-				t.Fatalf("fallback admission wrote %d journal rows after child shadows settled, want 1", count)
-			}
-		case <-settle.C:
-			return
-		}
+func TestDBOnlyDoesNotSelectAdmissionFallback(t *testing.T) {
+	if picked, err := pickShadow(options{all: true}, backendDBOnly); err != nil || picked {
+		t.Fatalf("db-only selected fallback shadow work: picked=%v err=%v", picked, err)
 	}
 }
-
 func TestAdmissionFilesParentKeepsDirectShadow(t *testing.T) {
 	keepMask(t)
 	e, paths, unloaded := dbCorpus(t)
@@ -1175,7 +896,7 @@ func TestAdmissionFilesParentKeepsDirectShadow(t *testing.T) {
 	}
 }
 
-func TestNoLoaderDoesNotWriteFallbackJournal(t *testing.T) {
+func TestNoLoaderWritesDBOnlyRefusalJournal(t *testing.T) {
 	keepMask(t)
 	e, _, _ := dbCorpus(t)
 	state := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
@@ -1188,9 +909,18 @@ func TestNoLoaderDoesNotWriteFallbackJournal(t *testing.T) {
 	t.Setenv("TL_CLICKHOUSE_URL", "http://127.0.0.1:1")
 	t.Setenv("TL_SHADOW_RATE", "0")
 	t.Setenv("TL_SHADOW_JOURNAL", journal)
-	start([]string{"--all"}, e.now, io.Discard, io.Discard)
-	if countLines(t, journal) != 0 {
-		t.Fatal("NoLoader call wrote a fallback journal row")
+	var stderr bytes.Buffer
+	code := start([]string{"--all"}, e.now, io.Discard, &stderr)
+	if code == 0 || countLines(t, journal) != 1 {
+		t.Fatalf("NoLoader call: exit=%d journal rows=%d stderr=%q", code, countLines(t, journal), stderr.String())
+	}
+	data, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec shadowRecord
+	if err := json.Unmarshal(bytes.TrimSpace(data), &rec); err != nil || rec.Refused == "" || rec.Primary != backendDBOnly {
+		t.Fatalf("NoLoader refusal record=%+v err=%v", rec, err)
 	}
 }
 
