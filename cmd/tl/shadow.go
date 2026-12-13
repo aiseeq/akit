@@ -760,17 +760,17 @@ func launchShadow(specPath, logPath, primary string) error {
 		cmd.Cancel = stop
 	}
 	cmd.WaitDelay = shadowStopDelay
-	// graft names a queued run by the repository or folder it starts in: the queued repeat starts in its slots, so
-	// the queue knows it as a repeat of tl, not as a run of the job that made the call. The repeat goes back to the
-	// caller's folder itself.
-	if plan.queued {
-		cmd.Dir = spec.Slots
-	}
+	// graft names a queued run by the repository or folder it starts in: the repeat starts in its slots, without the
+	// caller's GIT_DIR and GIT_WORK_TREE, so the queue knows it as a repeat of tl, not as a run of the job that made
+	// the call. The repeat goes back to the caller's folder itself; it reads no repository.
+	cmd.Dir = spec.Slots
 	values := map[string]string{shadowChildEnv: specPath, "TL_SHADOW_SLOTS_HELD": "1", "TL_SHADOW_LAUNCH": "", "TL_SHADOW_LOG": "", "TL_SHADOW_PRIMARY": ""}
 	if primary == backendDB {
 		values["TL_BACKEND"] = backendFiles
 	}
-	cmd.Env = shadowEnv(values)
+	cmd.Env = slices.DeleteFunc(shadowEnv(values), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_WORK_TREE=")
+	})
 	cmd.Stdout = io.Discard
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -1066,8 +1066,9 @@ func runShadowChild(specPath string) error {
 		return fmt.Errorf("shadow spec %s: %w", specPath, err)
 	}
 	if spec.Dir != "" {
+		// A folder gone by now leaves only relative paths unread; the repeat still runs and records them.
 		if err := os.Chdir(spec.Dir); err != nil {
-			return fmt.Errorf("shadow: the caller's folder: %w", err)
+			fmt.Fprintf(os.Stderr, "%s tl: shadow: the caller's folder: %v\n", time.Now().Format(time.RFC3339), err)
 		}
 	}
 	slotsHeld, err := parseBoolEnv("TL_SHADOW_SLOTS_HELD")

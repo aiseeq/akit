@@ -1508,3 +1508,26 @@ func TestShadowChildGoesBackToTheCallersFolder(t *testing.T) {
 		t.Fatalf("repeat wrote %d rows to the caller's journal, want 1", got)
 	}
 }
+
+// A caller's folder gone by the time the repeat runs does not drop the repeat.
+func TestShadowChildRunsWhenTheCallersFolderIsGone(t *testing.T) {
+	keepMask(t)
+	dir := t.TempDir()
+	spec := shadowSpec{Args: []string{"--unknown-shadow-test-flag"}, Primary: backendDB,
+		Journal: filepath.Join(dir, "journal.jsonl"), Slots: filepath.Join(dir, "slots"), Dir: filepath.Join(dir, "gone")}
+	if err := os.MkdirAll(spec.Slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	specPath, err := writeSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(spec.Slots)
+	t.Setenv("TL_SHADOW_SLOTS_HELD", "")
+	if err := runShadowChild(specPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := countLines(t, spec.Journal); got != 1 {
+		t.Fatalf("repeat without the caller's folder wrote %d rows, want 1", got)
+	}
+}

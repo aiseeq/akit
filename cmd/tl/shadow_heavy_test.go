@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -575,13 +576,16 @@ func TestShadowLauncherWarnsAboutRepeatOutsideTheQueue(t *testing.T) {
 // as a run of whatever job made the call.
 func TestHeavyShadowStartsGraftInItsSlots(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\npwd -P > \"$(dirname \"$0\")/cwd\"\n"), 0o700); err != nil {
+	script := "#!/bin/sh\nd=$(dirname \"$0\")\npwd -P > \"$d/cwd\"\nenv | grep '^GIT_' > \"$d/git\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "graft"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	stubShadowReadSize(t, heavyThreshold)
 	caller := t.TempDir()
 	t.Chdir(caller)
+	t.Setenv("GIT_DIR", filepath.Join(caller, ".git"))
+	t.Setenv("GIT_WORK_TREE", caller)
 	slots := filepath.Join(t.TempDir(), shadowSlotsDirName)
 	specPath, _ := launchSpec(t, slots, "--all", "--grep", "x")
 	if err := runShadowLauncher(specPath, slotsLog(specPath), backendDB); err != nil {
@@ -597,5 +601,30 @@ func TestHeavyShadowStartsGraftInItsSlots(t *testing.T) {
 	}
 	if dir := strings.TrimSpace(string(got)); dir != want {
 		t.Fatalf("graft of the heavy repeat started in %s, want the slots %s", dir, want)
+	}
+	if gitEnv, err := os.ReadFile(filepath.Join(bin, "git")); err != nil || len(gitEnv) != 0 {
+		t.Fatalf("graft of the heavy repeat got the caller's repository: %q, %v", gitEnv, err)
+	}
+}
+
+// The call keeps its folder in the spec: the repeat starts elsewhere and goes back to it.
+func TestStartShadowKeepsTheCallersFolder(t *testing.T) {
+	caller := t.TempDir()
+	t.Chdir(caller)
+	var got shadowSpec
+	old := shadowSpawner
+	shadowSpawner = func(specPath, _, _ string) error {
+		data, err := os.ReadFile(specPath)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, &got)
+	}
+	t.Cleanup(func() { shadowSpawner = old })
+	if err := startShadow(shadowSpec{Slots: filepath.Join(t.TempDir(), "slots")}, "form"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Dir != caller {
+		t.Fatalf("spec keeps folder %q, want the caller's %q", got.Dir, caller)
 	}
 }
