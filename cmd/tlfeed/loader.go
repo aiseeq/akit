@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	runtimepprof "runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 // config — what the loader is told by its flags.
 type config struct {
 	home, db, state string
+	cpuProfile      string
 	once            bool
 	tick, idle      time.Duration // pass period; a file that has not grown this long releases its parser
 	rescan, sweep   time.Duration // full listing period; every known file and folder is looked at once per sweep
@@ -1250,6 +1252,14 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 // late insert of a stopped loader adds nothing after the next start's cleanup, nor the insert of a loader whose
 // files another one has taken on.
 func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
+	var err error
+	runtimepprof.Do(context.Background(), runtimepprof.Labels("phase", "insert"), func(context.Context) {
+		err = l.insertProfiled(table, columns, body, rows, tok, where)
+	})
+	return err
+}
+
+func (l *loader) insertProfiled(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
 	started := time.Now()
 	defer func() {
 		elapsed := time.Since(started)
@@ -1313,6 +1323,14 @@ func (l *loader) report() {
 
 // visitAll visits paths in order; a stop request ends it between files.
 func (l *loader) visitAll(paths []string) error {
+	var err error
+	runtimepprof.Do(context.Background(), runtimepprof.Labels("phase", "feed"), func(context.Context) {
+		err = l.visitAllProfiled(paths)
+	})
+	return err
+}
+
+func (l *loader) visitAllProfiled(paths []string) error {
 	sort.Strings(paths)
 	for _, p := range paths {
 		select {

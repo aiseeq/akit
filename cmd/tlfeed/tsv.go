@@ -19,33 +19,53 @@ import (
 // escape writes s as one TabSeparated field: the bytes that end a field or a row, and the escape itself, are escaped;
 // anything else, invalid UTF-8 too, goes as is, so a raw line comes back byte for byte.
 func escape(b *bytes.Buffer, s []byte) {
-	for _, c := range s {
+	start := 0
+	for i, c := range s {
+		var escaped string
 		switch c {
 		case '\\':
-			b.WriteString(`\\`)
+			escaped = `\\`
 		case '\t':
-			b.WriteString(`\t`)
+			escaped = `\t`
 		case '\n':
-			b.WriteString(`\n`)
+			escaped = `\n`
 		case '\r':
-			b.WriteString(`\r`)
+			escaped = `\r`
 		case 0:
-			b.WriteString(`\0`)
-		default:
-			b.WriteByte(c)
+			escaped = `\0`
+		}
+		if escaped != "" {
+			b.Write(s[start:i])
+			b.WriteString(escaped)
+			start = i + 1
 		}
 	}
+	b.Write(s[start:])
 }
 
 func escapeString(b *bytes.Buffer, s string) {
+	start := 0
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '\\', '\t', '\n', '\r', 0:
-			escape(b, []byte{c})
-		default:
-			b.WriteByte(c)
+		var escaped string
+		switch s[i] {
+		case '\\':
+			escaped = `\\`
+		case '\t':
+			escaped = `\t`
+		case '\n':
+			escaped = `\n`
+		case '\r':
+			escaped = `\r`
+		case 0:
+			escaped = `\0`
+		}
+		if escaped != "" {
+			b.WriteString(s[start:i])
+			b.WriteString(escaped)
+			start = i + 1
 		}
 	}
+	b.WriteString(s[start:])
 }
 
 // unescape reads a TabSeparated field of a server answer.

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
+	runtimepprof "runtime/pprof"
 	"slices"
 	"sort"
 	"strings"
@@ -100,6 +102,22 @@ func (l *loader) start() ([]string, error) {
 
 // once loads everything there is and returns.
 func (l *loader) once() error {
+	var profileFile *os.File
+	if l.cfg.cpuProfile != "" {
+		var err error
+		profileFile, err = os.Create(l.cfg.cpuProfile)
+		if err != nil {
+			return fmt.Errorf("create CPU profile: %w", err)
+		}
+		if err := runtimepprof.StartCPUProfile(profileFile); err != nil {
+			_ = profileFile.Close()
+			return fmt.Errorf("start CPU profile: %w", err)
+		}
+		defer func() {
+			runtimepprof.StopCPUProfile()
+			_ = profileFile.Close()
+		}()
+	}
 	totalStarted := time.Now()
 	passStart := l.now()
 	prescanStarted := time.Now()

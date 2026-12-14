@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/internal/asciispace"
 	"github.com/aiseeq/akit/shellcmd"
 	"github.com/aiseeq/akit/transcript"
 )
@@ -345,21 +346,105 @@ var (
 	bgMoved   = regexp.MustCompile(`moved to the background \(ID: (\w+)\)`)
 	exit124   = regexp.MustCompile(`(?i)exit code:? 124\b`)
 	stopped   = regexp.MustCompile(`(?i)interrupted by user|doesn't want to proceed|rejected|\[Request interrupted`)
-	// sessionMark — сессия запущенной команды codex в выводе: «Process running with session ID N», JSON ячейки exec
-	// ({"session_id":N,…}), строка бойца «идёт, session N». exited — команда кончилась: в выводе её код.
-	sessionMark = regexp.MustCompile(`(?i)session[ _]?(?:id)?"?\s*[:= ]\s*(\d+)`)
-	exited      = regexp.MustCompile(`"exit_code"\s*:|Process exited with code`)
 )
 
 // Running returns the session for a command that is still active; ok is false for other output or an ended command.
 func Running(text string) (session string, ok bool) {
-	if exited.MatchString(text) {
+	if containsFold(text, `"exit_code"`) && afterSpaceColon(text, `"exit_code"`) || containsFold(text, "Process exited with code") {
 		return "", false
 	}
-	if m := sessionMark.FindStringSubmatch(text); m != nil {
-		return m[1], true
+	for start := 0; start+7 <= len(text); {
+		n := strings.IndexAny(text[start:], "sS")
+		if n < 0 || start+n+7 > len(text) {
+			break
+		}
+		start += n
+		if !equalFoldASCII(text[start:start+7], "session") {
+			start++
+			continue
+		}
+		i := start + 7
+		if i < len(text) && (text[i] == ' ' || text[i] == '_') {
+			if id, ok := sessionID(text, i+1); ok {
+				return id, true
+			}
+		}
+		if id, ok := sessionID(text, i); ok {
+			return id, true
+		}
+		start++
 	}
 	return "", false
+}
+
+func sessionID(text string, i int) (string, bool) {
+	if i+2 <= len(text) && equalFoldASCII(text[i:i+2], "id") {
+		i += 2
+	}
+	if i < len(text) && text[i] == '"' {
+		i++
+	}
+	for delimiter := i; delimiter < len(text) && (delimiter == i || asciispace.IsSpace(text[delimiter-1])); delimiter++ {
+		if text[delimiter] != ':' && text[delimiter] != '=' && text[delimiter] != ' ' {
+			continue
+		}
+		first := delimiter + 1
+		for first < len(text) && asciispace.IsSpace(text[first]) {
+			first++
+		}
+		end := first
+		for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+			end++
+		}
+		if end > first {
+			return text[first:end], true
+		}
+	}
+	return "", false
+}
+
+func containsFold(text, want string) bool {
+	for i := 0; i+len(want) <= len(text); i++ {
+		if equalFoldASCII(text[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
+}
+
+func afterSpaceColon(text, want string) bool {
+	for start := 0; start+len(want) <= len(text); start++ {
+		if !equalFoldASCII(text[start:start+len(want)], want) {
+			continue
+		}
+		i := start + len(want)
+		for i < len(text) && asciispace.IsSpace(text[i]) {
+			i++
+		}
+		if i < len(text) && text[i] == ':' {
+			return true
+		}
+	}
+	return false
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x >= 'A' && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if y >= 'A' && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Recognizer) out(ev transcript.Event) []Wait {

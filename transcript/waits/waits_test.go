@@ -12,6 +12,29 @@ import (
 	"github.com/aiseeq/akit/transcript"
 )
 
+func TestRunning(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		sid  string
+	}{
+		{`Process running with session ID 42`, "42"},
+		{`{"session_id": 8}`, "8"},
+		{`{"chunk_id":"a1","wall_time_seconds":10.0,"session_id":20238,"original_token_count":0,"output":""}`, "20238"},
+		{`SESSION id=9`, "9"},
+		{`session: 7`, "7"},
+		{`session without an id`, ""},
+		{`{"exit_code": 0} session_id: 8`, ""},
+		{`Process exited with code 1; session_id: 8`, ""},
+		{`session_id: x`, ""},
+		{`no active process`, ""},
+	} {
+		sid, ok := Running(tc.text)
+		if sid != tc.sid || ok != (tc.sid != "") {
+			t.Errorf("Running(%q) = (%q, %v), want (%q, %v)", tc.text, sid, ok, tc.sid, tc.sid != "")
+		}
+	}
+}
+
 // events — события одного файла по порядку; at — секунды от начала.
 type events struct {
 	t0    time.Time

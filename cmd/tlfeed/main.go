@@ -122,6 +122,7 @@ func parse(args []string) (options, error) {
 	fs.StringVar(&o.cfg.db, "db", "tr", "")
 	fs.StringVar(&o.cfg.home, "home", home, "")
 	fs.StringVar(&o.cfg.state, "state", "", "")
+	fs.StringVar(&o.cfg.cpuProfile, "cpu-profile", "", "")
 	fs.BoolVar(&o.cfg.once, "once", false, "")
 	fs.BoolVar(&o.materialize, "materialize", false, "")
 	fs.IntVar(&o.verify, "verify", 0, "")
