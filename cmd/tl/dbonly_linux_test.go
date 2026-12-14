@@ -320,12 +320,21 @@ func TestDBOnlyREFHonorsDirtySnapshot(t *testing.T) {
 
 func TestDBOnlyUsageHonorsCleanEventSnapshot(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
-	ch := newFakeCH(t, paths[:1], nil)
+	// The main fixture has no usage. Select the second file, whose later events
+	// contain three distinct usage replies, and take a clean snapshot before them.
+	ch := newFakeCH(t, paths[1:2], nil)
 	f := ch.files[0]
-	if f.evLines < 1 {
-		t.Fatal("fixture must contain a loaded event")
+	firstUsageLine := 0
+	for _, event := range f.events {
+		if event.ev.Reply != nil && event.ev.Reply.Usage != nil {
+			firstUsageLine = event.ev.Line
+			break
+		}
 	}
-	f.evLines = 1 // The later event remains present in events, as in a loader race after files was selected.
+	if firstUsageLine < 2 {
+		t.Fatal("fixture must contain usage after at least one loaded event")
+	}
+	f.evLines = firstUsageLine - 1 // Usage rows remain in events, as when loading starts after files was selected.
 	srv := httptest.NewServer(ch)
 	t.Cleanup(srv.Close)
 	dbOnlyEnvironment(t, e, srv.URL)
