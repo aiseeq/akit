@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	runtimepprof "runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -1252,11 +1251,7 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 // late insert of a stopped loader adds nothing after the next start's cleanup, nor the insert of a loader whose
 // files another one has taken on.
 func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
-	var err error
-	runtimepprof.Do(context.Background(), runtimepprof.Labels("phase", "insert"), func(context.Context) {
-		err = l.insertProfiled(table, columns, body, rows, tok, where)
-	})
-	return err
+	return l.insertProfiled(table, columns, body, rows, tok, where)
 }
 
 func (l *loader) insertProfiled(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
@@ -1323,11 +1318,7 @@ func (l *loader) report() {
 
 // visitAll visits paths in order; a stop request ends it between files.
 func (l *loader) visitAll(paths []string) error {
-	var err error
-	runtimepprof.Do(context.Background(), runtimepprof.Labels("phase", "feed"), func(context.Context) {
-		err = l.visitAllProfiled(paths)
-	})
-	return err
+	return l.visitAllProfiled(paths)
 }
 
 func (l *loader) visitAllProfiled(paths []string) error {

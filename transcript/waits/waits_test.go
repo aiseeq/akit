@@ -3,8 +3,11 @@ package waits
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,12 +29,74 @@ func TestRunning(t *testing.T) {
 		{`{"exit_code": 0} session_id: 8`, ""},
 		{`Process exited with code 1; session_id: 8`, ""},
 		{`session_id: x`, ""},
+		{`session 8 process exited with code 0`, "8"},
+		{`{"session_id":8,"EXIT_CODE":0}`, "8"},
+		{`ſession 8`, "8"},
+		{`seſsion 8 session 9`, "8"},
+		{"session_id:" + strings.Repeat(" ", 16000) + "x", ""},
 		{`no active process`, ""},
 	} {
 		sid, ok := Running(tc.text)
 		if sid != tc.sid || ok != (tc.sid != "") {
 			t.Errorf("Running(%q) = (%q, %v), want (%q, %v)", tc.text, sid, ok, tc.sid, tc.sid != "")
 		}
+	}
+}
+
+var previousSessionMark = regexp.MustCompile(`(?i)session[ _]?(?:id)?"?\s*[:= ]\s*(\d+)`)
+var previousExited = regexp.MustCompile(`"exit_code"\s*:|Process exited with code`)
+
+func previousRunning(text string) (string, bool) {
+	if previousExited.MatchString(text) {
+		return "", false
+	}
+	if m := previousSessionMark.FindStringSubmatch(text); m != nil {
+		return m[1], true
+	}
+	return "", false
+}
+
+func TestRunningMatchesPrevious(t *testing.T) {
+	cases := []string{
+		`session 8 process exited with code 0`,
+		`{"session_id":8,"EXIT_CODE":0}`,
+		`ſession 8`,
+		`seſsion 8 session 9`,
+		`Process exited with code 0 session_id: 8`,
+		`{"exit_code": 0} session_id: 8`,
+		`session_id: x`,
+	}
+	rng := rand.New(rand.NewSource(1))
+	alphabet := []rune("sSeiond_ \t:=\"0123xEXITCODE{}:Pocess退出ſ")
+	for range 10000 {
+		b := make([]rune, rng.Intn(120))
+		for j := range b {
+			b[j] = alphabet[rng.Intn(len(alphabet))]
+		}
+		cases = append(cases, string(b))
+	}
+	for _, text := range cases {
+		wantSession, wantOK := previousRunning(text)
+		gotSession, gotOK := Running(text)
+		if gotSession != wantSession || gotOK != wantOK {
+			t.Fatalf("Running(%q) = (%q, %v), previous = (%q, %v)", text, gotSession, gotOK, wantSession, wantOK)
+		}
+	}
+}
+
+func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
+	text := "session_id:" + strings.Repeat(" ", 16000) + "x"
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Running(text)
+	}
+}
+
+func BenchmarkPreviousRunningLongSessionIDSpaces(b *testing.B) {
+	text := "session_id:" + strings.Repeat(" ", 16000) + "x"
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		previousRunning(text)
 	}
 }
 

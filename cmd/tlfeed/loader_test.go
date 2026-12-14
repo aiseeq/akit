@@ -1301,8 +1301,18 @@ func TestEscape(t *testing.T) {
 	in := "a\tb\\c\nd\re\x00f\xff"
 	var b bytes.Buffer
 	escapeString(&b, in)
+	want := "a\\tb\\\\c\\nd\\re\\0f\xff"
+	if b.String() != want {
+		t.Fatalf("escapeString = %q, want %q", b.String(), want)
+	}
 	if unescape(b.String()) != in || strings.ContainsAny(b.String(), "\t\n\r") {
-		t.Fatalf("escape %q", b.String())
+		t.Fatalf("unescape(%q) did not restore input", b.String())
+	}
+
+	var raw bytes.Buffer
+	escape(&raw, []byte(in))
+	if !bytes.Equal(raw.Bytes(), []byte(want)) {
+		t.Fatalf("escape = %q, want %q", raw.Bytes(), want)
 	}
 }
 
