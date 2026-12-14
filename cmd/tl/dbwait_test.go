@@ -468,11 +468,11 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 					row.dirty = 1
 				}
 			}
-			tail := userRecord("2026-10-25T11:59:00Z", "unloaded physical tail")
+			tail := waitRowsOf(59, 1, "unloaded", waitProgram+" run")
 			found := false
 			for i := range ch.files {
 				if ch.files[i].path == files["plain"] {
-					ch.files[i].raw = append(ch.files[i].raw, tail)
+					ch.files[i].raw = append(ch.files[i].raw, tail...)
 					found = true
 					break
 				}
@@ -484,7 +484,7 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, writeErr := fmt.Fprintln(f, tail)
+			_, writeErr := fmt.Fprintln(f, strings.Join(tail, "\n"))
 			if err := errors.Join(writeErr, f.Close()); err != nil {
 				t.Fatal(err)
 			}
@@ -509,12 +509,72 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 			if opened() {
 				t.Fatal("db-only opened a dirty transcript instead of reading loaded lines")
 			}
-			if strings.Contains(out.String(), "unloaded physical tail") {
+			if strings.Contains(out.String(), "unloaded") {
 				t.Fatalf("dirty wait included a line past files.lines: %q", out.String())
+			}
+			if form[len(form)-1] == waitProgram {
+				if !strings.Contains(stderr.String(), "wait event(s)") {
+					t.Fatalf("dirty wait did not report its loaded command rows: %q", stderr.String())
+				}
+			}
+			e.backend = backendFiles
+			_, filesOut, filesStderr := runTL(t, e, form...)
+			if out.String() == filesOut {
+				t.Fatalf("the N+1 completion did not change the expected file answer: %q", filesOut)
+			}
+			if form[len(form)-1] == waitProgram {
+				count := regexp.MustCompile(`tl: (\d+) wait event\(s\)`)
+				dbCount, filesCount := count.FindStringSubmatch(stderr.String()), count.FindStringSubmatch(filesStderr)
+				if len(dbCount) != 2 || len(filesCount) != 2 || dbCount[1] == filesCount[1] {
+					t.Fatalf("N+1 command completion did not change wait count: db stderr=%q files stderr=%q", stderr.String(), filesStderr)
+				}
+			}
+			e.backend = backendDBOnly
+			plainID := "00000011"
+			if got := strings.Count(stderr.String(), plainID+": догружается, учтено строк "); got != 1 {
+				t.Fatalf("dirty file notice count=%d stderr=%q", got, stderr.String())
 			}
 			wantFresh := "данные актуальны на " + through.Local().Format("15:04:05")
 			if !strings.Contains(stderr.String(), wantFresh) {
 				t.Fatalf("freshness did not use db_through %v: %q", through, stderr.String())
+			}
+		})
+	}
+}
+
+func TestDBOnlyWaitRefusesDirtyTranscriptWithNoLoadedLines(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		form    []string
+		newFile bool
+	}{
+		{"rewind", []string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}, false},
+		{"new dirty file", []string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			if tc.newFile {
+				files["new dirty"] = writeReviewClaude(t, e, "-home-x-proj", "00009999-0000-4000-8000-000000000001", waitRowsOf(58, 1, "new", waitProgram+" run")...)
+			}
+			ch := waitServer(t, files)
+			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
+				if f.path == files["plain"] || tc.newFile && f.path == files["new dirty"] {
+					row.lines, row.evLines, row.dirty = 0, 0, 1
+				}
+			}
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			e.backend = backendDBOnly
+			var out, stderr bytes.Buffer
+			code := start(tc.form, e.now, &out, &stderr)
+			if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "transcript is loaded in part (dirty=1") {
+				t.Fatalf("dirty zero-line wait: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || len(records[0].Refused) != 1 || len(records[0].Tail) != 0 {
+				t.Fatalf("dirty zero-line refusal journal: %+v", records)
 			}
 		})
 	}

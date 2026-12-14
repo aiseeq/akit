@@ -158,7 +158,7 @@ func TestDBOnlyQueryFailureDoesNotReadLiveFile(t *testing.T) {
 
 func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
-	unloaded[paths[1]] = 1
+	unloaded[paths[1]] = 3
 	ch := newFakeCH(t, paths, unloaded)
 	srv := httptest.NewServer(ch)
 	t.Cleanup(srv.Close)
@@ -167,21 +167,22 @@ func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal.jsonl")
 	t.Setenv("TL_SHADOW_JOURNAL", journal)
 	t.Setenv("TL_SHADOW_RATE", "0")
-	opened := watchTranscriptOpens(t, paths[1])
+	openCount := watchTranscriptOpenCount(t, paths[1])
 	for _, tc := range []struct {
 		ref  string
 		want string
 	}{
 		{fmt.Sprintf("%s:%d", dbOtherSession, len(ch.files[1].raw)), "Готово и хвост"},
-		{fmt.Sprintf("%s:2-%d", dbOtherSession, len(ch.files[1].raw)), "простое решение"},
+		{fmt.Sprintf("%s:%d-%d", dbOtherSession, len(ch.files[1].raw)-2, len(ch.files[1].raw)), "Готово и хвост"},
 	} {
 		if err := os.Remove(journal); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
 		code := start([]string{tc.ref}, e.now, &out, &stderr)
-		if code != 0 || !strings.Contains(out.String(), tc.want) || !opened() {
-			t.Fatalf("live full-ID tail failed for %q: exit=%d stdout=%q stderr=%q opened=%v", tc.ref, code, out.String(), stderr.String(), opened())
+		opens := openCount()
+		if code != 0 || !strings.Contains(out.String(), tc.want) || opens != 1 {
+			t.Fatalf("live full-ID tail failed for %q: exit=%d stdout=%q stderr=%q opens=%d", tc.ref, code, out.String(), stderr.String(), opens)
 		}
 		records := readShadowRecords(t, journal)
 		if len(records) != 1 || len(records[0].Tail) == 0 || len(records[0].Refused) != 0 || records[0].DBCode != code {
@@ -596,5 +597,26 @@ func watchTranscriptOpens(t *testing.T, paths ...string) func() bool {
 			t.Fatal(err)
 		}
 		return n > 0
+	}
+}
+
+func watchTranscriptOpenCount(t *testing.T, path string) func() int {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN); err != nil {
+		t.Fatal(err)
+	}
+	return func() int {
+		t.Helper()
+		var events [4096]byte
+		n, err := unix.Read(fd, events[:])
+		if err != nil && !errors.Is(err, unix.EAGAIN) {
+			t.Fatal(err)
+		}
+		return n / unix.SizeofInotifyEvent
 	}
 }

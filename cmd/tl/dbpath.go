@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -83,26 +82,58 @@ type dbFile struct {
 }
 
 type dbPath struct {
-	c              *chClient
-	ctx            context.Context
-	opts           options
-	e              env
-	f              *filter
-	files          map[string]*dbFile
-	tailLineCounts map[string]tailLineCount
-	answerSources  []source
+	c             *chClient
+	ctx           context.Context
+	opts          options
+	e             env
+	f             *filter
+	files         map[string]*dbFile
+	tailReads     map[string]*dbOnlyTailRead
+	answerSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines      *transcriptdb.Table
 	trace         io.Writer
 	waitQueryTest func(chQuery) ([][]string, error)
 	waitReadAll   bool // a failed completion comparison requires the lines, including transcripts the event index missed
+	waitStderr    io.Writer
+	waitDirtyMu   sync.Mutex
+	waitDirtySeen map[string]bool
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }
 
-type tailLineCount struct {
-	lines int
-	err   error
+type dbOnlyTailRead struct {
+	src      transcript.Source
+	file     *dbFile
+	events   map[int][]transcript.Event
+	present  map[int]bool
+	lastLine int
+	err      error
+}
+
+type physicalLineReader struct {
+	r        io.Reader
+	bytes    int64
+	newlines int
+	last     byte
+}
+
+func (r *physicalLineReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.bytes += int64(n)
+	r.newlines += bytes.Count(p[:n], []byte{'\n'})
+	if n != 0 {
+		r.last = p[n-1]
+	}
+	return n, err
+}
+
+func (r *physicalLineReader) lines() int {
+	lines := r.newlines
+	if r.bytes > 0 && r.last != '\n' {
+		lines++
+	}
+	return lines
 }
 
 // runDB answers the call through the database into stdout and stderr; an error means no answer was printed and
@@ -1632,11 +1663,20 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 		limit = min(limit, file.evLines)
 	}
 	lines := make([]int, 0, len(indexes))
+	var tailRefs []eventRef
 	for _, i := range indexes {
 		if refs[i].line < 1 || refs[i].line > limit {
+			if d.e.backend == backendDBOnly && refs[i].line > file.evLines {
+				tailRefs = append(tailRefs, refs[i])
+				continue
+			}
 			return src, nil, transcript.ErrEventQuery
 		}
 		lines = append(lines, refs[i].line)
+	}
+	if len(tailRefs) != 0 {
+		_, _ = d.dbOnlyLiveTail(tailRefs)
+		return src, nil, transcript.ErrEventQuery
 	}
 	byLine, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
 	return src, byLine, err
@@ -1726,14 +1766,13 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 		if d.e.backend == backendDBOnly {
 			if errors.Is(err, transcript.ErrEventQuery) {
-				tailSrc, tailEvents, detail, ok, tailErr := d.dbOnlyLiveTail(ref)
-				if ok && tailErr == nil {
-					addDBOnlyTail(d.e, detail)
-					src, events = tailSrc, tailEvents
+				tail, handled, tailErr := d.dbOnlyTailForRef(ref)
+				if handled && tailErr == nil {
+					src, events = tail.src, tail.events
 					goto printReference
 				}
-				if ok {
-					err = fmt.Errorf("REF %s:%d: live tail: %w", ref.id, ref.line, tailErr)
+				if tailErr != nil {
+					err = tailErr
 				}
 			}
 			err = fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
@@ -1783,96 +1822,125 @@ printReference:
 	return printRef(ref.id, ref.line, width, found, w), nil
 }
 
-// dbOnlyLiveTail reads only lines beyond the database boundary for a full, exactly live Claude session ID.
-func (d *dbPath) dbOnlyLiveTail(ref eventRef) (transcript.Source, []transcript.Event, dbOnlyTail, bool, error) {
-	id := ref.id
-	if !fullClaudeSessionID(id) || ref.line < 1 {
-		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
-	}
-	alive, err := session.ForHome(d.e.home).Alive()
-	if err != nil {
-		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("live sessions: %w", err)
-	}
-	live := false
-	for i := range alive {
-		if alive[i].SessionID == id {
-			live = true
-			break
-		}
-	}
-	if !live {
-		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
-	}
-	src, err := d.refSource(eventRef{id: id, line: ref.line}, refName(eventRef{id: id, line: ref.line}, d.e.home))
-	if err != nil {
-		return transcript.Source{}, nil, dbOnlyTail{}, true, err
-	}
-	file := d.fileAt(src.Path)
-	if file == nil || ref.line <= file.evLines {
-		return transcript.Source{}, nil, dbOnlyTail{}, false, nil
-	}
-	lineCount := d.physicalTailLineCount(file.path)
-	if lineCount.err != nil {
-		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("read transcript lines: %w", lineCount.err)
-	}
-	if ref.line > lineCount.lines {
-		return transcript.Source{}, nil, dbOnlyTail{}, true, fmt.Errorf("no line %d in transcript (last line %d)", ref.line, lineCount.lines)
-	}
-	roots := transcript.EventRootsForHome(d.e.home)
-	roots.DatabaseSemantics = true
-	_, _, events, err := transcript.FindEvents(fmt.Sprintf("%s:%d", file.path, ref.line), roots, []transcript.Source{src})
-	if err != nil {
-		return transcript.Source{}, nil, dbOnlyTail{}, true, err
-	}
-	detail := dbOnlyTail{id: id, path: file.path, evLines: file.evLines, lines: []int{ref.line}}
-	return src, events, detail, true, nil
+type dbOnlyTailResult struct {
+	src    transcript.Source
+	events []transcript.Event
 }
 
-// physicalTailLineCount caches one physical line count per transcript for all REF lines in this call.
-func (d *dbPath) physicalTailLineCount(path string) tailLineCount {
-	if count, ok := d.tailLineCounts[path]; ok {
-		return count
+func (d *dbPath) dbOnlyTailForRef(ref eventRef) (*dbOnlyTailResult, bool, error) {
+	tail, ok := d.dbOnlyLiveTail([]eventRef{ref})
+	if !ok {
+		return nil, false, nil
 	}
-	count := tailLineCount{}
-	f, err := os.Open(path)
+	if tail.err != nil {
+		return nil, true, fmt.Errorf("REF %s:%d: live tail: %w", ref.id, ref.line, tail.err)
+	}
+	if !tail.present[ref.line] {
+		return nil, true, fmt.Errorf("REF %s:%d: live tail: no line %d in transcript (last line %d)", ref.id, ref.line, ref.line, tail.lastLine)
+	}
+	addDBOnlyTail(d.e, dbOnlyTail{id: tail.file.session, path: tail.file.path, evLines: tail.file.evLines, lines: []int{ref.line}})
+	return &dbOnlyTailResult{src: tail.src, events: tail.events[ref.line]}, true, nil
+}
+
+// dbOnlyLiveTail reads all requested lines beyond the database boundary in one pass for a full, exactly live Claude session ID.
+func (d *dbPath) dbOnlyLiveTail(refs []eventRef) (*dbOnlyTailRead, bool) {
+	id, wanted, ok := dbOnlyTailRequest(refs)
+	if !ok {
+		return nil, false
+	}
+	alive, err := d.dbOnlySessionAlive(id)
 	if err != nil {
-		count.err = err
-	} else {
-		reader := bufio.NewReader(f)
-		partial := false
-	forRead:
-		for {
-			chunk, readErr := reader.ReadSlice('\n')
-			if len(chunk) != 0 {
-				if chunk[len(chunk)-1] == '\n' {
-					count.lines++
-					partial = false
-				} else {
-					partial = true
-				}
-			}
-			switch readErr {
-			case nil, bufio.ErrBufferFull:
-				continue
-			case io.EOF:
-				if partial {
-					count.lines++
-				}
-				break forRead
-			default:
-				count.err = readErr
-				break forRead
-			}
-		}
-		if closeErr := f.Close(); count.err == nil && closeErr != nil {
-			count.err = closeErr
+		return &dbOnlyTailRead{err: fmt.Errorf("live sessions: %w", err)}, true
+	}
+	if !alive {
+		return nil, false
+	}
+	ref := eventRef{id: id, line: refs[0].line}
+	src, err := d.refSource(ref, refName(ref, d.e.home))
+	if err != nil {
+		return &dbOnlyTailRead{err: err}, true
+	}
+	file := d.fileAt(src.Path)
+	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
+		return nil, false
+	}
+	for line := range wanted {
+		if line <= file.evLines {
+			delete(wanted, line)
 		}
 	}
-	if d.tailLineCounts == nil {
-		d.tailLineCounts = make(map[string]tailLineCount)
+	if len(wanted) == 0 {
+		return nil, false
 	}
-	d.tailLineCounts[path] = count
-	return count
+	return d.readDBOnlyTail(src, file, wanted), true
+}
+
+func dbOnlyTailRequest(refs []eventRef) (string, map[int]bool, bool) {
+	if len(refs) == 0 || !fullClaudeSessionID(refs[0].id) {
+		return "", nil, false
+	}
+	id := refs[0].id
+	wanted := make(map[int]bool, len(refs))
+	for _, ref := range refs {
+		if ref.id != id || ref.line < 1 {
+			return "", nil, false
+		}
+		wanted[ref.line] = true
+	}
+	return id, wanted, true
+}
+
+func (d *dbPath) dbOnlySessionAlive(id string) (bool, error) {
+	alive, err := session.ForHome(d.e.home).Alive()
+	if err != nil {
+		return false, err
+	}
+	for i := range alive {
+		if alive[i].SessionID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *dbPath) readDBOnlyTail(src transcript.Source, file *dbFile, wanted map[int]bool) *dbOnlyTailRead {
+	if d.tailReads == nil {
+		d.tailReads = make(map[string]*dbOnlyTailRead)
+	}
+	if cached := d.tailReads[file.path]; cached != nil {
+		complete := true
+		for line := range wanted {
+			if _, queried := cached.present[line]; !queried && cached.err == nil {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			return cached
+		}
+	}
+	read := &dbOnlyTailRead{src: src, file: file, events: make(map[int][]transcript.Event), present: make(map[int]bool)}
+	f, err := os.Open(file.path)
+	if err != nil {
+		read.err = fmt.Errorf("open transcript: %w", err)
+		d.tailReads[file.path] = read
+		return read
+	}
+	counted := &physicalLineReader{r: f}
+	_, read.err = transcript.ReadReader(file.path, counted, nil, func(ev transcript.Event) {
+		if wanted[ev.Line] {
+			read.events[ev.Line] = append(read.events[ev.Line], ev)
+		}
+	})
+	read.lastLine = counted.lines()
+	for line := range wanted {
+		read.present[line] = line <= read.lastLine
+	}
+	if closeErr := f.Close(); read.err == nil && closeErr != nil {
+		read.err = closeErr
+	}
+	d.tailReads[file.path] = read
+	return read
 }
 
 func fullClaudeSessionID(id string) bool {

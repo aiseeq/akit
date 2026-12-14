@@ -68,7 +68,7 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	if err != nil {
 		return 0, false, err
 	}
-	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, f: f, trace: e.dbTrace}
+	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, f: f, trace: e.dbTrace, waitStderr: stderr, waitDirtySeen: make(map[string]bool)}
 	sources, err := d.waitSources()
 	if err != nil {
 		return 0, false, err
@@ -738,6 +738,24 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 // complete. The stored line boundary is authoritative; disk is used only by the ordinary db backend.
 func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadCloser, error) {
 	if d.e.backend == backendDBOnly && f.row.Dirty != 0 {
+		if f.row.Lines == 0 {
+			part := f.part
+			if part == "" {
+				part = fmt.Sprintf("dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d", f.row.Dirty, f.row.Ingested, f.row.Size, f.row.Lines, f.row.EvLines)
+			}
+			return nil, fmt.Errorf("transcript is loaded in part (%s)", part)
+		}
+		d.waitDirtyMu.Lock()
+		if d.waitDirtySeen == nil {
+			d.waitDirtySeen = make(map[string]bool)
+		}
+		if !d.waitDirtySeen[f.src.Path] {
+			d.waitDirtySeen[f.src.Path] = true
+			if d.waitStderr != nil {
+				fmt.Fprintf(d.waitStderr, "%s: догружается, учтено строк %d\n", f.src.ID, f.row.Lines)
+			}
+		}
+		d.waitDirtyMu.Unlock()
 		return d.c.OpenLoaded(ctx, f.row)
 	}
 	if f.part != "" && d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
