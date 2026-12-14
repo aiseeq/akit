@@ -605,6 +605,55 @@ func TestDBOnlyNamedWaitWarnsForFinalSnapshot(t *testing.T) {
 	}
 }
 
+func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		finalDirty  int
+		wantWarning bool
+	}{
+		{name: "zero to loaded", finalDirty: 1, wantWarning: true},
+		{name: "zero to clean", finalDirty: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			var finalLines int
+			for _, f := range ch.files {
+				if f.path == files["plain"] {
+					f.dirty, f.lines, f.evLines = 1, 0, 0 // name resolution sees a rewind.
+					finalLines = len(f.raw)
+				}
+			}
+			ch.row = func(name string, _ int, f *chFile, row *waitFileRow) {
+				if f.path == files["plain"] && name == "wait-files" {
+					row.dirty = tc.finalDirty
+					row.lines = finalLines
+					row.evLines = min(row.evLines, row.lines)
+				}
+			}
+			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			t.Setenv("GRAFT_THREADS", "1") // execute the answer in this process.
+			old := heavyThreshold
+			heavyThreshold = 1
+			t.Cleanup(func() { heavyThreshold = old })
+			var out, stderr bytes.Buffer
+			code := start([]string{"00000011-0000", "--wait-all"}, e.now, &out, &stderr)
+			if code >= exitUsage {
+				t.Fatalf("final snapshot should determine dirty result: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			warnings := strings.Count(stderr.String(), "догружается, учтено строк")
+			if tc.wantWarning {
+				want := fmt.Sprintf("00000011: догружается, учтено строк %d", finalLines)
+				if warnings != 1 || !strings.Contains(stderr.String(), want) {
+					t.Fatalf("warning did not use final snapshot: want %q once, stderr=%q", want, stderr.String())
+				}
+			} else if warnings != 0 {
+				t.Fatalf("clean final snapshot printed dirty warning: stderr=%q", stderr.String())
+			}
+		})
+	}
+}
+
 func TestDBOnlyQueuedWaitParentDoesNotWarn(t *testing.T) {
 	e, _, args, _ := dirtyNamedWaitFixture(t)
 	dir := t.TempDir()

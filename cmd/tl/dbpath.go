@@ -352,10 +352,13 @@ func newTranscriptDBFile(id uint64, path, kind, session, parent, description str
 
 // noteDBOnlyDirty is shared by wait and ordinary database forms. Lines is the trusted boundary of an in-progress load.
 func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
+	if d.deferDirtyNotice {
+		return nil
+	}
 	if err := d.validateDBOnlyDirty(row); err != nil {
 		return err
 	}
-	if row.Dirty == 0 || d.deferDirtyNotice {
+	if row.Dirty == 0 {
 		return nil
 	}
 	d.waitDirtyMu.Lock()
