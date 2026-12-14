@@ -62,12 +62,13 @@ func (s *waitCH) storeWaits(t *testing.T) {
 }
 
 const (
-	wantWaitLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
-	wantWaitRows  = "ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND " + wantWaitLines
-	wantSince     = "ts >= {since:DateTime64(3, 'UTC')}"
-	wantTaken     = "(" + wantSince + " OR line >= transform(file_id, {files:Array(UInt64)}, {from:Array(UInt64)}, toUInt64(0)))"
-	wantCovered   = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, kind, ts)), sumIf(bytes, " + wantSince + "), minIf(line, " + wantSince + "), countIf(" + wantSince + "), min(line) FROM (" +
-		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND " + wantSince +
+	wantWaitLines      = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	wantWaitEventLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {event_lines:Array(UInt64)}, toUInt64(0))"
+	wantWaitRows       = "ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND " + wantWaitLines
+	wantSince          = "ts >= {since:DateTime64(3, 'UTC')}"
+	wantTaken          = "(" + wantSince + " OR line >= transform(file_id, {files:Array(UInt64)}, {from:Array(UInt64)}, toUInt64(0)))"
+	wantCovered        = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, kind, ts)), sumIf(bytes, " + wantSince + "), minIf(line, " + wantSince + "), countIf(" + wantSince + "), min(line) FROM (" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitEventLines + " AND " + wantSince +
 		" UNION ALL SELECT file_id, 'calls' AS side, line, seq, toString(rec) AS kind, ts, length(command) + length(err_text) AS bytes FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND " + wantSince +
 		") GROUP BY file_id, side FORMAT TabSeparated"
 	wantCoveredHead = "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, kind, ts)), sumIf(bytes, " + wantTaken + "), minIf(line, " + wantTaken + "), countIf(" + wantTaken + "), min(line) FROM ("
@@ -77,12 +78,12 @@ const (
 		" OR message_id != '' AND (file_id, message_id) IN (SELECT file_id, message_id FROM wait_calls WHERE " + wantWaitRows + " AND rec = 'cmd' AND " + wantTaken + "))" +
 		` UNION ALL SELECT file_id, 'unrecorded', line, toUInt16(0), '', toDateTime64(0, 3, 'UTC'), toUInt64(0) FROM raw ARRAY JOIN extractAll(raw, '"(?:id|call_id)":\\s*"([^"]+)"') AS id` +
 		" PREWHERE file_id IN {unrecorded:Array(UInt64)} AND NOT " + wantWaitFirst +
-		" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + wantWaitFirst + ")" +
+		" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND " + wantWaitEventLines + " AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + wantWaitFirst + ")" +
 		" WHERE (file_id, id) IN (SELECT file_id, call_id FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND " + wantTaken +
 		" UNION ALL SELECT file_id, message_id FROM wait_calls WHERE rec = 'cmd' AND message_id != '' AND " + wantWaitRows + " AND " + wantTaken + ")" +
 		") GROUP BY file_id, side FORMAT TabSeparated"
 	wantCoveredWhole = wantCoveredHead +
-		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitLines + " AND (" + wantSince + " OR " + wantWaitFirst + ")" +
+		"SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + wantWaitEventLines + " AND (" + wantSince + " OR " + wantWaitFirst + ")" +
 		" UNION ALL SELECT file_id, 'calls' AS side, line, seq, toString(rec) AS kind, ts, length(command) + length(err_text) AS bytes FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + wantWaitRows + " AND (" + wantSince + " OR " + wantWaitFirst + ")" +
 		wantCoveredLeft
 	// wantEarly gives only the records taken from the line of the calls left out that the last round found

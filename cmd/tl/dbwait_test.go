@@ -207,13 +207,27 @@ func (s *waitCH) commands(q url.Values, sql string, f *chFile, row func(...any))
 			s.t.Errorf("wait-commands lacks %s: %s", cond, sql)
 		}
 	}
+	var eventLimit uint64 = ^uint64(0)
+	if strings.Contains(sql, "{event_lines:Array(UInt64)}") {
+		ids, limits := chArray(q.Get("param_files")), chArray(q.Get("param_event_lines"))
+		if len(ids) != len(limits) {
+			s.t.Errorf("wait-commands event limits: ids=%v limits=%v", ids, limits)
+		} else {
+			for i, id := range ids {
+				if id == strconv.FormatUint(f.id, 10) {
+					eventLimit, _ = strconv.ParseUint(limits[i], 10, 64)
+					break
+				}
+			}
+		}
+	}
 	until := q.Get("param_until")
 	if (until != "") != strings.Contains(sql, "ts <= {until:DateTime64(3, 'UTC')}") {
 		s.t.Errorf("wait-commands, until %q: %s", until, sql)
 	}
 	for _, e := range f.events {
 		at := e.ev.Time.Truncate(time.Millisecond)
-		if e.ev.Role != transcript.Cmd || !slices.Contains(chArray(q.Get("param_tools")), e.ev.Who) ||
+		if e.ev.Role != transcript.Cmd || uint64(e.ev.Line) > eventLimit || !slices.Contains(chArray(q.Get("param_tools")), e.ev.Who) ||
 			at.Before(chParseTime(s.t, q.Get("param_since"))) || until != "" && at.After(chParseTime(s.t, until)) {
 			continue
 		}
@@ -463,9 +477,11 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 		t.Run(form[len(form)-1], func(t *testing.T) {
 			e, files, _ := waitCorpus(t)
 			ch := waitServer(t, files)
+			var dirtyLine uint64
 			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
 				if f.path == files["plain"] {
 					row.dirty = 1
+					dirtyLine = uint64(row.evLines)
 				}
 			}
 			tail := waitRowsOf(59, 1, "unloaded", waitProgram+" run")
@@ -479,6 +495,15 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 			}
 			if !found {
 				t.Fatal("plain transcript not found in fake database")
+			}
+			for i := range ch.files {
+				if ch.files[i].path == files["plain"] {
+					ch.files[i].events = append(ch.files[i].events, chEvent{ev: transcript.Event{
+						Line: int(dirtyLine + 1), Time: time.Date(2026, 10, 25, 10, 21, 0, 0, time.UTC),
+						Role: transcript.Cmd, Who: "Bash", Text: waitProgram + " run",
+					}, seq: 1})
+					break
+				}
 			}
 			f, err := os.OpenFile(files["plain"], os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {

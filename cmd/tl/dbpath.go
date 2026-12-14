@@ -77,9 +77,18 @@ type dbFile struct {
 	startLines  int
 	lines       int
 	evLines     int
+	ingested    uint64
+	size        uint64
 	loaded      time.Time // when the loader wrote this row
 	bad         int       // lines the loader could not parse
+	dirty       int       // the loader is still ingesting this transcript
 }
+
+const (
+	filesIngestedField   = 16
+	filesSizeField       = 17
+	filesStartLinesField = 19
+)
 
 type dbPath struct {
 	c             *chClient
@@ -155,7 +164,7 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	}
 	ctx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
 	defer cancel()
-	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, trace: e.dbTrace}
+	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, trace: e.dbTrace, waitStderr: stderr}
 	f, err := newFilter(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
@@ -176,6 +185,9 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start := time.Now()
 	sources, err := d.resolve()
 	if err != nil {
+		return 0, err
+	}
+	if err := d.checkDBOnlyDirty(sources); err != nil {
 		return 0, err
 	}
 	if e.collect != nil {
@@ -277,6 +289,76 @@ func (d *dbPath) tracef(what string, start time.Time, n int) {
 	}
 }
 
+// checkDBOnlyDirty applies the same loaded boundary and warning as the wait reader to every ordinary DB-only form.
+func (d *dbPath) checkDBOnlyDirty(sources []source) error {
+	if d.e.backend != backendDBOnly {
+		return nil
+	}
+	for _, src := range sources {
+		f := d.files[src.Path]
+		if f == nil || f.dirty == 0 {
+			continue
+		}
+		row := newTranscriptDBFile(f.id, f.path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size)
+		if err := d.noteDBOnlyDirty(row, src.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadedEventLineParams returns event-line boundaries for database-only queries. Other backends keep their prior
+// query shape and behavior.
+func (d *dbPath) loadedEventLineParams(ids []uint64) ([]uint64, bool) {
+	if d.e.backend != backendDBOnly {
+		return nil, false
+	}
+	byID := make(map[uint64]*dbFile, len(d.files))
+	for _, f := range d.files {
+		byID[f.id] = f
+	}
+	lines := make([]uint64, len(ids))
+	for i, id := range ids {
+		if f := byID[id]; f != nil {
+			// Keep the old unrestricted query for clean rows. Only dirty snapshots need a loaded boundary.
+			lines[i] = ^uint64(0)
+			if f.dirty == 0 {
+				continue
+			}
+			lines[i] = uint64(f.evLines)
+		}
+	}
+	return lines, true
+}
+
+func newTranscriptDBFile(id uint64, path, kind, session, parent, description string, lines, evLines int, dirty uint8, ingested, size uint64) transcriptdb.File {
+	return transcriptdb.File{ID: id, Path: path, Kind: kind, Session: session, Parent: parent, Description: description,
+		Lines: uint32(lines), EvLines: uint32(evLines), Dirty: dirty, Ingested: ingested, Size: size}
+}
+
+// noteDBOnlyDirty is shared by wait and ordinary database forms. Lines is the trusted boundary of an in-progress load.
+func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
+	if row.Dirty == 0 {
+		return nil
+	}
+	if row.Lines == 0 {
+		return fmt.Errorf("transcript is loaded in part (dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d)",
+			row.Dirty, row.Ingested, row.Size, row.Lines, row.EvLines)
+	}
+	d.waitDirtyMu.Lock()
+	defer d.waitDirtyMu.Unlock()
+	if d.waitDirtySeen == nil {
+		d.waitDirtySeen = make(map[string]bool)
+	}
+	if !d.waitDirtySeen[row.Path] {
+		d.waitDirtySeen[row.Path] = true
+		if d.waitStderr != nil {
+			fmt.Fprintf(d.waitStderr, "%s: догружается, учтено строк %d\n", id, row.Lines)
+		}
+	}
+	return nil
+}
+
 func (d *dbPath) query(q chQuery) ([][]string, error) { return d.queryIn(d.ctx, q) }
 
 func (d *dbPath) queryIn(ctx context.Context, q chQuery) ([][]string, error) {
@@ -300,7 +382,7 @@ func (d *dbPath) loadFiles() error {
 	ask := func(starts string) ([][]string, error) {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
-			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, " + starts + " FROM files FINAL WHERE " + where.sql,
+			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, dirty, ingested, size, " + starts + " FROM files FINAL WHERE " + where.sql,
 			Params: where.params})
 	}
 	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines")
@@ -313,17 +395,18 @@ func (d *dbPath) loadFiles() error {
 	}
 	d.files = make(map[string]*dbFile, len(rows))
 	for _, row := range rows {
-		if len(row) != 17 {
-			return fmt.Errorf("files: %d fields in a row, want 17", len(row))
+		if len(row) != 20 {
+			return fmt.Errorf("files: %d fields in a row, want 20", len(row))
 		}
 		p := fields{row: row}
 		f := &dbFile{id: p.uint(0), path: row[1], name: row[2], desc: row[3], lines: p.int(4), evLines: p.int(5),
 			loaded: time.UnixMilli(int64(p.uint(6))), bad: p.int(7), mtime: time.UnixMilli(int64(p.uint(8))),
-			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], startLines: p.int(16)}
+			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], dirty: p.int(15),
+			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField)}
 		if first := p.uint(9); first != 0 {
 			f.first = time.UnixMilli(int64(first))
 		}
-		if start := p.uint(15); start != 0 {
+		if start := p.uint(18); start != 0 {
 			f.storedStart = time.UnixMilli(int64(start))
 		}
 		if p.err != nil {
@@ -395,7 +478,22 @@ func (d *dbPath) loadFileStarts() error {
 }
 
 func (d *dbPath) loadFileStartRows(ids []uint64, byID map[uint64]*dbFile, linePredicate, name string) error {
-	rows, err := d.query(chQuery{Name: name, SQL: "SELECT file_id, line, JSONExtractString(raw, 'timestamp') FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + linePredicate + " ORDER BY file_id, line", Params: map[string]string{"files": chUints(ids)}})
+	params := map[string]string{"files": chUints(ids)}
+	sql := "SELECT file_id, line, JSONExtractString(raw, 'timestamp') FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + linePredicate
+	if d.e.backend == backendDBOnly {
+		lines := make([]uint64, len(ids))
+		for i, id := range ids {
+			if f := byID[id]; f != nil {
+				lines[i] = ^uint64(0)
+				if f.dirty != 0 {
+					lines[i] = uint64(f.lines)
+				}
+			}
+		}
+		params["file_lines"] = chUints(lines)
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
+	}
+	rows, err := d.query(chQuery{Name: name, SQL: sql + " ORDER BY file_id, line", Params: params})
 	if err != nil {
 		return err
 	}
@@ -706,6 +804,10 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	w.params["kinds"] = chStrings(kinds)
 	w.params["roles"] = chStrings(roles)
 	conds := []string{"file_id IN {files:Array(UInt64)}", "kind IN {kinds:Array(String)}", "role IN {roles:Array(String)}"}
+	if evLines, ok := d.loadedEventLineParams(ids); ok {
+		w.params["ev_lines"] = chUints(evLines)
+		conds = append(conds, "line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))")
+	}
 	filter, err := eventFilter(opts, w.params)
 	if err != nil {
 		return w, err
@@ -758,8 +860,19 @@ func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 		ids[i] = s.file.id
 	}
 	params["files"] = chUints(ids)
-	rows, err := d.query(chQuery{Name: "raw-lines", SQL: "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond +
-		" GROUP BY file_id", Params: params, Settings: rawSettings})
+	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond
+	if d.e.backend == backendDBOnly {
+		lines := make([]uint64, len(inDB))
+		for i, s := range inDB {
+			lines[i] = ^uint64(0)
+			if s.file.dirty != 0 {
+				lines[i] = uint64(s.file.lines)
+			}
+		}
+		params["file_lines"] = chUints(lines)
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
+	}
+	rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql + " GROUP BY file_id", Params: params, Settings: rawSettings})
 	if err != nil {
 		return nil, err
 	}
@@ -1021,8 +1134,20 @@ func (d *dbPath) badLines(inDB []stored, out map[string]badLines) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := d.query(chQuery{Name: "bad", SQL: "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} " +
-		"ORDER BY file_id, line", Params: map[string]string{"files": chUints(ids)}, Settings: rawSettings})
+	params := map[string]string{"files": chUints(ids)}
+	sql := "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)}"
+	if d.e.backend == backendDBOnly {
+		lines := make([]uint64, len(ids))
+		for i, id := range ids {
+			lines[i] = ^uint64(0)
+			if byID[id].file.dirty != 0 {
+				lines[i] = uint64(byID[id].file.lines)
+			}
+		}
+		params["file_lines"] = chUints(lines)
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
+	}
+	rows, err := d.query(chQuery{Name: "bad", SQL: sql + " ORDER BY file_id, line", Params: params, Settings: rawSettings})
 	if err != nil {
 		return err
 	}
@@ -1838,7 +1963,7 @@ func (d *dbPath) dbOnlyTailForRef(ref eventRef) (*dbOnlyTailResult, bool, error)
 	if !tail.present[ref.line] {
 		return nil, true, fmt.Errorf("REF %s:%d: live tail: no line %d in transcript (last line %d)", ref.id, ref.line, ref.line, tail.lastLine)
 	}
-	addDBOnlyTail(d.e, dbOnlyTail{id: tail.file.session, path: tail.file.path, evLines: tail.file.evLines, lines: []int{ref.line}})
+	addDBOnlyTail(d.e, dbOnlyTail{id: ref.id, path: tail.file.path, evLines: tail.file.evLines, lines: []int{ref.line}})
 	return &dbOnlyTailResult{src: tail.src, events: tail.events[ref.line]}, true, nil
 }
 
@@ -2011,7 +2136,7 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	roots.RequireLiveCandidate = true
 	files := make([]transcriptdb.File, 0, len(d.files))
 	for path, f := range d.files {
-		files = append(files, transcriptdb.File{ID: f.id, Path: path, Kind: f.kind, Session: f.session, Parent: f.parent, Description: f.desc, Lines: uint32(f.lines), EvLines: uint32(f.evLines)})
+		files = append(files, newTranscriptDBFile(f.id, path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size))
 	}
 	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {

@@ -78,6 +78,16 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	if err != nil {
 		return 0, false, err
 	}
+	if d.e.backend == backendDBOnly {
+		for i := range files {
+			f := &files[i]
+			if f.row.Dirty != 0 {
+				if err := d.noteDBOnlyDirty(f.row, f.src.ID); err != nil {
+					return 0, false, err
+				}
+			}
+		}
+	}
 	d.tracef("wait snapshot", start, len(files))
 	stored, rest, queued := d.waitFast(files, func(size int64) (queued bool) {
 		code, queued = d.waitAdmit(size, nil, stdout, stderr)
@@ -256,7 +266,7 @@ func (d *dbPath) waitRows(name string, ids []uint64) (map[uint64]waitFile, error
 		}
 		p := fields{row: row}
 		lines, evLines := p.uint(1), p.uint(2)
-		w := waitFile{row: transcriptdb.File{ID: p.uint(0), Lines: uint32(lines), Ingested: p.uint(3), Size: p.uint(4), Dirty: uint8(p.uint(5))}, gen: p.uint(6)}
+		w := waitFile{row: newTranscriptDBFile(p.uint(0), "", "", "", "", "", int(lines), int(evLines), uint8(p.uint(5)), p.uint(3), p.uint(4)), gen: p.uint(6)}
 		if first := p.uint(7); first != 0 {
 			w.first = time.UnixMilli(int64(first))
 		}
@@ -399,16 +409,16 @@ func (d *dbPath) waitAsk(files []waitFile) (matched map[uint64]bool, scanned int
 	for i := range files {
 		ids[i] = files[i].row.ID
 	}
-	called, err := d.waitCommands(ids)
+	called, err := d.waitCommands(files)
 	if err != nil {
 		return nil, 0, err
 	}
 	matched = d.waitMatched(called)
 	// The completion of a Codex command replaces the text of its call with the command that ran.
-	var rollouts []uint64
+	var rollouts []waitFile
 	for i := range files {
 		if !matched[files[i].row.ID] && waitrec.IsRollout(files[i].src.Path) {
-			rollouts = append(rollouts, files[i].row.ID)
+			rollouts = append(rollouts, files[i])
 			scanned += int64(files[i].row.Ingested)
 		}
 	}
@@ -431,9 +441,14 @@ func (d *dbPath) waitAsk(files []waitFile) (matched map[uint64]bool, scanned int
 }
 
 // waitCommands are the commands of the calls in the window, by file; "" is a call whose command the events lack.
-func (d *dbPath) waitCommands(ids []uint64) (map[uint64][]string, error) {
+func (d *dbPath) waitCommands(files []waitFile) (map[uint64][]string, error) {
+	ids, eventLines := waitIDsAndEventLines(files)
 	params := map[string]string{"files": chUints(ids), "tools": chStrings(transcriptwaits.CommandTools()), "since": chTime(d.opts.since)}
 	sql := "SELECT DISTINCT file_id, text FROM events WHERE role = 'cmd' AND file_id IN {files:Array(UInt64)} AND who IN {tools:Array(String)} AND ts >= {since:DateTime64(3, 'UTC')}"
+	if d.e.backend == backendDBOnly {
+		params["event_lines"] = chUints(eventLines)
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {event_lines:Array(UInt64)}, toUInt64(0))"
+	}
 	if !d.opts.until.IsZero() {
 		params["until"] = chTime(d.opts.until)
 		sql += " AND ts <= {until:DateTime64(3, 'UTC')}"
@@ -443,11 +458,44 @@ func (d *dbPath) waitCommands(ids []uint64) (map[uint64][]string, error) {
 
 // waitCompletions are the commands of the Codex completions, by file; "" is a completion the server does not decode:
 // not valid to its JSON parser, or with ASCII letters escaped, where the marker of a completion may be hidden.
-func (d *dbPath) waitCompletions(ids []uint64) (map[uint64][]string, error) {
-	q := chQuery{Name: "wait-completions", SQL: `SELECT DISTINCT file_id, if(position(raw, '"CommandExecution"') > 0, JSONExtractString(raw, 'payload', 'item', 'command', -1), '') ` +
-		`FROM raw WHERE file_id IN {files:Array(UInt64)} AND (position(raw, '"CommandExecution"') > 0 OR match(raw, '\\\\u00[4-7][0-9a-fA-F]'))`,
-		Params: map[string]string{"files": chUints(ids)}, Settings: rawSettings}
+func (d *dbPath) waitCompletions(files []waitFile) (map[uint64][]string, error) {
+	ids, lines := waitIDsAndLines(files)
+	params := map[string]string{"files": chUints(ids)}
+	if d.e.backend == backendDBOnly {
+		params["lines"] = chUints(lines)
+	}
+	sql := `SELECT DISTINCT file_id, if(position(raw, '"CommandExecution"') > 0, JSONExtractString(raw, 'payload', 'item', 'command', -1), '') ` +
+		`FROM raw WHERE file_id IN {files:Array(UInt64)}`
+	if d.e.backend == backendDBOnly {
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	}
+	sql += ` AND (position(raw, '"CommandExecution"') > 0 OR match(raw, '\\\\u00[4-7][0-9a-fA-F]'))`
+	q := chQuery{Name: "wait-completions", SQL: sql, Params: params, Settings: rawSettings}
 	return d.waitTexts(q)
+}
+
+func waitIDsAndLines(files []waitFile) ([]uint64, []uint64) {
+	ids, lines := make([]uint64, len(files)), make([]uint64, len(files))
+	for i := range files {
+		file := &files[i]
+		ids[i], lines[i] = file.row.ID, ^uint64(0)
+		if file.row.Dirty != 0 {
+			lines[i] = uint64(file.row.Lines)
+		}
+	}
+	return ids, lines
+}
+
+func waitIDsAndEventLines(files []waitFile) ([]uint64, []uint64) {
+	ids, eventLines := make([]uint64, len(files)), make([]uint64, len(files))
+	for i := range files {
+		file := &files[i]
+		ids[i], eventLines[i] = file.row.ID, ^uint64(0)
+		if file.row.Dirty != 0 {
+			eventLines[i] = uint64(file.row.EvLines)
+		}
+	}
+	return ids, eventLines
 }
 
 func (d *dbPath) waitTexts(q chQuery) (map[uint64][]string, error) {
@@ -738,24 +786,9 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 // complete. The stored line boundary is authoritative; disk is used only by the ordinary db backend.
 func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadCloser, error) {
 	if d.e.backend == backendDBOnly && f.row.Dirty != 0 {
-		if f.row.Lines == 0 {
-			part := f.part
-			if part == "" {
-				part = fmt.Sprintf("dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d", f.row.Dirty, f.row.Ingested, f.row.Size, f.row.Lines, f.row.EvLines)
-			}
-			return nil, fmt.Errorf("transcript is loaded in part (%s)", part)
+		if err := d.noteDBOnlyDirty(f.row, f.src.ID); err != nil {
+			return nil, err
 		}
-		d.waitDirtyMu.Lock()
-		if d.waitDirtySeen == nil {
-			d.waitDirtySeen = make(map[string]bool)
-		}
-		if !d.waitDirtySeen[f.src.Path] {
-			d.waitDirtySeen[f.src.Path] = true
-			if d.waitStderr != nil {
-				fmt.Fprintf(d.waitStderr, "%s: догружается, учтено строк %d\n", f.src.ID, f.row.Lines)
-			}
-		}
-		d.waitDirtyMu.Unlock()
 		return d.c.OpenLoaded(ctx, f.row)
 	}
 	if f.part != "" && d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {

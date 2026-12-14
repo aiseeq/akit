@@ -65,6 +65,8 @@ type chFile struct {
 	start                       time.Time // start_ts as the loader writes it: transcript.LineStart of the first lines
 	startLines                  int       // start_lines: the first lines looked at for it
 	lines, evLines              int
+	dirty                       int
+	ingested, size              uint64
 	loaded                      time.Time
 	events                      []chEvent
 	raw                         []string // the lines, from 1
@@ -314,7 +316,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
 			return
 		}
-		if !withStarts && !strings.Contains(sql, "cwd, 0, 0 FROM") {
+		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0 FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
 		for _, f := range s.files {
@@ -326,7 +328,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				start, startLines = 0, 0
 			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
-				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, start, startLines)
+				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))
@@ -335,6 +337,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for i, raw := range f.raw {
+				if i >= f.lines {
+					continue
+				}
 				if i >= 64 {
 					break
 				}
@@ -382,6 +387,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		matchedFiles := map[uint64]bool{}
 		for _, f := range s.files {
 			for _, e := range f.events {
+				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && e.ev.Line > fakeLineLimit(q, f, "ev_lines") {
+					continue
+				}
 				if !s.match(q, sql, f, e) {
 					continue
 				}
@@ -431,6 +439,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, e := range f.events {
+				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && e.ev.Line > fakeLineLimit(q, f, "ev_lines") {
+					continue
+				}
 				if !slices.Contains(roles, string(e.ev.Role)) || e.ev.Time.IsZero() {
 					continue
 				}
@@ -451,6 +462,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, e := range f.events {
+				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && e.ev.Line > fakeLineLimit(q, f, "ev_lines") {
+					continue
+				}
 				if slices.Contains(roles, string(e.ev.Role)) && (!slices.Contains([]string{"cmd", "out"}, string(e.ev.Role)) || e.ev.Who == "AskUserQuestion") {
 					row(f.id, e.ev.Line, ms(e.ev.Time), e.ev.Role, e.ev.Who, e.ev.Shown(), e.ev.Images)
 				}
@@ -476,6 +490,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for i, raw := range f.raw {
+				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}") && i+1 > fakeLineLimit(q, f, "file_lines") {
+					continue
+				}
 				row(f.id, i+1, raw)
 			}
 		}
@@ -560,6 +577,9 @@ func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
 	for _, f := range s.files {
 		var lines []string
 		for i := range f.raw {
+			if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}") && i+1 > fakeLineLimit(q, f, "file_lines") {
+				continue
+			}
 			if s.rawMatch(q, f, i+1) {
 				lines = append(lines, strconv.Itoa(i+1))
 			}
@@ -568,6 +588,17 @@ func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
 			row(f.id, "["+strings.Join(lines, ",")+"]")
 		}
 	}
+}
+
+func fakeLineLimit(q url.Values, f *chFile, param string) int {
+	ids, lines := chArray(q.Get("param_files")), chArray(q.Get("param_"+param))
+	for i, id := range ids {
+		if id == strconv.FormatUint(f.id, 10) && i < len(lines) {
+			n, _ := strconv.Atoi(lines[i])
+			return n
+		}
+	}
+	return 0
 }
 
 // rawSent tells whether the table raw_lines of the request has the line.
@@ -792,6 +823,9 @@ func usageSelected(sql string, c chUsage, who string) bool {
 func (s *fakeCH) match(q url.Values, sql string, f *chFile, e chEvent) bool {
 	param := func(name string) string { return q.Get("param_" + name) }
 	ev := e.ev
+	if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && ev.Line > fakeLineLimit(q, f, "ev_lines") {
+		return false
+	}
 	if !slices.Contains(chArray(param("files")), strconv.FormatUint(f.id, 10)) || !slices.Contains(chArray(param("kinds")), f.kind) {
 		return false
 	}
@@ -1161,15 +1195,15 @@ func TestRawLinesSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}}
-	inDB := []stored{{file: &dbFile{id: 11}}, {file: &dbFile{id: 12}}}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}, e: env{backend: backendDBOnly}}
+	inDB := []stored{{file: &dbFile{id: 11, lines: 3}}, {file: &dbFile{id: 12, lines: 7}}}
 	got, err := d.readRawLines(inDB)
 	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
 		t.Fatalf("raw lines = %+v, %v", got, err)
 	}
 	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
 		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})" +
-		" GROUP BY file_id FORMAT TabSeparated"
+		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) GROUP BY file_id FORMAT TabSeparated"
 	if sql != want {
 		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
 	}

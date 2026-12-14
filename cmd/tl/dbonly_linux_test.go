@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/transcript"
 	"golang.org/x/sys/unix"
 )
 
@@ -185,9 +187,88 @@ func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 			t.Fatalf("live full-ID tail failed for %q: exit=%d stdout=%q stderr=%q opens=%d", tc.ref, code, out.String(), stderr.String(), opens)
 		}
 		records := readShadowRecords(t, journal)
-		if len(records) != 1 || len(records[0].Tail) == 0 || len(records[0].Refused) != 0 || records[0].DBCode != code {
+		if len(records) != 1 || len(records[0].Tail) == 0 || len(records[0].Refused) != 0 || records[0].DBCode != code ||
+			!strings.Contains(strings.Join(records[0].Tail, "\n"), "id="+dbOtherSession+" ") {
 			t.Fatalf("live tail journal: %+v", records)
 		}
+	}
+}
+
+func TestDBOnlyOrdinaryFormsBoundDirtyTranscripts(t *testing.T) {
+	for _, form := range []struct {
+		name string
+		args func(string) []string
+	}{
+		{name: "all window", args: func(_ string) []string {
+			return []string{"--all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", "--role", "all", "--max", "0"}
+		}},
+		{name: "session", args: func(id string) []string { return []string{id, "--role", "all", "--max", "0"} }},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			ch := newFakeCH(t, paths, nil)
+			f := ch.files[1]
+			boundary := f.lines
+			f.dirty, f.ingested, f.size = 1, 123, 0
+			f.lines, f.evLines = boundary, boundary
+			f.raw = append(f.raw, userRecord("2026-10-25T10:21:00.000Z", "DIRTY_AFTER_BOUNDARY_SENTINEL"))
+			f.events = append(f.events, chEvent{ev: transcript.Event{Line: boundary + 1, Time: time.Date(2026, 10, 25, 10, 21, 0, 0, time.UTC), Role: transcript.User, Text: "DIRTY_AFTER_BOUNDARY_SENTINEL"}, seq: 1})
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			opened := watchTranscriptOpens(t, paths[1])
+			args := form.args(dbOtherSession)
+			var out, stderr bytes.Buffer
+			code := start(args, e.now, &out, &stderr)
+			if code != 0 || strings.Contains(out.String(), "DIRTY_AFTER_BOUNDARY_SENTINEL") || opened() {
+				t.Fatalf("dirty ordinary read crossed the loaded boundary: exit=%d stdout sentinel=%v stderr=%q opened=%v", code, strings.Contains(out.String(), "DIRTY_AFTER_BOUNDARY_SENTINEL"), stderr.String(), opened())
+			}
+			if got := strings.Count(stderr.String(), "догружается, учтено строк"); got != 1 || !strings.Contains(stderr.String(), fmt.Sprintf("учтено строк %d", boundary)) {
+				t.Fatalf("dirty transcript warning count/boundary: stderr=%q", stderr.String())
+			}
+			if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("successful dirty read unexpectedly journaled a refusal: stat error=%v", err)
+			}
+		})
+	}
+}
+
+func TestDBOnlyOrdinaryFormsRefuseDirtyWithoutLoadedLines(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ingested uint64 // zero models a rewind; positive models a new dirty file
+		args     func(string) []string
+	}{
+		{name: "rewind all", args: func(_ string) []string {
+			return []string{"--all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z"}
+		}},
+		{name: "new session file", ingested: 5, args: func(id string) []string { return []string{id} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			ch := newFakeCH(t, paths, nil)
+			ch.files[1].dirty, ch.files[1].lines, ch.files[1].evLines = 1, 0, 0
+			ch.files[1].ingested, ch.files[1].size = tc.ingested, 0
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			args := tc.args(dbOtherSession)
+			var out, stderr bytes.Buffer
+			code := start(args, e.now, &out, &stderr)
+			if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "transcript is loaded in part") {
+				t.Fatalf("dirty file without loaded lines was not refused: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != code {
+				t.Fatalf("dirty partial refusal journal: %+v", records)
+			}
+		})
 	}
 }
 
@@ -607,7 +688,7 @@ func watchTranscriptOpenCount(t *testing.T, path string) func() int {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(fd) })
-	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN); err != nil {
+	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN|unix.IN_CLOSE_NOWRITE); err != nil {
 		t.Fatal(err)
 	}
 	return func() int {
@@ -617,6 +698,15 @@ func watchTranscriptOpenCount(t *testing.T, path string) func() int {
 		if err != nil && !errors.Is(err, unix.EAGAIN) {
 			t.Fatal(err)
 		}
-		return n / unix.SizeofInotifyEvent
+		count := 0
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			mask := binary.NativeEndian.Uint32(events[off+4 : off+8])
+			if mask&unix.IN_OPEN != 0 {
+				count++
+			}
+			nameLen := int(binary.NativeEndian.Uint32(events[off+12 : off+16]))
+			off += unix.SizeofInotifyEvent + nameLen
+		}
+		return count
 	}
 }

@@ -49,18 +49,23 @@ func (d *dbPath) waitFrom() time.Time {
 
 // waitParams bound the records of the transcripts by the snapshot and the window.
 func (d *dbPath) waitParams(files []waitFile) map[string]string {
-	ids, lines, gens, from := make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files))
+	ids, lines, eventLines, gens, from := make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files))
 	for i := range files {
 		ids[i], lines[i], gens[i] = files[i].row.ID, uint64(files[i].row.Lines), files[i].gen
+		eventLines[i] = ^uint64(0)
+		if files[i].row.Dirty != 0 {
+			eventLines[i] = uint64(files[i].row.EvLines)
+		}
 		if from[i] = files[i].from; from[i] == 0 {
 			from[i] = lines[i] + 1
 		}
 	}
-	return map[string]string{"files": chUints(ids), "lines": chUints(lines), "gens": chUints(gens), "from": chUints(from), "since": chTime(d.waitFrom()), "ver": strconv.Itoa(waitrec.Version)}
+	return map[string]string{"files": chUints(ids), "lines": chUints(lines), "event_lines": chUints(eventLines), "gens": chUints(gens), "from": chUints(from), "since": chTime(d.waitFrom()), "ver": strconv.Itoa(waitrec.Version)}
 }
 
 const (
-	waitLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	waitLines      = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
+	waitEventLines = "file_id IN {files:Array(UInt64)} AND line <= transform(file_id, {files:Array(UInt64)}, {event_lines:Array(UInt64)}, toUInt64(0))"
 	// waitRows are the rows of wait_calls a call may take: of its version and of the generation of the snapshot.
 	waitRows  = "ver = {ver:UInt16} AND gen = transform(file_id, {files:Array(UInt64)}, {gens:Array(UInt64)}, toUInt64(0)) AND " + waitLines
 	waitFirst = "line >= transform(file_id, {files:Array(UInt64)}, {first:Array(UInt64)}, toUInt64(0))"
@@ -219,7 +224,7 @@ func waitCoveredSQL(whole, compare bool) string {
 	}
 	sql := "SELECT file_id, side, count(), groupBitXor(cityHash64(line, seq, kind, ts)), sumIf(bytes, " + taken + "), minIf(line, " + taken + "), countIf(" + taken + "), min(line) FROM ("
 	if compare {
-		sql += "SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + waitLines + window + " UNION ALL "
+		sql += "SELECT file_id, 'events' AS side, line, seq, toString(role) AS kind, ts, toUInt64(0) AS bytes FROM events WHERE role IN ('cmd', 'out') AND " + waitEventLines + window + " UNION ALL "
 	}
 	sql += "SELECT file_id, 'calls' AS side, line, seq, toString(rec) AS kind, ts, length(command) + length(err_text) AS bytes FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + waitRows + window
 	if whole {
@@ -227,7 +232,7 @@ func waitCoveredSQL(whole, compare bool) string {
 			after("cmd", "call_id") + " OR poll AND " + after("out", "call_id") + " OR message_id != '' AND " + after("cmd", "message_id") + ")" +
 			" UNION ALL SELECT file_id, 'unrecorded', line, toUInt16(0), '', toDateTime64(0, 3, 'UTC'), toUInt64(0) FROM raw ARRAY JOIN extractAll(raw, " + waitIDs + ") AS id" +
 			" PREWHERE file_id IN {unrecorded:Array(UInt64)} AND NOT " + waitFirst +
-			" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + waitFirst + ")" +
+			" AND (file_id, line) IN (SELECT file_id, line FROM events WHERE role = 'cmd' AND " + waitEventLines + " AND file_id IN {unrecorded:Array(UInt64)} AND NOT " + waitFirst + ")" +
 			" WHERE (file_id, id) IN (SELECT file_id, call_id FROM wait_calls WHERE rec IN ('cmd', 'out') AND " + waitRows + " AND " + taken +
 			" UNION ALL SELECT file_id, message_id FROM wait_calls WHERE rec = 'cmd' AND message_id != '' AND " + waitRows + " AND " + taken + ")"
 	}
@@ -397,12 +402,12 @@ func waitCompletedMarkSQL() string {
 }
 
 func waitCompletedOldSQL() string {
-	return "SELECT file_id FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id UNION DISTINCT SELECT file_id FROM events WHERE role = 'cmd' AND " + waitLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id"
+	return "SELECT file_id FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id UNION DISTINCT SELECT file_id FROM events WHERE role = 'cmd' AND " + waitEventLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} GROUP BY file_id"
 }
 
 func waitCompletedRawSQL(covered string) string {
 	return "SELECT file_id, side, count(), groupBitXor(cityHash64(line)), sum(bytes), 0, count(), 0 FROM (" +
-		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND (NOT (` + covered + ") OR (file_id, line) IN (SELECT file_id, line FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} UNION DISTINCT SELECT file_id, line FROM events WHERE role = 'cmd' AND " + waitLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')}))" +
+		"SELECT file_id, 'lines' AS side, line, toUInt64(0) AS bytes FROM raw PREWHERE " + waitLines + " AND " + waitFirst + ` WHERE position(raw, '"CommandExecution"') > 0 AND position(raw, '"exit_code":-') = 0 AND (NOT (` + covered + ") OR (file_id, line) IN (SELECT file_id, line FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')} UNION DISTINCT SELECT file_id, line FROM events WHERE role = 'cmd' AND " + waitEventLines + " AND " + waitFirst + " AND toDateTime(ts) < {retained:DateTime64(3, 'UTC')}))" +
 		" UNION ALL SELECT file_id, 'lines', line, toUInt64(0) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst + " AND toDateTime(ts) >= {retained:DateTime64(3, 'UTC')} AND (" + covered + ")" +
 		" UNION ALL SELECT file_id, 'calls', line, length(command) FROM wait_calls WHERE rec = 'done' AND " + waitRows + " AND " + waitFirst +
 		") GROUP BY file_id, side"

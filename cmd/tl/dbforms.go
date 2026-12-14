@@ -259,6 +259,10 @@ func (d *dbPath) worktimeQuery(ids []uint64, keys bool) (chQuery, error) {
 	}
 	params := map[string]string{"files": chUints(ids), "roles": chStrings(names)}
 	cond := "file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)}"
+	if lines, ok := d.loadedEventLineParams(ids); ok {
+		params["ev_lines"] = chUints(lines)
+		cond += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
+	}
 	if keys {
 		keyCond, keyParams, err := worktimeCondition(d.opts.grep)
 		if err != nil {
@@ -335,7 +339,13 @@ type dbQuestionRowEvent struct {
 }
 
 func (d *dbPath) openQuestionRows(ids []uint64) ([]dbQuestionRowEvent, []string, error) {
-	rows, err := d.query(chQuery{Name: "open-questions-events", SQL: "SELECT file_id, line, toUnixTimestamp64Milli(ts), role, who, text, images FROM events WHERE file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)} AND (role NOT IN ('cmd','out') OR who = 'AskUserQuestion') ORDER BY file_id, line, seq", Params: map[string]string{"files": chUints(ids), "roles": chStrings([]string{"user", "ask", "agent", "cmd", "out"})}})
+	params := map[string]string{"files": chUints(ids), "roles": chStrings([]string{"user", "ask", "agent", "cmd", "out"})}
+	sql := "SELECT file_id, line, toUnixTimestamp64Milli(ts), role, who, text, images FROM events WHERE file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)} AND (role NOT IN ('cmd','out') OR who = 'AskUserQuestion')"
+	if lines, ok := d.loadedEventLineParams(ids); ok {
+		params["ev_lines"] = chUints(lines)
+		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
+	}
+	rows, err := d.query(chQuery{Name: "open-questions-events", SQL: sql + " ORDER BY file_id, line, seq", Params: params})
 	if err != nil {
 		return nil, nil, err
 	}
