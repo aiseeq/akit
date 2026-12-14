@@ -1150,7 +1150,7 @@ func TestRawSummarySQL(t *testing.T) {
 		"/a.jsonl": {id: 11, evLines: 7, kind: "claude"},
 		"/b.jsonl": {id: 12, evLines: 9, kind: "sub"},
 	}
-	d := &dbPath{files: files, rawLines: &transcriptdb.Table{Name: "raw_lines"}, opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
+	d := &dbPath{files: files, filesByID: map[uint64]*dbFile{11: files["/a.jsonl"], 12: files["/b.jsonl"]}, rawLines: &transcriptdb.Table{Name: "raw_lines"}, opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
 		until: time.Date(2026, 10, 25, 11, 0, 0, 0, time.UTC), roles: map[transcript.Role]bool{transcript.User: true, transcript.Agent: true}}}
 	inDB := []stored{{src: source{Path: "/a.jsonl"}, file: &dbFile{id: 11, evLines: 7, kind: "claude"}},
 		{src: source{Path: "/b.jsonl"}, file: &dbFile{id: 12, evLines: 9, kind: "sub"}}}

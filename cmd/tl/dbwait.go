@@ -69,7 +69,9 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		return 0, false, err
 	}
 	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, f: f, trace: e.dbTrace, waitStderr: stderr, waitDirtySeen: make(map[string]bool)}
+	d.deferDirtyNotice = true
 	sources, err := d.waitSources()
+	d.deferDirtyNotice = false
 	if err != nil {
 		return 0, false, err
 	}
@@ -82,7 +84,7 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		for i := range files {
 			f := &files[i]
 			if f.row.Dirty != 0 {
-				if err := d.noteDBOnlyDirty(f.row, f.src.ID); err != nil {
+				if err := d.validateDBOnlyDirty(f.row); err != nil {
 					return 0, false, err
 				}
 			}
@@ -117,6 +119,13 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	res.waitRows = append(res.waitRows, stored.waitRows...)
 	if err := d.waitUnchanged(files); err != nil {
 		return 0, false, err
+	}
+	if d.e.backend == backendDBOnly {
+		for i := range files {
+			if err := d.noteDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
+				return 0, false, err
+			}
+		}
 	}
 	return reportWaitOutput(res, sources, opts, stdout, stderr), false, nil
 }

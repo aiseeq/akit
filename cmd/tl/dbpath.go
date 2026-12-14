@@ -97,16 +97,18 @@ type dbPath struct {
 	e             env
 	f             *filter
 	files         map[string]*dbFile
+	filesByID     map[uint64]*dbFile
 	tailReads     map[string]*dbOnlyTailRead
 	answerSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
-	rawLines      *transcriptdb.Table
-	trace         io.Writer
-	waitQueryTest func(chQuery) ([][]string, error)
-	waitReadAll   bool // a failed completion comparison requires the lines, including transcripts the event index missed
-	waitStderr    io.Writer
-	waitDirtyMu   sync.Mutex
-	waitDirtySeen map[string]bool
+	rawLines         *transcriptdb.Table
+	trace            io.Writer
+	waitQueryTest    func(chQuery) ([][]string, error)
+	waitReadAll      bool // a failed completion comparison requires the lines, including transcripts the event index missed
+	waitStderr       io.Writer
+	waitDirtyMu      sync.Mutex
+	waitDirtySeen    map[string]bool
+	deferDirtyNotice bool // waitSources resolves names but does not choose the snapshot that answers the call
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }
@@ -317,12 +319,7 @@ func (d *dbPath) checkDBOnlyFile(f *dbFile, id string) error {
 // fileSnapshot is the files FINAL row whose id a query reads. All database-only row limits come from this snapshot,
 // including clean files; never substitute an unlimited boundary for a clean row.
 func (d *dbPath) fileSnapshot(id uint64) *dbFile {
-	for _, f := range d.files {
-		if f.id == id {
-			return f
-		}
-	}
-	return nil
+	return d.filesByID[id]
 }
 
 func (d *dbPath) snapshotLineParams(ids []uint64, events bool) []uint64 {
@@ -355,12 +352,11 @@ func newTranscriptDBFile(id uint64, path, kind, session, parent, description str
 
 // noteDBOnlyDirty is shared by wait and ordinary database forms. Lines is the trusted boundary of an in-progress load.
 func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
-	if row.Dirty == 0 {
-		return nil
+	if err := d.validateDBOnlyDirty(row); err != nil {
+		return err
 	}
-	if row.Lines == 0 {
-		return fmt.Errorf("transcript is loaded in part (dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d)",
-			row.Dirty, row.Ingested, row.Size, row.Lines, row.EvLines)
+	if row.Dirty == 0 || d.deferDirtyNotice {
+		return nil
 	}
 	d.waitDirtyMu.Lock()
 	defer d.waitDirtyMu.Unlock()
@@ -372,6 +368,14 @@ func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
 		if d.waitStderr != nil {
 			fmt.Fprintf(d.waitStderr, "%s: догружается, учтено строк %d\n", id, row.Lines)
 		}
+	}
+	return nil
+}
+
+func (d *dbPath) validateDBOnlyDirty(row transcriptdb.File) error {
+	if row.Dirty != 0 && row.Lines == 0 {
+		return fmt.Errorf("transcript is loaded in part (dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d)",
+			row.Dirty, row.Ingested, row.Size, row.Lines, row.EvLines)
 	}
 	return nil
 }
@@ -411,6 +415,7 @@ func (d *dbPath) loadFiles() error {
 		return err
 	}
 	d.files = make(map[string]*dbFile, len(rows))
+	d.filesByID = make(map[uint64]*dbFile, len(rows))
 	for _, row := range rows {
 		if len(row) != 20 {
 			return fmt.Errorf("files: %d fields in a row, want 20", len(row))
@@ -433,7 +438,11 @@ func (d *dbPath) loadFiles() error {
 		if old := d.files[f.path]; old != nil && old.loaded.After(f.loaded) {
 			continue
 		}
+		if old := d.files[f.path]; old != nil && old.id != f.id {
+			delete(d.filesByID, old.id)
+		}
 		d.files[f.path] = f
+		d.filesByID[f.id] = f
 	}
 	// --until leaves out of --all the transcripts that start after it; a session call names its transcripts.
 	if d.opts.all && !d.opts.until.IsZero() {
@@ -1780,10 +1789,6 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
 		return src, nil, transcript.ErrEventQuery
 	}
-	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
-		addDBOnlyRefusal(d.e, err.Error())
-		return src, nil, err
-	}
 	limit := file.lines
 	if d.e.backend == backendDBOnly {
 		limit = min(limit, file.evLines)
@@ -1801,8 +1806,21 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 		lines = append(lines, refs[i].line)
 	}
 	if len(tailRefs) != 0 {
-		_, _ = d.dbOnlyLiveTail(tailRefs)
+		tail, handled := d.dbOnlyLiveTail(tailRefs)
+		if handled && tail.err != nil {
+			return src, nil, tail.err
+		}
+		if !handled {
+			if err := d.checkDBOnlyFile(file, src.ID); err != nil {
+				addDBOnlyRefusal(d.e, err.Error())
+				return src, nil, err
+			}
+		}
 		return src, nil, transcript.ErrEventQuery
+	}
+	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
+		addDBOnlyRefusal(d.e, err.Error())
+		return src, nil, err
 	}
 	byLine, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
 	return src, byLine, err
@@ -1883,6 +1901,25 @@ func (d *dbPath) checkDBOnlyRefFile(src transcript.Source) error {
 	return nil
 }
 
+func (d *dbPath) dbOnlyRefEvents(ref eventRef, src transcript.Source, err error) (transcript.Source, []transcript.Event, error) {
+	if errors.Is(err, transcript.ErrEventQuery) {
+		tail, handled, tailErr := d.dbOnlyTailForRef(ref)
+		if handled && tailErr == nil {
+			return tail.src, tail.events, nil
+		}
+		if tailErr != nil {
+			err = tailErr
+		} else if !handled {
+			if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
+				return src, nil, dirtyErr
+			}
+		}
+	}
+	err = fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
+	addDBOnlyRefusal(d.e, err.Error())
+	return src, nil, err
+}
+
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
 	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
 	if !strings.HasPrefix(ref.id, idPrefix) {
@@ -1893,8 +1930,10 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 	}
 	src, _, events, err := d.findEvents(fullRef)
-	if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
-		return 0, dirtyErr
+	if !(d.e.backend == backendDBOnly && errors.Is(err, transcript.ErrEventQuery)) {
+		if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
+			return 0, dirtyErr
+		}
 	}
 	if err != nil {
 		if !canReadRefFiles(err) {
@@ -1907,19 +1946,11 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			return failureCode(err), nil
 		}
 		if d.e.backend == backendDBOnly {
-			if errors.Is(err, transcript.ErrEventQuery) {
-				tail, handled, tailErr := d.dbOnlyTailForRef(ref)
-				if handled && tailErr == nil {
-					src, events = tail.src, tail.events
-					goto printReference
-				}
-				if tailErr != nil {
-					err = tailErr
-				}
+			src, events, err = d.dbOnlyRefEvents(ref, src, err)
+			if err != nil {
+				return 0, err
 			}
-			err = fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
-			addDBOnlyRefusal(d.e, err.Error())
-			return 0, err
+			goto printReference
 		}
 		roots := transcript.EventRootsForHome(d.e.home)
 		var fileSrc transcript.Source
@@ -2138,11 +2169,11 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 				if file.id == 0 {
 					return src, refs[0].line, nil, transcript.ErrEventQuery
 				}
-				if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
-					return src, refs[0].line, nil, dirtyErr
-				}
 				if refs[0].line < 1 || refs[0].line > file.evLines {
 					return src, refs[0].line, nil, transcript.ErrEventQuery
+				}
+				if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
+					return src, refs[0].line, nil, dirtyErr
 				}
 				byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
 				if queryErr != nil {
@@ -2165,7 +2196,7 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)
 	}
-	if d.e.backend == backendDBOnly {
+	if d.e.backend == backendDBOnly && !errors.Is(err, transcript.ErrEventQuery) {
 		if file := d.fileAt(src.Path); file != nil {
 			if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
 				return src, line, nil, dirtyErr

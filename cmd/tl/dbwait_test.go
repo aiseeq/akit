@@ -567,6 +567,62 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 	}
 }
 
+func dirtyNamedWaitFixture(t *testing.T) (env, *waitCH, []string, int) {
+	t.Helper()
+	e, files, _ := waitCorpus(t)
+	ch := waitServer(t, files)
+	var finalLines int
+	for _, f := range ch.files {
+		if f.path == files["plain"] {
+			f.dirty = 1 // resolving the session sees this earlier row.
+			finalLines = f.lines - 1
+		}
+	}
+	ch.row = func(name string, _ int, f *chFile, row *waitFileRow) {
+		if f.path == files["plain"] && name == "wait-files" {
+			row.dirty = 1
+			row.lines-- // the answer snapshot advances/recedes after name resolution.
+			row.evLines = min(row.evLines, row.lines)
+		}
+	}
+	dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+	return e, ch, []string{"00000011-0000", "--wait-all"}, finalLines
+}
+
+func TestDBOnlyNamedWaitWarnsForFinalSnapshot(t *testing.T) {
+	e, _, args, finalLines := dirtyNamedWaitFixture(t)
+	t.Setenv("GRAFT_THREADS", "1") // this process is the one that builds the answer.
+	old := heavyThreshold
+	heavyThreshold = 1
+	t.Cleanup(func() { heavyThreshold = old })
+	var out, stderr bytes.Buffer
+	if code := start(args, e.now, &out, &stderr); code >= exitUsage {
+		t.Fatalf("answer process failed: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+	wantNotice := fmt.Sprintf("00000011: догружается, учтено строк %d", finalLines)
+	if finalLines == 0 || !strings.Contains(stderr.String(), wantNotice) || strings.Count(stderr.String(), "догружается, учтено строк") != 1 {
+		t.Fatalf("notice did not describe the answer snapshot exactly once: final lines=%d stdout=%q stderr=%q", finalLines, out.String(), stderr.String())
+	}
+}
+
+func TestDBOnlyQueuedWaitParentDoesNotWarn(t *testing.T) {
+	e, _, args, _ := dirtyNamedWaitFixture(t)
+	dir := t.TempDir()
+	graft := filepath.Join(dir, "graft")
+	if err := os.WriteFile(graft, []byte("#!/bin/sh\necho queued\nexit 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	unsetEnv(t, "GRAFT_THREADS")
+	old := heavyThreshold
+	heavyThreshold = 1
+	t.Cleanup(func() { heavyThreshold = old })
+	var out, stderr bytes.Buffer
+	if code := start(args, e.now, &out, &stderr); code != 5 || strings.Contains(stderr.String(), "догружается, учтено строк") {
+		t.Fatalf("queued parent printed a notice or lost queue status: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+}
+
 func TestDBOnlyWaitRefusesDirtyTranscriptWithNoLoadedLines(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -194,6 +194,33 @@ func TestDBOnlyLiveFullIDReadsUnloadedLinesAndRanges(t *testing.T) {
 	}
 }
 
+func TestDBOnlyLiveTailAllowsDirtyZeroLineSnapshot(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	f := ch.files[1]
+	f.dirty, f.lines, f.evLines = 1, 0, 0
+	f.ingested, f.size = 123, 0
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	nameLiveSession(t, e.home, "active-dirty-tail", dbOtherSession)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	opens := watchTranscriptOpenCount(t, paths[1])
+	line := len(f.raw)
+	var out, stderr bytes.Buffer
+	code := start([]string{fmt.Sprintf("%s:%d", dbOtherSession, line)}, e.now, &out, &stderr)
+	if code != 0 || out.Len() == 0 || opens() != 1 || strings.Contains(stderr.String(), "loaded in part") {
+		t.Fatalf("dirty live tail did not use the live-tail path: exit=%d stdout=%q stderr=%q opens=%d", code, out.String(), stderr.String(), opens())
+	}
+	records := readShadowRecords(t, journal)
+	if len(records) != 1 || len(records[0].Tail) != 1 || len(records[0].Refused) != 0 || records[0].DBCode != code ||
+		!strings.Contains(records[0].Tail[0], "id="+dbOtherSession+" ") {
+		t.Fatalf("dirty live-tail journal: %+v", records)
+	}
+}
+
 func TestDBOnlyOrdinaryFormsBoundDirtyTranscripts(t *testing.T) {
 	for _, form := range []struct {
 		name string

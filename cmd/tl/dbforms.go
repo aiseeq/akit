@@ -127,6 +127,10 @@ func (d *dbPath) loadWorktimeParentKeys(activeSources []source, activities map[s
 				return fmt.Errorf("worktime parent files: %w", p.err)
 			}
 			d.files[row[1]] = parent
+			if d.filesByID == nil {
+				d.filesByID = make(map[uint64]*dbFile)
+			}
+			d.filesByID[parent.id] = parent
 		}
 	}
 	for _, src := range activeSources {
