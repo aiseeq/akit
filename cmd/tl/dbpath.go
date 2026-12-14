@@ -299,12 +299,44 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 		if f == nil || f.dirty == 0 {
 			continue
 		}
-		row := newTranscriptDBFile(f.id, f.path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size)
-		if err := d.noteDBOnlyDirty(row, src.ID); err != nil {
+		if err := d.checkDBOnlyFile(f, src.ID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *dbPath) checkDBOnlyFile(f *dbFile, id string) error {
+	if d.e.backend != backendDBOnly || f == nil {
+		return nil
+	}
+	row := newTranscriptDBFile(f.id, f.path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size)
+	return d.noteDBOnlyDirty(row, id)
+}
+
+// fileSnapshot is the files FINAL row whose id a query reads. All database-only row limits come from this snapshot,
+// including clean files; never substitute an unlimited boundary for a clean row.
+func (d *dbPath) fileSnapshot(id uint64) *dbFile {
+	for _, f := range d.files {
+		if f.id == id {
+			return f
+		}
+	}
+	return nil
+}
+
+func (d *dbPath) snapshotLineParams(ids []uint64, events bool) []uint64 {
+	lines := make([]uint64, len(ids))
+	for i, id := range ids {
+		if f := d.fileSnapshot(id); f != nil {
+			if events {
+				lines[i] = uint64(f.evLines)
+			} else {
+				lines[i] = uint64(f.lines)
+			}
+		}
+	}
+	return lines
 }
 
 // loadedEventLineParams returns event-line boundaries for database-only queries. Other backends keep their prior
@@ -313,22 +345,7 @@ func (d *dbPath) loadedEventLineParams(ids []uint64) ([]uint64, bool) {
 	if d.e.backend != backendDBOnly {
 		return nil, false
 	}
-	byID := make(map[uint64]*dbFile, len(d.files))
-	for _, f := range d.files {
-		byID[f.id] = f
-	}
-	lines := make([]uint64, len(ids))
-	for i, id := range ids {
-		if f := byID[id]; f != nil {
-			// Keep the old unrestricted query for clean rows. Only dirty snapshots need a loaded boundary.
-			lines[i] = ^uint64(0)
-			if f.dirty == 0 {
-				continue
-			}
-			lines[i] = uint64(f.evLines)
-		}
-	}
-	return lines, true
+	return d.snapshotLineParams(ids, true), true
 }
 
 func newTranscriptDBFile(id uint64, path, kind, session, parent, description string, lines, evLines int, dirty uint8, ingested, size uint64) transcriptdb.File {
@@ -481,15 +498,7 @@ func (d *dbPath) loadFileStartRows(ids []uint64, byID map[uint64]*dbFile, linePr
 	params := map[string]string{"files": chUints(ids)}
 	sql := "SELECT file_id, line, JSONExtractString(raw, 'timestamp') FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + linePredicate
 	if d.e.backend == backendDBOnly {
-		lines := make([]uint64, len(ids))
-		for i, id := range ids {
-			if f := byID[id]; f != nil {
-				lines[i] = ^uint64(0)
-				if f.dirty != 0 {
-					lines[i] = uint64(f.lines)
-				}
-			}
-		}
+		lines := d.snapshotLineParams(ids, false)
 		params["file_lines"] = chUints(lines)
 		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
 	}
@@ -862,13 +871,7 @@ func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 	params["files"] = chUints(ids)
 	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond
 	if d.e.backend == backendDBOnly {
-		lines := make([]uint64, len(inDB))
-		for i, s := range inDB {
-			lines[i] = ^uint64(0)
-			if s.file.dirty != 0 {
-				lines[i] = uint64(s.file.lines)
-			}
-		}
+		lines := d.snapshotLineParams(ids, false)
 		params["file_lines"] = chUints(lines)
 		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
 	}
@@ -1047,12 +1050,12 @@ func (d *dbPath) rawSummary(ctx context.Context, inDB []stored) rawSummary {
 // rawSummaryQuery is rawSummarySQL over the files of inDB with the filters of the call.
 func (d *dbPath) rawSummaryQuery(inDB []stored) (chQuery, error) {
 	ids := make([]uint64, len(inDB))
-	evLines := make([]uint64, len(inDB))
 	kindSet := map[string]bool{}
 	for i, s := range inDB {
-		ids[i], evLines[i] = s.file.id, uint64(s.file.evLines)
+		ids[i] = s.file.id
 		kindSet[storedKind(s)] = true
 	}
+	evLines := d.snapshotLineParams(ids, true)
 	names := make([]string, len(transcript.Roles))
 	for i, role := range transcript.Roles {
 		names[i] = string(role)
@@ -1137,13 +1140,7 @@ func (d *dbPath) badLines(inDB []stored, out map[string]badLines) error {
 	params := map[string]string{"files": chUints(ids)}
 	sql := "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)}"
 	if d.e.backend == backendDBOnly {
-		lines := make([]uint64, len(ids))
-		for i, id := range ids {
-			lines[i] = ^uint64(0)
-			if byID[id].file.dirty != 0 {
-				lines[i] = uint64(byID[id].file.lines)
-			}
-		}
+		lines := d.snapshotLineParams(ids, false)
 		params["file_lines"] = chUints(lines)
 		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
 	}
@@ -1783,6 +1780,10 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
 		return src, nil, transcript.ErrEventQuery
 	}
+	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
+		addDBOnlyRefusal(d.e, err.Error())
+		return src, nil, err
+	}
 	limit := file.lines
 	if d.e.backend == backendDBOnly {
 		limit = min(limit, file.evLines)
@@ -1869,6 +1870,19 @@ func canReadRefFiles(err error) bool {
 	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase)
 }
 
+func (d *dbPath) checkDBOnlyRefFile(src transcript.Source) error {
+	if d.e.backend != backendDBOnly {
+		return nil
+	}
+	if file := d.fileAt(src.Path); file != nil {
+		if err := d.checkDBOnlyFile(file, src.ID); err != nil {
+			addDBOnlyRefusal(d.e, err.Error())
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
 	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
 	if !strings.HasPrefix(ref.id, idPrefix) {
@@ -1879,6 +1893,9 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		}
 	}
 	src, _, events, err := d.findEvents(fullRef)
+	if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
+		return 0, dirtyErr
+	}
 	if err != nil {
 		if !canReadRefFiles(err) {
 			if d.e.backend != backendDBOnly {
@@ -2118,7 +2135,13 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 			}
 			file := d.fileAt(src.Path)
 			if file != nil && file.kind == "claude" && filepath.Base(file.path) == strings.TrimPrefix(refs[0].id, idPrefix)+".jsonl" {
-				if file.id == 0 || refs[0].line < 1 || refs[0].line > file.evLines {
+				if file.id == 0 {
+					return src, refs[0].line, nil, transcript.ErrEventQuery
+				}
+				if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
+					return src, refs[0].line, nil, dirtyErr
+				}
+				if refs[0].line < 1 || refs[0].line > file.evLines {
 					return src, refs[0].line, nil, transcript.ErrEventQuery
 				}
 				byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
@@ -2141,6 +2164,13 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)
+	}
+	if d.e.backend == backendDBOnly {
+		if file := d.fileAt(src.Path); file != nil {
+			if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
+				return src, line, nil, dirtyErr
+			}
+		}
 	}
 	return src, line, events, err
 }

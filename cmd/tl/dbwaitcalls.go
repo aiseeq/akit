@@ -52,10 +52,7 @@ func (d *dbPath) waitParams(files []waitFile) map[string]string {
 	ids, lines, eventLines, gens, from := make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files)), make([]uint64, len(files))
 	for i := range files {
 		ids[i], lines[i], gens[i] = files[i].row.ID, uint64(files[i].row.Lines), files[i].gen
-		eventLines[i] = ^uint64(0)
-		if files[i].row.Dirty != 0 {
-			eventLines[i] = uint64(files[i].row.EvLines)
-		}
+		eventLines[i] = uint64(files[i].row.EvLines)
 		if from[i] = files[i].from; from[i] == 0 {
 			from[i] = lines[i] + 1
 		}

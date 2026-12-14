@@ -405,10 +405,6 @@ func (d *dbPath) waitSelect(files []waitFile) (selected []waitFile, scanned int6
 
 // waitAsk finds by the database which of the transcripts run the program.
 func (d *dbPath) waitAsk(files []waitFile) (matched map[uint64]bool, scanned int64, err error) {
-	ids := make([]uint64, len(files))
-	for i := range files {
-		ids[i] = files[i].row.ID
-	}
 	called, err := d.waitCommands(files)
 	if err != nil {
 		return nil, 0, err
@@ -478,10 +474,7 @@ func waitIDsAndLines(files []waitFile) ([]uint64, []uint64) {
 	ids, lines := make([]uint64, len(files)), make([]uint64, len(files))
 	for i := range files {
 		file := &files[i]
-		ids[i], lines[i] = file.row.ID, ^uint64(0)
-		if file.row.Dirty != 0 {
-			lines[i] = uint64(file.row.Lines)
-		}
+		ids[i], lines[i] = file.row.ID, uint64(file.row.Lines)
 	}
 	return ids, lines
 }
@@ -490,10 +483,7 @@ func waitIDsAndEventLines(files []waitFile) ([]uint64, []uint64) {
 	ids, eventLines := make([]uint64, len(files)), make([]uint64, len(files))
 	for i := range files {
 		file := &files[i]
-		ids[i], eventLines[i] = file.row.ID, ^uint64(0)
-		if file.row.Dirty != 0 {
-			eventLines[i] = uint64(file.row.EvLines)
-		}
+		ids[i], eventLines[i] = file.row.ID, uint64(file.row.EvLines)
 	}
 	return ids, eventLines
 }

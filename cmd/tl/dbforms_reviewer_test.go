@@ -175,6 +175,41 @@ func TestReviewerDBForms(t *testing.T) {
 		probeCompare(t, e, "parent before since", "--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z")
 	})
 
+	t.Run("dirty-parent-uses-file-snapshot", func(t *testing.T) {
+		e := fakeHome(t)
+		parent := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000312.jsonl")
+		child := filepath.Join(strings.TrimSuffix(parent, ".jsonl"), "subagents", "agent-a1b2c3d4e5f6.jsonl")
+		start := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
+		writeWorkFile(t, parent, []string{workRecord(t, "user", start, "PARENTKEY", ""), workRecord(t, "agent", start.Add(20*time.Minute), "parent active", "")})
+		writeWorkFile(t, child, []string{workRecord(t, "user", start.Add(20*time.Minute), "PARENTKEY", ""), workRecord(t, "agent", start.Add(time.Hour), "child done", "")})
+		if err := os.Chtimes(parent, start.Add(20*time.Minute), start.Add(20*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		ch := newFakeCH(t, []string{parent, child}, nil)
+		srv := httptest.NewServer(ch)
+		defer srv.Close()
+		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.backend = backendDBOnly
+		args := []string{"--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z"}
+		_, want, _ := runTL(t, e, args...)
+
+		// The parent is fetched separately from files FINAL because its mtime is before --since.
+		// Its newer dirty event must not extend worktime beyond the selected files snapshot.
+		parentFile := ch.files[0]
+		parentFile.dirty, parentFile.ingested, parentFile.size = 1, 123, 0
+		parentFile.lines, parentFile.evLines = 2, 2
+		parentFile.raw = append(parentFile.raw, workRecord(t, "agent", start.Add(75*time.Minute), "DIRTY_PARENT_SENTINEL", ""))
+		parentFile.events = append(parentFile.events, chEvent{ev: transcript.Event{Line: 3, Time: start.Add(75 * time.Minute), Role: transcript.Agent, Text: "DIRTY_PARENT_SENTINEL"}, seq: 1})
+		var stderr string
+		_, got, stderr := runTL(t, e, args...)
+		if got != want {
+			t.Fatalf("worktime included parent event beyond its loaded snapshot: got=%q want=%q", got, want)
+		}
+		if strings.Count(stderr, "догружается, учтено строк") != 1 || !strings.Contains(stderr, "учтено строк 2") {
+			t.Fatalf("separately loaded dirty parent warning: %q", stderr)
+		}
+	})
+
 	t.Run("chunk-boundaries", func(t *testing.T) {
 		e := fakeHome(t)
 		dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")

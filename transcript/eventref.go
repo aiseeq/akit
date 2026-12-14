@@ -178,7 +178,13 @@ func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files 
 	}
 	if client != nil && file != nil && file.ID != 0 && uint64(line) <= lineLimit {
 		if transcriptdb.IsCodexKind(file.Kind) {
-			events, err := rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
+			var events []Event
+			var err error
+			if roots.databaseOnly {
+				events, err = rawEventsFromDBWithLineLimit(ctx, client, file.ID, line, file.Lines)
+			} else {
+				events, err = rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
+			}
 			if err != nil {
 				return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
 			}
@@ -298,10 +304,18 @@ func eventFileCandidates(files []transcriptdb.File) ([]Source, []Source, []Sourc
 }
 
 func rawEventsFromDB(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32) ([]Event, error) {
-	return rawEventsFromDBWithReadHook(ctx, client, fileID, line, totalLines, nil)
+	return rawEventsFromDBReadHookLimit(ctx, client, fileID, line, totalLines, nil, false)
+}
+
+func rawEventsFromDBWithLineLimit(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32) ([]Event, error) {
+	return rawEventsFromDBReadHookLimit(ctx, client, fileID, line, totalLines, nil, true)
 }
 
 func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, partialRead func()) ([]Event, error) {
+	return rawEventsFromDBReadHookLimit(ctx, client, fileID, line, totalLines, partialRead, false)
+}
+
+func rawEventsFromDBReadHookLimit(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, partialRead func(), bounded bool) ([]Event, error) {
 	pr, pw := io.Pipe()
 	writerDone := make(chan rawRowsResult, 1)
 	var targetFound bool
@@ -315,7 +329,7 @@ func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, file
 		}
 	})
 	go func() {
-		writerDone <- writeRawRows(ctx, client, pw, fileID, line, totalLines)
+		writerDone <- writeRawRows(ctx, client, pw, fileID, line, totalLines, bounded)
 	}()
 	var events []Event
 	_, readErr := ReadReader("database raw", reader, nil, func(ev Event) {
@@ -344,9 +358,14 @@ type rawRowsResult struct {
 	err  error
 }
 
-func writeRawRows(ctx context.Context, client EventDBReader, pw *io.PipeWriter, fileID uint64, line int, totalLines uint32) rawRowsResult {
-	query := transcriptdb.Query{Name: "raw", SQL: "SELECT line, raw FROM raw " +
-		"WHERE file_id = {file:UInt64} ORDER BY line", Params: map[string]string{"file": strconv.FormatUint(fileID, 10)}}
+func writeRawRows(ctx context.Context, client EventDBReader, pw *io.PipeWriter, fileID uint64, line int, totalLines uint32, bounded bool) rawRowsResult {
+	sql := "SELECT line, raw FROM raw WHERE file_id = {file:UInt64}"
+	params := map[string]string{"file": strconv.FormatUint(fileID, 10)}
+	if bounded {
+		sql += " AND line <= {max_line:UInt32}"
+		params["max_line"] = strconv.FormatUint(uint64(totalLines), 10)
+	}
+	query := transcriptdb.Query{Name: "raw", SQL: sql + " ORDER BY line", Params: params}
 	expected := 1
 	rows := 0
 	err := client.EachTSV(ctx, query, func(row []string) error {

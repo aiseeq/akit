@@ -191,6 +191,42 @@ func TestRawEventsFromDBRejectsTruncatedCodexTail(t *testing.T) {
 	}
 }
 
+func TestFindEventsInFilesCodexRawHonorsSnapshotLines(t *testing.T) {
+	const id = "01a254b4-6b50-78e0-b8df-dd0a88d852a5"
+	rows := []string{
+		`{"type":"session_meta","payload":{"id":"s","cwd":"/w","originator":"codex-tui"}}`,
+		`{"timestamp":"2026-10-25T10:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}`,
+		`{"timestamp":"2026-10-25T10:00:01.001Z","type":"event_msg","payload":{"type":"agent_message","message":"DIRTY_AFTER_BOUNDARY_SENTINEL"}}`,
+	}
+	var query transcriptdb.Query
+	client := eventDBStreamFunc(func(_ context.Context, q transcriptdb.Query, fn func([]string) error) error {
+		query = q
+		for i, raw := range rows {
+			if q.Params["max_line"] == "2" && i+1 > 2 {
+				continue
+			}
+			if err := fn([]string{strconv.Itoa(i + 1), raw}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	path := filepath.Join(t.TempDir(), id+".jsonl") // absent: use the rotated-file database path
+	files := []transcriptdb.File{{ID: 73, Path: path, Session: id, Kind: "codex", Lines: 2, EvLines: 2}}
+	roots := EventRootsForHome(t.TempDir())
+	roots.DatabaseSemantics, roots.RequireLiveCandidate = true, true
+	events, _, got, err := FindEventsInFiles(context.Background(), id+":2", roots, files, client, EventLookupOptions{DatabaseOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events.Path != path || len(got) != 1 || got[0].Role != User || got[0].Text != "hello" {
+		t.Fatalf("snapshot Codex event = (%+v, %+v), want line 2 parsed without line 3", events, got)
+	}
+	if !strings.Contains(query.SQL, "line <= {max_line:UInt32}") || query.Params["max_line"] != "2" {
+		t.Fatalf("Codex raw query did not carry the snapshot boundary: %+v", query)
+	}
+}
+
 func TestFindEventsInFilesRawMissingRowsAreErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

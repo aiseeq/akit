@@ -272,6 +272,80 @@ func TestDBOnlyOrdinaryFormsRefuseDirtyWithoutLoadedLines(t *testing.T) {
 	}
 }
 
+func TestDBOnlyREFHonorsDirtySnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		boundary int
+		wantCode int
+	}{
+		{name: "loaded line", boundary: 2, wantCode: 0},
+		{name: "rewound file", boundary: 0, wantCode: exitUsage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			ch := newFakeCH(t, paths, nil)
+			f := ch.files[1]
+			f.dirty, f.ingested, f.size = 1, 123, 0
+			f.lines, f.evLines = tc.boundary, tc.boundary
+			f.raw = append(f.raw, userRecord("2026-10-25T10:21:00.000Z", "REF_AFTER_DIRTY_BOUNDARY_SENTINEL"))
+			f.events = append(f.events, chEvent{ev: transcript.Event{Line: tc.boundary + 1, Time: time.Date(2026, 10, 25, 10, 21, 0, 0, time.UTC), Role: transcript.User, Text: "REF_AFTER_DIRTY_BOUNDARY_SENTINEL"}, seq: 1})
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			opened := watchTranscriptOpens(t, paths[1])
+			var out, stderr bytes.Buffer
+			code := start([]string{dbOtherSession + ":2"}, e.now, &out, &stderr)
+			if code != tc.wantCode || opened() || strings.Contains(out.String(), "REF_AFTER_DIRTY_BOUNDARY_SENTINEL") {
+				t.Fatalf("REF crossed or ignored dirty snapshot: exit=%d want=%d stdout=%q stderr=%q opened=%v", code, tc.wantCode, out.String(), stderr.String(), opened())
+			}
+			if tc.boundary > 0 {
+				if strings.Count(stderr.String(), "догружается, учтено строк") != 1 {
+					t.Fatalf("loaded REF did not use one warned snapshot: stdout=%q stderr=%q", out.String(), stderr.String())
+				}
+				if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("successful dirty REF journaled a refusal: stat error=%v", err)
+				}
+			} else {
+				records := readShadowRecords(t, journal)
+				if len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != exitUsage {
+					t.Fatalf("dirty REF without loaded lines was not journaled: %+v", records)
+				}
+			}
+		})
+	}
+}
+
+func TestDBOnlyUsageHonorsCleanEventSnapshot(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths[:1], nil)
+	f := ch.files[0]
+	if f.evLines < 1 {
+		t.Fatal("fixture must contain a loaded event")
+	}
+	f.evLines = 1 // The later event remains present in events, as in a loader race after files was selected.
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	var out, stderr bytes.Buffer
+	code := start([]string{"--usage", "--all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z"}, e.now, &out, &stderr)
+	if code != exitNone {
+		t.Fatalf("usage query failed: exit=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(out.String(), "no model replies with usage") {
+		t.Fatalf("usage included events beyond the clean files snapshot: %q", out.String())
+	}
+	// This query used to substitute an unbounded line limit for clean files rows.
+	ch.mu.Lock()
+	queries := strings.Join(ch.usageSQL, "\n")
+	ch.mu.Unlock()
+	if !strings.Contains(queries, "line <= transform(file_id") || !strings.Contains(queries, "{ev_lines:Array(UInt64)}") {
+		t.Fatal("usage events query did not apply the files snapshot ev_lines")
+	}
+}
+
 func TestDBOnlyLiveTailRejectsNonFullRefsAndDeadSession(t *testing.T) {
 	for _, tc := range []struct {
 		name string

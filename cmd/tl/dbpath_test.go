@@ -357,7 +357,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		paths := chArray(param("paths"))
 		for _, f := range s.files {
 			if slices.Contains(paths, f.path) {
-				row(f.id, f.path, f.session)
+				row(f.id, f.path, f.session, f.lines, f.evLines, f.dirty, f.ingested, f.size)
 			}
 		}
 	case "raw-lines":
@@ -1146,7 +1146,11 @@ func TestRawHiddenSummaryDeduplicatesMergedRoles(t *testing.T) {
 // TestRawSummarySQL pins the text of the summary: the fake server answers it from its own count, so a change of a
 // condition in the query is caught here and not by the summary line.
 func TestRawSummarySQL(t *testing.T) {
-	d := &dbPath{rawLines: &transcriptdb.Table{Name: "raw_lines"}, opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
+	files := map[string]*dbFile{
+		"/a.jsonl": {id: 11, evLines: 7, kind: "claude"},
+		"/b.jsonl": {id: 12, evLines: 9, kind: "sub"},
+	}
+	d := &dbPath{files: files, rawLines: &transcriptdb.Table{Name: "raw_lines"}, opts: options{raw: `"model": ?"x`, grep: "deploy", since: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC),
 		until: time.Date(2026, 10, 25, 11, 0, 0, 0, time.UTC), roles: map[transcript.Role]bool{transcript.User: true, transcript.Agent: true}}}
 	inDB := []stored{{src: source{Path: "/a.jsonl"}, file: &dbFile{id: 11, evLines: 7, kind: "claude"}},
 		{src: source{Path: "/b.jsonl"}, file: &dbFile{id: 12, evLines: 9, kind: "sub"}}}

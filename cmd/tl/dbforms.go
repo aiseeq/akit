@@ -112,19 +112,21 @@ func (d *dbPath) loadWorktimeParentKeys(activeSources []source, activities map[s
 		for path := range uniquePaths {
 			paths = append(paths, path)
 		}
-		rows, err := d.query(chQuery{Name: "worktime-parent-files", SQL: "SELECT file_id, path, session FROM files FINAL WHERE path IN {paths:Array(String)}", Params: map[string]string{"paths": chStrings(paths)}})
+		rows, err := d.query(chQuery{Name: "worktime-parent-files", SQL: "SELECT file_id, path, session, lines, ev_lines, dirty, ingested, size FROM files FINAL WHERE path IN {paths:Array(String)}", Params: map[string]string{"paths": chStrings(paths)}})
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if len(row) != 3 {
-				return fmt.Errorf("worktime parent files: got %d fields, want 3", len(row))
+			if len(row) != 8 {
+				return fmt.Errorf("worktime parent files: got %d fields, want 8", len(row))
 			}
-			id, err := strconv.ParseUint(row[0], 10, 64)
-			if err != nil {
-				return fmt.Errorf("worktime parent files: %w", err)
+			p := fields{row: row}
+			parent := &dbFile{id: p.uint(0), path: row[1], session: row[2], lines: p.int(3), evLines: p.int(4),
+				dirty: p.int(5), ingested: p.uint(6), size: p.uint(7)}
+			if p.err != nil {
+				return fmt.Errorf("worktime parent files: %w", p.err)
 			}
-			d.files[row[1]] = &dbFile{id: id, path: row[1], session: row[2]}
+			d.files[row[1]] = parent
 		}
 	}
 	for _, src := range activeSources {
@@ -192,6 +194,14 @@ func (d *dbPath) worktimeRows(ids []uint64, byID map[uint64]source, keys bool) (
 	result := map[string][]time.Time{}
 	if len(ids) == 0 {
 		return result, nil
+	}
+	for _, id := range ids {
+		if src, ok := byID[id]; ok {
+			if err := d.checkDBOnlyFile(d.fileSnapshot(id), src.ID); err != nil {
+				addDBOnlyRefusal(d.e, err.Error())
+				return nil, err
+			}
+		}
 	}
 	const parallelQueries = 8
 	chunkSize := (len(ids) + parallelQueries - 1) / parallelQueries
