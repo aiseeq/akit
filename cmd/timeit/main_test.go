@@ -393,7 +393,9 @@ func TestForwardSignalToCommandGroup(t *testing.T) {
 			if err != nil || ready != "ready\n" {
 				t.Fatalf("signal helper readiness: %q, %v", ready, err)
 			}
-			if _, err := proc.StopChild(cmd.Process.Pid, time.Second, func() error { return proc.SignalChild(cmd.Process.Pid, forwarded) }); err != nil {
+			// Only the forwarded signal: a grace deadline would kill a helper still forwarding on a busy machine,
+			// and the cleanup above stops the group if it never exits.
+			if err := proc.SignalChild(cmd.Process.Pid, forwarded); err != nil {
 				t.Fatal(err)
 			}
 			err = cmd.Wait()
