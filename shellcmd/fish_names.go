@@ -1,6 +1,6 @@
 package shellcmd
 
-// fish 4.6 names captured on one review host with `fish -c 'builtin -n'` and
+// fish 4.6 and 4.9 names captured on one review host with `fish -c 'builtin -n'` and
 // `fish -c 'functions -an'`. The latter includes vendor functions such as vim,
 // insmod, lsmod, and rmmod; vendor functions on other machines are unknown.
 // Keep these names as source data for conservative parsing.
@@ -98,6 +98,7 @@ __fish_complete_command
 __fish_complete_convert_options
 __fish_complete_directories
 __fish_complete_docutils
+__fish_complete_firefox
 __fish_complete_freedesktop_icons
 __fish_complete_ftp
 __fish_complete_gpg
@@ -110,6 +111,7 @@ __fish_complete_list
 __fish_complete_lpr
 __fish_complete_lpr_option
 __fish_complete_magick
+__fish_complete_magick_options
 __fish_complete_man
 __fish_complete_mount_opts
 __fish_complete_mysql
@@ -123,6 +125,7 @@ __fish_complete_ppp_peer
 __fish_complete_proc
 __fish_complete_ssh
 __fish_complete_subcommand
+__fish_complete_sudo
 __fish_complete_suffix
 __fish_complete_user_at_hosts
 __fish_complete_user_ids
@@ -147,6 +150,7 @@ __fish_contains_opt
 __fish_crux_packages
 __fish_cursor_konsole
 __fish_cursor_xterm
+__fish_cygwin_noacl
 __fish_data_with_directory
 __fish_default_command_not_found_handler
 __fish_describe_command
@@ -158,6 +162,7 @@ __fish_git_prompt
 __fish_gnu_complete
 __fish_hg_prompt
 __fish_indent
+__fish_is_cygwin
 __fish_is_first_arg
 __fish_is_first_token
 __fish_is_git_repository
@@ -255,6 +260,7 @@ __fish_theme_dir
 __fish_theme_export_for_webconfig
 __fish_theme_for_each
 __fish_theme_freeze
+__fish_theme_migrate
 __fish_theme_names
 __fish_theme_paths
 __fish_theme_variable_filter
@@ -296,6 +302,7 @@ fish_command_not_found
 fish_commandline_append
 fish_commandline_prepend
 fish_config
+fish_darcs_prompt
 fish_default_key_bindings
 fish_default_mode_prompt
 fish_delta
