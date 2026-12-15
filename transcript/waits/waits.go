@@ -384,7 +384,7 @@ func previousExitedText(text string) bool {
 		if i < len(text) && text[i] == ':' {
 			return true
 		}
-		start = i
+		start = i - 1
 	}
 }
 

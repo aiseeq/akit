@@ -35,6 +35,7 @@ func TestRunning(t *testing.T) {
 		{`ſession 8`, "8"},
 		{`ſeſſion 8`, "8"},
 		{`seſsion 8 session 9`, "8"},
+		{`session 8 "exit_code"exit_code":0`, ""},
 		{"session_id:" + strings.Repeat(" ", 16000) + "x", ""},
 		{`no active process`, ""},
 	} {
@@ -66,6 +67,7 @@ func TestRunningMatchesPrevious(t *testing.T) {
 		`ſession 8`,
 		`ſeſſion 8`,
 		`seſsion 8 session 9`,
+		`session 8 "exit_code"exit_code":0`,
 		`Process exited with code 0 session_id: 8`,
 		`{"exit_code": 0} session_id: 8`,
 		`session_id: x`,
@@ -101,23 +103,99 @@ func assertRunningMatchesPrevious(t *testing.T, text string) {
 	}
 }
 
-func TestRunningMatchesPreviousMillionRandomStrings(t *testing.T) {
+func TestRunningMatchesPreviousMillionStructuredStrings(t *testing.T) {
 	if testing.Short() {
 		t.Skip("million-case regexp differential is skipped in short mode")
 	}
 	rng := rand.New(rand.NewSource(0x5eed))
-	alphabet := []byte("sSeiond_ \t:=\"0123xEXITCODE{}PocessſİıK\xff\xfe\x80")
-	for i := range 1_000_000 {
-		buf := make([]byte, rng.Intn(64))
-		for j := range buf {
-			buf[j] = alphabet[rng.Intn(len(alphabet))]
+	active := 0
+	var firstDifference string
+	differences := 0
+	for range 1_000_000 {
+		text := generatedRunningText(rng)
+		if _, ok := previousRunning(text); ok {
+			active++
 		}
-		if i%16 == 0 {
-			buf = append(buf, []byte(" session_id:123 Process exited with code")...)
+		if !runningMatchesPrevious(text) {
+			differences++
+			if firstDifference == "" {
+				firstDifference = text
+			}
 		}
-		assertRunningMatchesPrevious(t, string(buf))
 	}
-	t.Log("matched previous regexp on 1,000,000 deterministic random byte strings")
+	share := float64(active) / 1_000_000
+	t.Logf("generated Running=true share: %.2f%% (%d/1000000)", 100*share, active)
+	if share < 0.2 {
+		t.Fatalf("generated Running=true share %.2f%% is below 20%%", 100*share)
+	}
+	if differences != 0 {
+		t.Fatalf("%d/1000000 generated strings differ; first: %q", differences, firstDifference)
+	}
+	t.Log("matched previous regexp on 1,000,000 deterministic structured strings")
+}
+
+func generatedRunningText(rng *rand.Rand) string {
+	separators := []string{"", "_", " "}
+	whitespace := []string{"", " ", "  ", "\t", "\n", "\r\n "}
+	delimiters := []string{":", "=", " "}
+	digits := []string{"0", "8", "42", "12345"}
+
+	marker := foldedWord(rng, "session")
+	if rng.Intn(2) == 0 {
+		marker += separators[1+rng.Intn(2)] + foldedWord(rng, "id")
+	} else {
+		marker += separators[rng.Intn(len(separators))]
+	}
+	quote := ""
+	if rng.Intn(2) == 0 {
+		quote = `"`
+	}
+	text := "prefix " + marker + quote + whitespace[rng.Intn(len(whitespace))] + delimiters[rng.Intn(len(delimiters))] + whitespace[rng.Intn(len(whitespace))] + digits[rng.Intn(len(digits))]
+	if rng.Intn(2) == 0 {
+		text = "noise " + text
+	}
+
+	// Select completion markers independently from the active session shape.
+	completion := []string{
+		`"exit_code":0`,
+		`"exit_code" : 0`,
+		`Process exited with code 0`,
+		`"exit_code"exit_code":0`,
+		`"exit_code" "exit_code":0`,
+		`"exit_code"`,
+		`exit_cod`,
+		`process exited with code 0`,
+		`"EXIT_CODE":0`,
+	}
+	count := rng.Intn(4)
+	for range count {
+		part := completion[rng.Intn(len(completion))]
+		position := rng.Intn(3)
+		switch position {
+		case 0:
+			text = part + " " + text
+		case 1:
+			text += " " + part
+		case 2:
+			text += part
+		}
+	}
+	return text
+}
+
+func foldedWord(rng *rand.Rand, word string) string {
+	var out strings.Builder
+	for _, r := range word {
+		variants := simpleFoldRunes(r)
+		out.WriteRune(variants[rng.Intn(len(variants))])
+	}
+	return out.String()
+}
+
+func runningMatchesPrevious(text string) bool {
+	wantSession, wantOK := previousRunning(text)
+	gotSession, gotOK := Running(text)
+	return gotSession == wantSession && gotOK == wantOK
 }
 
 func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
