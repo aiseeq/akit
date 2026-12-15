@@ -60,6 +60,8 @@ type chFile struct {
 	id                          uint64
 	path, name, desc, kind, cwd string
 	session, parent, project    string
+	agentID                     string
+	agent                       transcript.AgentMeta
 	mtime                       time.Time
 	first                       time.Time
 	start                       time.Time // start_ts as the loader writes it: transcript.LineStart of the first lines
@@ -195,8 +197,9 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 			f.events[i].off = uint64(len(f.events) - 1 - i)
 		}
 		if src, err := transcript.SourceAt(path); err == nil {
-			f.desc = src.Description
+			f.desc, f.agent = src.Description, src.Agent
 		}
+		f.agentID = transcript.SubAgentID(path)
 		if transcriptdb.IsCodexKind(f.kind) {
 			f.cwd, _ = transcript.CodexProjectCWD(path)
 		}
@@ -310,13 +313,13 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			row(0)
 		}
 	case "files":
-		withStarts := strings.Contains(sql, "toUnixTimestamp64Milli(start_ts), start_lines FROM")
+		withStarts := strings.Contains(sql, "toUnixTimestamp64Milli(start_ts), start_lines, agent_id")
 		if withStarts && s.noStartColumn {
 			w.Header().Set("X-ClickHouse-Exception-Code", "47")
 			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
 			return
 		}
-		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0 FROM") {
+		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_id, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
 		for _, f := range s.files {
@@ -328,7 +331,8 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				start, startLines = 0, 0
 			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
-				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines)
+				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines,
+				f.agentID, f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))

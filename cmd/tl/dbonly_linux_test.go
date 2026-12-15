@@ -41,7 +41,6 @@ func TestDBOnlyRefusesTranscriptReads(t *testing.T) {
 		{"usage with context", "--usage with -C", []string{"--usage", "-C", "2", "--all", "--grep", "needle"}},
 		{"masked key in the form", "--usage with -C", []string{"--usage", "-C", "2", "--all", "--grep", dbOnlySyntheticKey}},
 		{"retention", "predate retained events", []string{"--all", "--since", "2026-01-01", "--until", "2026-01-02", "--grep", "needle"}},
-		{"direct subagent", "needs metadata", []string{paths[2]}},
 		{"all with reference", "REF combined with --all", []string{"--all", id + ":2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,6 +72,62 @@ func TestDBOnlyRefusesTranscriptReads(t *testing.T) {
 	var out, stderr bytes.Buffer
 	if code := start([]string{tailRef}, e.now, &out, &stderr); code != 0 || out.Len() == 0 || !opened() {
 		t.Fatalf("db control did not read the fixture tail: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
+	e := fakeHome(t)
+	const parentID = "7f7f7f7f-0000-4000-8000-000000000001"
+	const agentID = "a2862bbc5cc3b31bc"
+	parent := writeReviewClaude(t, e, "-home-x-proj", parentID,
+		userRecord("2026-10-25T10:00:00Z", "parent"))
+	sub := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", parentID, "subagents", "agent-"+agentID+".jsonl")
+	writeWorkFile(t, sub, []string{userRecord("2026-10-25T10:00:01Z", "subagent needle")})
+	meta := strings.TrimSuffix(sub, ".jsonl") + ".meta.json"
+	if err := os.WriteFile(meta, []byte(`{"description":"Synthetic direct subagent","agentType":"explore","parentAgentId":"parent-agent","toolUseId":"tool-1","isFork":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{parent, sub}
+	ch := newFakeCH(t, paths, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	t.Setenv("TL_FALLBACK_CHILD", "")
+	opened := watchTranscriptOpens(t, parent, sub, meta)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"prefix with grep", []string{"a2862bbc", "--grep", "needle"}},
+		{"full id with grep", []string{agentID, "--grep", "needle"}},
+		{"full id with grep and raw", []string{agentID, "--grep", "needle", "--raw", "needle"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dbOut, dbErr bytes.Buffer
+			if code := start(tc.args, e.now, &dbOut, &dbErr); code != 0 {
+				t.Fatalf("db-only: exit=%d stdout=%q stderr=%q", code, dbOut.String(), dbErr.String())
+			}
+			if opened() {
+				t.Fatal("db-only opened a transcript or subagent metadata")
+			}
+			t.Setenv("TL_BACKEND", backendFiles)
+			var fileOut, fileErr bytes.Buffer
+			if code := start(tc.args, e.now, &fileOut, &fileErr); code != 0 {
+				t.Fatalf("files: exit=%d stdout=%q stderr=%q", code, fileOut.String(), fileErr.String())
+			}
+			if dbOut.String() != fileOut.String() {
+				t.Fatalf("db-only stdout differs from files\ndb-only:\n%s\nfiles:\n%s", dbOut.String(), fileOut.String())
+			}
+			if !opened() {
+				t.Fatal("files control did not open its transcript or metadata")
+			}
+			if !strings.Contains(dbOut.String(), `"Synthetic direct subagent"`) {
+				t.Fatalf("subagent description missing from output: %q", dbOut.String())
+			}
+			t.Setenv("TL_BACKEND", backendDBOnly)
+		})
 	}
 }
 
