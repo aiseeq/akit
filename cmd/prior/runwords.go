@@ -28,16 +28,67 @@ func runWordSeparator(r rune) bool {
 	return r != '_' && r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
-func canSearchRunWords(q query) bool {
+// runWordQueries selects mandatory tokens for each literal. A phrase matches
+// only if every one of its tokens occurs; token hits still need verification.
+func runWordQueries(q query) ([][]query, bool) {
 	if !q.literalOnly || len(q.literals) == 0 {
-		return false
+		return nil, false
 	}
+	groups := make([][]query, 0, len(q.literals))
+	exact := true
 	for _, literal := range q.literals {
-		if literal == "" || strings.IndexFunc(literal, runWordSeparator) >= 0 {
-			return false
+		var group []query
+		for token := range strings.FieldsFuncSeq(literal, runWordSeparator) {
+			group = append(group, query{literals: []string{token}, runs: []runNeedle{{{token}}}})
+		}
+		if len(group) == 0 {
+			return nil, false
+		}
+		if len(group) != 1 || group[0].literals[0] != literal {
+			exact = false
+		}
+		groups = append(groups, group)
+	}
+	return groups, exact
+}
+
+// Each batch has the same hash set for every token search. If any search does
+// not know a hash, leave it unknown so the report is checked normally.
+func loadRunWordCandidates(groups [][]query) runWords {
+	var scans [][]runWords
+	var base runWords
+	for _, group := range groups {
+		var row []runWords
+		for i := range group {
+			index := loadRunWords(group[i])
+			if index.hits == nil {
+				return runWords{}
+			}
+			if base.hits == nil {
+				base = index
+			}
+			row = append(row, index)
+		}
+		scans = append(scans, row)
+	}
+	hits := make(map[[16]byte]bool, len(base.hits))
+	for hash := range base.hits {
+		known, any := true, false
+		for _, row := range scans {
+			all := true
+			for _, index := range row {
+				hit, ok := index.hits[hash]
+				known = known && ok
+				all = all && hit
+			}
+			any = any || all
+		}
+		if known {
+			hits[hash] = any
 		}
 	}
-	return true
+	base.hits = hits
+	return base
 }
 
 // Only complete, verified batches contribute answers. A missing hash is

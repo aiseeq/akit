@@ -714,10 +714,15 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 	contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
 	var missing []runIndexEntry
 	var missingMu sync.Mutex
-	useWords := dir != "" && canSearchRunWords(q)
+	wordQueries, exactWords := runWordQueries(q)
+	useWords := dir != "" && len(wordQueries) > 0
 	var words runWords
 	if useWords {
-		words = loadRunWords(q)
+		if exactWords {
+			words = loadRunWords(q)
+		} else {
+			words = loadRunWordCandidates(wordQueries)
+		}
 	}
 	read := func(i int) {
 		line, entry, hasEntry, err := matchRunFileCached(q, files[i], index, indexChanged, contentReads)
@@ -735,7 +740,7 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 				results[i].err = err
 				return
 			}
-			if hit, known := words.hits[entry.ContentHash]; ok && known {
+			if hit, known := words.hits[entry.ContentHash]; ok && known && (!hit || exactWords) {
 				nextEntries[i] = entry
 				results[i].deferred = hit
 				return
