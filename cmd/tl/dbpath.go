@@ -67,7 +67,6 @@ type dbFile struct {
 	cwd     string
 	name    string
 	desc    string
-	agentID string
 	agent   transcript.AgentMeta
 	mtime   time.Time
 	first   time.Time
@@ -409,7 +408,7 @@ func (d *dbPath) loadFiles() error {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
 			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, dirty, ingested, size, " + starts +
-			", agent_id, agent_type, parent_agent_id, tool_use_id, is_fork FROM files FINAL WHERE " + where.sql,
+			", agent_type, parent_agent_id, tool_use_id, is_fork FROM files FINAL WHERE " + where.sql,
 			Params: where.params})
 	}
 	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines")
@@ -423,14 +422,14 @@ func (d *dbPath) loadFiles() error {
 	d.files = make(map[string]*dbFile, len(rows))
 	d.filesByID = make(map[uint64]*dbFile, len(rows))
 	for _, row := range rows {
-		if len(row) != 25 {
-			return fmt.Errorf("files: %d fields in a row, want 25", len(row))
+		if len(row) != 24 {
+			return fmt.Errorf("files: %d fields in a row, want 24", len(row))
 		}
 		p := fields{row: row}
 		f := &dbFile{id: p.uint(0), path: row[1], name: row[2], desc: row[3], lines: p.int(4), evLines: p.int(5),
 			loaded: time.UnixMilli(int64(p.uint(6))), bad: p.int(7), mtime: time.UnixMilli(int64(p.uint(8))),
 			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], dirty: p.int(15),
-			agentID: row[20], agent: transcript.AgentMeta{Type: row[21], ParentAgent: row[22], ToolUseID: row[23], Fork: row[24] == "true"},
+			agent:    transcript.AgentMeta{Type: row[20], ParentAgent: row[21], ToolUseID: row[22], Fork: row[23] == "true"},
 			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField)}
 		if first := p.uint(9); first != 0 {
 			f.first = time.UnixMilli(int64(first))
@@ -749,12 +748,8 @@ func (d *dbPath) source(f *dbFile) source {
 	src := transcript.NewSource(f.path)
 	src.ParentID, src.Description = f.parent, f.desc
 	if f.kind == "sub" {
-		id := f.agentID
-		if id == "" {
-			id = transcript.SubAgentID(f.path)
-		}
-		if id != "" {
-			src.ID = id[:min(8, len(id))]
+		if f.session != "" {
+			src.ID = f.session
 		}
 		src.Agent = f.agent
 	}

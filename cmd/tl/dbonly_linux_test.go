@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,19 @@ func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
 	ch := newFakeCH(t, paths, nil)
 	srv := httptest.NewServer(ch)
 	t.Cleanup(srv.Close)
+	c, err := newCHClient(srv.URL, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{all: true, codex: true, codexExt: true,
+		since: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}, e: e}
+	if err := d.loadFiles(); err != nil {
+		t.Fatal(err)
+	}
+	wantAgent := transcript.AgentMeta{Type: "explore", ParentAgent: "parent-agent", ToolUseID: "tool-1", Fork: true}
+	if got := d.source(d.files[sub]).Agent; got != wantAgent {
+		t.Fatalf("loaded subagent metadata = %+v, want %+v", got, wantAgent)
+	}
 	dbOnlyEnvironment(t, e, srv.URL)
 	t.Setenv("TL_SHADOW_RATE", "0")
 	t.Setenv("TL_FALLBACK_CHILD", "")

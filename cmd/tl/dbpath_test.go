@@ -60,7 +60,6 @@ type chFile struct {
 	id                          uint64
 	path, name, desc, kind, cwd string
 	session, parent, project    string
-	agentID                     string
 	agent                       transcript.AgentMeta
 	mtime                       time.Time
 	first                       time.Time
@@ -171,6 +170,7 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 		case strings.Contains(path, string(filepath.Separator)+"subagents"+string(filepath.Separator)):
 			f.kind = "sub"
 			f.session = strings.TrimPrefix(f.session, "agent-")
+			f.session = f.session[:min(8, len(f.session))]
 			f.parent = filepath.Base(filepath.Dir(filepath.Dir(path)))
 			f.parent = f.parent[:min(8, len(f.parent))]
 		default:
@@ -199,7 +199,6 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 		if src, err := transcript.SourceAt(path); err == nil {
 			f.desc, f.agent = src.Description, src.Agent
 		}
-		f.agentID = transcript.SubAgentID(path)
 		if transcriptdb.IsCodexKind(f.kind) {
 			f.cwd, _ = transcript.CodexProjectCWD(path)
 		}
@@ -313,13 +312,13 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			row(0)
 		}
 	case "files":
-		withStarts := strings.Contains(sql, "toUnixTimestamp64Milli(start_ts), start_lines, agent_id")
+		withStarts := strings.Contains(sql, "toUnixTimestamp64Milli(start_ts), start_lines")
 		if withStarts && s.noStartColumn {
 			w.Header().Set("X-ClickHouse-Exception-Code", "47")
 			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
 			return
 		}
-		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_id, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
+		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
 		for _, f := range s.files {
@@ -332,7 +331,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
 				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines,
-				f.agentID, f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork)
+				f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))

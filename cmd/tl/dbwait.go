@@ -785,9 +785,6 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 // complete. The stored line boundary is authoritative; disk is used only by the ordinary db backend.
 func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadCloser, error) {
 	if d.e.backend == backendDBOnly && f.row.Dirty != 0 {
-		if err := d.noteDBOnlyDirty(f.row, f.src.ID); err != nil {
-			return nil, err
-		}
 		return d.c.OpenLoaded(ctx, f.row)
 	}
 	if f.part != "" && d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
