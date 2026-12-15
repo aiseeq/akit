@@ -739,14 +739,9 @@ func ambiguousEventSource(id string, matches []Source, home string, compact bool
 	if len(matches) > 1 && compact {
 		return fmt.Errorf("%q is ambiguous: matches %d transcripts; give more of the id", id, len(matches))
 	}
+	// Path order, as the file listing gives it: every reader shows the same first candidates.
 	matches = slices.Clone(matches)
-	sort.Slice(matches, func(i, j int) bool {
-		left, right := eventSourceID(matches[i]), eventSourceID(matches[j])
-		if left != right {
-			return left < right
-		}
-		return matches[i].Path < matches[j].Path
-	})
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].Path < matches[j].Path })
 	const maxCandidates = 10
 	shown := matches[:min(len(matches), maxCandidates)]
 	candidates := make([]string, len(shown))
