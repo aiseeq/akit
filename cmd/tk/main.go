@@ -4097,7 +4097,6 @@ func transition(t task, o options, out, errout io.Writer) int {
 		}
 		if hint != "" {
 			fmt.Fprintln(errout, "tk: "+hint)
-			return exitNone
 		}
 	}
 	checks, release, code := prepareTransition(&t, o, errout)

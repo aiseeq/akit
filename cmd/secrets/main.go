@@ -25,7 +25,7 @@ var usage = fmt.Sprintf(`%s — поиск и сверка реестра сек
 
 Использование:
   %s find <слово> [--root DIR]
-  %s add <файл>… --section <раздел> --what <описание> --from <источник> --where <где ещё> [--status <статус>] [--root DIR]
+  %s add <файл>… --section <раздел> [--what <описание>] [--from <источник>] [--where <где ещё>] [--status <статус>] [--root DIR]
   %s check [--root DIR]
 
 Реестр: <root>/LEDGER.md; root по умолчанию — $HOME/secrets.
@@ -33,6 +33,7 @@ var usage = fmt.Sprintf(`%s — поиск и сверка реестра сек
 add сам считает sha256[:12], данные сертификата (serial и срок) и
 sha256[:12] открытого ключа; проверяет пару сертификата с ключом,
 устанавливает файлу права 600 и папке 700. Значения секретов не печатает.
+Пустые --what, --from и --where записываются пустыми ячейками с находкой в выводе.
 Статус строки — «рабочий», если не задан --status (например «отозван»,
 «ждёт сертификата»). --section — точное имя существующего раздела ("## …");
 если раздела нет, add ничего не пишет: код 1, «нет раздела» и ближайшие
@@ -325,6 +326,12 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 	if err := trimLineValue(values, "--status", "статус не должен"); err != nil {
 		return addError(errOut, err)
 	}
+	for _, key := range []string{"--what", "--from", "--where"} {
+		values[key] = strings.TrimSpace(values[key])
+		if values[key] == "" {
+			fmt.Fprintf(errOut, "%s: находка: пустое %s; строка будет записана с пустой ячейкой\n", commandName, key)
+		}
+	}
 	regPath := filepath.Join(cfg.root, "LEDGER.md")
 	content, rows, err := readRegistry(cfg.root)
 	if err != nil {
@@ -416,16 +423,15 @@ func parseAddArgs(args []string) ([]string, map[string]string, error) {
 		if strings.HasPrefix(a, "--") {
 			key, val, eq := strings.Cut(a, "=")
 			if !eq {
-				if i+1 >= len(args) {
-					return nil, nil, fmt.Errorf("%s требует значение", a)
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+					i++
+					val = args[i]
 				}
-				i++
-				val = args[i]
 			}
 			switch key {
 			case "--section", "--what", "--from", "--where", "--status":
-				if val == "" || values[key] != "" {
-					return nil, nil, fmt.Errorf("%s требуется один раз с непустым значением", key)
+				if _, exists := values[key]; exists {
+					return nil, nil, fmt.Errorf("%s требуется один раз", key)
 				}
 				values[key] = val
 			default:
@@ -435,10 +441,8 @@ func parseAddArgs(args []string) ([]string, map[string]string, error) {
 			files = append(files, a)
 		}
 	}
-	for _, key := range []string{"--section", "--what", "--from", "--where"} {
-		if values[key] == "" {
-			return nil, nil, fmt.Errorf("обязателен %s", key)
-		}
+	if values["--section"] == "" {
+		return nil, nil, errors.New("обязателен --section")
 	}
 	if len(files) == 0 {
 		return nil, nil, errors.New("нужен хотя бы один файл")

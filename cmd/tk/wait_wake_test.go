@@ -29,7 +29,7 @@ func mustIndexWaitTasks(t *testing.T, index *waitReferenceIndex, tasks []task) {
 	}
 }
 
-func TestWaitRequiresLeadingDateAndRejectsOwnQueue(t *testing.T) {
+func TestWaitRequiresLeadingDateAndReportsOwnQueue(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "git", "p1")
@@ -54,11 +54,7 @@ func TestWaitRequiresLeadingDateAndRejectsOwnQueue(t *testing.T) {
 		}
 		var out, errout bytes.Buffer
 		code := runMain([]string{"wait", "current", "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
-		wantHint := "ГГГГ-ММ-ДД ЧЧ:ММ"
-		if waitOwnQueueRE.MatchString(until) || waitOwnTicketRE.MatchString(until) || waitQueueAfterRE.MatchString(until) {
-			wantHint = "после своего тикета — `tk set <ID> --blocks <X>`; своя очередь — оставь открытым"
-		}
-		if code == 0 || !strings.Contains(errout.String(), wantHint) {
+		if code == 0 || !strings.Contains(errout.String(), "ГГГГ-ММ-ДД ЧЧ:ММ") {
 			t.Errorf("wait %q: code=%d stderr=%q", until, code, errout.String())
 		}
 		after, err := os.ReadFile(path)
@@ -66,11 +62,14 @@ func TestWaitRequiresLeadingDateAndRejectsOwnQueue(t *testing.T) {
 			t.Errorf("refused wait modified ticket: %v", err)
 		}
 	}
-	for _, until := range []string{"2026-11-30 12:00: после current", "2026-11-30 12:00: после 20261124-1200-MED-current", "2026-11-30 12:00: очередь после current"} {
+	for i, until := range []string{"2026-11-30 12:00: после current", "2026-11-30 12:00: после 20261124-1200-MED-current", "2026-11-30 12:00: очередь после current"} {
+		slug := fmt.Sprintf("dated-own-%d", i)
+		writeRunMainTask(t, dir, fmt.Sprintf("20261124-140%d-MED-%s.md", i, slug), "# Dated own\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
 		var out, errout bytes.Buffer
-		code := runMain([]string{"wait", "current", "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
-		if code == 0 || !strings.Contains(errout.String(), "после своего тикета") {
-			t.Errorf("dated own-ticket wait was accepted: %q code=%d stderr=%q", until, code, errout.String())
+		code := runMain([]string{"wait", slug, "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
+		updated, findErr := find(dir, slug)
+		if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+			t.Errorf("dated own-ticket wait did not proceed: %q code=%d stderr=%q find=%v waiting=%q", until, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
 	var out, errout bytes.Buffer
@@ -115,8 +114,9 @@ func TestWaitRequiresLeadingDateAndRejectsOwnQueue(t *testing.T) {
 	for _, until := range []string{"2026-11-30 12:00: очередь после G3", "2026-11-30 12:00: после p1/own-other", "2026-11-30 12:00: после git/p1/own-other", "2026-11-30 12:00: очередь после own-other"} {
 		errout.Reset()
 		code = runMain([]string{"wait", "current", "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
-		if code == 0 || !strings.Contains(errout.String(), "после своего тикета") {
-			t.Errorf("wait did not reject own-ticket link %q: code=%d stderr=%q", until, code, errout.String())
+		updated, findErr := find(dir, "current")
+		if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+			t.Errorf("own-ticket wait did not proceed with finding %q: code=%d stderr=%q find=%v waiting=%q", until, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
 }
@@ -213,8 +213,11 @@ func TestWaitOwnQueueUsesOnlyEstablishedForms(t *testing.T) {
 		writeRunMainTask(t, dir, "20261124-1300-MED-"+slug+".md", "# Current\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
 		var out, errout bytes.Buffer
 		code := runMain([]string{"wait", slug, "--until", tc.text, "--by", "tester"}, time.Now(), &out, &errout)
-		if tc.refuse && (code == 0 || !strings.Contains(errout.String(), "после своего тикета")) {
-			t.Errorf("established own-queue form was accepted: %q code=%d stderr=%q", tc.text, code, errout.String())
+		if tc.refuse {
+			updated, findErr := find(dir, slug)
+			if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+				t.Errorf("established own-queue finding did not proceed: %q code=%d stderr=%q find=%v waiting=%q", tc.text, code, errout.String(), findErr, waiting(updated.body))
+			}
 		}
 		if !tc.refuse && code != 0 {
 			t.Errorf("ordinary wait text was refused: %q code=%d stderr=%q", tc.text, code, errout.String())

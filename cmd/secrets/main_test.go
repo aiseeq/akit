@@ -1379,6 +1379,50 @@ func TestAddWritesWorkingStatusByDefaultAndStatusFlagValue(t *testing.T) {
 	}
 }
 
+func TestAddWritesRowsWithEmptyOptionalFieldsAndPrintsFindings(t *testing.T) {
+	root := setupLedgerLike(t)
+	cases := []struct {
+		name, field string
+		args        []string
+		cell        int
+	}{
+		{"missing-what.txt", "--what", nil, 1},
+		{"empty-from.txt", "--from", []string{"--from="}, 2},
+		{"blank-where.txt", "--where", []string{"--where", "   "}, 4},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(root, "other", tc.name)
+		writeTestFile(t, path, []byte("synthetic"), 0o600)
+		args := []string{"add", path, "--section", "A"}
+		for _, field := range []string{"--what", "--from", "--where"} {
+			if field == tc.field {
+				continue
+			}
+			value := map[string]string{"--what": "description", "--from": "source", "--where": "location"}[field]
+			args = append(args, field, value)
+		}
+		args = append(args, tc.args...)
+		code, out, errText := invokeTest(root, time.Now(), args...)
+		if code != 0 || !strings.Contains(out, tc.name) || !strings.Contains(errText, "находка: пустое "+tc.field) {
+			t.Fatalf("%s: code=%d out=%q err=%q", tc.name, code, out, errText)
+		}
+		cells := registryRowFor(t, root, tc.name)
+		if len(cells) != 6 || cells[tc.cell] != "" {
+			t.Fatalf("%s: expected blank cell %d, got %q", tc.name, tc.cell, cells)
+		}
+	}
+	path := filepath.Join(root, "other", "blank-section.txt")
+	writeTestFile(t, path, []byte("synthetic"), 0o600)
+	before := readTestFile(t, filepath.Join(root, "LEDGER.md"))
+	code, _, errText := invokeTest(root, time.Now(), "add", path, "--section=", "--what", "w", "--from", "f", "--where", "x")
+	if code == 0 || !strings.Contains(errText, "обязателен --section") {
+		t.Fatalf("empty --section accepted: code=%d err=%q", code, errText)
+	}
+	if !bytes.Equal(before, readTestFile(t, filepath.Join(root, "LEDGER.md"))) {
+		t.Fatal("empty section changed registry")
+	}
+}
+
 func TestAddUnknownSectionFailsWithNearestNamesAndKeepsRegistry(t *testing.T) {
 	root := setupLedgerLike(t)
 	regPath := filepath.Join(root, "LEDGER.md")
