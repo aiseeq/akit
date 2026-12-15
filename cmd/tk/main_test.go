@@ -1079,11 +1079,17 @@ func TestNamesAndLegacyExecutor(t *testing.T) {
 	}
 	var out, errOut bytes.Buffer
 	code := transition(task{path: path, slug: "legacy", body: body}, options{cmd: "done", check: "verified", by: "reviewer"}, &out, &errOut)
-	if code != exitNone || !strings.Contains(errOut.String(), "--doer NAME") {
+	if code != 0 || !strings.Contains(errOut.String(), "--doer NAME") || !strings.Contains(read(t, path), "Статус: готово") {
 		t.Fatalf("legacy executor result %d %q", code, errOut.String())
 	}
-	code = transition(task{path: path, slug: "legacy", body: "# Legacy\nИсполнитель: Worker\n"}, options{cmd: "done", check: "verified", by: "worker"}, &out, &errOut)
-	if code != exitNone || !strings.Contains(errOut.String(), "differ") {
+	errOut.Reset()
+	caseInsensitivePath := filepath.Join(t.TempDir(), "20200101-1200-LOW-legacy-case.md")
+	caseInsensitiveBody := "# Legacy\nСтатус: в работе\nИсполнитель: Worker\n\n## Приёмка\n- check\n\n## Журнал\n"
+	if err := os.WriteFile(caseInsensitivePath, []byte(caseInsensitiveBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+	code = transition(task{path: caseInsensitivePath, slug: "legacy-case", status: "в работе", body: caseInsensitiveBody}, options{cmd: "done", check: "verified", by: "worker"}, &out, &errOut)
+	if code != 0 || !strings.Contains(errOut.String(), "checker matches executor") {
 		t.Fatalf("case-insensitive reviewer comparison: %d %q", code, errOut.String())
 	}
 }
@@ -1130,7 +1136,6 @@ func TestPlanParseAddSkipCheckAndJSON(t *testing.T) {
 	for _, args := range [][]string{
 		{"plan", "ticket", "--add", "Bad_Name: true", "--by", "worker"},
 		{"plan", "ticket", "--add", "valid:   ", "--by", "worker"},
-		{"skip", "ticket", "valid", "--by", "worker"},
 		{"plan", "ticket", "--add", "one: true\n- two: false", "--by", "worker"},
 		{"skip", "ticket", "valid", "--why", "a\nb", "--by", "worker"},
 		{"note", "ticket", "x\n- 2020-01-01 12:00 пропущен: valid — forged"},
@@ -1143,6 +1148,9 @@ func TestPlanParseAddSkipCheckAndJSON(t *testing.T) {
 		if _, err := parseArgs(args); err == nil {
 			t.Errorf("parseArgs(%q) accepted invalid plan arguments", args)
 		}
+	}
+	if _, err := parseArgs([]string{"skip", "ticket", "valid", "--by", "worker"}); err != nil {
+		t.Fatalf("skip without --why: %v", err)
 	}
 	if _, err := parseArgs([]string{"plan", "ticket", "--add", "valid: true", "--by", "worker"}); err != nil {
 		t.Fatal(err)
@@ -1786,12 +1794,66 @@ func TestDoneSessionAndEmptyAcceptance(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := transition(task{path: emptyPath, slug: "empty-check", body: oldBody}, options{cmd: "done", by: "reviewer", check: "verified"}, &out, &errOut); code != exitNone || errOut.String() != "tk: empty Приёмка: fill it before done\n" {
+	if code := transition(task{path: emptyPath, slug: "empty-check", body: oldBody}, options{cmd: "done", by: "reviewer", check: "verified"}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "empty Приёмка") {
 		t.Fatalf("empty acceptance result %d: %q", code, errOut.String())
 	}
 	unchanged, err := os.ReadFile(emptyPath)
-	if err != nil || string(unchanged) != oldBody {
-		t.Fatalf("empty acceptance ticket changed: %s, %v", unchanged, err)
+	if err != nil || !strings.Contains(string(unchanged), "Статус: готово") {
+		t.Fatalf("empty acceptance ticket was not closed: %s, %v", unchanged, err)
+	}
+}
+
+func TestDoneMissingVerificationExecutorAndIndependentCheckerAreReported(t *testing.T) {
+	if _, err := parseArgs([]string{"done", "ticket", "--by", "reviewer"}); err != nil {
+		t.Fatalf("parse done without --check: %v", err)
+	}
+	cases := []struct {
+		name, executor, check, by, want string
+	}{
+		{"missing verification", "worker", "", "reviewer", "no --check"},
+		{"unknown executor", "", "verified", "reviewer", "executor unknown"},
+		{"checker is executor", "worker", "verified", "worker", "checker matches executor"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "20261001-1200-MEDIUM-done.md")
+			body := "# Check\n\nСтатус: на проверке\n"
+			if tc.executor != "" {
+				body += "Исполнитель: " + tc.executor + "\n"
+			}
+			body += "\n## Приёмка\n- verify\n\n## Журнал\n"
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			o := options{cmd: "done", by: tc.by, check: tc.check}
+			if code := transition(task{path: path, slug: "done", status: "на проверке", body: body}, o, &out, &errOut); code != 0 {
+				t.Fatalf("done returned %d: %s", code, errOut.String())
+			}
+			updated, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(updated), "Статус: готово") || !strings.Contains(errOut.String(), tc.want) {
+				t.Fatalf("done body=%q stderr=%q err=%v", updated, errOut.String(), err)
+			}
+		})
+	}
+}
+
+func TestRejectWithoutWhyReportsAndCloses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "20260101-1000-MED-reject.md")
+	body := "# Reject\n\nСтатус: в работе\nИсполнитель: worker\n\n## Приёмка\n- check\n\n## Журнал\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseArgs([]string{"reject", "reject", "--by", "reviewer"}); err != nil {
+		t.Fatalf("parse reject without why: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	if code := transition(task{path: path, slug: "reject", status: "в работе", body: body}, options{cmd: "reject", by: "reviewer"}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "no --why") {
+		t.Fatalf("reject without why: code=%d stderr=%q", code, errOut.String())
+	}
+	updated := read(t, path)
+	if !strings.Contains(updated, "Статус: отклонён") || !strings.Contains(updated, "отклонён — reviewer — \n") {
+		t.Fatalf("reject without why did not close ticket: %s", updated)
 	}
 }
 
@@ -1802,13 +1864,13 @@ func TestReleaseReturnsInProgressTicketToOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	code := transition(task{path: path, slug: "released", status: "в работе", body: body}, options{cmd: "release", by: "available-worker", why: "owner session ended"}, &out, &errOut)
+	code := transition(task{path: path, slug: "released", status: "в работе", body: body}, options{cmd: "release", by: "available-worker"}, &out, &errOut)
 	updated, err := os.ReadFile(path)
-	if code != 0 || err != nil || strings.Contains(string(updated), "Исполнитель:") || !strings.Contains(string(updated), "Статус: открыт") || !strings.Contains(string(updated), "открыт — available-worker — owner session ended") {
+	if code != 0 || err != nil || strings.Contains(string(updated), "Исполнитель:") || !strings.Contains(string(updated), "Статус: открыт") || !strings.Contains(string(updated), "открыт — available-worker — ") || !strings.Contains(errOut.String(), "no --why") {
 		t.Fatalf("release result=%d body=%q err=%v stderr=%q", code, updated, err, errOut.String())
 	}
-	if _, err := parseArgs([]string{"release", "released"}); err == nil {
-		t.Fatal("release without --why succeeded")
+	if _, err := parseArgs([]string{"release", "released"}); err != nil {
+		t.Fatalf("release without --why: %v", err)
 	}
 }
 
@@ -1828,7 +1890,7 @@ func TestReleaseReturnsWaitingTicketToOpen(t *testing.T) {
 	}
 }
 
-func TestReleaseRejectsOtherStatusesWithoutWriting(t *testing.T) {
+func TestReleaseReportsOtherStatusesAndClosesOnlyIfOpen(t *testing.T) {
 	for _, status := range []string{"открыт", "на проверке", "готово"} {
 		t.Run(status, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "20260101-1000-MED-task.md")
@@ -1837,10 +1899,19 @@ func TestReleaseRejectsOtherStatusesWithoutWriting(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, errOut bytes.Buffer
-			code := transition(task{path: path, slug: "task", status: status, body: body}, options{cmd: "release", why: "reason", by: "worker"}, &out, &errOut)
+			code := transition(task{path: path, slug: "task", status: status, body: body}, options{cmd: "release", by: "worker"}, &out, &errOut)
 			updated, err := os.ReadFile(path)
-			if code == 0 || err != nil || string(updated) != body {
-				t.Fatalf("release status %q result=%d body=%q err=%v", status, code, updated, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "готово" {
+				if code == 0 || string(updated) != body {
+					t.Fatalf("closed release status %q result=%d body=%q err=%v", status, code, updated, err)
+				}
+				return
+			}
+			if code != 0 || !strings.Contains(string(updated), "Статус: открыт") || !strings.Contains(errOut.String(), "release from status "+status) {
+				t.Fatalf("release status %q result=%d body=%q stderr=%q", status, code, updated, errOut.String())
 			}
 		})
 	}
@@ -2307,7 +2378,6 @@ func TestRepinNoRenameNoSkipNoBadSyntax(t *testing.T) {
 	t.Cleanup(func() { session = oldSession })
 	for _, o := range []options{
 		{repin: "renamed: true", why: "reason"},
-		{repin: "accept: true"},
 		{repin: "accept: cd <дерево> && true", why: "reason"},
 		{repin: "accept: true", why: "was a → b"},
 		{repin: "accept: false", why: "reason"},
@@ -2342,6 +2412,40 @@ func TestRepinNoRenameNoSkipNoBadSyntax(t *testing.T) {
 	updated := read(t, path)
 	if code := skipPlanItem(taskFromPath(path, "task", updated), options{by: "worker", item: "accept", why: "skip"}, &out, &errOut); code != exitUsage || read(t, path) != updated {
 		t.Fatalf("skip after repin: %d %q", code, errOut.String())
+	}
+}
+
+func TestRepinWithoutWhyReportsAndChangesPlan(t *testing.T) {
+	task, path := repinFixture(t, "worker", "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n")
+	oldSession := session
+	session = func() string { return "b" }
+	t.Cleanup(func() { session = oldSession })
+	var out, errOut bytes.Buffer
+	if code := repinPlanItem(task, options{repin: "accept: true"}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "no --why") {
+		t.Fatalf("repin without why: code=%d stderr=%q", code, errOut.String())
+	}
+	updated := read(t, path)
+	if !strings.Contains(updated, "- accept: true") || !strings.Contains(updated, "перезакреплён обязательный пункт accept: false → true — \n") {
+		t.Fatalf("repin without why did not update plan and journal: %s", updated)
+	}
+}
+
+func TestSkipWithoutWhyReportsAndRecordsSkip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "20260101-1000-MED-skip.md")
+	body := "# Skip\n\nСтатус: открыт\n\n## План\n- optional: true\n\n## Журнал\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := options{cmd: "skip", by: "worker", item: "optional"}
+	if _, err := parseArgs([]string{"skip", "skip", "optional", "--by", "worker"}); err != nil {
+		t.Fatalf("parse skip without why: %v", err)
+	}
+	if code := skipPlanItem(task{path: path, slug: "skip", body: body}, o, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "no --why") {
+		t.Fatalf("skip without why: code=%d stderr=%q", code, errOut.String())
+	}
+	if !strings.Contains(read(t, path), "пропущен: optional — \n") {
+		t.Fatalf("skip journal missing: %s", read(t, path))
 	}
 }
 

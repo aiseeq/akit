@@ -44,8 +44,8 @@ Usage:
   tk note ID TEXT [--by NAME]
   tk note ID --text FILE|- [--by NAME]
   tk plan ID --add 'NAME: COMMAND' [--required] [--by NAME]
-  tk plan ID --repin 'NAME: COMMAND' --why TEXT [--by NAME]
-  tk skip ID NAME --why TEXT [--by NAME]
+  tk plan ID --repin 'NAME: COMMAND' [--why TEXT] [--by NAME]
+  tk skip ID NAME [--why TEXT] [--by NAME]
   tk unskip ID NAME --why TEXT [--by NAME]   return a skipped plan item; its command stays as added
   tk check ID [--timeout D]
   tk lint [--root DIR]
@@ -56,9 +56,9 @@ Usage:
   tk transfer ID [--parent KEY] [--by NAME]
   tk wait ID --until TEXT [--by NAME]
   tk review ID [--by NAME] [--note TEXT]
-  tk done ID --check TEXT [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
-  tk reject ID --why TEXT [--by NAME]
-  tk release ID --why TEXT [--by NAME]
+  tk done ID [--check TEXT] [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
+  tk reject ID [--why TEXT] [--by NAME]
+  tk release ID [--why TEXT] [--by NAME]
   tk show ID [--json] [--section NAME ... | --tail N | --head]
   tk archive [--older DURATION] [--root DIR]
 
@@ -88,7 +88,7 @@ Flags:
   ID of another project: git/ID, work/ID, NAME/ID, git/NAME/ID or work/NAME/ID.
   TK_NO_PARSE_CACHE=1 disables the ls parse cache.
   --note TEXT    review: add a review note to the journal
-  --check TEXT   done: describe independent verification (required)
+  --check TEXT   done: describe independent verification (a missing check is reported)
   --doer NAME    done: specify the executor of an older ticket
   --glint-debt S done: link findings to an open ticket when glint reports them
                  done runs the plan, then graft gate (GRAFT_MODULES_HOLD=1, go.mod stays as is) when the
@@ -98,7 +98,7 @@ Flags:
                  every done in such a project; the done line gets "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
-  --why TEXT     reject/release: reason (required); skip: why item skipped (required)
+  --why TEXT     reject/release/skip/repin: record the reason (a missing reason is reported)
   --take         start: take a ticket assigned to another session
   --reopen       start: explicitly reopen a closed ticket
   --add TEXT     plan: add a named command to the ticket plan (required)
@@ -139,7 +139,7 @@ var planUnskipRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план
 
 // planAddRE — строка журнала tk plan --add; «обязательный» — с --required, тогда после имени — команда пункта.
 var planAddRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): добавлен (обязательный )?пункт ([a-z0-9-]+)(?:: (.+))?$`)
-var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.+)$`)
+var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.*)$`)
 
 // journalActorRE takes the time and the author of a journal record: the name after the first « — », ended by «: »,
 // « — » or the line end; tk done by another checker adds « (session S)», the session that wrote it.
@@ -827,9 +827,6 @@ func validatePlanCommand(o *options, pos []string) error {
 	if (o.add == "") == (o.repin == "") {
 		return errors.New("plan requires exactly one of --add or --repin")
 	}
-	if o.repin != "" && strings.TrimSpace(o.why) == "" {
-		return errors.New("--repin requires --why")
-	}
 	value := o.add
 	if o.repin != "" {
 		value = o.repin
@@ -848,10 +845,9 @@ func validateSkipCommand(o *options, pos []string) error {
 	if !planNameRE.MatchString(o.item) {
 		return fmt.Errorf("%s needs a valid plan name", o.cmd)
 	}
-	if strings.TrimSpace(o.why) == "" {
-		return fmt.Errorf("%s requires --why", o.cmd)
+	if o.cmd == "unskip" && strings.TrimSpace(o.why) == "" {
+		return errors.New("unskip requires --why")
 	}
-
 	return validateActorFlag(o)
 }
 
@@ -955,13 +951,6 @@ func validateActionOptions(o *options) error {
 		if err := validatePriorityOptions(o); err != nil {
 			return err
 		}
-	}
-
-	if o.cmd == "done" && o.check == "" {
-		return errors.New("done requires --check")
-	}
-	if (o.cmd == "reject" || o.cmd == "release") && strings.TrimSpace(o.why) == "" {
-		return fmt.Errorf("%s requires --why", o.cmd)
 	}
 
 	return nil
@@ -3414,8 +3403,7 @@ func repinPlanItem(t task, o options, out, errout io.Writer) int {
 		return exitUsage
 	}
 	if strings.TrimSpace(o.why) == "" {
-		fmt.Fprintln(errout, "tk: --repin requires --why")
-		return exitUsage
+		fmt.Fprintln(errout, "tk: plan --repin has no --why reason; pass --why TEXT to record why the command changed")
 	}
 	name, command, err := splitPlanItem(o.repin)
 	if err != nil {
@@ -3631,6 +3619,9 @@ func skipPlanItem(t task, o options, out, errout io.Writer) int {
 	if !found {
 		fmt.Fprintf(errout, "tk: plan name %q not found\n", o.item)
 		return exitNone
+	}
+	if strings.TrimSpace(o.why) == "" {
+		fmt.Fprintln(errout, "tk: skip has no --why reason; pass --why TEXT to record why the plan item was skipped")
 	}
 	line := fmt.Sprintf("- %s план — %s: пропущен: %s — %s", time.Now().Format("2006-01-02 15:04"), o.by, o.item, markedJournalTextFor(o, "--why", o.why))
 	body := journal(t.body, line)
@@ -3935,20 +3926,19 @@ func openDebtTicket(dir, slug string) (bool, error) {
 
 func prepareDone(t *task, o options, errout io.Writer) int {
 	if noCheck(t.body) {
-		fmt.Fprintln(errout, "tk: empty Приёмка: fill it before done")
-		return exitNone
+		fmt.Fprintln(errout, "tk: empty Приёмка; fill it with the work's acceptance criteria")
+	}
+	if strings.TrimSpace(o.check) == "" {
+		fmt.Fprintln(errout, "tk: done has no --check verification; pass --check TEXT to record how the work was checked")
 	}
 	doer := executor(t.body)
 	if o.doer != "" {
 		doer = o.doer
 	}
 	if doer == "" || !nameRE.MatchString(doer) {
-		fmt.Fprintln(errout, "tk: executor unknown or invalid; pass --doer NAME")
-		return exitNone
-	}
-	if strings.EqualFold(doer, o.by) {
-		fmt.Fprintln(errout, "tk: reviewer must differ from executor")
-		return exitNone
+		fmt.Fprintln(errout, "tk: executor unknown or invalid; set Исполнитель or pass --doer NAME")
+	} else if strings.EqualFold(doer, o.by) {
+		fmt.Fprintln(errout, "tk: checker matches executor; pass --by NAME for an independent checker")
 	}
 	// Не отказ: свежий суб-агент исполнителя — независимый проверяющий, а сессия у него родительская.
 	if s := session(); s != "" && strings.EqualFold(s, doer) {
@@ -4074,6 +4064,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 	if o.cmd == "set" {
 		return setTask(t, o, out, errout)
 	}
+	reportTransitionFindings(t, o, errout)
 	if code, handled := guardClosedTransition(t, o, errout); handled {
 		return code
 	}
@@ -4081,10 +4072,6 @@ func transition(t task, o options, out, errout io.Writer) int {
 		if code := refuseFrozenStart(o, errout); code != 0 {
 			return code
 		}
-	}
-	if o.cmd == "release" && t.status != "в работе" && t.status != "ждёт" {
-		fmt.Fprintf(errout, "tk: release requires status в работе or ждёт; ticket is %s\n", t.status)
-		return exitNone
 	}
 	if code, handled := guardStart(t, o, out, errout); handled {
 		return code
@@ -4129,6 +4116,16 @@ func transition(t task, o options, out, errout io.Writer) int {
 		body = moveMetadataAfterStatus(body)
 	}
 	return commitTransition(t, o, next, body, checks, out, errout)
+}
+
+func reportTransitionFindings(t task, o options, errout io.Writer) {
+	if (o.cmd == "reject" || o.cmd == "release") && strings.TrimSpace(o.why) == "" {
+		verb := map[string]string{"reject": "rejected", "release": "released"}[o.cmd]
+		fmt.Fprintf(errout, "tk: %s has no --why reason; pass --why TEXT to record why the ticket was %s\n", o.cmd, verb)
+	}
+	if o.cmd == "release" && t.status != "в работе" && t.status != "ждёт" {
+		fmt.Fprintf(errout, "tk: release from status %s; use release for tickets in в работе or ждёт\n", t.status)
+	}
 }
 
 var leadingISODateRE = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})`)
