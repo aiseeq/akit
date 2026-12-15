@@ -315,23 +315,34 @@ func find(cfg config, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// normalizeAddValues trims the section and status, clears optional row fields
+// that hold only whitespace and returns those fields' flags, so the caller can
+// report the empty cells once the row is written.
+func normalizeAddValues(values map[string]string) ([]string, error) {
+	if err := trimLineValue(values, "--section", "имя раздела не должно"); err != nil {
+		return nil, err
+	}
+	if err := trimLineValue(values, "--status", "статус не должен"); err != nil {
+		return nil, err
+	}
+	var empty []string
+	for _, key := range []string{"--what", "--from", "--where"} {
+		if strings.TrimSpace(values[key]) == "" {
+			values[key] = ""
+			empty = append(empty, key)
+		}
+	}
+	return empty, nil
+}
+
 func add(cfg config, args []string, out, errOut io.Writer) int {
 	files, values, err := parseAddArgs(args)
 	if err != nil {
 		return addError(errOut, err)
 	}
-	if err := trimLineValue(values, "--section", "имя раздела не должно"); err != nil {
+	emptyFields, err := normalizeAddValues(values)
+	if err != nil {
 		return addError(errOut, err)
-	}
-	if err := trimLineValue(values, "--status", "статус не должен"); err != nil {
-		return addError(errOut, err)
-	}
-	var emptyFields []string
-	for _, key := range []string{"--what", "--from", "--where"} {
-		if strings.TrimSpace(values[key]) == "" {
-			values[key] = ""
-			emptyFields = append(emptyFields, key)
-		}
 	}
 	regPath := filepath.Join(cfg.root, "LEDGER.md")
 	content, rows, err := readRegistry(cfg.root)
