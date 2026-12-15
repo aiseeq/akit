@@ -148,3 +148,18 @@ func assertMissingCompletionCheck(t *testing.T, body, wantChecker, wantSession s
 		t.Fatalf("lint = %v, %v", issues, err)
 	}
 }
+
+func TestUserCheckStartingWithNoCheckWordsIsAVerification(t *testing.T) {
+	for check, want := range map[string]bool{
+		noVerification:                                 true,
+		noVerification + "; graft gate: ok 2m":         true,
+		noVerification + "; гейт пропущен: docs only":  true,
+		noVerification + "; glint: 2 findings, debt d": true,
+		noVerification + "; с проверкой — оба режима проверены вручную": false,
+		"verified": false,
+	} {
+		if got := missingVerification(check); got != want {
+			t.Errorf("missingVerification(%q) = %v, want %v", check, got, want)
+		}
+	}
+}

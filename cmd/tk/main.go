@@ -6355,9 +6355,27 @@ func lintTicketSections(body, shown string) []string {
 	return issues
 }
 
+// missingVerification reports whether check is the marker done writes without --check, possibly followed
+// only by the suffixes done itself appends; a user check that merely starts with the marker's words is a check.
+func missingVerification(check string) bool {
+	if check == noVerification {
+		return true
+	}
+	rest, ok := strings.CutPrefix(check, noVerification+"; ")
+	if !ok {
+		return false
+	}
+	for _, suffix := range []string{"graft gate: ", "гейт пропущен: ", "glint: "} {
+		if strings.HasPrefix(rest, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func lintCompletion(body, shown string) []string {
 	checker, check, _ := completion(body)
-	if checker == "" || check == "" || check == noVerification || strings.HasPrefix(check, noVerification+"; ") {
+	if checker == "" || check == "" || missingVerification(check) {
 		return []string{shown + ": готово without journal verification"}
 	}
 	if doer := executor(body); doer != "" && strings.EqualFold(checker, doer) {
