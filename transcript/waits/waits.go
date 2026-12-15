@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiseeq/akit/shellcmd"
 	"github.com/aiseeq/akit/transcript"
@@ -345,24 +347,159 @@ var (
 	bgMoved   = regexp.MustCompile(`moved to the background \(ID: (\w+)\)`)
 	exit124   = regexp.MustCompile(`(?i)exit code:? 124\b`)
 	stopped   = regexp.MustCompile(`(?i)interrupted by user|doesn't want to proceed|rejected|\[Request interrupted`)
-	// sessionMark finds the session of an active codex command in text or JSON output.
-	sessionMark = regexp.MustCompile(`(?i)session[ _]?(?:id)?"?\s*[:= ]\s*(\d+)`)
-	exited      = regexp.MustCompile(`"exit_code"\s*:|Process exited with code`)
 )
 
 // Running returns the session for a command that is still active; ok is false for other output or an ended command.
 func Running(text string) (session string, ok bool) {
-	// Most output cannot contain a session marker; skip both regular expressions in that case.
-	if !strings.ContainsAny(text, "sSſ") {
+	if previousExitedText(text) {
 		return "", false
 	}
-	if exited.MatchString(text) {
-		return "", false
-	}
-	if m := sessionMark.FindStringSubmatch(text); m != nil {
-		return m[1], true
+	for start := 0; start < len(text); {
+		r, size := utf8.DecodeRuneInString(text[start:])
+		if foldRune(r, 's') {
+			if end, matched := foldTokenAt(text, start, "session"); matched {
+				if sid, ok := sessionSuffix(text, end); ok {
+					return sid, true
+				}
+			}
+		}
+		start += size
 	}
 	return "", false
+}
+
+func previousExitedText(text string) bool {
+	if strings.Contains(text, "Process exited with code") {
+		return true
+	}
+	for start := 0; ; {
+		i := strings.Index(text[start:], `"exit_code"`)
+		if i < 0 {
+			return false
+		}
+		i += start + len(`"exit_code"`)
+		for i < len(text) && regexSpace(text[i]) {
+			i++
+		}
+		if i < len(text) && text[i] == ':' {
+			return true
+		}
+		start = i
+	}
+}
+
+func regexSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
+func foldRune(got, want rune) bool {
+	if got == want {
+		return true
+	}
+	if got < utf8.RuneSelf && want < utf8.RuneSelf {
+		if got >= 'A' && got <= 'Z' {
+			got += 'a' - 'A'
+		}
+		if want >= 'A' && want <= 'Z' {
+			want += 'a' - 'A'
+		}
+		return got == want
+	}
+	for r := unicode.SimpleFold(want); r != want; r = unicode.SimpleFold(r) {
+		if got == r {
+			return true
+		}
+	}
+	return false
+}
+
+func foldTokenAt(text string, start int, token string) (int, bool) {
+	for _, want := range token {
+		if start >= len(text) {
+			return 0, false
+		}
+		got, size := utf8.DecodeRuneInString(text[start:])
+		if !foldRune(got, want) {
+			return 0, false
+		}
+		start += size
+	}
+	return start, true
+}
+
+func sessionSuffix(text string, start int) (string, bool) {
+	// Try optional regexp components in greedy order, backtracking only as needed.
+	for _, sep := range []byte{'_', ' ', 0} {
+		if sep != 0 && (start >= len(text) || text[start] != sep) {
+			continue
+		}
+		p := start
+		if sep != 0 {
+			p++
+		}
+		for _, hasID := range []bool{true, false} {
+			q := p
+			if hasID {
+				var ok bool
+				q, ok = foldTokenAt(text, q, "id")
+				if !ok {
+					continue
+				}
+			}
+			for _, quote := range []bool{true, false} {
+				if sid, ok := sessionIDAt(text, q, quote); ok {
+					return sid, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func sessionIDAt(text string, start int, quoted bool) (string, bool) {
+	if quoted {
+		if start >= len(text) || text[start] != '"' {
+			return "", false
+		}
+		start++
+	}
+	return sessionDigits(text, start)
+}
+
+func sessionDigits(text string, start int) (string, bool) {
+	spaceEnd := start
+	for spaceEnd < len(text) && regexSpace(text[spaceEnd]) {
+		spaceEnd++
+	}
+	if spaceEnd < len(text) && (text[spaceEnd] == ':' || text[spaceEnd] == '=') {
+		return decimalAt(text, skipRegexSpace(text, spaceEnd+1))
+	}
+	// A space can be either the regexp's delimiter or part of its leading \s*.
+	// The rightmost space in that run is sufficient; later bytes are all whitespace.
+	for i := spaceEnd - 1; i >= start; i-- {
+		if text[i] == ' ' {
+			return decimalAt(text, spaceEnd)
+		}
+	}
+	return "", false
+}
+
+func skipRegexSpace(text string, start int) int {
+	for start < len(text) && regexSpace(text[start]) {
+		start++
+	}
+	return start
+}
+
+func decimalAt(text string, start int) (string, bool) {
+	if start >= len(text) || text[start] < '0' || text[start] > '9' {
+		return "", false
+	}
+	end := start + 1
+	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+		end++
+	}
+	return text[start:end], true
 }
 
 func (r *Recognizer) out(ev transcript.Event) []Wait {

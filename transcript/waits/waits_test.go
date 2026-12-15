@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/akit/price"
 	"github.com/aiseeq/akit/transcript"
@@ -44,6 +45,7 @@ func TestRunning(t *testing.T) {
 	}
 }
 
+// Keep these patterns as the behavior oracle from before the scanner optimization.
 var previousSessionMark = regexp.MustCompile(`(?i)session[ _]?(?:id)?"?\s*[:= ]\s*(\d+)`)
 var previousExited = regexp.MustCompile(`"exit_code"\s*:|Process exited with code`)
 
@@ -67,23 +69,55 @@ func TestRunningMatchesPrevious(t *testing.T) {
 		`Process exited with code 0 session_id: 8`,
 		`{"exit_code": 0} session_id: 8`,
 		`session_id: x`,
+		string([]byte{'s', 'e', 's', 's', 'i', 'o', 'n', ' ', 0xff, '8'}),
+		string([]byte{'"', 'e', 'x', 'i', 't', '_', 'c', 'o', 'd', 'e', 0xff, ':', '"'}),
 	}
-	rng := rand.New(rand.NewSource(1))
-	alphabet := []rune("sSeiond_ \t:=\"0123xEXITCODE{}:Pocess退出ſ")
-	for range 10000 {
-		b := make([]rune, rng.Intn(120))
-		for j := range b {
-			b[j] = alphabet[rng.Intn(len(alphabet))]
+	for pos, want := range []rune("session") {
+		for _, variant := range simpleFoldRunes(want) {
+			token := []rune("session 8")
+			token[pos] = variant
+			cases = append(cases, string(token))
 		}
-		cases = append(cases, string(b))
 	}
 	for _, text := range cases {
-		wantSession, wantOK := previousRunning(text)
-		gotSession, gotOK := Running(text)
-		if gotSession != wantSession || gotOK != wantOK {
-			t.Fatalf("Running(%q) = (%q, %v), previous = (%q, %v)", text, gotSession, gotOK, wantSession, wantOK)
-		}
+		assertRunningMatchesPrevious(t, text)
 	}
+}
+
+func simpleFoldRunes(want rune) []rune {
+	variants := []rune{want}
+	for r := unicode.SimpleFold(want); r != want; r = unicode.SimpleFold(r) {
+		variants = append(variants, r)
+	}
+	return variants
+}
+
+func assertRunningMatchesPrevious(t *testing.T, text string) {
+	t.Helper()
+	wantSession, wantOK := previousRunning(text)
+	gotSession, gotOK := Running(text)
+	if gotSession != wantSession || gotOK != wantOK {
+		t.Fatalf("Running(%q) = (%q, %v), previous = (%q, %v)", text, gotSession, gotOK, wantSession, wantOK)
+	}
+}
+
+func TestRunningMatchesPreviousMillionRandomStrings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("million-case regexp differential is skipped in short mode")
+	}
+	rng := rand.New(rand.NewSource(0x5eed))
+	alphabet := []byte("sSeiond_ \t:=\"0123xEXITCODE{}PocessſİıK\xff\xfe\x80")
+	for i := range 1_000_000 {
+		buf := make([]byte, rng.Intn(64))
+		for j := range buf {
+			buf[j] = alphabet[rng.Intn(len(alphabet))]
+		}
+		if i%16 == 0 {
+			buf = append(buf, []byte(" session_id:123 Process exited with code")...)
+		}
+		assertRunningMatchesPrevious(t, string(buf))
+	}
+	t.Log("matched previous regexp on 1,000,000 deterministic random byte strings")
 }
 
 func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
