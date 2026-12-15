@@ -1251,10 +1251,6 @@ func (l *loader) storeWaitCoverage(b *batch) error {
 // late insert of a stopped loader adds nothing after the next start's cleanup, nor the insert of a loader whose
 // files another one has taken on.
 func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
-	return l.insertProfiled(table, columns, body, rows, tok, where)
-}
-
-func (l *loader) insertProfiled(table, columns string, body *bytes.Buffer, rows int, tok, where string) error {
 	started := time.Now()
 	defer func() {
 		elapsed := time.Since(started)
@@ -1318,10 +1314,6 @@ func (l *loader) report() {
 
 // visitAll visits paths in order; a stop request ends it between files.
 func (l *loader) visitAll(paths []string) error {
-	return l.visitAllProfiled(paths)
-}
-
-func (l *loader) visitAllProfiled(paths []string) error {
 	sort.Strings(paths)
 	for _, p := range paths {
 		select {

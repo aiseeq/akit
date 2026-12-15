@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/internal/asciispace"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -484,11 +483,11 @@ func dataUpdSpan(tag []byte) (int, int, bool, bool) {
 
 func findAttributeSpan(tag []byte, target string) (int, int, bool, bool) {
 	i := 1
-	for i < len(tag) && !asciispace.IsSpace(tag[i]) && tag[i] != '/' && tag[i] != '>' {
+	for i < len(tag) && !htmlSpace(tag[i]) && tag[i] != '/' && tag[i] != '>' {
 		i++
 	}
 	for i < len(tag) {
-		for i < len(tag) && (asciispace.IsSpace(tag[i]) || tag[i] == '/') {
+		for i < len(tag) && (htmlSpace(tag[i]) || tag[i] == '/') {
 			i++
 		}
 		if i >= len(tag) || tag[i] == '>' {
@@ -505,18 +504,18 @@ func findAttributeSpan(tag []byte, target string) (int, int, bool, bool) {
 
 func readAttribute(tag []byte, start int) (string, int, int, bool, int) {
 	nameStart := start
-	for start < len(tag) && !asciispace.IsSpace(tag[start]) && tag[start] != '=' && tag[start] != '/' && tag[start] != '>' {
+	for start < len(tag) && !htmlSpace(tag[start]) && tag[start] != '=' && tag[start] != '/' && tag[start] != '>' {
 		start++
 	}
 	name := string(tag[nameStart:start])
-	for start < len(tag) && asciispace.IsSpace(tag[start]) {
+	for start < len(tag) && htmlSpace(tag[start]) {
 		start++
 	}
 	if start >= len(tag) || tag[start] != '=' {
 		return name, start, start, false, start
 	}
 	start++
-	for start < len(tag) && asciispace.IsSpace(tag[start]) {
+	for start < len(tag) && htmlSpace(tag[start]) {
 		start++
 	}
 	valueStart := start
@@ -536,10 +535,14 @@ func scanAttributeValue(tag []byte, start int) int {
 		}
 		return start
 	}
-	for start < len(tag) && !asciispace.IsSpace(tag[start]) && tag[start] != '>' {
+	for start < len(tag) && !htmlSpace(tag[start]) && tag[start] != '>' {
 		start++
 	}
 	return start
+}
+
+func htmlSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
 }
 
 func splice(source []byte, start, end int, replacement []byte) []byte {

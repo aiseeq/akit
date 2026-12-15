@@ -32,6 +32,7 @@ func TestRunning(t *testing.T) {
 		{`session 8 process exited with code 0`, "8"},
 		{`{"session_id":8,"EXIT_CODE":0}`, "8"},
 		{`ſession 8`, "8"},
+		{`ſeſſion 8`, "8"},
 		{`seſsion 8 session 9`, "8"},
 		{"session_id:" + strings.Repeat(" ", 16000) + "x", ""},
 		{`no active process`, ""},
@@ -61,6 +62,7 @@ func TestRunningMatchesPrevious(t *testing.T) {
 		`session 8 process exited with code 0`,
 		`{"session_id":8,"EXIT_CODE":0}`,
 		`ſession 8`,
+		`ſeſſion 8`,
 		`seſsion 8 session 9`,
 		`Process exited with code 0 session_id: 8`,
 		`{"exit_code": 0} session_id: 8`,
@@ -85,7 +87,7 @@ func TestRunningMatchesPrevious(t *testing.T) {
 }
 
 func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
-	text := "session_id:" + strings.Repeat(" ", 16000) + "x"
+	text := "session_id" + strings.Repeat(" ", 16000) + "x"
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		Running(text)
@@ -93,7 +95,7 @@ func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
 }
 
 func BenchmarkPreviousRunningLongSessionIDSpaces(b *testing.B) {
-	text := "session_id:" + strings.Repeat(" ", 16000) + "x"
+	text := "session_id" + strings.Repeat(" ", 16000) + "x"
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		previousRunning(text)
