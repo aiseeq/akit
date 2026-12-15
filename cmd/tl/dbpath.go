@@ -756,7 +756,6 @@ func (d *dbPath) source(f *dbFile) source {
 		if id != "" {
 			src.ID = id[:min(8, len(id))]
 		}
-		src.ParentID = f.parent
 		src.Agent = f.agent
 	}
 	return src
