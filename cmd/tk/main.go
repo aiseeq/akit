@@ -139,7 +139,7 @@ var planUnskipRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план
 
 // planAddRE — строка журнала tk plan --add; «обязательный» — с --required, тогда после имени — команда пункта.
 var planAddRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): добавлен (обязательный )?пункт ([a-z0-9-]+)(?:: (.+))?$`)
-var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.*)$`)
+var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.+)$`)
 
 // journalActorRE takes the time and the author of a journal record: the name after the first « — », ended by «: »,
 // « — » or the line end; tk done by another checker adds « (session S)», the session that wrote it.
@@ -3427,7 +3427,11 @@ func repinPlanItem(t task, o options, out, errout io.Writer) int {
 		return exitUsage
 	}
 
-	entry, err := repinJournalEntry(time.Now().Format("2006-01-02 15:04"), s, name, pin.cmd, command, markedJournalTextFor(o, "--why", o.why))
+	why := o.why
+	if strings.TrimSpace(why) == "" {
+		why = "без причины"
+	}
+	entry, err := repinJournalEntry(time.Now().Format("2006-01-02 15:04"), s, name, pin.cmd, command, markedJournalTextFor(o, "--why", why))
 	if err != nil {
 		fmt.Fprintf(errout, "tk: %v\n", err)
 		return exitUsage
@@ -4120,8 +4124,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 
 func reportTransitionFindings(t task, o options, errout io.Writer) {
 	if (o.cmd == "reject" || o.cmd == "release") && strings.TrimSpace(o.why) == "" {
-		verb := map[string]string{"reject": "rejected", "release": "released"}[o.cmd]
-		fmt.Fprintf(errout, "tk: %s has no --why reason; pass --why TEXT to record why the ticket was %s\n", o.cmd, verb)
+		fmt.Fprintf(errout, "tk: %s has no --why reason; pass --why TEXT to record the reason\n", o.cmd)
 	}
 	if o.cmd == "release" && t.status != "в работе" && t.status != "ждёт" {
 		fmt.Fprintf(errout, "tk: release from status %s; use release for tickets in в работе or ждёт\n", t.status)
@@ -4431,7 +4434,9 @@ func transitionJournal(o options, next string, checks doneChecks) string {
 		if checkSession != "" && !strings.EqualFold(checkSession, o.by) {
 			line = fmt.Sprintf("- %s %s — %s (session %s)", time.Now().Format("2006-01-02 15:04"), next, o.by, checkSession)
 		}
-		line += ": " + markedJournalTextFor(o, "--check", o.check)
+		if strings.TrimSpace(o.check) != "" {
+			line += ": " + markedJournalTextFor(o, "--check", o.check)
+		}
 		if checks.gate != "" {
 			line += "; " + checks.gate
 		}
@@ -6079,7 +6084,13 @@ func completion(s string) (checker, check, checkerSession string) {
 		if !ok {
 			continue
 		}
-		if who, what, ok := strings.Cut(after, ": "); ok {
+		if prefix, _, ok := strings.Cut(after, "; гейт пропущен:"); ok {
+			if who, what, ok := strings.Cut(prefix, ": "); ok {
+				checker, check, checkerSession = completionParts(who, what)
+			} else {
+				checker, check, checkerSession = completionParts(prefix, "")
+			}
+		} else if who, what, ok := strings.Cut(after, ": "); ok {
 			checker, check, checkerSession = completionParts(who, what)
 		} else if who, what, ok := strings.Cut(after, " — "); ok {
 			checker, check, checkerSession = completionParts(who, what)

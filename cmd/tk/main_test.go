@@ -2425,8 +2425,55 @@ func TestRepinWithoutWhyReportsAndChangesPlan(t *testing.T) {
 		t.Fatalf("repin without why: code=%d stderr=%q", code, errOut.String())
 	}
 	updated := read(t, path)
-	if !strings.Contains(updated, "- accept: true") || !strings.Contains(updated, "перезакреплён обязательный пункт accept: false → true — \n") {
+	if !strings.Contains(updated, "- accept: true") || !strings.Contains(updated, "перезакреплён обязательный пункт accept: false → true — без причины\n") {
 		t.Fatalf("repin without why did not update plan and journal: %s", updated)
+	}
+}
+
+func TestRepinReasonEndingInJournalDelimiterStillAllowsDone(t *testing.T) {
+	task, path := repinFixture(t, "worker", "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n")
+	oldSession := session
+	session = func() string { return "b" }
+	t.Cleanup(func() { session = oldSession })
+	var out, errOut bytes.Buffer
+	if code := repinPlanItem(task, options{repin: "accept: true", why: "reason — "}, &out, &errOut); code != 0 {
+		t.Fatalf("repin: code=%d stderr=%q", code, errOut.String())
+	}
+	updated := read(t, path)
+	if !strings.Contains(updated, "true — reason — \n") {
+		t.Fatalf("repin reason was not recorded verbatim: %s", updated)
+	}
+	if code := transition(taskFromPath(path, "task", updated), options{cmd: "done", by: "reviewer", check: "verified", baseRoot: filepath.Dir(filepath.Dir(filepath.Dir(path)))}, &out, &errOut); code != 0 {
+		t.Fatalf("done after repin: code=%d stderr=%q", code, errOut.String())
+	}
+}
+
+func TestDoneNoGateWithoutCheckDoesNotBecomeLintCheck(t *testing.T) {
+	root, dir := testRunMainRoot(t)
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeRunMainTask(t, dir, "20261215-1000-MED-analysis.md", "# Analysis\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\n- analyze\n\n## Журнал\n")
+	var out, errOut bytes.Buffer
+	if code := runMain([]string{"done", "analysis", "--by", "reviewer", "--no-gate", "analysis only"}, time.Now(), &out, &errOut); code != 0 {
+		t.Fatalf("done: code=%d stderr=%q", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := runMain([]string{"show", "analysis", "--json"}, time.Now(), &out, &errOut); code != 0 {
+		t.Fatalf("show: code=%d stderr=%q", code, errOut.String())
+	}
+	var shown taskJSON
+	if err := json.Unmarshal(out.Bytes(), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown.Check != "" || strings.Contains(shown.Check, "гейт пропущен") {
+		t.Fatalf("show --json check = %q, want no check", shown.Check)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := runMain([]string{"lint"}, time.Now(), &out, &errOut); code != 1 || !strings.Contains(out.String(), "without journal verification") {
+		t.Fatalf("lint: code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
 }
 
