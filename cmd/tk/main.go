@@ -129,6 +129,7 @@ var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARC
 var planNameRE = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 const mandatoryWhySince = "20261104-0000" // с этого штампа причина обязательна
+const noVerification = "без проверки"
 
 // planSkipRE — строка журнала, которую пишет tk skip (и прежняя форма без автора), целиком с начала:
 // «пропущен:» внутри заметки или причины другого пункта пропуском не считается.
@@ -4436,6 +4437,8 @@ func transitionJournal(o options, next string, checks doneChecks) string {
 		}
 		if strings.TrimSpace(o.check) != "" {
 			line += ": " + markedJournalTextFor(o, "--check", o.check)
+		} else {
+			line += ": " + noVerification
 		}
 		if checks.gate != "" {
 			line += "; " + checks.gate
@@ -6084,13 +6087,7 @@ func completion(s string) (checker, check, checkerSession string) {
 		if !ok {
 			continue
 		}
-		if prefix, _, ok := strings.Cut(after, "; гейт пропущен:"); ok {
-			if who, what, ok := strings.Cut(prefix, ": "); ok {
-				checker, check, checkerSession = completionParts(who, what)
-			} else {
-				checker, check, checkerSession = completionParts(prefix, "")
-			}
-		} else if who, what, ok := strings.Cut(after, ": "); ok {
+		if who, what, ok := strings.Cut(after, ": "); ok {
 			checker, check, checkerSession = completionParts(who, what)
 		} else if who, what, ok := strings.Cut(after, " — "); ok {
 			checker, check, checkerSession = completionParts(who, what)
@@ -6360,7 +6357,7 @@ func lintTicketSections(body, shown string) []string {
 
 func lintCompletion(body, shown string) []string {
 	checker, check, _ := completion(body)
-	if checker == "" || check == "" {
+	if checker == "" || check == "" || check == noVerification || strings.HasPrefix(check, noVerification+"; ") {
 		return []string{shown + ": готово without journal verification"}
 	}
 	if doer := executor(body); doer != "" && strings.EqualFold(checker, doer) {

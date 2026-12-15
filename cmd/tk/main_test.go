@@ -2467,8 +2467,8 @@ func TestDoneNoGateWithoutCheckDoesNotBecomeLintCheck(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &shown); err != nil {
 		t.Fatal(err)
 	}
-	if shown.Check != "" || strings.Contains(shown.Check, "гейт пропущен") {
-		t.Fatalf("show --json check = %q, want no check", shown.Check)
+	if shown.Check != "без проверки; гейт пропущен: analysis only" {
+		t.Fatalf("show --json check = %q, want no-check marker and gate reason", shown.Check)
 	}
 	out.Reset()
 	errOut.Reset()
