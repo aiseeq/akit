@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -738,6 +739,14 @@ func ambiguousEventSource(id string, matches []Source, home string, compact bool
 	if len(matches) > 1 && compact {
 		return fmt.Errorf("%q is ambiguous: matches %d transcripts; give more of the id", id, len(matches))
 	}
+	matches = slices.Clone(matches)
+	sort.Slice(matches, func(i, j int) bool {
+		left, right := eventSourceID(matches[i]), eventSourceID(matches[j])
+		if left != right {
+			return left < right
+		}
+		return matches[i].Path < matches[j].Path
+	})
 	const maxCandidates = 10
 	shown := matches[:min(len(matches), maxCandidates)]
 	candidates := make([]string, len(shown))

@@ -2207,7 +2207,6 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 		}
 	}
 	roots := transcript.EventRootsForHome(d.e.home)
-	roots.CompactAmbiguous = true
 	roots.DatabaseSemantics = true
 	roots.RequireLiveCandidate = true
 	files := make([]transcriptdb.File, 0, len(d.files))

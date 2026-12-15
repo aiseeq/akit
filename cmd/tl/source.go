@@ -43,10 +43,10 @@ func resolve(opts options, e env) ([]source, error) {
 // resolveWith is resolve over a listing of the --all window and a find of a named session: the folders or the
 // database's list of files give them.
 func resolveWith(opts options, e env, window func(since time.Time) ([]source, error), find func(string) (string, error)) ([]source, error) {
+	if err := allWithSessionError(opts); err != nil {
+		return nil, err
+	}
 	if opts.all {
-		if len(opts.args) > 0 {
-			return nil, errors.New("--all and SESSION together; pick one")
-		}
 		since := opts.since
 		if since.IsZero() {
 			since = e.now.Add(-sinceDefault)

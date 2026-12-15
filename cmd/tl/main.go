@@ -759,13 +759,13 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
 	}
+	if err := allWithSessionError(opts); err != nil {
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return exitUsage
+	}
 	refs, refused := argRefs(opts.args, e, stderr)
 	if refused != 0 {
 		return refused
-	}
-	if opts.all && len(opts.args) > 0 && len(refs) == 0 {
-		fmt.Fprintln(stderr, "tl: --all and SESSION together; pick one")
-		return exitUsage
 	}
 	if opts.openQuestions && len(refs) > 0 {
 		fmt.Fprintln(stderr, "tl: --open-questions needs a SESSION, not an event reference")
@@ -782,6 +782,14 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 	code := runOutputSessions(opts, e, stdout, stderr)
 	finishFallback(e.fallback)
 	return code
+}
+
+func allWithSessionError(opts options) error {
+	refs, err := splitRefs(opts.args)
+	if opts.all && len(opts.args) > 0 && err == nil && len(refs) == 0 {
+		return errors.New("--all and SESSION together; pick one")
+	}
+	return nil
 }
 
 // answerThroughDB answers a database form through the database; done is false when the caller reads the files. Under

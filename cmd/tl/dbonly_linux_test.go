@@ -184,6 +184,32 @@ func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 			if len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != code || strings.Join(records[0].Args, " ") != strings.Join(args, " ") {
 				t.Fatalf("refusal journal must contain exactly one record with full args: %+v", records)
 			}
+			if strings.Contains(tc.name, "ambiguous") {
+				dbErr := stderr.String()
+				t.Setenv("TL_BACKEND", backendFiles)
+				var fileOut, fileErr bytes.Buffer
+				fileCode := start(args, e.now, &fileOut, &fileErr)
+				t.Setenv("TL_BACKEND", backendDBOnly)
+				var dbDetails, fileDetails []string
+				for line := range strings.SplitSeq(dbErr, "\n") {
+					if strings.Contains(line, " is ambiguous: ") {
+						dbDetails = append(dbDetails, line)
+					}
+				}
+				for line := range strings.SplitSeq(fileErr.String(), "\n") {
+					if strings.Contains(line, " is ambiguous: ") {
+						fileDetails = append(fileDetails, line)
+					}
+				}
+				if fileCode != code || fileOut.String() != out.String() || strings.Join(fileDetails, "\n") != strings.Join(dbDetails, "\n") {
+					t.Errorf("ambiguous refusal differs by backend: db-only=(%d,%q,%q), files=(%d,%q,%q)", code, out.String(), dbDetails, fileCode, fileOut.String(), fileDetails)
+				}
+				for _, candidate := range []string{"12345678-0000-4000-8000-000000000001", "12345678-0000-4000-8000-000000000002"} {
+					if !strings.Contains(dbErr, candidate) {
+						t.Errorf("ambiguous refusal omits candidate %q: %q", candidate, dbErr)
+					}
+				}
+			}
 		})
 	}
 }

@@ -27,6 +27,26 @@ func TestAllAndSessionRejectedBeforeDatabase(t *testing.T) {
 	if got := ch.requests(); len(got) != 0 {
 		t.Fatalf("invalid arguments queried database: %v", got)
 	}
+	args := []string{"--all", "--role", "user", "--grep", "-i", "upshift", "--since", "2026-11-30"}
+	var wantCode int
+	var wantErr string
+	for i, backend := range []string{backendFiles, backendDBOnly} {
+		e.backend = backend
+		code, _, stderr := runTL(t, e, args...)
+		if i == 0 {
+			wantCode, wantErr = code, stderr
+			if code != exitUsage || stderr != "tl: --all and SESSION together; pick one\n" {
+				t.Fatalf("files malformed grep arguments: exit=%d stderr=%q", code, stderr)
+			}
+			continue
+		}
+		if code != wantCode || stderr != wantErr {
+			t.Errorf("db-only --all/session refusal differs: files=(%d,%q), db-only=(%d,%q)", wantCode, wantErr, code, stderr)
+		}
+	}
+	if got := ch.requests(); len(got) != 0 {
+		t.Fatalf("malformed --all invocation queried database: %v", got)
+	}
 }
 
 func TestAllAndRefUsesFileRefBehaviorOnBothBackends(t *testing.T) {
