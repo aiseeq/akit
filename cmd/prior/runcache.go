@@ -734,20 +734,25 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 		}
 	}
 	check := func(i int) {
+		known := false
 		if words.hits != nil {
 			entry, ok, err := index.current(files[i])
 			if err != nil {
 				results[i].err = err
 				return
 			}
-			if hit, known := words.hits[entry.ContentHash]; ok && known && (!hit || exactWords) {
+			var hit bool
+			hit, known = words.hits[entry.ContentHash]
+			known = ok && known
+			if known && (!hit || exactWords) {
 				nextEntries[i] = entry
 				results[i].deferred = hit
 				return
 			}
 		}
 		read(i)
-		if words.hits != nil && nextEntries[i].Bloom != nil && nextEntries[i].Size <= runWordBatchBytes {
+		// A phrase candidate the word index already knows is verified by reading, not added again.
+		if !known && words.hits != nil && nextEntries[i].Bloom != nil && nextEntries[i].Size <= runWordBatchBytes {
 			missingMu.Lock()
 			missing = append(missing, nextEntries[i])
 			missingMu.Unlock()

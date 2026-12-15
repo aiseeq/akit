@@ -13,7 +13,7 @@ func TestRunWordIndexPhraseCandidates(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
 	root := t.TempDir()
 	for i := range 50 {
-		write(t, filepath.Join(root, fmt.Sprintf("%02d.md", i)), fmt.Sprintf("irrelevant filler %d\n", i))
+		write(t, filepath.Join(root, fmt.Sprintf("%02d.md", i)), fmt.Sprintf("kel:elv:lvi:vin:in :n m: mo:moo:oon %d\n", i))
 	}
 	write(t, filepath.Join(root, "match.md"), "prefix KELVIN moon suffix\n")
 	write(t, filepath.Join(root, "candidate.md"), "kelvin elsewhere\nmoon is separate\n")
