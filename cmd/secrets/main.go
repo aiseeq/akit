@@ -326,10 +326,11 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 	if err := trimLineValue(values, "--status", "статус не должен"); err != nil {
 		return addError(errOut, err)
 	}
+	var emptyFields []string
 	for _, key := range []string{"--what", "--from", "--where"} {
-		values[key] = strings.TrimSpace(values[key])
-		if values[key] == "" {
-			fmt.Fprintf(errOut, "%s: находка: пустое %s; строка будет записана с пустой ячейкой\n", commandName, key)
+		if strings.TrimSpace(values[key]) == "" {
+			values[key] = ""
+			emptyFields = append(emptyFields, key)
 		}
 	}
 	regPath := filepath.Join(cfg.root, "LEDGER.md")
@@ -387,6 +388,9 @@ func add(cfg config, args []string, out, errOut io.Writer) int {
 	if err := os.WriteFile(regPath, updated, 0o600); err != nil {
 		return addError(errOut, fmt.Errorf("запись %s: %w", regPath, err))
 	}
+	for _, key := range emptyFields {
+		fmt.Fprintf(errOut, "%s: находка: пустое %s; строка записана с пустой ячейкой\n", commandName, key)
+	}
 	for _, info := range infos {
 		fmt.Fprintf(out, "добавлен %s, длина %d, sha256 %s, проверка %s\n", info.rel, len(info.data), info.fileHash, info.verification)
 	}
@@ -422,11 +426,9 @@ func parseAddArgs(args []string) ([]string, map[string]string, error) {
 		a := args[i]
 		if strings.HasPrefix(a, "--") {
 			key, val, eq := strings.Cut(a, "=")
-			if !eq {
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-					i++
-					val = args[i]
-				}
+			if !eq && i+1 < len(args) {
+				i++
+				val = args[i]
 			}
 			switch key {
 			case "--section", "--what", "--from", "--where", "--status":

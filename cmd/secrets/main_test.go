@@ -1387,6 +1387,8 @@ func TestAddWritesRowsWithEmptyOptionalFieldsAndPrintsFindings(t *testing.T) {
 		cell        int
 	}{
 		{"missing-what.txt", "--what", nil, 1},
+		{"empty-what-arg.txt", "--what", []string{"--what", ""}, 1},
+		{"empty-what-equals.txt", "--what", []string{"--what="}, 1},
 		{"empty-from.txt", "--from", []string{"--from="}, 2},
 		{"blank-where.txt", "--where", []string{"--where", "   "}, 4},
 	}
@@ -1423,6 +1425,55 @@ func TestAddWritesRowsWithEmptyOptionalFieldsAndPrintsFindings(t *testing.T) {
 	}
 }
 
+func TestAddPreservesFlagLikeValuesAndNonemptyWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		key  string
+		want string
+	}{
+		{[]string{"file", "--section", "A", "--what", "--example"}, "--what", "--example"},
+		{[]string{"file", "--section", "A", "--what", "--help"}, "--what", "--help"},
+		{[]string{"file", "--section", "--team"}, "--section", "--team"},
+	} {
+		_, values, err := parseAddArgs(tc.args)
+		if err != nil || values[tc.key] != tc.want {
+			t.Errorf("parseAddArgs(%q) %s=%q err=%v, want %q", tc.args, tc.key, values[tc.key], err, tc.want)
+		}
+	}
+
+	root := setupLedgerLike(t)
+	a := filepath.Join(root, "other", "a.txt")
+	b := filepath.Join(root, "other", "b.txt")
+	writeTestFile(t, a, []byte("a"), 0o600)
+	writeTestFile(t, b, []byte("b"), 0o644)
+
+	code, out, errText := invokeTest(root, time.Now(), "add", a, "--section", "A", "--what", "--status", b, "--from", "source", "--where", "loc")
+	if code != 0 || !strings.Contains(out, "a.txt") || !strings.Contains(out, "b.txt") || errText != "" {
+		t.Fatalf("flag-like value was not consumed: code=%d out=%q err=%q", code, out, errText)
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		cells := registryRowFor(t, root, name)
+		if len(cells) != 6 || cells[1] != "--status" || cells[5] != defaultStatus {
+			t.Fatalf("flag-like value changed row for %s: %#v", name, cells)
+		}
+	}
+	info, err := os.Stat(b)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("second file was not processed: mode=%v err=%v", info, err)
+	}
+
+	path := filepath.Join(root, "other", "spaces.txt")
+	writeTestFile(t, path, []byte("spaces"), 0o600)
+	code, _, errText = invokeTest(root, time.Now(), "add", path, "--section", "A", "--what", "  description  ", "--from", "source", "--where", "loc")
+	if code != 0 || errText != "" {
+		t.Fatalf("nonempty value add: code=%d err=%q", code, errText)
+	}
+	ledger := string(readTestFile(t, filepath.Join(root, "LEDGER.md")))
+	if !strings.Contains(ledger, "|   description   |") {
+		t.Fatalf("nonempty value whitespace was not preserved: %q", ledger)
+	}
+}
+
 func TestAddUnknownSectionFailsWithNearestNamesAndKeepsRegistry(t *testing.T) {
 	root := setupLedgerLike(t)
 	regPath := filepath.Join(root, "LEDGER.md")
@@ -1438,9 +1489,12 @@ func TestAddUnknownSectionFailsWithNearestNamesAndKeepsRegistry(t *testing.T) {
 		{"Zzzzzzzzzz", "", nil},
 	}
 	for _, tc := range cases {
-		code, out, errText := invokeTest(root, time.Now(), "add", path, "--section", tc.section, "--what", "w", "--from", "f", "--where", "—")
+		code, out, errText := invokeTest(root, time.Now(), "add", path, "--section", tc.section, "--what=", "--from", "f", "--where", "—")
 		if code == 0 || out != "" || !strings.Contains(errText, "нет раздела") || !strings.Contains(errText, tc.section) {
 			t.Fatalf("%s: code=%d out=%q err=%q", tc.section, code, out, errText)
+		}
+		if strings.Contains(errText, "находка") {
+			t.Fatalf("%s: reported an empty-cell finding without writing a row: %q", tc.section, errText)
 		}
 		if tc.first != "" && !strings.Contains(errText, "ближайшие: "+tc.first) {
 			t.Fatalf("%s: nearest section %s not first in %q", tc.section, tc.first, errText)

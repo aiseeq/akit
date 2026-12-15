@@ -54,7 +54,11 @@ func TestWaitRequiresLeadingDateAndReportsOwnQueue(t *testing.T) {
 		}
 		var out, errout bytes.Buffer
 		code := runMain([]string{"wait", "current", "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
-		if code == 0 || !strings.Contains(errout.String(), "ГГГГ-ММ-ДД ЧЧ:ММ") {
+		wantErr := "tk: --until needs a date or time at the start; use ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём\n"
+		if strings.Contains(until, "current") || strings.Contains(until, "очередь") {
+			wantErr = "tk: после своего тикета — `tk set <ID> --blocks <X>`; своя очередь — оставь открытым\n" + wantErr
+		}
+		if code == 0 || errout.String() != wantErr {
 			t.Errorf("wait %q: code=%d stderr=%q", until, code, errout.String())
 		}
 		after, err := os.ReadFile(path)
@@ -62,13 +66,21 @@ func TestWaitRequiresLeadingDateAndReportsOwnQueue(t *testing.T) {
 			t.Errorf("refused wait modified ticket: %v", err)
 		}
 	}
-	for i, until := range []string{"2026-11-30 12:00: после current", "2026-11-30 12:00: после 20261124-1200-MED-current", "2026-11-30 12:00: очередь после current"} {
+	for i := range 3 {
 		slug := fmt.Sprintf("dated-own-%d", i)
-		writeRunMainTask(t, dir, fmt.Sprintf("20261124-140%d-MED-%s.md", i, slug), "# Dated own\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
+		stem := fmt.Sprintf("20261124-140%d-MED-%s", i, slug)
+		writeRunMainTask(t, dir, stem+".md", "# Dated own\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
+		reason := "после " + slug
+		if i == 1 {
+			reason = "после " + stem
+		} else if i == 2 {
+			reason = "очередь после " + slug
+		}
+		until := "2026-11-30 12:00: " + reason
 		var out, errout bytes.Buffer
 		code := runMain([]string{"wait", slug, "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
 		updated, findErr := find(dir, slug)
-		if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+		if code != 0 || errout.String() != "tk: после своего тикета — `tk set <ID> --blocks <X>`; своя очередь — оставь открытым\n" || findErr != nil || waiting(updated.body) != until {
 			t.Errorf("dated own-ticket wait did not proceed: %q code=%d stderr=%q find=%v waiting=%q", until, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
@@ -97,8 +109,9 @@ func TestWaitRequiresLeadingDateAndReportsOwnQueue(t *testing.T) {
 	for _, until := range []string{"2026-11-30 12:00: в очереди sample впереди MED старше", "2026-11-30 12:00: (state.json очереди)", "2026-11-30 12:00: ничья очереди газа", "2026-11-30 12:00: очередь выкатки graft", "2026-11-30 12:00: ответ Юры, он в очереди", "2026-11-30 12:00: ответ Юры про очередь", "2026-11-30 12:00: релиз через общую очередь", "2026-11-30 12:00: показа demo"} {
 		errout.Reset()
 		code = runMain([]string{"wait", "external", "--until", until, "--by", "tester"}, time.Date(2026, 11, 24, 12, 0, 0, 0, time.Local), &out, &errout)
-		if code != 0 {
-			t.Errorf("wait falsely rejected %q: code=%d stderr=%q", until, code, errout.String())
+		updated, findErr := find(dir, "external")
+		if code != 0 || errout.Len() != 0 || findErr != nil || waiting(updated.body) != until {
+			t.Errorf("ordinary wait did not proceed without a finding %q: code=%d stderr=%q find=%v waiting=%q", until, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
 	errout.Reset()
@@ -115,7 +128,7 @@ func TestWaitRequiresLeadingDateAndReportsOwnQueue(t *testing.T) {
 		errout.Reset()
 		code = runMain([]string{"wait", "current", "--until", until, "--by", "tester"}, time.Now(), &out, &errout)
 		updated, findErr := find(dir, "current")
-		if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+		if code != 0 || errout.String() != "tk: после своего тикета — `tk set <ID> --blocks <X>`; своя очередь — оставь открытым\n" || findErr != nil || waiting(updated.body) != until {
 			t.Errorf("own-ticket wait did not proceed with finding %q: code=%d stderr=%q find=%v waiting=%q", until, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
@@ -213,14 +226,13 @@ func TestWaitOwnQueueUsesOnlyEstablishedForms(t *testing.T) {
 		writeRunMainTask(t, dir, "20261124-1300-MED-"+slug+".md", "# Current\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
 		var out, errout bytes.Buffer
 		code := runMain([]string{"wait", slug, "--until", tc.text, "--by", "tester"}, time.Now(), &out, &errout)
+		updated, findErr := find(dir, slug)
 		if tc.refuse {
-			updated, findErr := find(dir, slug)
-			if code != 0 || !strings.Contains(errout.String(), "после своего тикета") || findErr != nil || waiting(updated.body) == "" {
+			if code != 0 || errout.String() != "tk: после своего тикета — `tk set <ID> --blocks <X>`; своя очередь — оставь открытым\n" || findErr != nil || waiting(updated.body) != tc.text {
 				t.Errorf("established own-queue finding did not proceed: %q code=%d stderr=%q find=%v waiting=%q", tc.text, code, errout.String(), findErr, waiting(updated.body))
 			}
-		}
-		if !tc.refuse && code != 0 {
-			t.Errorf("ordinary wait text was refused: %q code=%d stderr=%q", tc.text, code, errout.String())
+		} else if code != 0 || errout.Len() != 0 || findErr != nil || waiting(updated.body) != tc.text {
+			t.Errorf("ordinary wait did not proceed without a finding: %q code=%d stderr=%q find=%v waiting=%q", tc.text, code, errout.String(), findErr, waiting(updated.body))
 		}
 	}
 }
