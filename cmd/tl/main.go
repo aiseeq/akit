@@ -942,7 +942,7 @@ func invalidDBSessionArg(args []string, home string) (bool, error) {
 			}
 			live = names
 		}
-		if !live[name] {
+		if !live[name] && !live[arg] {
 			return true, nil
 		}
 	}

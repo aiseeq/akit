@@ -161,6 +161,26 @@ func TestDBOnlyIDPrefixedLiveNamesMatchFiles(t *testing.T) {
 	}
 }
 
+func TestDBOnlyLiteralIDPrefixedLiveNamePassesNameCheck(t *testing.T) {
+	e := fakeHome(t)
+	const parentID = "7f7f7f7f-0000-4000-8000-000000000002"
+	parent := writeReviewClaude(t, e, "-home-x-proj", parentID,
+		userRecord("2026-10-25T10:00:00Z", "parent first"))
+	nameLiveSession(t, e.home, "id:gone", parentID)
+	ch := newFakeCH(t, []string{parent}, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	t.Setenv("TL_FALLBACK_CHILD", "")
+
+	var out, errOut bytes.Buffer
+	start([]string{"id:gone"}, e.now, &out, &errOut)
+	if strings.Contains(errOut.String(), "unknown SESSION") {
+		t.Fatalf("a live name spelled with the id: prefix was refused by the name check: %q", errOut.String())
+	}
+}
+
 func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
