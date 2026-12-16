@@ -287,6 +287,11 @@ func parseEventRefs(arg string) ([]eventRef, bool, error) {
 		}
 		return nil, false, err
 	}
+	// id: also prefixes session names. Without a numeric line it is a SESSION; RefName
+	// removes the prefix when either backend resolves the name.
+	if strings.HasPrefix(arg, idPrefix) && strings.Count(arg, ":") == 1 {
+		return nil, false, nil
+	}
 	colon := strings.LastIndexByte(arg, ':')
 	if colon < 1 {
 		return nil, false, nil

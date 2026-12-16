@@ -131,6 +131,73 @@ func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
 	}
 }
 
+func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
+	e := fakeHome(t)
+	const parentID = "7f7f7f7f-0000-4000-8000-000000000001"
+	parent := writeReviewClaude(t, e, "-home-x-proj", parentID, userRecord("2026-10-25T10:00:00Z", "parent"))
+	sub := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", parentID, "subagents", "agent-acompact-1234.jsonl")
+	writeWorkFile(t, sub, []string{userRecord("2026-10-25T10:00:01Z", "subagent needle")})
+	nameLiveSession(t, e.home, "active-fixture", parentID)
+	ch := newFakeCH(t, []string{parent, sub}, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+
+	for _, tc := range []struct {
+		name    string
+		arg     string
+		success bool
+	}{
+		{name: "live name", arg: "active-fixture", success: true},
+		{name: "id live name", arg: "id:active-fixture", success: true},
+		{name: "dead name", arg: "dead", success: false},
+		{name: "dead name with digit and hyphen", arg: "sc2demu-master", success: false},
+		{name: "existing hex prefix", arg: parentID[:8], success: true},
+		{name: "missing hex prefix", arg: "12345678", success: false},
+		{name: "non-hex subagent prefix with digit", arg: "acompact-1234", success: true},
+		{name: "non-hex subagent prefix without digit", arg: "acompact", success: true},
+		{name: "double id", arg: "id:id:active-fixture", success: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TL_BACKEND", backendDBOnly)
+			var dbOut, dbErr bytes.Buffer
+			dbCode := start([]string{tc.arg}, e.now, &dbOut, &dbErr)
+			t.Setenv("TL_BACKEND", backendFiles)
+			var fileOut, fileErr bytes.Buffer
+			fileCode := start([]string{tc.arg}, e.now, &fileOut, &fileErr)
+			if dbCode != fileCode || dbOut.String() != fileOut.String() {
+				t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+			}
+			if tc.success && (dbCode != 0 || dbOut.Len() == 0) {
+				t.Fatalf("expected a resolved transcript: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			}
+			if !tc.success && (dbCode == 0 || dbOut.Len() != 0) {
+				t.Fatalf("expected an unknown SESSION refusal: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			}
+		})
+	}
+}
+
+func TestSplitRefsKeepsIDPrefixedLineAndRangeRefs(t *testing.T) {
+	for _, tc := range []struct {
+		arg        string
+		first, end int
+	}{
+		{arg: "id:7f7f7f7f-0000-4000-8000-000000000001:12", first: 12, end: 12},
+		{arg: "id:acompact-1234:2-5", first: 2, end: 5},
+	} {
+		refs, err := splitRefs([]string{tc.arg})
+		if err != nil || len(refs) != tc.end-tc.first+1 {
+			t.Fatalf("splitRefs(%q) = (%+v, %v), want REF lines %d-%d", tc.arg, refs, err, tc.first, tc.end)
+		}
+		for i, ref := range refs {
+			if ref.line != tc.first+i {
+				t.Fatalf("splitRefs(%q) line %d = %d, want %d", tc.arg, i, ref.line, tc.first+i)
+			}
+		}
+	}
+}
+
 func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -739,7 +806,7 @@ func TestDBOnlyJournalAppendFailureUsesCallStderr(t *testing.T) {
 	t.Setenv("TL_SHADOW_JOURNAL", filepath.Join(block, "journal.jsonl"))
 	var out, stderr bytes.Buffer
 	code := start([]string{"unknown-live-name"}, e.now, &out, &stderr)
-	if code != exitUsage || !strings.Contains(stderr.String(), "shadow journal:") || !strings.Contains(stderr.String(), "unknown SESSION") {
+	if code == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), "shadow journal:") {
 		t.Fatalf("journal write failure lost or changed refusal: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
 	}
 }

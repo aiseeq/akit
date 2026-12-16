@@ -516,19 +516,19 @@ func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Sourc
 	if strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
 		return findEventPath(id, roots, candidates)
 	}
-	if roots.DatabaseSemantics && sessionIDPrefix(id) {
-		for _, group := range candidates {
-			if matches := matchingEventSources(group, id); len(matches) > 0 {
-				return chooseEventSource(id, matches, roots, nil)
-			}
-		}
-	}
 	path, ok, aliveErr, err := liveSessionPath(id, roots)
 	if err != nil {
 		return Source{}, err
 	}
 	if ok {
 		return findLiveEventSource(id, path, roots, candidates)
+	}
+	if roots.DatabaseSemantics && sessionIDPrefix(id) {
+		for _, group := range candidates {
+			if matches := matchingEventSources(group, id); len(matches) > 0 {
+				return chooseEventSource(id, matches, roots, nil)
+			}
+		}
 	}
 	return findEventID(id, roots, aliveErr, candidates)
 }

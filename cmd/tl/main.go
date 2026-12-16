@@ -890,19 +890,20 @@ func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 	return refs, 0
 }
 
-// checkDBArgs refuses at once, without reading files, the arguments the database cannot know: not a session id, a live
-// session name, a path or a REF. It returns 0 when every argument may name a transcript.
+// checkDBArgs rejects malformed references and repeated id: prefixes. In db-only mode, session-name and id-prefix
+// resolution use the same transcript resolver as files, with the database supplying its candidate sources.
 // REF validation uses the live registry and never reads transcript contents.
 func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
 	home := e.home
 	if len(refs) == 0 {
-		invalid, err := invalidDBSessionArg(args, home)
-		if err != nil { // the only failure is reading the registry of live sessions
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, err.Error())
+		invalid := invalidDBOnlySessionArg(args, home)
+		if e.backend != backendDBOnly {
+			var err error
+			invalid, err = invalidDBSessionArg(args, home)
+			if err != nil { // the legacy DB backend reads the live-session registry before falling back to files
+				fmt.Fprintf(stderr, "tl: %v\n", err)
+				return exitRead
 			}
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return exitRead
 		}
 		if invalid {
 			if e.backend == backendDBOnly {
@@ -924,8 +925,18 @@ func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
 	return 0
 }
 
+func invalidDBOnlySessionArg(args []string, home string) bool {
+	for _, arg := range args {
+		name := transcript.RefName(arg, home)
+		if strings.HasPrefix(name, idPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func invalidDBSessionArg(args []string, home string) (bool, error) {
-	var live map[string]bool // read only for an argument that is neither a session id nor a path
+	var live map[string]bool
 	for _, arg := range args {
 		idArg := strings.TrimPrefix(arg, idPrefix)
 		if strings.HasPrefix(idArg, idPrefix) {
