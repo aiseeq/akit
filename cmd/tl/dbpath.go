@@ -1918,8 +1918,7 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 	}
 	if match == nil && looksLikeSessionID(id) {
 		for _, file := range d.files {
-			if file.kind == transcriptdb.KindCodexExt ||
-				!strings.HasPrefix(file.session, id) && !strings.HasPrefix(transcript.FindSessionID(filepath.Base(file.path)), id) {
+			if file.kind == transcriptdb.KindCodexExt || !strings.HasPrefix(file.session, id) {
 				continue
 			}
 			if match != nil {
