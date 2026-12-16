@@ -778,7 +778,7 @@ func TestDirtySnapshotPredicateAndValidatorThreshold(t *testing.T) {
 			queueDir := t.TempDir()
 			marker := filepath.Join(queueDir, "called")
 			graft := filepath.Join(queueDir, "graft")
-			if err := os.WriteFile(graft, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\necho queued\nexit 0\n", marker)), 0o700); err != nil {
+			if err := os.WriteFile(graft, fmt.Appendf(nil, "#!/bin/sh\ntouch %q\necho queued\nexit 0\n", marker), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", queueDir+string(os.PathListSeparator)+"/usr/bin:/bin")

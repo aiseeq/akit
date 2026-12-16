@@ -100,7 +100,7 @@ func TestDirtyMainMatrix(t *testing.T) {
 	mismatches := 0
 	for _, form := range forms {
 		for _, mode := range []string{"plain", "subagents", "wait", "wait-subagents"} {
-			for state := 0; state < 81; state++ {
+			for state := range 81 {
 				n := state
 				for i, f := range ch.files {
 					v := n % 3
@@ -129,7 +129,7 @@ func TestDirtyMainMatrix(t *testing.T) {
 				code := start(args, e.now, &out, &stderr)
 				errText := norm(stderr.String())
 				var warnings []string
-				for _, line := range strings.Split(errText, "\n") {
+				for line := range strings.SplitSeq(errText, "\n") {
 					if strings.Contains(line, "догружается, учтено строк") {
 						warnings = append(warnings, line)
 					}
@@ -150,7 +150,7 @@ func TestDirtyMainMatrix(t *testing.T) {
 				}
 				var refused []string
 				if data, err := os.ReadFile(journal); err == nil {
-					for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+					for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
 						var rec struct {
 							Refused []string `json:"refused"`
 						}
