@@ -52,6 +52,15 @@ func RefFiles(ctx context.Context, client *transcriptdb.Client, home, ref string
 // RefFilesWhere is the condition on the files table that finds the files of the references (see RefFiles), and its
 // parameters. It is empty if no reference can name a file. alive are the live sessions by name.
 func RefFilesWhere(home string, refs []string, alive map[string]session.Info) (where string, params map[string]string) {
+	return refFilesWhere(home, refs, alive, false)
+}
+
+// RefEventFilesWhere also finds external Codex rollouts by the UUID in their filename, for event references.
+func RefEventFilesWhere(home string, refs []string, alive map[string]session.Info) (where string, params map[string]string) {
+	return refFilesWhere(home, refs, alive, true)
+}
+
+func refFilesWhere(home string, refs []string, alive map[string]session.Info, eventRef bool) (where string, params map[string]string) {
 	params = map[string]string{}
 	var ids, paths []string
 	for _, ref := range refs {
@@ -77,8 +86,11 @@ func RefFilesWhere(home string, refs []string, alive map[string]session.Info) (w
 	for i, id := range ids {
 		key := fmt.Sprintf("find_id_%d", i)
 		params[key] = id
-		// a session id finds what the files find: codex-ext only by its path
+		// A session id finds external rollouts only for an event reference or an explicit path.
 		conds = append(conds, "(kind != '"+transcriptdb.KindCodexExt+"' AND (startsWith(session, {"+key+":String}) OR position(path, {"+key+":String}) > 0))")
+		if eventRef {
+			conds = append(conds, "(kind = '"+transcriptdb.KindCodexExt+"' AND startsWith(extract(arrayElement(splitByChar('/', path), -1), '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'), {"+key+":String}))")
+		}
 	}
 	return strings.Join(conds, " OR "), params
 }
