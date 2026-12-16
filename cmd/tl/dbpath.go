@@ -112,6 +112,7 @@ type dbPath struct {
 	waitStderr       io.Writer
 	waitDirtyMu      sync.Mutex
 	waitDirtySeen    map[string]bool
+	dirtyValidated   map[uint64]bool
 	deferDirtyNotice bool // waitSources resolves names but does not choose the snapshot that answers the call
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
@@ -300,11 +301,13 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 	if d.e.backend != backendDBOnly {
 		return nil
 	}
+	seen := make(map[uint64]bool)
 	for _, src := range sources {
 		f := d.files[src.Path]
-		if f == nil || f.dirty == 0 {
+		if f == nil || f.dirty == 0 || seen[f.id] {
 			continue
 		}
+		seen[f.id] = true
 		if err := d.checkDBOnlyFile(f, src.ID); err != nil {
 			return err
 		}
@@ -359,10 +362,28 @@ func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
 	if d.deferDirtyNotice {
 		return nil
 	}
-	if err := d.validateDBOnlyDirty(row); err != nil {
+	if err := d.validateDBOnlySelectedSnapshot(row); err != nil {
 		return err
 	}
 	return d.warnDBOnlyDirty(row, id)
+}
+
+// validateDBOnlySelectedSnapshot checks each dirty files FINAL row once after it has been selected to answer.
+func (d *dbPath) validateDBOnlySelectedSnapshot(row transcriptdb.File) error {
+	if row.Dirty == 0 {
+		return nil
+	}
+	d.waitDirtyMu.Lock()
+	if d.dirtyValidated == nil {
+		d.dirtyValidated = make(map[uint64]bool)
+	}
+	if d.dirtyValidated[row.ID] {
+		d.waitDirtyMu.Unlock()
+		return nil
+	}
+	d.dirtyValidated[row.ID] = true
+	d.waitDirtyMu.Unlock()
+	return d.validateDBOnlyDirty(row)
 }
 
 // warnDBOnlyDirty prints the deferred notice for a snapshot that has already been validated.
@@ -1841,12 +1862,6 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 		if handled && tail.err != nil {
 			return src, nil, tail.err
 		}
-		if !handled {
-			if err := d.checkDBOnlyFile(file, src.ID); err != nil {
-				addDBOnlyRefusal(d.e, err.Error())
-				return src, nil, err
-			}
-		}
 		return src, nil, transcript.ErrEventQuery
 	}
 	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
@@ -2203,9 +2218,6 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 				if refs[0].line < 1 || refs[0].line > file.evLines {
 					return src, refs[0].line, nil, transcript.ErrEventQuery
 				}
-				if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
-					return src, refs[0].line, nil, dirtyErr
-				}
 				byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
 				if queryErr != nil {
 					return src, refs[0].line, nil, queryErr
@@ -2225,13 +2237,6 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)
-	}
-	if d.e.backend == backendDBOnly && !errors.Is(err, transcript.ErrEventQuery) {
-		if file := d.fileAt(src.Path); file != nil {
-			if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
-				return src, line, nil, dirtyErr
-			}
-		}
 	}
 	return src, line, events, err
 }

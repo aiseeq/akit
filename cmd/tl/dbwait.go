@@ -80,16 +80,6 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	if err != nil {
 		return 0, false, err
 	}
-	if d.e.backend == backendDBOnly {
-		for i := range files {
-			f := &files[i]
-			if f.row.Dirty != 0 {
-				if err := d.validateDBOnlyDirty(f.row); err != nil {
-					return 0, false, err
-				}
-			}
-		}
-	}
 	d.tracef("wait snapshot", start, len(files))
 	stored, rest, queued := d.waitFast(files, func(size int64) (queued bool) {
 		code, queued = d.waitAdmit(size, nil, stdout, stderr)
@@ -107,6 +97,16 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	if waitScanSize(rest) < heavyThreshold {
 		if code, queued, err = d.waitAdmitRead(rest, selected, scanned, stdout, stderr); err != nil || queued {
 			return code, queued, err
+		}
+	}
+	if d.e.backend == backendDBOnly {
+		for i := range files {
+			f := &files[i]
+			if f.row.Dirty != 0 {
+				if err := d.validateDBOnlySelectedSnapshot(f.row); err != nil {
+					return 0, false, err
+				}
+			}
 		}
 	}
 	start = time.Now()

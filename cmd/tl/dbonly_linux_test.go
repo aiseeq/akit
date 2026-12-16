@@ -352,12 +352,16 @@ func TestDBOnlyLiveTailAllowsDirtyZeroLineSnapshot(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal.jsonl")
 	t.Setenv("TL_SHADOW_JOURNAL", journal)
 	t.Setenv("TL_SHADOW_RATE", "0")
+	validationCalls := 0
+	oldHook := validateDBOnlyDirtyHook
+	validateDBOnlyDirtyHook = func() { validationCalls++ }
+	t.Cleanup(func() { validateDBOnlyDirtyHook = oldHook })
 	opens := watchTranscriptOpenCount(t, paths[1])
 	line := len(f.raw)
 	var out, stderr bytes.Buffer
 	code := start([]string{fmt.Sprintf("%s:%d", dbOtherSession, line)}, e.now, &out, &stderr)
-	if code != 0 || out.Len() == 0 || opens() != 1 || strings.Contains(stderr.String(), "loaded in part") {
-		t.Fatalf("dirty live tail did not use the live-tail path: exit=%d stdout=%q stderr=%q opens=%d", code, out.String(), stderr.String(), opens())
+	if code != 0 || out.Len() == 0 || opens() != 1 || validationCalls != 0 || strings.Contains(stderr.String(), "loaded in part") {
+		t.Fatalf("dirty live tail did not use the live-tail path: exit=%d stdout=%q stderr=%q opens=%d dirty validations=%d", code, out.String(), stderr.String(), opens(), validationCalls)
 	}
 	records := readShadowRecords(t, journal)
 	if len(records) != 1 || len(records[0].Tail) != 1 || len(records[0].Refused) != 0 || records[0].DBCode != code ||
@@ -699,6 +703,43 @@ func TestDBOnlyFullUUIDCodexRefMatchesFiles(t *testing.T) {
 	if dbCode != filesCode || dbOut.String() != filesOut.String() || !strings.Contains(filesOut.String(), "out exec") {
 		t.Fatalf("full UUID Codex REF differs from files or lost exec context: db exit=%d stdout=%q stderr=%q; files exit=%d stdout=%q stderr=%q",
 			dbCode, dbOut.String(), dbErr.String(), filesCode, filesOut.String(), filesErr.String())
+	}
+}
+
+func TestDBOnlyDirtyValidationRefMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path int
+		args []string
+	}{
+		{"Codex REF", 3, []string{"0199aaaa-0000-7000-8000-000000000001:5"}},
+		{"Codex REF with wait", 3, []string{"0199aaaa-0000-7000-8000-000000000001:5", "--wait", "toolprog"}},
+		{"Codex REF with wait all", 3, []string{"0199aaaa-0000-7000-8000-000000000001:5", "--wait-all"}},
+		{"Claude REF", 1, []string{dbOtherSession + ":2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			ch := newFakeCH(t, paths, nil)
+			ch.files[tc.path].dirty = 1
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			validationCalls := 0
+			oldHook := validateDBOnlyDirtyHook
+			validateDBOnlyDirtyHook = func() { validationCalls++ }
+			t.Cleanup(func() { validateDBOnlyDirtyHook = oldHook })
+			var out, stderr bytes.Buffer
+			code := start(tc.args, e.now, &out, &stderr)
+			if code >= exitUsage {
+				t.Fatalf("REF answer failed: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			if validationCalls != 1 {
+				t.Fatalf("dirty validation calls for one REF answer file = %d, want 1; stdout=%q stderr=%q", validationCalls, out.String(), stderr.String())
+			}
+			if warnings := strings.Count(stderr.String(), "догружается, учтено строк"); warnings != 1 {
+				t.Fatalf("dirty REF warnings=%d, want 1; stdout=%q stderr=%q", warnings, out.String(), stderr.String())
+			}
+		})
 	}
 }
 

@@ -612,6 +612,43 @@ func TestDBOnlyNamedWaitWarnsForFinalSnapshot(t *testing.T) {
 	}
 }
 
+func TestDBOnlyDirtyValidationWaitMatrix(t *testing.T) {
+	fullID := "00000011-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"named wait", []string{"00000011-0000", "--wait", waitProgram, "--q", "1"}},
+		{"wait all", []string{"00000011-0000", "--wait-all"}},
+		{"duplicate argument", []string{"00000011-0000", "00000011-0000", "--wait-all"}},
+		{"prefix and full UUID", []string{"00000011-0000", fullID, "--wait", waitProgram, "--q", "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _, finalLines := dirtyNamedWaitFixture(t)
+			validationCalls := 0
+			oldHook := validateDBOnlyDirtyHook
+			validateDBOnlyDirtyHook = func() { validationCalls++ }
+			t.Cleanup(func() { validateDBOnlyDirtyHook = oldHook })
+			t.Setenv("GRAFT_THREADS", "1")
+			old := heavyThreshold
+			heavyThreshold = 1
+			t.Cleanup(func() { heavyThreshold = old })
+			var out, stderr bytes.Buffer
+			if code := start(tc.args, e.now, &out, &stderr); code >= exitUsage && code != exitFew {
+				t.Fatalf("wait answer failed: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			if validationCalls != 1 {
+				t.Fatalf("dirty validation calls for one answer file = %d, want 1; stdout=%q stderr=%q", validationCalls, out.String(), stderr.String())
+			}
+			warnings := strings.Count(stderr.String(), "догружается, учтено строк")
+			want := fmt.Sprintf("00000011: догружается, учтено строк %d", finalLines)
+			if warnings != 1 || !strings.Contains(stderr.String(), want) {
+				t.Fatalf("want one warning %q, got stdout=%q stderr=%q", want, out.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -663,6 +700,10 @@ func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
 
 func TestDBOnlyQueuedWaitParentDoesNotWarn(t *testing.T) {
 	e, _, args, _ := dirtyNamedWaitFixture(t)
+	validationCalls := 0
+	oldHook := validateDBOnlyDirtyHook
+	validateDBOnlyDirtyHook = func() { validationCalls++ }
+	t.Cleanup(func() { validateDBOnlyDirtyHook = oldHook })
 	dir := t.TempDir()
 	graft := filepath.Join(dir, "graft")
 	if err := os.WriteFile(graft, []byte("#!/bin/sh\necho queued\nexit 5\n"), 0o700); err != nil {
@@ -674,8 +715,8 @@ func TestDBOnlyQueuedWaitParentDoesNotWarn(t *testing.T) {
 	heavyThreshold = 1
 	t.Cleanup(func() { heavyThreshold = old })
 	var out, stderr bytes.Buffer
-	if code := start(args, e.now, &out, &stderr); code != 5 || strings.Contains(stderr.String(), "догружается, учтено строк") {
-		t.Fatalf("queued parent printed a notice or lost queue status: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	if code := start(args, e.now, &out, &stderr); code != 5 || validationCalls != 0 || strings.Contains(stderr.String(), "догружается, учтено строк") {
+		t.Fatalf("queued parent validated or printed a notice: exit=%d stdout=%q stderr=%q validations=%d", code, out.String(), stderr.String(), validationCalls)
 	}
 }
 
