@@ -132,121 +132,132 @@ func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
 }
 
 func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
-	e := fakeHome(t)
-	const parentID = "7f7f7f7f-0000-4000-8000-000000000001"
-	parent := writeReviewClaude(t, e, "-home-x-proj", parentID, userRecord("2026-10-25T10:00:00Z", "parent one")+"\n"+userRecord("2026-10-25T10:00:01Z", "parent two"))
-	sub := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", parentID, "subagents", "agent-acompact-1234.jsonl")
-	writeWorkFile(t, sub, []string{
-		userRecord("2026-10-25T10:00:01Z", "subagent needle one"),
-		userRecord("2026-10-25T10:00:02Z", "subagent needle two"),
-	})
-	nameLiveSession(t, e.home, "active-fixture", parentID)
-	ch := newFakeCH(t, []string{parent, sub}, nil)
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	dbOnlyEnvironment(t, e, srv.URL)
-
+	const a = "7f7f7f7f-0000-4000-8000-000000000001"
+	const b = "8f8f8f8f-0000-4000-8000-000000000002"
 	for _, tc := range []struct {
-		name    string
-		arg     string
-		success bool
+		name, args, events                           string
+		liveB                                        string
+		broken, dirty, unloaded, refuseTail, unknown bool
+		code, opens                                  int
 	}{
-		{name: "live name", arg: "active-fixture", success: true},
-		{name: "id live name", arg: "id:active-fixture", success: true},
-		{name: "subagent REF", arg: "acompact:1", success: true},
-		{name: "subagent REF range", arg: "acompact:1-2", success: true},
-		{name: "id-prefixed subagent REF range", arg: "id:acompact-1234:1-2", success: true},
-		{name: "dead name", arg: "goneforever", success: false},
-		{name: "dead name with digit and hyphen", arg: "sc2demu-master", success: false},
-		{name: "existing hex prefix", arg: parentID[:8], success: true},
-		{name: "missing hex prefix", arg: "12345678", success: false},
-		{name: "non-hex subagent prefix with digit", arg: "acompact-1234", success: true},
-		{name: "non-hex subagent prefix without digit", arg: "acompact", success: true},
-		{name: "double id", arg: "id:id:active-fixture", success: false},
+		{name: "live", args: "lead", events: "A1 A2"},
+		{name: "id live", args: "id:lead", events: "A1 A2"},
+		{name: "id hyphenated", args: "id:active-fixture", events: "A1 A2"},
+		{name: "dead", args: "goneforever", code: exitUsage, unknown: true},
+		{name: "dead with digit", args: "sc2demu-master", code: exitUsage, unknown: true},
+		{name: "hex prefix", args: a[:8], events: "A1 A2"},
+		{name: "missing prefix", args: "12345678", code: exitUsage, unknown: true},
+		{name: "subagent", args: "acompact-1234", events: "S1 S2"},
+		{name: "subagent prefix", args: "acompact", events: "S1 S2"},
+		{name: "double id", args: "id:id:lead", code: exitUsage, unknown: true},
+		{name: "subagent line", args: "acompact:1", events: "S1"},
+		{name: "subagent range", args: "acompact:1-2", events: "S1 S2"},
+		{name: "id subagent range", args: "id:acompact-1234:1-2", events: "S1 S2"},
+		{name: "dash", args: "id:1-2", liveB: "id", events: "B1 B2"},
+		{name: "dots", args: "id:1..2", liveB: "id", events: "B1 B2"},
+		{name: "list", args: "id:1,2", liveB: "id", events: "B1 B2"},
+		{name: "collision session", args: a[:8], liveB: a[:8], events: "B1 B2"},
+		{name: "collision line", args: a[:8] + ":1", liveB: a[:8], events: "B1"},
+		{name: "collision group", args: a[:8] + ":1-2 " + a + ":1", liveB: a[:8], events: "B1 B2 A1"},
+		{name: "collision dirty line", args: a + ":1", liveB: a, events: "B1", dirty: true, refuseTail: true},
+		{name: "collision dirty range", args: a + ":1-2", liveB: a, events: "B1 B2", dirty: true, refuseTail: true},
+		{name: "double id group", args: "id:id:lead:1-2 lead:1", code: exitUsage, events: "A1"},
+		{name: "broken id", args: "id:" + a + ":1", broken: true, events: "A1"},
+		{name: "broken line", args: a + ":1", broken: true, events: "A1"},
+		{name: "broken range", args: a + ":1-2", broken: true, events: "A1 A2"},
+		{name: "broken id range", args: "id:" + a + ":1-2", broken: true, events: "A1 A2"},
+		{name: "unresolved after tail", args: a + ":2 goneforever:1", code: exitUsage, events: "A2", unloaded: true, refuseTail: true},
+		{name: "unresolved before group", args: "goneforever:1 " + a + ":1-2", code: exitUsage, events: "A1 A2", unloaded: true, refuseTail: true},
+		{name: "path range", args: "PATH:1-2", events: "A1 A2"},
+		{name: "id path list", args: "id:PATH:1,2", events: "A1 A2"},
+		{name: "tail control", args: a + ":1-2", events: "A1 A2", unloaded: true, opens: 1},
+		{name: "prefixed tail", args: "id:" + a + ":2", events: "A2", unloaded: true, refuseTail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("TL_BACKEND", backendDBOnly)
-			var dbOut, dbErr bytes.Buffer
-			dbCode := start([]string{tc.arg}, e.now, &dbOut, &dbErr)
+			e := fakeHome(t)
+			lines := func(prefix string) []string {
+				return []string{userRecord("2026-10-25T10:00:00Z", "event-"+prefix+"1"), userRecord("2026-10-25T10:00:01Z", "event-"+prefix+"2")}
+			}
+			parent := writeReviewClaude(t, e, "-home-x-a", a, lines("A")...)
+			other := writeReviewClaude(t, e, "-home-x-b", b, lines("B")...)
+			sub := filepath.Join(strings.TrimSuffix(parent, ".jsonl"), "subagents", "agent-acompact-1234.jsonl")
+			writeWorkFile(t, sub, lines("S"))
+			registry := filepath.Join(e.home, ".claude", "sessions")
+			if tc.liveB != "" {
+				nameLiveSession(t, e.home, tc.liveB, b)
+				// Keep both synthetic records alive with the test process.
+				mustDo(t, os.Rename(filepath.Join(registry, fmt.Sprintf("%d.json", os.Getpid())), filepath.Join(registry, "9999998.json")))
+			}
+			name := "lead"
+			if tc.name == "id hyphenated" {
+				name = "active-fixture"
+			}
+			nameLiveSession(t, e.home, name, a)
+			if tc.broken {
+				mustDo(t, os.WriteFile(filepath.Join(registry, "9999999.json"), []byte("{"), 0600))
+			}
+			paths := []string{parent, other, sub}
+			unloaded := map[string]int{}
+			if tc.unloaded {
+				unloaded[parent] = 1
+			}
+			ch := newFakeCH(t, paths, unloaded)
+			if tc.dirty {
+				for _, f := range ch.files[:2] {
+					f.dirty, f.lines, f.evLines = 1, 0, 0
+				}
+			}
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			args := strings.Fields(tc.args)
+			for i := range args {
+				args[i] = strings.ReplaceAll(args[i], "PATH", parent)
+			}
+			openCount := watchTranscriptOpenCount(t, paths...)
+			var out, stderr bytes.Buffer
+			code := start(args, e.now, &out, &stderr)
+			opens := openCount()
+			var tails []string
+			if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+				for _, rec := range readShadowRecords(t, journal) {
+					tails = append(tails, rec.Tail...)
+				}
+			}
 			t.Setenv("TL_BACKEND", backendFiles)
 			var fileOut, fileErr bytes.Buffer
-			fileCode := start([]string{tc.arg}, e.now, &fileOut, &fileErr)
-			if dbCode != fileCode || dbOut.String() != fileOut.String() {
-				t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+			fileCode := start(args, e.now, &fileOut, &fileErr)
+			events := func(s string) string {
+				var found []string
+				for _, part := range strings.Split(s, "event-")[1:] {
+					found = append(found, part[:min(2, len(part))])
+				}
+				return strings.Join(found, " ")
 			}
-			if tc.success && (dbCode != 0 || dbOut.Len() == 0) {
-				t.Fatalf("expected a resolved transcript: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			e.backend = backendDB
+			innerCode, innerOut, innerErr := runTL(t, e, args...)
+			t.Logf("files=%d[%s] db-only=%d[%s] equal=%t opens=%d tail=%d db=%d[%s]", fileCode, events(fileOut.String()), code, events(out.String()), code == fileCode && out.String() == fileOut.String(), opens, len(tails), innerCode, events(innerOut))
+			if fileCode != tc.code || events(fileOut.String()) != tc.events {
+				t.Errorf("files: exit=%d stdout=%q stderr=%q", fileCode, fileOut.String(), fileErr.String())
 			}
-			if !tc.success && (dbCode == 0 || dbOut.Len() != 0) {
-				t.Fatalf("expected an unknown SESSION refusal: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			if innerCode != fileCode || innerOut != fileOut.String() {
+				t.Errorf("internal db differs from files: exit=%d stdout=%q stderr=%q", innerCode, innerOut, innerErr)
 			}
-			if !tc.success && !strings.Contains(dbErr.String(), "unknown SESSION") {
-				t.Fatalf("unknown SESSION reason missing from stderr: %q", dbErr.String())
+			wantCode, wantOut := fileCode, fileOut.String()
+			if tc.refuseTail {
+				// Files can read these lines. The database must refuse the entire tail request.
+				wantCode, wantOut = exitUsage, ""
 			}
-		})
-	}
-}
-
-func TestDBOnlyRangesWhenLiveSessionNameIsID(t *testing.T) {
-	e := fakeHome(t)
-	const id = "7f7f7f7f-0000-4000-8000-000000000001"
-	path := writeReviewClaude(t, e, "-home-x-proj", id, userRecord("2026-10-25T10:00:00Z", "id one")+"\n"+userRecord("2026-10-25T10:00:01Z", "id two"))
-	nameLiveSession(t, e.home, "id", id)
-	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	dbOnlyEnvironment(t, e, srv.URL)
-	for _, arg := range []string{"id:1-2", "id:1..2", "id:1,2"} {
-		t.Run(arg, func(t *testing.T) {
-			t.Setenv("TL_BACKEND", backendDBOnly)
-			var dbOut, dbErr bytes.Buffer
-			dbCode := start([]string{arg}, e.now, &dbOut, &dbErr)
-			t.Setenv("TL_BACKEND", backendFiles)
-			var fileOut, fileErr bytes.Buffer
-			fileCode := start([]string{arg}, e.now, &fileOut, &fileErr)
-			if dbCode != fileCode || dbOut.String() != fileOut.String() {
-				t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+			if code != wantCode || out.String() != wantOut || tc.unknown && !strings.Contains(stderr.String(), "unknown SESSION") {
+				t.Errorf("db-only: exit=%d stdout=%q stderr=%q, files=(%d,%q)", code, out.String(), stderr.String(), fileCode, fileOut.String())
 			}
-			if dbCode != 0 || !strings.Contains(dbOut.String(), "id one") || !strings.Contains(dbOut.String(), "id two") {
-				t.Fatalf("live SESSION id was not resolved: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			if opens != tc.opens || len(tails) != tc.opens || len(tails) == 1 && (!strings.Contains(tails[0], "id="+a+" ") || !strings.Contains(tails[0], parent) || !strings.HasSuffix(tails[0], "lines=2")) {
+				t.Errorf("opens=%d tail=%v", opens, tails)
 			}
 		})
-	}
-}
-
-func TestDBOnlyRefLiveNameWinsOverIDPrefix(t *testing.T) {
-	e := fakeHome(t)
-	const prefix = "7f7f7f7f"
-	const idA = prefix + "-0000-4000-8000-000000000001"
-	const idB = "8f8f8f8f-0000-4000-8000-000000000002"
-	a := writeReviewClaude(t, e, "-home-x-a", idA, userRecord("2026-10-25T10:00:00Z", "session A"))
-	b := writeReviewClaude(t, e, "-home-x-b", idB, userRecord("2026-10-25T10:00:00Z", "session B one")+"\n"+userRecord("2026-10-25T10:00:01Z", "session B two"))
-	nameLiveSession(t, e.home, prefix, idB)
-	ref := eventRef{id: prefix, line: 1}
-	db := &dbPath{e: e, files: map[string]*dbFile{
-		a: {path: a, session: idA},
-		b: {path: b, session: idB},
-	}}
-	src, err := db.refSource(ref, refName(ref, e.home))
-	if err != nil || src.Path != b {
-		t.Fatalf("live name resolved to %q with error %v, want %q", src.Path, err, b)
-	}
-	ch := newFakeCH(t, []string{a, b}, nil)
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	dbOnlyEnvironment(t, e, srv.URL)
-	args := []string{prefix + ":1-2", idA + ":1"}
-	t.Setenv("TL_BACKEND", backendDBOnly)
-	var dbOut, dbErr bytes.Buffer
-	dbCode := start(args, e.now, &dbOut, &dbErr)
-	t.Setenv("TL_BACKEND", backendFiles)
-	var fileOut, fileErr bytes.Buffer
-	fileCode := start(args, e.now, &fileOut, &fileErr)
-	if dbCode != fileCode || dbOut.String() != fileOut.String() {
-		t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
-	}
-	if dbCode != 0 || strings.Count(dbOut.String(), "session B") != 2 || strings.Count(dbOut.String(), "session A") != 1 {
-		t.Fatalf("live name did not win the collision: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
 	}
 }
 
@@ -878,7 +889,7 @@ func TestDBOnlyJournalAppendFailureUsesCallStderr(t *testing.T) {
 	t.Setenv("TL_SHADOW_JOURNAL", filepath.Join(block, "journal.jsonl"))
 	var out, stderr bytes.Buffer
 	code := start([]string{"unknown-live-name"}, e.now, &out, &stderr)
-	if code == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), "shadow journal:") {
+	if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "shadow journal:") || !strings.Contains(stderr.String(), "unknown SESSION") {
 		t.Fatalf("journal write failure lost or changed refusal: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
 	}
 }
@@ -1011,15 +1022,17 @@ func watchTranscriptOpens(t *testing.T, paths ...string) func() bool {
 	}
 }
 
-func watchTranscriptOpenCount(t *testing.T, path string) func() int {
+func watchTranscriptOpenCount(t *testing.T, paths ...string) func() int {
 	t.Helper()
 	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(fd) })
-	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN|unix.IN_CLOSE_NOWRITE); err != nil {
-		t.Fatal(err)
+	for _, path := range paths {
+		if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN|unix.IN_CLOSE_NOWRITE); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return func() int {
 		t.Helper()

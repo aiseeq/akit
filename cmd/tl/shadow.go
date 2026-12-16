@@ -538,9 +538,9 @@ var shadowReadSize = func(spec shadowSpec, home string) (int64, error) {
 	}
 	var sources []source
 	if len(refs) > 0 {
-		roots := transcript.EventRootsForHome(home)
+		resolver := transcript.NewEventResolver(transcript.EventRootsForHome(home))
 		for _, ref := range refs {
-			src, _, err := transcript.ResolveEventRef(fmt.Sprintf("%s:%d", ref.id, ref.line), roots)
+			src, err := resolver.Resolve(ref.id)
 			if err != nil {
 				return 0, err
 			}

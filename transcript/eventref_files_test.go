@@ -555,3 +555,30 @@ func TestFindEventsInFilesLiveSessionMustBeCandidate(t *testing.T) {
 		t.Fatalf("error = %v, want ErrLiveSessionNotInCandidates", err)
 	}
 }
+
+func TestEventResolverKeepsNameFromCandidateQuery(t *testing.T) {
+	home := t.TempDir()
+	const a = "7f7f7f7f-0000-4000-8000-000000000001"
+	const b = "8f8f8f8f-0000-4000-8000-000000000002"
+	var files []transcriptdb.File
+	for _, id := range []string{a, b} {
+		path := filepath.Join(home, ".claude", "projects", "project", id+".jsonl")
+		writeEventRefFixture(t, path, "{}")
+		files = append(files, transcriptdb.File{Path: path, Session: id[:8], Kind: "claude"})
+	}
+	writeLiveSession(t, home, a, b)
+	r := NewEventResolver(EventRootsForHome(home))
+	_, params := r.FilesWhere([]string{"id:" + a, "id:id:" + a})
+	if len(params) != 1 || params["find_id_0"] != b {
+		t.Fatalf("candidate query = %v, want only %s", params, b)
+	}
+	writeLiveSession(t, home, a, a)
+	r = r.WithFiles(files, true)
+	src, err := r.Resolve("id:" + a)
+	if err != nil || src.Path != files[1].Path {
+		t.Fatalf("live name moved after query: source=%+v err=%v", src, err)
+	}
+	if _, err := r.Resolve("id:id:" + a); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("repeated prefix = %v", err)
+	}
+}

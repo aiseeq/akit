@@ -34,7 +34,9 @@ func TestFindEventsRejectsMissingCodexTailInRaw(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := dbPath{ctx: context.Background(), c: client, e: env{home: t.TempDir()}, files: map[string]*dbFile{path: {id: 73, path: path, session: "abcdef12", kind: "codex", lines: 3, evLines: 3}}}
-	_, _, got, err := d.findEvents("abcdef12:2")
+	ref := eventRef{id: "abcdef12", line: 2}
+	groups := d.resolveRefs([]eventRef{ref})
+	got, err := d.refEvents(ref, groups[ref.id])
 	t.Logf("disk=%+v db=%+v err=%v", disk, got, err)
 	if err == nil && len(got) != len(disk) {
 		t.Fatalf("incomplete raw produced a spurious event: disk=%+v db=%+v", disk, got)

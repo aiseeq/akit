@@ -52,21 +52,30 @@ func RefFiles(ctx context.Context, client *transcriptdb.Client, home, ref string
 // RefFilesWhere is the condition on the files table that finds the files of the references (see RefFiles), and its
 // parameters. It is empty if no reference can name a file. alive are the live sessions by name.
 func RefFilesWhere(home string, refs []string, alive map[string]session.Info) (where string, params map[string]string) {
+	r := &EventResolver{roots: EventRoots{Home: home}, alive: alive, names: make(map[string]eventName)}
+	args := make([]string, len(refs))
+	for i, ref := range refs {
+		args[i], _, _ = splitEventRef(ref)
+	}
+	return r.FilesWhere(args)
+}
+
+// FilesWhere selects candidate rows for session arguments already separated
+// from their line numbers. Resolve uses the same names after the query.
+func (r *EventResolver) FilesWhere(args []string) (where string, params map[string]string) {
 	params = map[string]string{}
 	var ids, paths []string
-	for _, ref := range refs {
-		if id, _, ok, err := ParseEventRef(ref); ok && err == nil {
-			ref = id
-		}
-		ref = RefName(ref, home)
-		if isRefPath(ref) {
-			paths = append(paths, ref)
+	for _, arg := range args {
+		n := r.name(arg)
+		switch {
+		case n.invalid:
 			continue
-		}
-		if in, ok := alive[ref]; ok {
-			ids = append(ids, in.SessionID)
-		} else if len(ref) >= refMinID {
-			ids = append(ids, ref)
+		case n.path != "":
+			paths = append(paths, n.path)
+		case n.liveID != "":
+			ids = append(ids, n.liveID)
+		case len(n.id) >= refMinID:
+			ids = append(ids, n.id)
 		}
 	}
 	var conds []string
@@ -86,14 +95,22 @@ func RefFilesWhere(home string, refs []string, alive map[string]session.Info) (w
 // RefName normalizes a reference without a line: it strips "id:", expands "~/", and turns a filesystem path into the
 // name the transcript has under home.
 func RefName(ref, home string) string {
+	return normalizeRefName(ref, home).id
+}
+
+func normalizeRefName(ref, home string) eventName {
 	ref = strings.TrimPrefix(ref, "id:")
+	if strings.HasPrefix(ref, "id:") {
+		return eventName{id: ref, invalid: true}
+	}
 	if strings.HasPrefix(ref, "~/") {
 		ref = filepath.Join(home, ref[2:])
 	}
 	if isRefPath(ref) {
-		return refPath(ref, home)
+		path := refPath(ref, home)
+		return eventName{id: path, path: path}
 	}
-	return ref
+	return eventName{id: ref}
 }
 
 func isRefPath(ref string) bool {

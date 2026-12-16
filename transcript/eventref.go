@@ -91,19 +91,22 @@ func FindEvents(ref string, roots EventRoots, candidates ...[]Source) (Source, i
 	if err != nil {
 		return Source{}, 0, nil, err
 	}
-	var events []Event
+	events, err := EventsOnDisk(source, line)
+	return source, line, events, err
+}
+
+// EventsOnDisk reads one line from an already selected transcript.
+func EventsOnDisk(source Source, line int) ([]Event, error) {
 	if line == 0 {
-		return source, 0, nil, nil
+		return nil, nil
 	}
-	_, err = Read(source.Path, nil, func(ev Event) {
+	var events []Event
+	_, err := Read(source.Path, nil, func(ev Event) {
 		if ev.Line == line {
 			events = append(events, ev)
 		}
 	})
-	if err != nil {
-		return Source{}, 0, nil, err
-	}
-	return source, line, events, nil
+	return events, err
 }
 
 // FindEventsInFiles resolves an event reference against a supplied transcript file list. If a selected file has
@@ -112,68 +115,50 @@ func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files 
 	if files == nil && client == nil && !options.DatabaseOnly {
 		return FindEvents(ref, roots)
 	}
-	if options.DatabaseOnly {
-		roots.databaseOnly = true
-		roots.DatabaseSemantics = true
-		roots.RequireLiveCandidate = true
-	}
-	paths, current, rotated := eventFileCandidates(files)
-	candidates := [][]Source{current, rotated}
-	if eventRefNamesPath(ref) {
-		candidates = [][]Source{paths}
-	}
-	if options.RequirePathOnDisk && eventRefNamesPath(ref) {
-		if err := requireEventPathOnDisk(eventRefPath(ref), roots.Home); err != nil {
-			return Source{}, 0, nil, err
-		}
-	}
-	source, line, resolveErr := ResolveEventRef(ref, roots, candidates...)
-	if resolveErr != nil {
-		return Source{}, 0, nil, resolveErr
-	}
-	if options.RequirePathOnDisk {
-		if err := requireEventPathOnDisk(source.Path, roots.Home); err != nil {
-			return Source{}, 0, nil, err
-		}
-	}
-	if line == 0 {
-		return source, 0, nil, nil
-	}
-	if events, found, err := findEventDBEvents(ctx, ref, roots, files, client, candidates, source, line); found || err != nil {
-		return source, line, events, err
-	}
-	_, _, events, err := FindEvents(ref, roots, candidates...)
+	resolver := NewEventResolver(roots).WithFiles(files, options.DatabaseOnly)
+	name, line, err := splitEventRef(ref)
 	if err != nil {
 		return Source{}, 0, nil, err
 	}
-	return source, line, events, nil
+	if path := resolver.ExplicitPath(name); options.RequirePathOnDisk && path != "" {
+		if err := requireEventPathOnDisk(path); err != nil {
+			return Source{}, 0, nil, err
+		}
+	}
+	source, err := resolver.Resolve(name)
+	if err != nil {
+		return Source{}, 0, nil, err
+	}
+	if options.RequirePathOnDisk {
+		if err := requireEventPathOnDisk(source.Path); err != nil {
+			return Source{}, 0, nil, err
+		}
+	}
+	events, err := resolver.EventsAt(ctx, client, source, line)
+	return source, line, events, err
 }
 
-func requireEventPathOnDisk(name, home string) error {
-	if strings.HasPrefix(name, "~/") && home != "" {
-		name = filepath.Join(home, name[2:])
-	}
+func requireEventPathOnDisk(name string) error {
 	if _, err := os.Stat(name); err != nil {
 		return fmt.Errorf("transcript %s: %w", name, err)
 	}
 	return nil
 }
 
-func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files []transcriptdb.File, client EventDBReader, candidates [][]Source, source Source, line int) ([]Event, bool, error) {
-	var file *transcriptdb.File
-	for i := range files {
-		if files[i].Path == source.Path {
-			file = &files[i]
-			break
-		}
+// EventsAt reads one line from an already resolved source. A fallback reads the
+// same file even when a live name has moved since Resolve.
+func (r *EventResolver) EventsAt(ctx context.Context, client EventDBReader, source Source, line int) ([]Event, error) {
+	if line == 0 {
+		return nil, nil
 	}
+	file := r.files[source.Path]
 	lineLimit := uint64(0)
 	if file != nil {
 		lineLimit = uint64(file.Lines)
 		if lineLimit == 0 {
 			lineLimit = uint64(file.EvLines)
 		}
-		if roots.databaseOnly {
+		if r.roots.databaseOnly {
 			lineLimit = min(lineLimit, uint64(file.EvLines))
 		}
 	}
@@ -181,33 +166,29 @@ func findEventDBEvents(ctx context.Context, ref string, roots EventRoots, files 
 		if transcriptdb.IsCodexKind(file.Kind) {
 			var events []Event
 			var err error
-			if roots.databaseOnly {
+			if r.roots.databaseOnly {
 				events, err = rawEventsFromDBWithLineLimit(ctx, client, file.ID, line, file.Lines)
 			} else {
 				events, err = rawEventsFromDB(ctx, client, file.ID, line, file.Lines)
 			}
 			if err != nil {
-				return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
+				return nil, fmt.Errorf("%w: %w", ErrEventQuery, err)
 			}
-			return events, true, nil
+			return events, nil
 		}
 		byLine, err := EventsAtLinesFromDB(ctx, client, file.ID, []int{line})
 		if err != nil {
-			return nil, true, fmt.Errorf("%w: %w", ErrEventQuery, err)
+			return nil, fmt.Errorf("%w: %w", ErrEventQuery, err)
 		}
-		return byLine[line], true, nil
+		return byLine[line], nil
 	}
-	if roots.databaseOnly {
+	if r.roots.databaseOnly {
 		if file == nil || file.ID == 0 || client == nil {
-			return nil, true, fmt.Errorf("%w: no stored rows for %s", ErrEventQuery, source.Path)
+			return nil, fmt.Errorf("%w: no stored rows for %s", ErrEventQuery, source.Path)
 		}
-		return nil, true, fmt.Errorf("%w: line %d is beyond the loaded event boundary (%d)", ErrEventQuery, line, lineLimit)
+		return nil, fmt.Errorf("%w: line %d is beyond the loaded event boundary (%d)", ErrEventQuery, line, lineLimit)
 	}
-	_, _, events, err := FindEvents(ref, roots, candidates...)
-	if err != nil {
-		return nil, true, err
-	}
-	return events, true, nil
+	return EventsOnDisk(source, line)
 }
 
 // EventsAtLinesFromDB reads only the requested raw lines for one transcript file.
@@ -271,37 +252,32 @@ func EventsAtLinesFromDB(ctx context.Context, client EventDBReader, fileID uint6
 	return out, nil
 }
 
-func eventRefNamesPath(ref string) bool {
-	name := eventRefPath(ref)
-	return strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator)
-}
-
-func eventRefPath(ref string) string {
-	name := ref
-	if id, _, ok, err := ParseEventRef(ref); ok && err == nil {
-		name = id
+// WithFiles binds the resolver to a database snapshot. A path can name an external rollout,
+// while ID lookup prefers current transcripts to rotated ones.
+func (r EventResolver) WithFiles(files []transcriptdb.File, databaseOnly bool) *EventResolver {
+	r.roots.databaseOnly = databaseOnly
+	if databaseOnly {
+		r.roots.DatabaseSemantics = true
+		r.roots.RequireLiveCandidate = true
 	}
-	return name
-}
-
-func eventFileCandidates(files []transcriptdb.File) ([]Source, []Source, []Source) {
-	current := make([]Source, 0, len(files))
-	rotated := make([]Source, 0)
-	paths := make([]Source, 0, len(files))
+	r.files = make(map[string]*transcriptdb.File, len(files))
+	r.candidates = make([][]Source, 2)
+	r.paths = nil
 	for i := range files {
 		file := &files[i]
-		source := Source{Path: file.Path, ID: file.Session, ParentID: file.Parent, Description: file.Description}
-		paths = append(paths, source)
+		r.files[file.Path] = file
+		src := Source{Path: file.Path, ID: file.Session, ParentID: file.Parent, Description: file.Description}
+		r.paths = append(r.paths, src)
 		if file.Kind == transcriptdb.KindCodexExt {
 			continue
 		}
-		if _, err := os.Stat(file.Path); !errors.Is(err, os.ErrNotExist) {
-			current = append(current, source)
-		} else {
-			rotated = append(rotated, source)
+		group := 0
+		if _, err := os.Stat(file.Path); errors.Is(err, os.ErrNotExist) {
+			group = 1
 		}
+		r.candidates[group] = append(r.candidates[group], src)
 	}
-	return paths, current, rotated
+	return &r
 }
 
 func rawEventsFromDB(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32) ([]Event, error) {
@@ -489,61 +465,117 @@ func CodexEventMessageKinds(raw string) (user, agent bool) {
 	return rec.Payload.Type == "user_message", rec.Payload.Type == "agent_message"
 }
 
-// ResolveEventRef resolves a transcript reference without reading its contents.
-func ResolveEventRef(ref string, roots EventRoots, candidates ...[]Source) (Source, int, error) {
-	id, line, ok, err := ParseEventRef(ref)
-	if err != nil {
-		return Source{}, 0, err
-	}
-	if !ok {
-		id = ref
-	} else {
-		// The documented id: prefix belongs to the session portion of a reference. Strip it once;
-		// keeping this out of bare session lookup preserves rejection of a repeated id: prefix.
-		id = strings.TrimPrefix(id, "id:")
-	}
-	source, err := findEventSource(id, roots, candidates...)
-	if err != nil {
-		return Source{}, 0, err
-	}
-	return source, line, nil
+// EventResolver shares one registry snapshot and normalized names between the
+// database predicate and source selection. Arguments to Resolve are SESSIONs
+// or the session portion of an already parsed REF, including any id: prefix.
+type EventResolver struct {
+	roots      EventRoots
+	alive      map[string]session.Info
+	aliveErr   error
+	names      map[string]eventName
+	files      map[string]*transcriptdb.File
+	paths      []Source
+	candidates [][]Source
+	// ListPaths lazily supplies the file backend's search area for ID prefixes.
+	ListPaths func() ([]string, error)
 }
 
-func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Source, error) {
-	if strings.HasPrefix(id, "~/") && roots.Home != "" {
-		id = filepath.Join(roots.Home, id[2:])
-	}
-	if strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
-		return findEventPath(id, roots, candidates)
-	}
-	path, ok, aliveErr, err := liveSessionPath(id, roots)
-	if err != nil {
-		return Source{}, err
-	}
-	if ok {
-		return findLiveEventSource(id, path, roots, candidates)
-	}
-	if roots.DatabaseSemantics && sessionIDPrefix(id) {
-		for _, group := range candidates {
-			if matches := matchingEventSources(group, id); len(matches) > 0 {
-				return chooseEventSource(id, matches, roots, nil)
-			}
-		}
-	}
-	return findEventID(id, roots, aliveErr, candidates)
+type eventName struct {
+	id, path, liveID string
+	invalid          bool
 }
 
-func sessionIDPrefix(id string) bool {
-	if len(id) < 6 {
+// NewEventResolver prepares a lookup over the given roots.
+func NewEventResolver(roots EventRoots) *EventResolver {
+	r := &EventResolver{roots: roots, names: make(map[string]eventName)}
+	if roots.Home != "" {
+		r.alive, r.aliveErr = session.ForHome(roots.Home).Alive()
+	}
+	return r
+}
+
+func (r *EventResolver) name(arg string) eventName {
+	if n, ok := r.names[arg]; ok {
+		return n
+	}
+	n := normalizeRefName(arg, r.roots.Home)
+	if !n.invalid && n.path == "" {
+		n.liveID = r.alive[n.id].SessionID
+	}
+	r.names[arg] = n
+	return n
+}
+
+// ExplicitPath returns the normalized path of an explicit path argument.
+func (r *EventResolver) ExplicitPath(arg string) string { return r.name(arg).path }
+
+// IsLiveClaudeFile allows a disk tail only for the literal, full live UUID
+// of the selected Claude transcript. Session is a short ID in the files table.
+func (r *EventResolver) IsLiveClaudeFile(arg, path string) bool {
+	f := r.files[path]
+	return f != nil && f.Kind == "claude" && filepath.Base(path) == arg+".jsonl" && r.liveUUID(arg)
+}
+
+func (r *EventResolver) liveUUID(id string) bool {
+	if len(id) != 36 || !uuidAt(id) {
 		return false
 	}
-	for i := range id {
-		c := id[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && c != '-' {
-			return false
+	for _, in := range r.alive {
+		if in.SessionID == id {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+func splitEventRef(ref string) (string, int, error) {
+	id, line, ok, err := ParseEventRef(ref)
+	if !ok {
+		id = ref
+	}
+	return id, line, err
+}
+
+// ResolveEventRef resolves a transcript reference without reading its contents.
+func ResolveEventRef(ref string, roots EventRoots, candidates ...[]Source) (Source, int, error) {
+	id, line, err := splitEventRef(ref)
+	if err != nil {
+		return Source{}, 0, err
+	}
+	r := NewEventResolver(roots)
+	r.candidates = candidates
+	src, err := r.Resolve(id)
+	if err != nil {
+		return Source{}, 0, err
+	}
+	return src, line, nil
+}
+
+// ErrInvalidSession identifies an invalid session argument before candidate matching.
+var ErrInvalidSession = errors.New("invalid session name or id")
+
+// Resolve selects one transcript without reading events. A live name always
+// wins, even if it spells another transcript's full UUID.
+func (r *EventResolver) Resolve(arg string) (Source, error) {
+	n := r.name(arg)
+	if n.invalid {
+		return Source{}, fmt.Errorf("%q: %w: repeated id: prefix", arg, ErrInvalidSession)
+	}
+	if n.path != "" {
+		candidates := r.candidates
+		if r.files != nil {
+			candidates = [][]Source{r.paths}
+		}
+		return findEventPath(n.path, r.roots, candidates)
+	}
+	if n.liveID != "" {
+		path, err := session.TranscriptPath(session.ProjectsDir(r.roots.Home), n.liveID)
+		if err != nil {
+			return Source{}, fmt.Errorf("session %s: %w", n.id, err)
+		}
+		return findLiveEventSource(n.id, path, r.roots, r.candidates)
+	}
+	return r.findEventID(n.id)
 }
 
 func findEventPath(path string, roots EventRoots, candidates [][]Source) (Source, error) {
@@ -578,36 +610,56 @@ func findLiveEventSource(id, path string, roots EventRoots, candidates [][]Sourc
 	return Source{}, fmt.Errorf("%q: %w", id, ErrLiveSessionNotInCandidates)
 }
 
-func findEventID(id string, roots EventRoots, aliveErr error, candidates [][]Source) (Source, error) {
-	if len(id) < 6 || strings.ContainsAny(id, "*?[") {
+func (r *EventResolver) findEventID(id string) (Source, error) {
+	roots := r.roots
+	if len(id) < refMinID || strings.ContainsAny(id, "*?[") {
 		if roots.DatabaseSemantics {
-			return Source{}, fmt.Errorf("%q: session id must be at least 6 characters", id)
+			return Source{}, fmt.Errorf("%q: %w: session id must be at least 6 characters", id, ErrInvalidSession)
 		}
 		return Source{}, fmt.Errorf("%q: not a live session name, and too short for a session id (6+ chars); find sessions with --grep or --all --project", id)
 	}
-	var sources []Source
-	if len(candidates) != 0 {
-		return findCandidateEventID(id, roots, aliveErr, candidates)
-	}
-	paths, pathErr := eventTranscriptPaths(id, roots)
-	if pathErr != nil {
-		return Source{}, pathErr
-	}
-	for _, path := range paths {
-		sources = append(sources, NewSource(path))
-	}
-	matches := matchingEventSources(sources, id)
-	return chooseEventSource(id, matches, roots, aliveErr)
-}
-
-func findCandidateEventID(id string, roots EventRoots, aliveErr error, candidates [][]Source) (Source, error) {
-	for _, group := range candidates {
+	for _, group := range r.candidates {
 		matches := matchingEventSources(group, id)
 		if len(matches) > 0 {
-			return chooseEventSource(id, matches, roots, aliveErr)
+			if len(matches) > 1 && roots.databaseOnly && r.liveUUID(id) {
+				if latest, ok := r.latestClaudeCopy(matches, id); ok {
+					return latest, nil
+				}
+			}
+			return chooseEventSource(id, matches, roots, r.aliveErr)
 		}
 	}
-	return noEventSource(id, roots, true, aliveErr)
+	if len(r.candidates) != 0 {
+		return noEventSource(id, roots, true, r.aliveErr)
+	}
+	var paths []string
+	var err error
+	if r.ListPaths != nil {
+		paths, err = r.ListPaths()
+	} else {
+		paths, err = eventTranscriptPaths(id, roots)
+	}
+	if err != nil {
+		return Source{}, err
+	}
+	return chooseEventSource(id, matchingEventSources(pathSources(paths), id), roots, r.aliveErr)
+}
+
+// A live Claude session resumed from a second project can have several copies.
+// Only exact copies of that UUID can be ordered by database modification time.
+func (r *EventResolver) latestClaudeCopy(matches []Source, id string) (Source, bool) {
+	var latest Source
+	for _, src := range matches {
+		f := r.files[src.Path]
+		if f == nil || f.Kind != "claude" || filepath.Base(f.Path) != id+".jsonl" {
+			return Source{}, false
+		}
+		old := r.files[latest.Path]
+		if old == nil || f.MTimeMS > old.MTimeMS || f.MTimeMS == old.MTimeMS && f.ID > old.ID {
+			latest = src
+		}
+	}
+	return latest, true
 }
 
 func candidateByPath(path string, groups [][]Source) (Source, bool) {
@@ -662,29 +714,6 @@ func sourceMatchesID(source Source, id string) bool {
 		return true
 	}
 	return strings.HasPrefix(eventSourceID(source), id)
-}
-
-func liveSessionPath(id string, roots EventRoots) (string, bool, error, error) {
-	if roots.Home == "" {
-		return "", false, nil, nil
-	}
-	alive, aliveErr := session.ForHome(roots.Home).Alive()
-	if in, ok := alive[id]; ok {
-		projects := session.ProjectsDir(roots.Home)
-		if roots.databaseOnly {
-			path, err := session.TranscriptPath(projects, in.SessionID)
-			if err != nil {
-				return "", false, aliveErr, fmt.Errorf("session %s: %w", id, err)
-			}
-			return path, true, aliveErr, nil
-		}
-		t, err := session.Describe(projects, in.SessionID)
-		if err != nil {
-			return "", false, aliveErr, fmt.Errorf("session %s: %w", id, err)
-		}
-		return t.Path, true, aliveErr, nil
-	}
-	return "", false, aliveErr, nil
 }
 
 func eventTranscriptPaths(id string, roots EventRoots) ([]string, error) {

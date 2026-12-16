@@ -2281,7 +2281,9 @@ func TestTLRejectsInvalidReferenceRanges(t *testing.T) {
 	}
 }
 
-func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
+// A bare name can also be a rotated subagent ID. A miss needs the file
+// catalog, and must not issue any raw or event queries.
+func TestDBUnknownSessionAndRefOnlyQueryCandidates(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	srv := httptest.NewServer(ch)
@@ -2292,15 +2294,40 @@ func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
 	if code != exitUsage || out != "" || !strings.Contains(errOut, "id:line") {
 		t.Fatalf("unknown session = (%d,%q,%q)", code, out, errOut)
 	}
-	if len(ch.names) != 0 {
-		t.Fatalf("unknown session queried the database: %v", ch.names)
+	if got := ch.requests(); !slices.Equal(got, []string{"files"}) {
+		t.Fatalf("unknown session queries = %v, want only files", got)
 	}
 	code, _, errOut = runTL(t, e, "zzzzzzzz:1-2")
 	if code != exitUsage || strings.Contains(errOut, "reading files instead") {
 		t.Fatalf("unknown REF fell back to files: (%d,%q)", code, errOut)
 	}
-	if len(ch.names) != 0 {
-		t.Fatalf("unknown REF queried the database: %v", ch.names)
+	if got := ch.requests(); !slices.Equal(got, []string{"files", "files"}) {
+		t.Fatalf("unknown SESSION and REF queries = %v, want one files lookup each", got)
+	}
+}
+
+func TestDBRotatedSubagentMatchesBareNameAndRef(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	dir := filepath.Dir(paths[2])
+	sub := filepath.Join(dir, "agent-1211-0127.jsonl")
+	other := filepath.Join(dir, "agent-zzzzzzzz-1.jsonl")
+	for _, path := range []string{sub, other} {
+		writeWorkFile(t, path, []string{userRecord("2026-10-25T10:10:30Z", "stored one"), userRecord("2026-10-25T10:10:31Z", "stored two")})
+	}
+	ch := newFakeCH(t, []string{sub, other}, nil)
+	mustDo(t, os.Remove(sub))
+	mustDo(t, os.Remove(other))
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	for _, backend := range []string{backendDB, backendDBOnly} {
+		e.backend = backend
+		for _, arg := range []string{"1211-0127", "zzzzzzzz:1-2"} {
+			code, out, stderr := runTL(t, e, arg)
+			if code != 0 || !strings.Contains(out, "stored one") || !strings.Contains(out, "stored two") || strings.Contains(stderr, "reading files instead") {
+				t.Errorf("%s %s: exit=%d stdout=%q stderr=%q", backend, arg, code, out, stderr)
+			}
+		}
 	}
 }
 

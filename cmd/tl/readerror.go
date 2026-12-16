@@ -49,12 +49,8 @@ func searchError(arg, home string, err error) error {
 }
 
 // refError is the error of reading an event of a session: an event of a session that is there was not read.
-func refError(ref eventRef, home string, err error) error {
-	id := transcript.RefName(ref.id, home)
-	if strings.HasPrefix(id, idPrefix) { // ResolveEventRef would take a second prefix off
-		return err
-	}
-	if _, _, missing := transcript.ResolveEventRef(fmt.Sprintf("%s:%d", id, ref.line), transcript.EventRootsForHome(home)); missing == nil {
+func refError(ref eventRef, src source, home string, err error) error {
+	if src.Path != "" {
 		return readError{err}
 	}
 	return searchError(ref.id, home, err)

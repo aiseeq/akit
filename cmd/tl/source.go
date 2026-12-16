@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/aiseeq/akit/session"
 	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
 )
 
 type source = transcript.Source
@@ -94,32 +92,9 @@ func resolveWith(opts options, e env, window func(since time.Time) ([]source, er
 
 // find — файл транскрипта по пути, имени живой сессии или id (префиксу id).
 func find(arg, home string) (string, error) {
-	return findIn(arg, home, func() ([]string, error) { return transcriptPaths(home) })
-}
-
-// findIn is find over the transcript names that names lists: the folders, or the database's list of files.
-func findIn(arg, home string, names func() ([]string, error)) (string, error) {
-	arg = transcript.RefName(arg, home)
-	roots := transcript.EventRootsForHome(home)
-	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, string(filepath.Separator)) {
-		src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, nil, nil, transcript.EventLookupOptions{})
-		if err != nil {
-			return "", err
-		}
-		return src.Path, nil
-	}
-	if src, _, _, err := transcript.FindEvents(arg, roots, []transcript.Source{}); err == nil {
-		return src.Path, nil
-	}
-	paths, err := names()
-	if err != nil {
-		return "", err
-	}
-	candidates := make([]transcriptdb.File, 0, len(paths))
-	for _, path := range paths {
-		candidates = append(candidates, transcriptdb.File{Path: path})
-	}
-	src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, candidates, nil, transcript.EventLookupOptions{})
+	r := transcript.NewEventResolver(transcript.EventRootsForHome(home))
+	r.ListPaths = func() ([]string, error) { return transcriptPaths(home) }
+	src, err := r.Resolve(arg)
 	if err != nil {
 		return "", searchError(arg, home, err)
 	}
@@ -252,8 +227,24 @@ func commonPrefix(a, b string) int {
 }
 
 type eventRef struct {
-	id   string // as given, the "id:" prefix included: find takes it off
+	id   string // as given, including any id: prefix
 	line int
+}
+
+// sessionArgs keeps the original names in first-seen order, without line specs.
+func sessionArgs(args []string, refs []eventRef) []string {
+	if len(refs) == 0 {
+		return args
+	}
+	seen := make(map[string]bool)
+	var names []string
+	for _, ref := range refs {
+		if !seen[ref.id] {
+			names = append(names, ref.id)
+			seen[ref.id] = true
+		}
+	}
+	return names
 }
 
 // splitRefs accepts either session arguments or event references, never a mixture.

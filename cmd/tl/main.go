@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -326,7 +325,8 @@ type env struct {
 	configHome    string
 	sessionID     string
 	now           time.Time
-	backend       string    // TL_BACKEND: files, db or db-only
+	backend       string // TL_BACKEND: files, db or db-only
+	resolver      *transcript.EventResolver
 	dbThrough     time.Time // freshness boundary from tlfeed state.json
 	collect       *answer   // set when the shadow repeats this call: what the answer found
 	shadowPicked  bool
@@ -763,9 +763,10 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return exitUsage
 	}
-	refs, refused := argRefs(opts.args, e, stderr)
-	if refused != 0 {
-		return refused
+	refs, err := splitRefs(opts.args)
+	if err != nil {
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return exitUsage
 	}
 	if opts.openQuestions && len(refs) > 0 {
 		fmt.Fprintln(stderr, "tl: --open-questions needs a SESSION, not an event reference")
@@ -877,101 +878,6 @@ func addDBOnlyTail(e env, tail dbOnlyTail) {
 	*e.tails = append(*e.tails, tail)
 }
 
-// argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
-func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
-	refs, err := splitRefs(args)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return nil, exitUsage
-	}
-	if e.usesDB() {
-		return refs, checkDBArgs(args, refs, e, stderr)
-	}
-	return refs, 0
-}
-
-// checkDBArgs rejects malformed references and repeated id: prefixes. In db-only mode, session-name and REF
-// resolution use the same transcript resolver as files, with the database supplying its candidate sources.
-func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
-	invalid, err := invalidDBSessionArg(args, refs, e)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return failureCode(err)
-	}
-	if len(refs) == 0 {
-		if invalid {
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, "unknown SESSION")
-			}
-			fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
-			return exitUsage
-		}
-	}
-	return 0
-}
-
-func invalidDBSessionArg(args []string, refs []eventRef, e env) (bool, error) {
-	var live map[string]bool
-	if e.backend != backendDBOnly {
-		for _, ref := range refs {
-			id := strings.TrimPrefix(ref.id, idPrefix)
-			if looksLikeSessionID(id) || strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
-				continue
-			}
-			if live == nil {
-				names, err := liveSessionNames(e.home)
-				if err != nil {
-					return false, readError{fmt.Errorf("live sessions: %w", err)}
-				}
-				live = names
-			}
-			if !live[id] && !live[ref.id] {
-				return false, fmt.Errorf("%q: %w", id, transcript.ErrTranscriptIDNotInDatabase)
-			}
-		}
-	}
-	if len(refs) != 0 {
-		return false, nil
-	}
-	for _, arg := range args {
-		name := transcript.RefName(arg, e.home)
-		if strings.HasPrefix(name, idPrefix) {
-			return true, nil
-		}
-		if e.backend == backendDBOnly || strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || looksLikeSessionID(name) {
-			continue
-		}
-		if live == nil {
-			names, err := liveSessionNames(e.home)
-			if err != nil {
-				return false, readError{fmt.Errorf("live sessions: %w", err)}
-			}
-			live = names
-		}
-		if !live[name] {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func looksLikeSessionID(id string) bool {
-	if len(id) < 6 {
-		return false
-	}
-	for i := range id {
-		c := id[i]
-		if c == '-' {
-			if i != 8 && i != 13 && i != 18 && i != 23 {
-				return false
-			}
-		} else if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func finishFallback(fallback *fallbackState) {
 	if fallback != nil && !fallback.started.IsZero() {
 		fallback.filesS = time.Since(fallback.started).Seconds()
@@ -980,7 +886,10 @@ func finishFallback(fallback *fallbackState) {
 
 // runOutputDB answers through the database. A false result leaves the fallback or refusal to the caller.
 func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool, error) {
-	if path := missingExplicitPath(opts.args, e.home); path != "" {
+	if !opts.all {
+		e.resolver = newDBResolver(e.home)
+	}
+	if path := missingExplicitPath(sessionArgs(opts.args, refs), e.resolver); path != "" {
 		if e.backend == backendDBOnly {
 			return 0, false, fmt.Errorf("explicit transcript path %s does not exist on disk", path)
 		}
@@ -1041,16 +950,11 @@ func dbFallbackError(e env, err error) error {
 	return fmt.Errorf("database: %w; reading files instead", err)
 }
 
-func missingExplicitPath(args []string, home string) string {
+func missingExplicitPath(args []string, resolver *transcript.EventResolver) string {
 	for _, arg := range args {
-		id, _, ok, err := transcript.ParseEventRef(arg)
-		if ok && err == nil {
-			arg = id
-		}
-		arg = transcript.RefName(arg, home)
-		if strings.HasSuffix(arg, ".jsonl") || strings.ContainsRune(arg, filepath.Separator) {
-			if _, err := os.Stat(arg); errors.Is(err, os.ErrNotExist) {
-				return arg
+		if path := resolver.ExplicitPath(arg); path != "" {
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				return path
 			}
 		}
 	}
@@ -1069,10 +973,20 @@ func reportRefs(refs []eventRef, opts options, e env, stdout, stderr io.Writer) 
 	if e.collect != nil {
 		e.collect.filled = true
 	}
+	resolver := transcript.NewEventResolver(transcript.EventRootsForHome(e.home))
 	for _, ref := range refs {
-		if result := showRef(ref.id, ref.line, width, e, stdout, stderr); result > code {
-			code = result
+		src, err := resolver.Resolve(ref.id)
+		var events []transcript.Event
+		if err == nil {
+			events, err = transcript.EventsOnDisk(src, ref.line)
 		}
+		if err != nil {
+			err = refError(ref, src, e.home, err)
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			code = max(code, failureCode(err))
+			continue
+		}
+		code = max(code, writeRef(ref, src, events, width, e, stdout))
 	}
 	return code
 }

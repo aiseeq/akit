@@ -1361,17 +1361,9 @@ func tilde(path, home string) string {
 	return path
 }
 
-// showRef печатает одно событие полностью: все события строки ref (у вызова их бывает несколько).
-func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
-	fullRef := fmt.Sprintf("%s:%d", ref, lineNo)
-	roots := transcript.EventRootsForHome(e.home)
-	src, _, events, err := transcript.FindEvents(fullRef, roots)
-	if err != nil {
-		err = refError(eventRef{id: ref, line: lineNo}, e.home, err)
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return failureCode(err)
-	}
-	e.collect.pin(ref, e.home, src.Path)
+// writeRef prints every event on one line, including multiple parts of a call.
+func writeRef(ref eventRef, src source, events []transcript.Event, width int, e env, w io.Writer) int {
+	e.collect.pin(ref.id, e.home, src.Path)
 	found := make([]sortedHit, len(events))
 	for i := range events {
 		found[i] = sortedHit{hit: hit{src: src, ev: events[i]}}
@@ -1381,7 +1373,7 @@ func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
 			e.collect.refs = append(e.collect.refs, found[i].hit)
 		}
 	}
-	return printRef(ref, lineNo, width, found, w)
+	return printRef(ref.id, ref.line, width, found, w)
 }
 
 // maskEventText sees the complete event, including any embedded line breaks.

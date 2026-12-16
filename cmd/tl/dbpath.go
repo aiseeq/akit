@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/session"
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
 	"github.com/aiseeq/akit/transcriptdb"
@@ -100,7 +99,7 @@ type dbPath struct {
 	f             *filter
 	files         map[string]*dbFile
 	filesByID     map[uint64]*dbFile
-	tailReads     map[string]*dbOnlyTailRead
+	lookup        *transcript.EventResolver
 	answerSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines         *transcriptdb.Table
@@ -116,10 +115,8 @@ type dbPath struct {
 }
 
 type dbOnlyTailRead struct {
-	src      transcript.Source
 	file     *dbFile
 	events   map[int][]transcript.Event
-	present  map[int]bool
 	lastLine int
 	err      error
 }
@@ -420,6 +417,7 @@ func (d *dbPath) loadFiles() error {
 	if err != nil {
 		return err
 	}
+	d.lookup = nil
 	d.files = make(map[string]*dbFile, len(rows))
 	d.filesByID = make(map[uint64]*dbFile, len(rows))
 	for _, row := range rows {
@@ -576,35 +574,18 @@ func (d *dbPath) allFilePredicate() where {
 }
 
 func (d *dbPath) sessionFilePredicate() (where, error) {
-	args := append([]string(nil), d.opts.args...)
-	refs, err := splitRefs(args)
+	refs, err := splitRefs(d.opts.args)
 	if err != nil {
 		return where{}, err
 	}
-	if len(refs) > 0 {
-		args = make([]string, 0, len(refs))
-		seen := make(map[string]bool, len(refs))
-		for _, ref := range refs {
-			if !seen[ref.id] {
-				args = append(args, ref.id)
-				seen[ref.id] = true
-			}
-		}
-	}
+	args := sessionArgs(d.opts.args, refs)
 	if len(args) == 0 && d.e.sessionID != "" {
 		args = []string{d.e.sessionID}
 	}
 	if len(args) == 0 {
 		return where{sql: "0"}, nil
 	}
-	alive, aliveErr := session.ForHome(d.e.home).Alive()
-	if aliveErr != nil && len(alive) == 0 {
-		return where{}, fmt.Errorf("read live session names: %w", aliveErr)
-	}
-	if aliveErr != nil && d.trace != nil {
-		fmt.Fprintf(d.trace, "tl: db live session registry: %v\n", aliveErr)
-	}
-	find, params := transcript.RefFilesWhere(d.e.home, args, alive)
+	find, params := d.resolver().FilesWhere(args)
 	if find == "" {
 		return where{sql: "0"}, nil
 	}
@@ -777,15 +758,40 @@ func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
 	return strings.Contains(f.path, d.opts.project) || strings.Contains(f.project, d.opts.project)
 }
 
-func (d *dbPath) find(arg string) (string, error) {
-	src, _, _, err := d.findEvents(transcript.RefName(arg, d.e.home))
-	if err != nil {
-		if d.e.backend == backendDBOnly && (errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || strings.Contains(err.Error(), "session id must be at least 6 characters")) {
-			return "", errors.New("unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
-		}
-		return "", err
+func newDBResolver(home string) *transcript.EventResolver {
+	return transcript.NewEventResolver(transcript.EventRoots{Home: home, DatabaseSemantics: true, RequireLiveCandidate: true})
+}
+
+func (d *dbPath) resolver() *transcript.EventResolver {
+	if d.e.resolver == nil {
+		d.e.resolver = newDBResolver(d.e.home)
 	}
-	return src.Path, nil
+	return d.e.resolver
+}
+
+func (d *dbPath) resolveSource(arg string) (source, error) {
+	if d.lookup == nil {
+		files := make([]transcriptdb.File, 0, len(d.files))
+		for path, f := range d.files {
+			file := newTranscriptDBFile(f.id, path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size)
+			file.MTimeMS = f.mtime.UnixMilli()
+			files = append(files, file)
+		}
+		d.lookup = d.resolver().WithFiles(files, d.e.backend == backendDBOnly)
+	}
+	src, err := d.lookup.Resolve(arg)
+	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
+		return source{}, fmt.Errorf("%w: %q", errLiveSessionNotLoaded, arg)
+	}
+	return src, err
+}
+
+func (d *dbPath) find(arg string) (string, error) {
+	src, err := d.resolveSource(arg)
+	if d.e.usesDB() && (errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || errors.Is(err, transcript.ErrInvalidSession)) {
+		return "", fmt.Errorf("unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c): %w", err)
+	}
+	return src.Path, err
 }
 
 // linkNames includes files outside this call's project and time window: short links
@@ -1685,35 +1691,92 @@ func (d *dbPath) usageHits(ids []uint64, kinds []string, byID map[uint64]stored)
 	return hits, nil
 }
 
-type refAnswer struct {
-	src    transcript.Source
-	events []transcript.Event
+// A group keeps its selected source for both batch and individual reads.
+type refGroup struct {
+	src    source
+	err    error
+	lines  []int
+	events map[int][]transcript.Event
+	tail   *dbOnlyTailRead
 }
 
-type refFallback struct {
-	out, err bytes.Buffer
-	code     int
+func (d *dbPath) resolveRefs(refs []eventRef) map[string]*refGroup {
+	groups := make(map[string]*refGroup)
+	resolved := true
+	for _, ref := range refs {
+		g := groups[ref.id]
+		if g == nil {
+			src, err := d.resolveSource(ref.id)
+			g = &refGroup{src: src, err: err}
+			groups[ref.id] = g
+			if err != nil {
+				resolved = false
+			}
+		}
+		g.lines = append(g.lines, ref.line)
+	}
+	// A missing or ambiguous name anywhere in the request rules out disk reads,
+	// including a tail belonging to an earlier group.
+	for id, g := range groups {
+		if g.err == nil {
+			d.prepareGroup(id, g, resolved)
+		}
+	}
+	return groups
 }
 
-// refs prints events in full, as showRef does.
+func (d *dbPath) prepareGroup(id string, g *refGroup, allowTail bool) {
+	file := d.files[g.src.Path]
+	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
+		return
+	}
+	limit := file.lines
+	if d.e.backend == backendDBOnly {
+		limit = min(limit, file.evLines)
+		if allowTail && d.lookup.IsLiveClaudeFile(id, file.path) {
+			wanted := make(map[int]bool)
+			for _, line := range g.lines {
+				if line > file.evLines {
+					wanted[line] = true
+				}
+			}
+			if len(wanted) > 0 {
+				g.tail = readDBOnlyTail(file, wanted)
+			}
+		}
+	}
+	if len(g.lines) < 2 || slices.ContainsFunc(g.lines, func(line int) bool { return line > limit }) {
+		return
+	}
+	// Retry a failed batch one line at a time, retaining the original selection.
+	if events, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, g.lines); err == nil {
+		g.events = events
+	}
+}
+
+// refs writes in argument order, preserving successful lines next to bad names.
+// An unavailable database line still refuses the whole db-only answer.
 func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	width := 0
 	if d.opts.widthSet {
 		width = d.opts.width
 	}
-	answers := make([]*refAnswer, len(refs))
-	fallbacks := make([]*refFallback, len(refs))
-	firstDBError, err := d.prepareRefGroups(refs, width, answers, fallbacks)
-	if err != nil {
-		return 0, err
-	}
+	groups := d.resolveRefs(refs)
 	var out, errs bytes.Buffer
-	code, err := d.writeRefAnswers(refs, width, answers, fallbacks, &out, &errs, &firstDBError)
-	if err != nil {
-		return 0, err
+	var firstErr error
+	code := 0
+	for _, ref := range refs {
+		result, err := d.showRef(ref, groups[ref.id], width, &out, &errs)
+		if err != nil {
+			addDBOnlyRefusal(d.e, err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		code = max(code, result)
 	}
-	if firstDBError != nil {
-		return 0, firstDBError
+	if firstErr != nil {
+		return 0, firstErr
 	}
 	if _, err := io.Copy(stdout, &out); err != nil {
 		return 0, fmt.Errorf("write output: %w", err)
@@ -1724,417 +1787,73 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	return code, nil
 }
 
-func (d *dbPath) prepareRefGroups(refs []eventRef, width int, answers []*refAnswer, fallbacks []*refFallback) (error, error) {
-	groups := make(map[string][]int)
-	for i, ref := range refs {
-		groups[ref.id] = append(groups[ref.id], i)
-	}
-	var firstDBError error
-	for _, indexes := range groups {
-		if len(indexes) < 2 {
-			continue
-		}
-		src, byLine, err := d.groupEvents(refs, indexes)
-		if err == nil {
-			for _, i := range indexes {
-				answers[i] = &refAnswer{src: src, events: byLine[refs[i].line]}
-			}
-			continue
-		}
-		for _, i := range indexes {
-			fallbacks[i] = &refFallback{}
-			result, fallbackErr := d.showRef(refs[i], width, &fallbacks[i].out, &fallbacks[i].err)
-			if fallbackErr != nil {
-				if d.e.backend != backendDBOnly {
-					return nil, fallbackErr
-				}
-				firstDBError = firstError(firstDBError, fallbackErr)
-				continue
-			}
-			fallbacks[i].code = result
-		}
-	}
-	return firstDBError, nil
-}
-
-func (d *dbPath) writeRefAnswers(refs []eventRef, width int, answers []*refAnswer, fallbacks []*refFallback, out, errs *bytes.Buffer, firstDBError *error) (int, error) {
-	code := 0
-	for i, ref := range refs {
-		if answers[i] != nil {
-			code = max(code, d.writeGroupedRef(ref, width, answers[i], out))
-			continue
-		}
-		if fallbacks[i] != nil {
-			_, _ = out.Write(fallbacks[i].out.Bytes())
-			_, _ = errs.Write(fallbacks[i].err.Bytes())
-			code = max(code, fallbacks[i].code)
-			continue
-		}
-		result, err := d.showRef(ref, width, out, errs)
-		if err != nil {
-			if d.e.backend != backendDBOnly {
-				return 0, err
-			}
-			*firstDBError = firstError(*firstDBError, err)
-			continue
-		}
-		code = max(code, result)
-	}
-	return code, nil
-}
-
-func (d *dbPath) writeGroupedRef(ref eventRef, width int, answer *refAnswer, out *bytes.Buffer) int {
-	var found []sortedHit
-	for j := range answer.events {
-		found = append(found, sortedHit{hit: hit{src: source{Path: answer.src.Path, ID: answer.src.ID, ParentID: answer.src.ParentID}, ev: answer.events[j]}, off: uint64(j)})
-	}
-	if d.e.collect != nil {
-		d.e.collect.pin(ref.id, d.e.home, answer.src.Path)
-		for j := range found {
-			d.e.collect.refs = append(d.e.collect.refs, found[j].hit)
-		}
-	}
-	return printRef(ref.id, ref.line, width, found, out)
-}
-
-func firstError(first, next error) error {
-	if first != nil {
-		return first
-	}
-	return next
-}
-
-// groupEvents reads the lines of several refs to one transcript in a single query; an error sends each ref to showRef.
-func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source, map[int][]transcript.Event, error) {
-	src, err := d.refSource(refs[indexes[0]], refName(refs[indexes[0]], d.e.home))
-	if err != nil {
-		return src, nil, err
-	}
-	file := d.fileAt(src.Path)
-	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
-		return src, nil, transcript.ErrEventQuery
-	}
-	limit := file.lines
-	if d.e.backend == backendDBOnly {
-		limit = min(limit, file.evLines)
-	}
-	lines := make([]int, 0, len(indexes))
-	var tailRefs []eventRef
-	for _, i := range indexes {
-		if refs[i].line < 1 || refs[i].line > limit {
-			if d.e.backend == backendDBOnly && refs[i].line > file.evLines {
-				tailRefs = append(tailRefs, refs[i])
-				continue
-			}
-			return src, nil, transcript.ErrEventQuery
-		}
-		lines = append(lines, refs[i].line)
-	}
-	if len(tailRefs) != 0 {
-		tail, handled := d.dbOnlyLiveTail(tailRefs)
-		if handled && tail.err != nil {
-			return src, nil, tail.err
-		}
-		if !handled {
-			if err := d.checkDBOnlyFile(file, src.ID); err != nil {
-				addDBOnlyRefusal(d.e, err.Error())
-				return src, nil, err
-			}
-		}
-		return src, nil, transcript.ErrEventQuery
-	}
-	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
-		addDBOnlyRefusal(d.e, err.Error())
-		return src, nil, err
-	}
-	byLine, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
-	return src, byLine, err
-}
-
-// fileAt is the loaded file at path, also under another spelling of the same path; the lowest id keeps the pick stable.
-func (d *dbPath) fileAt(path string) *dbFile {
-	if file := d.files[path]; file != nil || path == "" {
-		return file
-	}
-	var file *dbFile
-	for _, candidate := range d.files {
-		if filepath.Clean(candidate.path) == filepath.Clean(path) && (file == nil || candidate.id < file.id) {
-			file = candidate
-		}
-	}
-	return file
-}
-
-func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error) {
-	id := strings.TrimPrefix(ref.id, idPrefix)
-	liveName := transcript.RefName(name, d.e.home)
-	if live, err := session.ForHome(d.e.home).Alive(); err != nil {
-		return transcript.Source{}, fmt.Errorf("live sessions: %w", err)
-	} else if in, ok := live[liveName]; ok {
-		path, err := session.TranscriptPath(session.ProjectsDir(d.e.home), in.SessionID)
-		if err != nil {
-			return transcript.Source{}, fmt.Errorf("session %s: %w", liveName, err)
-		}
-		if file := d.fileAt(path); file != nil {
-			return transcript.Source{Path: file.path, ID: file.session, ParentID: file.parent, Description: file.desc}, nil
-		}
-		return transcript.Source{Path: path, ID: in.SessionID}, nil
-	}
-	var match *dbFile
-	if fullClaudeSessionID(id) {
-		for _, file := range d.files {
-			if filepath.Base(file.path) != id+".jsonl" || transcriptdb.IsCodexKind(file.kind) ||
-				strings.Contains(filepath.ToSlash(file.path), "/subagents/") {
-				continue
-			}
-			if match == nil || file.mtime.After(match.mtime) ||
-				(file.mtime.Equal(match.mtime) && file.id > match.id) {
-				match = file
-			}
-		}
-	}
-	if match == nil && looksLikeSessionID(id) {
-		for _, file := range d.files {
-			if !strings.HasPrefix(file.session, id) {
-				continue
-			}
-			if match != nil {
-				src, _, _, err := d.findEvents(name)
-				return src, err
-			}
-			match = file
-		}
-	}
-	if match != nil {
-		return transcript.Source{Path: match.path, ID: match.session, ParentID: match.parent, Description: match.desc}, nil
-	}
-	src, _, _, err := d.findEvents(name)
-	return src, err
-}
-
-func refName(ref eventRef, home string) string {
-	if after, ok := strings.CutPrefix(ref.id, idPrefix); ok {
-		return after
-	}
-	if looksLikeSessionID(ref.id) {
-		return idPrefix + ref.id
-	}
-	return transcript.RefName(ref.id, home)
-}
-
 func canReadRefFiles(err error) bool {
 	return errors.Is(err, transcript.ErrEventQuery) || errors.Is(err, errLiveSessionNotLoaded) || errors.Is(err, transcript.ErrTranscriptIDNotInDatabase)
 }
 
-func (d *dbPath) checkDBOnlyRefFile(src transcript.Source) error {
-	if d.e.backend != backendDBOnly {
-		return nil
+func (d *dbPath) refEvents(ref eventRef, g *refGroup) ([]transcript.Event, error) {
+	if g.err != nil {
+		return nil, g.err
 	}
-	if file := d.fileAt(src.Path); file != nil {
-		if err := d.checkDBOnlyFile(file, src.ID); err != nil {
-			addDBOnlyRefusal(d.e, err.Error())
-			return err
+	if tail := g.tail; tail != nil && ref.line > tail.file.evLines {
+		if tail.err != nil {
+			return nil, fmt.Errorf("live tail: %w", tail.err)
 		}
+		if ref.line > tail.lastLine {
+			return nil, fmt.Errorf("live tail: no line %d in transcript (last line %d)", ref.line, tail.lastLine)
+		}
+		addDBOnlyTail(d.e, dbOnlyTail{id: ref.id, path: tail.file.path, evLines: tail.file.evLines, lines: []int{ref.line}})
+		return tail.events[ref.line], nil
 	}
-	return nil
+	if err := d.checkDBOnlyFile(d.files[g.src.Path], g.src.ID); err != nil {
+		return nil, err
+	}
+	if g.events != nil {
+		return g.events[ref.line], nil
+	}
+	return d.lookup.EventsAt(d.ctx, d.c, g.src, ref.line)
 }
 
-func (d *dbPath) dbOnlyRefEvents(ref eventRef, src transcript.Source, err error) (transcript.Source, []transcript.Event, error) {
-	if errors.Is(err, transcript.ErrEventQuery) {
-		tail, handled, tailErr := d.dbOnlyTailForRef(ref)
-		if handled && tailErr == nil {
-			return tail.src, tail.events, nil
-		}
-		if tailErr != nil {
-			err = tailErr
-		} else if !handled {
-			if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
-				return src, nil, dirtyErr
-			}
-		}
-	}
-	err = fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
-	addDBOnlyRefusal(d.e, err.Error())
-	return src, nil, err
-}
-
-func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
-	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
-	if !strings.HasPrefix(ref.id, idPrefix) {
-		if looksLikeSessionID(ref.id) {
-			fullRef = fmt.Sprintf("%s%s:%d", idPrefix, ref.id, ref.line)
-		} else {
-			fullRef = fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
-		}
-	}
-	src, _, events, err := d.findEvents(fullRef)
-	if !(d.e.backend == backendDBOnly && errors.Is(err, transcript.ErrEventQuery)) {
-		if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
-			return 0, dirtyErr
-		}
-	}
-	if err != nil {
-		if !canReadRefFiles(err) {
-			if d.e.backend != backendDBOnly {
-				err = refError(ref, d.e.home, err)
-			} else {
-				addDBOnlyRefusal(d.e, err.Error())
-			}
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return failureCode(err), nil
-		}
-		if d.e.backend == backendDBOnly {
-			src, events, err = d.dbOnlyRefEvents(ref, src, err)
-			if err != nil {
-				return 0, err
-			}
-			goto printReference
-		}
-		roots := transcript.EventRootsForHome(d.e.home)
-		var fileSrc transcript.Source
-		var fileEvents []transcript.Event
-		var fileErr error
+func (d *dbPath) showRef(ref eventRef, g *refGroup, width int, w, stderr io.Writer) (int, error) {
+	src := g.src
+	events, err := d.refEvents(ref, g)
+	if err != nil && d.e.backend != backendDBOnly && canReadRefFiles(err) {
+		reason := err
 		if src.Path != "" {
-			roots.DatabaseSemantics = true
-			roots.RequireLiveCandidate = true
-			fileRef := fmt.Sprintf("%s:%d", src.Path, ref.line)
-			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fileRef, roots, []transcript.Source{src})
+			events, err = transcript.EventsOnDisk(src, ref.line)
 		} else {
-			fileSrc, _, fileEvents, fileErr = transcript.FindEvents(fullRef, roots)
-		}
-		if fileErr != nil {
-			if !sessionIDRef(fullRef) {
-				return exitUsage, fileErr
-			}
-			if errors.Is(fileErr, transcript.ErrNoLiveSessionOrTranscript) {
-				fmt.Fprintf(stderr, "tl: %v\n", refError(ref, d.e.home, err))
-				return exitUsage, nil
-			}
-			// A session id the files do not know either is the database's answer; any other file failure is a read error.
-			fileErr = refError(ref, d.e.home, readError{fileErr})
-			fmt.Fprintf(stderr, "tl: %v\n", fileErr)
-			return failureCode(fileErr), nil //nolint:error-success-by-state the code carries the failure; an error here would only send the caller to the files that just failed (glint#error-success-by-state-exit-code)
-		}
-		fmt.Fprintf(stderr, "tl: reading files instead: %v\n", err)
-		src, events = fileSrc, fileEvents
-	}
-
-printReference:
-	var found []sortedHit
-	for i := range events {
-		found = append(found, sortedHit{hit: hit{src: source{Path: src.Path, ID: src.ID, ParentID: src.ParentID}, ev: events[i]}, off: uint64(i)})
-	}
-	d.e.collect.pin(ref.id, d.e.home, src.Path)
-	if d.e.collect != nil {
-		for i := range found {
-			d.e.collect.refs = append(d.e.collect.refs, found[i].hit)
-		}
-	}
-	return printRef(ref.id, ref.line, width, found, w), nil
-}
-
-type dbOnlyTailResult struct {
-	src    transcript.Source
-	events []transcript.Event
-}
-
-func (d *dbPath) dbOnlyTailForRef(ref eventRef) (*dbOnlyTailResult, bool, error) {
-	tail, ok := d.dbOnlyLiveTail([]eventRef{ref})
-	if !ok {
-		return nil, false, nil
-	}
-	if tail.err != nil {
-		return nil, true, fmt.Errorf("REF %s:%d: live tail: %w", ref.id, ref.line, tail.err)
-	}
-	if !tail.present[ref.line] {
-		return nil, true, fmt.Errorf("REF %s:%d: live tail: no line %d in transcript (last line %d)", ref.id, ref.line, ref.line, tail.lastLine)
-	}
-	addDBOnlyTail(d.e, dbOnlyTail{id: ref.id, path: tail.file.path, evLines: tail.file.evLines, lines: []int{ref.line}})
-	return &dbOnlyTailResult{src: tail.src, events: tail.events[ref.line]}, true, nil
-}
-
-// dbOnlyLiveTail reads all requested lines beyond the database boundary in one pass for a full, exactly live Claude session ID.
-func (d *dbPath) dbOnlyLiveTail(refs []eventRef) (*dbOnlyTailRead, bool) {
-	id, wanted, ok := dbOnlyTailRequest(refs)
-	if !ok {
-		return nil, false
-	}
-	alive, err := d.dbOnlySessionAlive(id)
-	if err != nil {
-		return &dbOnlyTailRead{err: fmt.Errorf("live sessions: %w", err)}, true
-	}
-	if !alive {
-		return nil, false
-	}
-	ref := eventRef{id: id, line: refs[0].line}
-	src, err := d.refSource(ref, refName(ref, d.e.home))
-	if err != nil {
-		return &dbOnlyTailRead{err: err}, true
-	}
-	file := d.fileAt(src.Path)
-	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
-		return nil, false
-	}
-	for line := range wanted {
-		if line <= file.evLines {
-			delete(wanted, line)
-		}
-	}
-	if len(wanted) == 0 {
-		return nil, false
-	}
-	return d.readDBOnlyTail(src, file, wanted), true
-}
-
-func dbOnlyTailRequest(refs []eventRef) (string, map[int]bool, bool) {
-	if len(refs) == 0 || !fullClaudeSessionID(refs[0].id) {
-		return "", nil, false
-	}
-	id := refs[0].id
-	wanted := make(map[int]bool, len(refs))
-	for _, ref := range refs {
-		if ref.id != id || ref.line < 1 {
-			return "", nil, false
-		}
-		wanted[ref.line] = true
-	}
-	return id, wanted, true
-}
-
-func (d *dbPath) dbOnlySessionAlive(id string) (bool, error) {
-	alive, err := session.ForHome(d.e.home).Alive()
-	if err != nil {
-		return false, err
-	}
-	for i := range alive {
-		if alive[i].SessionID == id {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (d *dbPath) readDBOnlyTail(src transcript.Source, file *dbFile, wanted map[int]bool) *dbOnlyTailRead {
-	if d.tailReads == nil {
-		d.tailReads = make(map[string]*dbOnlyTailRead)
-	}
-	if cached := d.tailReads[file.path]; cached != nil {
-		complete := true
-		for line := range wanted {
-			if _, queried := cached.present[line]; !queried && cached.err == nil {
-				complete = false
-				break
+			src, err = transcript.NewEventResolver(transcript.EventRootsForHome(d.e.home)).Resolve(ref.id)
+			if err == nil {
+				events, err = transcript.EventsOnDisk(src, ref.line)
 			}
 		}
-		if complete {
-			return cached
+		if err == nil {
+			fmt.Fprintf(stderr, "tl: reading files instead: %v\n", reason)
+		} else if errors.Is(err, transcript.ErrNoLiveSessionOrTranscript) {
+			// The files confirm the miss. Keep the database diagnostic.
+			err = reason
 		}
 	}
-	read := &dbOnlyTailRead{src: src, file: file, events: make(map[int][]transcript.Event), present: make(map[int]bool)}
+	if err != nil {
+		if d.e.backend == backendDBOnly {
+			if g.err == nil {
+				return 0, fmt.Errorf("REF %s:%d: %w", ref.id, ref.line, err)
+			}
+			addDBOnlyRefusal(d.e, err.Error())
+		} else {
+			err = refError(ref, src, d.e.home, err)
+		}
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return failureCode(err), nil
+	}
+	return writeRef(ref, src, events, width, d.e, w), nil
+}
+
+func readDBOnlyTail(file *dbFile, wanted map[int]bool) *dbOnlyTailRead {
+	read := &dbOnlyTailRead{file: file, events: make(map[int][]transcript.Event)}
 	f, err := os.Open(file.path)
 	if err != nil {
 		read.err = fmt.Errorf("open transcript: %w", err)
-		d.tailReads[file.path] = read
 		return read
 	}
 	counted := &physicalLineReader{r: f}
@@ -2144,88 +1863,10 @@ func (d *dbPath) readDBOnlyTail(src transcript.Source, file *dbFile, wanted map[
 		}
 	})
 	read.lastLine = counted.lines()
-	for line := range wanted {
-		read.present[line] = line <= read.lastLine
-	}
 	if closeErr := f.Close(); read.err == nil && closeErr != nil {
 		read.err = closeErr
 	}
-	d.tailReads[file.path] = read
 	return read
-}
-
-func fullClaudeSessionID(id string) bool {
-	if len(id) != 36 || !looksLikeSessionID(id) {
-		return false
-	}
-	for i := range id {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if id[i] != '-' {
-				return false
-			}
-		} else if (id[i] < '0' || id[i] > '9') && (id[i] < 'a' || id[i] > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func sessionIDRef(ref string) bool {
-	id, _, ok, err := transcript.ParseEventRef(ref)
-	if err != nil || !ok {
-		return false
-	}
-	id = strings.TrimPrefix(id, idPrefix)
-	return looksLikeSessionID(id)
-}
-
-func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Event, error) {
-	if d.e.backend == backendDBOnly {
-		refs, parseErr := splitRefs([]string{ref})
-		if parseErr == nil && len(refs) == 1 && fullClaudeSessionID(strings.TrimPrefix(refs[0].id, idPrefix)) {
-			src, sourceErr := d.refSource(refs[0], refName(refs[0], d.e.home))
-			if sourceErr != nil {
-				return src, refs[0].line, nil, sourceErr
-			}
-			file := d.fileAt(src.Path)
-			if file != nil && file.kind == "claude" && filepath.Base(file.path) == strings.TrimPrefix(refs[0].id, idPrefix)+".jsonl" {
-				if file.id == 0 {
-					return src, refs[0].line, nil, transcript.ErrEventQuery
-				}
-				if refs[0].line < 1 || refs[0].line > file.evLines {
-					return src, refs[0].line, nil, transcript.ErrEventQuery
-				}
-				if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
-					return src, refs[0].line, nil, dirtyErr
-				}
-				byLine, queryErr := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, []int{refs[0].line})
-				if queryErr != nil {
-					return src, refs[0].line, nil, queryErr
-				}
-				return src, refs[0].line, byLine[refs[0].line], nil
-			}
-			// Codex event refs need context from the file reader (for example, exec/tool-call roles).
-		}
-	}
-	roots := transcript.EventRootsForHome(d.e.home)
-	roots.DatabaseSemantics = true
-	roots.RequireLiveCandidate = true
-	files := make([]transcriptdb.File, 0, len(d.files))
-	for path, f := range d.files {
-		files = append(files, newTranscriptDBFile(f.id, path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size))
-	}
-	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
-	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
-		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)
-	}
-	if d.e.backend == backendDBOnly && !errors.Is(err, transcript.ErrEventQuery) {
-		if file := d.fileAt(src.Path); file != nil {
-			if dirtyErr := d.checkDBOnlyFile(file, src.ID); dirtyErr != nil {
-				return src, line, nil, dirtyErr
-			}
-		}
-	}
-	return src, line, events, err
 }
 
 // printRef prints the events of one line in full, the way showRef does.
