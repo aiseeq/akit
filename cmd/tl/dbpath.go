@@ -112,10 +112,14 @@ type dbPath struct {
 	waitStderr       io.Writer
 	waitDirtyMu      sync.Mutex
 	waitDirtySeen    map[string]bool
-	dirtyValidated   map[uint64]bool
+	dirtyValidated   map[uint64]dirtyValidationResult
 	deferDirtyNotice bool // waitSources resolves names but does not choose the snapshot that answers the call
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
+}
+
+type dirtyValidationResult struct {
+	err error
 }
 
 type dbOnlyTailRead struct {
@@ -301,13 +305,11 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 	if d.e.backend != backendDBOnly {
 		return nil
 	}
-	seen := make(map[uint64]bool)
 	for _, src := range sources {
 		f := d.files[src.Path]
-		if f == nil || f.dirty == 0 || seen[f.id] {
+		if f == nil || f.dirty == 0 {
 			continue
 		}
-		seen[f.id] = true
 		if err := d.checkDBOnlyFile(f, src.ID); err != nil {
 			return err
 		}
@@ -375,15 +377,16 @@ func (d *dbPath) validateDBOnlySelectedSnapshot(row transcriptdb.File) error {
 	}
 	d.waitDirtyMu.Lock()
 	if d.dirtyValidated == nil {
-		d.dirtyValidated = make(map[uint64]bool)
+		d.dirtyValidated = make(map[uint64]dirtyValidationResult)
 	}
-	if d.dirtyValidated[row.ID] {
+	if result, ok := d.dirtyValidated[row.ID]; ok {
 		d.waitDirtyMu.Unlock()
-		return nil
+		return result.err
 	}
-	d.dirtyValidated[row.ID] = true
+	err := d.validateDBOnlyDirty(row)
+	d.dirtyValidated[row.ID] = dirtyValidationResult{err: err}
 	d.waitDirtyMu.Unlock()
-	return d.validateDBOnlyDirty(row)
+	return err
 }
 
 // warnDBOnlyDirty prints the deferred notice for a snapshot that has already been validated.

@@ -81,6 +81,15 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		return 0, false, err
 	}
 	d.tracef("wait snapshot", start, len(files))
+	if d.e.backend == backendDBOnly {
+		for i := range files {
+			if files[i].row.Dirty != 0 && files[i].row.Lines == 0 {
+				if err := d.validateDBOnlySelectedSnapshot(files[i].row); err != nil {
+					return 0, false, err
+				}
+			}
+		}
+	}
 	stored, rest, queued := d.waitFast(files, func(size int64) (queued bool) {
 		code, queued = d.waitAdmit(size, nil, stdout, stderr)
 		return queued
@@ -101,9 +110,8 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	}
 	if d.e.backend == backendDBOnly {
 		for i := range files {
-			f := &files[i]
-			if f.row.Dirty != 0 {
-				if err := d.validateDBOnlySelectedSnapshot(f.row); err != nil {
+			if files[i].row.Dirty != 0 && files[i].row.Lines != 0 {
+				if err := d.validateDBOnlySelectedSnapshot(files[i].row); err != nil {
 					return 0, false, err
 				}
 			}
