@@ -686,10 +686,11 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 		args = []string{d.e.sessionID}
 	}
 	var out []source
+	var namedSources []source
 	for _, arg := range args {
 		path, err := d.find(arg)
 		if err != nil {
-			return out, err
+			return namedSources, err
 		}
 		if current {
 			d.e.collect.pinCurrent(arg, path)
@@ -698,20 +699,21 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 		}
 		f := d.files[path]
 		if f == nil {
-			return out, fmt.Errorf("resolved path %s is missing from files", path)
+			return namedSources, fmt.Errorf("resolved path %s is missing from files", path)
 		}
 		src := d.source(f)
 		out = append(out, src)
+		namedSources = append(namedSources, src)
 		if d.opts.subagents {
 			subs, err := d.subagentSources(path, src)
 			if err != nil {
-				return out, err
+				return namedSources, err
 			}
 			if len(subs) == 0 {
 				// A child on disk that is not loaded yet keeps stored children out, as transcript.SubSources would list it.
 				onDisk, err := filepath.Glob(strings.TrimSuffix(path, ".jsonl") + "/subagents/agent-*.jsonl")
 				if err != nil {
-					return out, fmt.Errorf("list subagents for %s: %w", path, err)
+					return namedSources, fmt.Errorf("list subagents for %s: %w", path, err)
 				}
 				if len(onDisk) == 0 {
 					subs = d.dbSubSources(path)

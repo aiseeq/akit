@@ -812,6 +812,30 @@ func TestDBOnlyUnknownSecondIDKeepsRefusalCausePriority(t *testing.T) {
 	}
 }
 
+func TestDBOnlyUnknownSecondIDIgnoresAutoSubagentDirty(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	ch.files[2].dirty, ch.files[2].lines, ch.files[2].evLines = 1, 0, 0
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	var out, stderr bytes.Buffer
+	code := start([]string{dbOtherSession, "00000099-0000", "--subagents"}, e.now, &out, &stderr)
+	if code != exitUsage || out.Len() != 0 {
+		t.Fatalf("clean named source plus unknown second ID: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+	records := readShadowRecords(t, journal)
+	if len(records) != 1 || len(records[0].Refused) != 1 {
+		t.Fatalf("expected one refusal cause: %+v", records)
+	}
+	if got := records[0].Refused[0]; !strings.Contains(got, "no transcript with this id in the database") {
+		t.Fatalf("auto-added dirty subagent must not override unknown second ID, got %q", got)
+	}
+}
+
 func TestDBOnlyJournalRefusedAndNumericTailLinesAreArrays(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal.jsonl")
 	refusals := []string{"first reason", "second reason"}
