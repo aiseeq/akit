@@ -46,6 +46,9 @@ var errNonRegularTranscript = transcript.ErrNonRegularTranscript
 // sends the call to the files in seconds rather than at dbQueryTimeout.
 var filesTimeout = 10 * time.Second
 
+// validateDBOnlyDirtyHook observes dirty validation calls in tests.
+var validateDBOnlyDirtyHook func()
+
 // rawSettings is the profile of a search in the raw lines: lines of json reach megabytes, and with the default
 // block of 65536 rows each of the 8 threads holds blocks of hundreds of megabytes and the query passes the 2 GiB
 // limit; blocks of 1024 rows or 16 MB keep it under 200 MiB.
@@ -359,6 +362,11 @@ func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
 	if err := d.validateDBOnlyDirty(row); err != nil {
 		return err
 	}
+	return d.warnDBOnlyDirty(row, id)
+}
+
+// warnDBOnlyDirty prints the deferred notice for a snapshot that has already been validated.
+func (d *dbPath) warnDBOnlyDirty(row transcriptdb.File, id string) error {
 	if row.Dirty == 0 {
 		return nil
 	}
@@ -377,6 +385,9 @@ func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
 }
 
 func (d *dbPath) validateDBOnlyDirty(row transcriptdb.File) error {
+	if validateDBOnlyDirtyHook != nil {
+		validateDBOnlyDirtyHook()
+	}
 	if row.Dirty != 0 && row.Lines == 0 {
 		return fmt.Errorf("transcript is loaded in part (dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d)",
 			row.Dirty, row.Ingested, row.Size, row.Lines, row.EvLines)
@@ -750,6 +761,9 @@ func (d *dbPath) source(f *dbFile) source {
 	if f.kind == "sub" {
 		if f.session != "" {
 			src.ID = f.session
+		} else {
+			src.ID = transcript.SubAgentID(f.path)
+			src.ID = src.ID[:min(8, len(src.ID))]
 		}
 		src.Agent = f.agent
 	}

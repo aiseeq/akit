@@ -591,6 +591,10 @@ func dirtyNamedWaitFixture(t *testing.T) (env, *waitCH, []string, int) {
 
 func TestDBOnlyNamedWaitWarnsForFinalSnapshot(t *testing.T) {
 	e, _, args, finalLines := dirtyNamedWaitFixture(t)
+	validationCalls := 0
+	oldHook := validateDBOnlyDirtyHook
+	validateDBOnlyDirtyHook = func() { validationCalls++ }
+	t.Cleanup(func() { validateDBOnlyDirtyHook = oldHook })
 	t.Setenv("GRAFT_THREADS", "1") // this process is the one that builds the answer.
 	old := heavyThreshold
 	heavyThreshold = 1
@@ -602,6 +606,9 @@ func TestDBOnlyNamedWaitWarnsForFinalSnapshot(t *testing.T) {
 	wantNotice := fmt.Sprintf("00000011: догружается, учтено строк %d", finalLines)
 	if finalLines == 0 || !strings.Contains(stderr.String(), wantNotice) || strings.Count(stderr.String(), "догружается, учтено строк") != 1 {
 		t.Fatalf("notice did not describe the answer snapshot exactly once: final lines=%d stdout=%q stderr=%q", finalLines, out.String(), stderr.String())
+	}
+	if validationCalls != 1 {
+		t.Fatalf("dirty validation calls for answer snapshot = %d, want 1", validationCalls)
 	}
 }
 

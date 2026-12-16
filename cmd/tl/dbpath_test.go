@@ -1759,6 +1759,15 @@ func TestDBSubagentsUseStoredFilesWhenRotated(t *testing.T) {
 	}
 }
 
+func TestDBSubagentSourceFallsBackToPathID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session", "subagents", "agent-1234567890abcdef.jsonl")
+	d := &dbPath{}
+	src := d.source(&dbFile{path: path, kind: "sub"})
+	if src.ID != "12345678" {
+		t.Fatalf("subagent ID from path = %q, want %q", src.ID, "12345678")
+	}
+}
+
 func TestDBFindAmbiguousRotatedPrefix(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})

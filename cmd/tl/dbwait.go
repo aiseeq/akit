@@ -122,7 +122,7 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	}
 	if d.e.backend == backendDBOnly {
 		for i := range files {
-			if err := d.noteDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
+			if err := d.warnDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
 				return 0, false, err
 			}
 		}
