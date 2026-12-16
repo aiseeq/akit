@@ -69,9 +69,7 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		return 0, false, err
 	}
 	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, f: f, trace: e.dbTrace, waitStderr: stderr, waitDirtySeen: make(map[string]bool)}
-	d.deferDirtyNotice = true
 	sources, err := d.waitSources()
-	d.deferDirtyNotice = false
 	if err != nil {
 		return 0, false, err
 	}

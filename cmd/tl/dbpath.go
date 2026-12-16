@@ -105,15 +105,14 @@ type dbPath struct {
 	tailReads     map[string]*dbOnlyTailRead
 	answerSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
-	rawLines         *transcriptdb.Table
-	trace            io.Writer
-	waitQueryTest    func(chQuery) ([][]string, error)
-	waitReadAll      bool // a failed completion comparison requires the lines, including transcripts the event index missed
-	waitStderr       io.Writer
-	waitDirtyMu      sync.Mutex
-	waitDirtySeen    map[string]bool
-	dirtyValidated   map[uint64]dirtyValidationResult
-	deferDirtyNotice bool // waitSources resolves names but does not choose the snapshot that answers the call
+	rawLines       *transcriptdb.Table
+	trace          io.Writer
+	waitQueryTest  func(chQuery) ([][]string, error)
+	waitReadAll    bool // a failed completion comparison requires the lines, including transcripts the event index missed
+	waitStderr     io.Writer
+	waitDirtyMu    sync.Mutex
+	waitDirtySeen  map[string]bool
+	dirtyValidated map[uint64]dirtyValidationResult
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
 }
@@ -196,6 +195,9 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start := time.Now()
 	sources, err := d.resolve()
 	if err != nil {
+		if dirtyErr := d.checkDBOnlyDirty(sources); dirtyErr != nil {
+			return 0, dirtyErr
+		}
 		return 0, err
 	}
 	if err := d.checkDBOnlyDirty(sources); err != nil {
@@ -366,9 +368,6 @@ func dirtySnapshotNeedsRefusal(row transcriptdb.File) bool {
 
 // noteDBOnlyDirty is shared by wait and ordinary database forms. Lines is the trusted boundary of an in-progress load.
 func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
-	if d.deferDirtyNotice {
-		return nil
-	}
 	if err := d.validateDBOnlySelectedSnapshot(row); err != nil {
 		return err
 	}
@@ -690,7 +689,7 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 	for _, arg := range args {
 		path, err := d.find(arg)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		if current {
 			d.e.collect.pinCurrent(arg, path)
@@ -699,20 +698,20 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 		}
 		f := d.files[path]
 		if f == nil {
-			return nil, fmt.Errorf("resolved path %s is missing from files", path)
+			return out, fmt.Errorf("resolved path %s is missing from files", path)
 		}
 		src := d.source(f)
 		out = append(out, src)
 		if d.opts.subagents {
 			subs, err := d.subagentSources(path, src)
 			if err != nil {
-				return nil, err
+				return out, err
 			}
 			if len(subs) == 0 {
 				// A child on disk that is not loaded yet keeps stored children out, as transcript.SubSources would list it.
 				onDisk, err := filepath.Glob(strings.TrimSuffix(path, ".jsonl") + "/subagents/agent-*.jsonl")
 				if err != nil {
-					return nil, fmt.Errorf("list subagents for %s: %w", path, err)
+					return out, fmt.Errorf("list subagents for %s: %w", path, err)
 				}
 				if len(onDisk) == 0 {
 					subs = d.dbSubSources(path)
