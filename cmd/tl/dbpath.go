@@ -645,6 +645,15 @@ func (d *dbPath) sessionFilePredicate() (where, error) {
 	if find == "" {
 		return where{sql: "0"}, nil
 	}
+	if len(refs) > 0 {
+		for i := 0; ; i++ {
+			key := fmt.Sprintf("find_id_%d", i)
+			if _, ok := params[key]; !ok {
+				break
+			}
+			find += " OR (kind = 'codex-ext' AND position(path, {" + key + ":String}) > 0)"
+		}
+	}
 	if d.opts.subagents {
 		find += " OR parent IN (SELECT session FROM files FINAL WHERE " + find + ")"
 	}
@@ -1912,7 +1921,7 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 	}
 	if match == nil && looksLikeSessionID(id) {
 		for _, file := range d.files {
-			if !strings.HasPrefix(file.session, id) {
+			if !strings.HasPrefix(file.session, id) && !(file.kind == transcriptdb.KindCodexExt && strings.Contains(file.path, id)) {
 				continue
 			}
 			if match != nil {

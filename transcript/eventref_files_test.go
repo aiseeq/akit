@@ -40,7 +40,7 @@ func TestFindEventsInFiles(t *testing.T) {
 		ref, want string
 		line      int
 	}{
-		{"abcdef12", current, 0}, {"id:abcdef:1", current, 1}, {"abcdef:1", current, 1}, {"abcdef13", rotated, 0}, {current, current, 0}, {"123456:1", "", 0}, {ext, ext, 0},
+		{"abcdef12", current, 0}, {"id:abcdef:1", current, 1}, {"abcdef:1", current, 1}, {"abcdef13", rotated, 0}, {current, current, 0}, {"123456:1", ext, 1}, {"123456", "", 0}, {ext, ext, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.ref, func(t *testing.T) {

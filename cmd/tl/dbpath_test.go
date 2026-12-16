@@ -677,7 +677,8 @@ func fakeFileMatches(q url.Values, sql string, f *chFile) bool {
 		if id == "" {
 			break
 		}
-		selected = selected || f.kind != transcriptdb.KindCodexExt && (strings.HasPrefix(f.session, id) || strings.Contains(f.path, id))
+		selected = selected || f.kind != transcriptdb.KindCodexExt && (strings.HasPrefix(f.session, id) || strings.Contains(f.path, id)) ||
+			f.kind == transcriptdb.KindCodexExt && strings.Contains(sql, "kind = 'codex-ext' AND position(path, {find_id_") && strings.Contains(f.path, id)
 	}
 	if (param("find_paths") != "" || param("find_id_0") != "") && !selected {
 		return false
