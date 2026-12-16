@@ -287,11 +287,6 @@ func parseEventRefs(arg string) ([]eventRef, bool, error) {
 		}
 		return nil, false, err
 	}
-	// id: also prefixes session names. Without a numeric line it is a SESSION; RefName
-	// removes the prefix when either backend resolves the name.
-	if strings.HasPrefix(arg, idPrefix) && strings.Count(arg, ":") == 1 {
-		return nil, false, nil
-	}
 	colon := strings.LastIndexByte(arg, ':')
 	if colon < 1 {
 		return nil, false, nil
@@ -314,6 +309,9 @@ func parseEventRefs(arg string) ([]eventRef, bool, error) {
 	for _, part := range parts {
 		n, parseErr := strconv.Atoi(part)
 		if parseErr != nil || n < 1 || n > 999999999 {
+			if strings.HasPrefix(arg, idPrefix) {
+				return nil, false, nil
+			}
 			return nil, true, fmt.Errorf("ref %s: line number must be between 1 and 999999999", arg)
 		}
 		lines = append(lines, n)

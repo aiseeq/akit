@@ -890,21 +890,15 @@ func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 	return refs, 0
 }
 
-// checkDBArgs rejects malformed references and repeated id: prefixes. In db-only mode, session-name and id-prefix
+// checkDBArgs rejects malformed references and repeated id: prefixes. In db-only mode, session-name and REF
 // resolution use the same transcript resolver as files, with the database supplying its candidate sources.
-// REF validation uses the live registry and never reads transcript contents.
 func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
-	home := e.home
+	invalid, err := invalidDBSessionArg(args, refs, e)
+	if err != nil {
+		fmt.Fprintf(stderr, "tl: %v\n", err)
+		return failureCode(err)
+	}
 	if len(refs) == 0 {
-		invalid := invalidDBOnlySessionArg(args, home)
-		if e.backend != backendDBOnly {
-			var err error
-			invalid, err = invalidDBSessionArg(args, home)
-			if err != nil { // the legacy DB backend reads the live-session registry before falling back to files
-				fmt.Fprintf(stderr, "tl: %v\n", err)
-				return exitRead
-			}
-		}
 		if invalid {
 			if e.backend == backendDBOnly {
 				addDBOnlyRefusal(e, "unknown SESSION")
@@ -913,47 +907,48 @@ func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	for _, ref := range refs {
-		if err := unknownDBRefID(ref, home); err != nil {
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, err.Error())
-			}
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return failureCode(err)
-		}
-	}
 	return 0
 }
 
-func invalidDBOnlySessionArg(args []string, home string) bool {
-	for _, arg := range args {
-		name := transcript.RefName(arg, home)
-		if strings.HasPrefix(name, idPrefix) {
-			return true
+func invalidDBSessionArg(args []string, refs []eventRef, e env) (bool, error) {
+	var live map[string]bool
+	if e.backend != backendDBOnly {
+		for _, ref := range refs {
+			id := strings.TrimPrefix(ref.id, idPrefix)
+			if looksLikeSessionID(id) || strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
+				continue
+			}
+			if live == nil {
+				names, err := liveSessionNames(e.home)
+				if err != nil {
+					return false, readError{fmt.Errorf("live sessions: %w", err)}
+				}
+				live = names
+			}
+			if !live[id] && !live[ref.id] {
+				return false, fmt.Errorf("%q: %w", id, transcript.ErrTranscriptIDNotInDatabase)
+			}
 		}
 	}
-	return false
-}
-
-func invalidDBSessionArg(args []string, home string) (bool, error) {
-	var live map[string]bool
+	if len(refs) != 0 {
+		return false, nil
+	}
 	for _, arg := range args {
-		idArg := strings.TrimPrefix(arg, idPrefix)
-		if strings.HasPrefix(idArg, idPrefix) {
+		name := transcript.RefName(arg, e.home)
+		if strings.HasPrefix(name, idPrefix) {
 			return true, nil
 		}
-		name := transcript.RefName(arg, home)
-		if strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || looksLikeSessionID(idArg) {
+		if e.backend == backendDBOnly || strings.HasSuffix(name, ".jsonl") || strings.ContainsRune(name, filepath.Separator) || looksLikeSessionID(name) {
 			continue
 		}
 		if live == nil {
-			names, err := liveSessionNames(home)
+			names, err := liveSessionNames(e.home)
 			if err != nil {
-				return false, fmt.Errorf("live sessions: %w", err)
+				return false, readError{fmt.Errorf("live sessions: %w", err)}
 			}
 			live = names
 		}
-		if !live[arg] {
+		if !live[name] {
 			return true, nil
 		}
 	}

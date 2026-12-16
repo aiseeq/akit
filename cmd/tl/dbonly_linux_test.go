@@ -134,9 +134,12 @@ func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
 func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 	e := fakeHome(t)
 	const parentID = "7f7f7f7f-0000-4000-8000-000000000001"
-	parent := writeReviewClaude(t, e, "-home-x-proj", parentID, userRecord("2026-10-25T10:00:00Z", "parent"))
+	parent := writeReviewClaude(t, e, "-home-x-proj", parentID, userRecord("2026-10-25T10:00:00Z", "parent one")+"\n"+userRecord("2026-10-25T10:00:01Z", "parent two"))
 	sub := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", parentID, "subagents", "agent-acompact-1234.jsonl")
-	writeWorkFile(t, sub, []string{userRecord("2026-10-25T10:00:01Z", "subagent needle")})
+	writeWorkFile(t, sub, []string{
+		userRecord("2026-10-25T10:00:01Z", "subagent needle one"),
+		userRecord("2026-10-25T10:00:02Z", "subagent needle two"),
+	})
 	nameLiveSession(t, e.home, "active-fixture", parentID)
 	ch := newFakeCH(t, []string{parent, sub}, nil)
 	srv := httptest.NewServer(ch)
@@ -150,7 +153,10 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 	}{
 		{name: "live name", arg: "active-fixture", success: true},
 		{name: "id live name", arg: "id:active-fixture", success: true},
-		{name: "dead name", arg: "dead", success: false},
+		{name: "subagent REF", arg: "acompact:1", success: true},
+		{name: "subagent REF range", arg: "acompact:1-2", success: true},
+		{name: "id-prefixed subagent REF range", arg: "id:acompact-1234:1-2", success: true},
+		{name: "dead name", arg: "goneforever", success: false},
 		{name: "dead name with digit and hyphen", arg: "sc2demu-master", success: false},
 		{name: "existing hex prefix", arg: parentID[:8], success: true},
 		{name: "missing hex prefix", arg: "12345678", success: false},
@@ -174,7 +180,73 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 			if !tc.success && (dbCode == 0 || dbOut.Len() != 0) {
 				t.Fatalf("expected an unknown SESSION refusal: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
 			}
+			if !tc.success && !strings.Contains(dbErr.String(), "unknown SESSION") {
+				t.Fatalf("unknown SESSION reason missing from stderr: %q", dbErr.String())
+			}
 		})
+	}
+}
+
+func TestDBOnlyRangesWhenLiveSessionNameIsID(t *testing.T) {
+	e := fakeHome(t)
+	const id = "7f7f7f7f-0000-4000-8000-000000000001"
+	path := writeReviewClaude(t, e, "-home-x-proj", id, userRecord("2026-10-25T10:00:00Z", "id one")+"\n"+userRecord("2026-10-25T10:00:01Z", "id two"))
+	nameLiveSession(t, e.home, "id", id)
+	ch := newFakeCH(t, []string{path}, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	for _, arg := range []string{"id:1-2", "id:1..2", "id:1,2"} {
+		t.Run(arg, func(t *testing.T) {
+			t.Setenv("TL_BACKEND", backendDBOnly)
+			var dbOut, dbErr bytes.Buffer
+			dbCode := start([]string{arg}, e.now, &dbOut, &dbErr)
+			t.Setenv("TL_BACKEND", backendFiles)
+			var fileOut, fileErr bytes.Buffer
+			fileCode := start([]string{arg}, e.now, &fileOut, &fileErr)
+			if dbCode != fileCode || dbOut.String() != fileOut.String() {
+				t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+			}
+			if dbCode != 0 || !strings.Contains(dbOut.String(), "id one") || !strings.Contains(dbOut.String(), "id two") {
+				t.Fatalf("live SESSION id was not resolved: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
+			}
+		})
+	}
+}
+
+func TestDBOnlyRefLiveNameWinsOverIDPrefix(t *testing.T) {
+	e := fakeHome(t)
+	const prefix = "7f7f7f7f"
+	const idA = prefix + "-0000-4000-8000-000000000001"
+	const idB = "8f8f8f8f-0000-4000-8000-000000000002"
+	a := writeReviewClaude(t, e, "-home-x-a", idA, userRecord("2026-10-25T10:00:00Z", "session A"))
+	b := writeReviewClaude(t, e, "-home-x-b", idB, userRecord("2026-10-25T10:00:00Z", "session B one")+"\n"+userRecord("2026-10-25T10:00:01Z", "session B two"))
+	nameLiveSession(t, e.home, prefix, idB)
+	ref := eventRef{id: prefix, line: 1}
+	db := &dbPath{e: e, files: map[string]*dbFile{
+		a: {path: a, session: idA},
+		b: {path: b, session: idB},
+	}}
+	src, err := db.refSource(ref, refName(ref, e.home))
+	if err != nil || src.Path != b {
+		t.Fatalf("live name resolved to %q with error %v, want %q", src.Path, err, b)
+	}
+	ch := newFakeCH(t, []string{a, b}, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	args := []string{prefix + ":1-2", idA + ":1"}
+	t.Setenv("TL_BACKEND", backendDBOnly)
+	var dbOut, dbErr bytes.Buffer
+	dbCode := start(args, e.now, &dbOut, &dbErr)
+	t.Setenv("TL_BACKEND", backendFiles)
+	var fileOut, fileErr bytes.Buffer
+	fileCode := start(args, e.now, &fileOut, &fileErr)
+	if dbCode != fileCode || dbOut.String() != fileOut.String() {
+		t.Fatalf("db-only differs from files: db=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+	}
+	if dbCode != 0 || strings.Count(dbOut.String(), "session B") != 2 || strings.Count(dbOut.String(), "session A") != 1 {
+		t.Fatalf("live name did not win the collision: exit=%d stdout=%q stderr=%q", dbCode, dbOut.String(), dbErr.String())
 	}
 }
 

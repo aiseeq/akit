@@ -780,6 +780,9 @@ func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
 func (d *dbPath) find(arg string) (string, error) {
 	src, _, _, err := d.findEvents(transcript.RefName(arg, d.e.home))
 	if err != nil {
+		if d.e.backend == backendDBOnly && (errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || strings.Contains(err.Error(), "session id must be at least 6 characters")) {
+			return "", errors.New("unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
+		}
 		return "", err
 	}
 	return src.Path, nil
@@ -1864,6 +1867,19 @@ func (d *dbPath) fileAt(path string) *dbFile {
 
 func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error) {
 	id := strings.TrimPrefix(ref.id, idPrefix)
+	liveName := transcript.RefName(name, d.e.home)
+	if live, err := session.ForHome(d.e.home).Alive(); err != nil {
+		return transcript.Source{}, fmt.Errorf("live sessions: %w", err)
+	} else if in, ok := live[liveName]; ok {
+		path, err := session.TranscriptPath(session.ProjectsDir(d.e.home), in.SessionID)
+		if err != nil {
+			return transcript.Source{}, fmt.Errorf("session %s: %w", liveName, err)
+		}
+		if file := d.fileAt(path); file != nil {
+			return transcript.Source{Path: file.path, ID: file.session, ParentID: file.parent, Description: file.desc}, nil
+		}
+		return transcript.Source{Path: path, ID: in.SessionID}, nil
+	}
 	var match *dbFile
 	if fullClaudeSessionID(id) {
 		for _, file := range d.files {
@@ -2152,21 +2168,6 @@ func fullClaudeSessionID(id string) bool {
 		}
 	}
 	return true
-}
-
-func unknownDBRefID(ref eventRef, home string) error {
-	id := strings.TrimPrefix(ref.id, idPrefix)
-	if looksLikeSessionID(id) || strings.HasSuffix(id, ".jsonl") || strings.ContainsRune(id, filepath.Separator) {
-		return nil
-	}
-	live, err := liveSessionNames(home)
-	if err != nil {
-		return readError{fmt.Errorf("live sessions: %w", err)}
-	}
-	if live[id] || live[ref.id] {
-		return nil
-	}
-	return fmt.Errorf("%q: %w", id, transcript.ErrTranscriptIDNotInDatabase)
 }
 
 func sessionIDRef(ref string) bool {
