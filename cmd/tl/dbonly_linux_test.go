@@ -743,6 +743,63 @@ func TestDBOnlyDirtyValidationRefMatrix(t *testing.T) {
 	}
 }
 
+func TestDBOnlyRepeatedDirtyREFsJournalOneCause(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file int
+		ref  string
+	}{
+		{"grouped Claude REF", 1, dbOtherSession + ":1,2"},
+		{"grouped Codex REF", 3, "0199aaaa-0000-7000-8000-000000000001:4,5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, paths, _ := dbCorpus(t)
+			ch := newFakeCH(t, paths, nil)
+			ch.files[tc.file].dirty, ch.files[tc.file].lines, ch.files[tc.file].evLines = 1, 0, 0
+			srv := httptest.NewServer(ch)
+			t.Cleanup(srv.Close)
+			dbOnlyEnvironment(t, e, srv.URL)
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			var out, stderr bytes.Buffer
+			code := start([]string{tc.ref}, e.now, &out, &stderr)
+			if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "transcript is loaded in part (dirty=1") {
+				t.Fatalf("dirty grouped REF was not refused: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || len(records[0].Refused) != 1 || records[0].DBCode != code ||
+				strings.Contains(records[0].Refused[0], "event query failed") {
+				t.Fatalf("grouped REF should journal one refusal cause: %+v", records)
+			}
+		})
+	}
+}
+
+func TestDBOnlyUnknownSecondIDKeepsRefusalCausePriority(t *testing.T) {
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	ch.files[1].dirty, ch.files[1].lines, ch.files[1].evLines = 1, 0, 0
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	journal := filepath.Join(t.TempDir(), "journal.jsonl")
+	t.Setenv("TL_SHADOW_JOURNAL", journal)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	var out, stderr bytes.Buffer
+	code := start([]string{dbOtherSession, "00000099-0000"}, e.now, &out, &stderr)
+	if code != exitUsage || out.Len() != 0 {
+		t.Fatalf("dirty snapshot plus unknown second ID: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+	records := readShadowRecords(t, journal)
+	if len(records) != 1 || len(records[0].Refused) != 1 {
+		t.Fatalf("expected one refusal cause: %+v", records)
+	}
+	if got := records[0].Refused[0]; !strings.Contains(got, `"00000099-0000"`) || !strings.Contains(got, "no transcript with this id in the database") {
+		t.Fatalf("unknown second ID must retain its earlier refusal cause, got %q", got)
+	}
+}
+
 func TestDBOnlyJournalRefusedAndNumericTailLinesAreArrays(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal.jsonl")
 	refusals := []string{"first reason", "second reason"}

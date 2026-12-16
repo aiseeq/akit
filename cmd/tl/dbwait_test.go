@@ -28,6 +28,7 @@ import (
 	"github.com/aiseeq/akit/transcript"
 	"github.com/aiseeq/akit/transcript/waitrec"
 	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
+	"github.com/aiseeq/akit/transcriptdb"
 )
 
 // waitCH is fakeCH with the queries of the wait forms: the files rows with sizes and generations, the commands, the
@@ -693,6 +694,107 @@ func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
 				}
 			} else if warnings != 0 {
 				t.Fatalf("clean final snapshot printed dirty warning: stderr=%q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestDBOnlyWaitAdmissionSnapshotMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		queueBody string
+	}{
+		{name: "zero snapshot", queueBody: "echo queued; exit 0"},
+		{name: "rows loaded during queue wait", queueBody: "echo queued; printf 'four lines\\n'; exit 0"},
+		{name: "queue returns 125", queueBody: "echo queued; exit 125"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch.row = func(name string, _ int, f *chFile, row *waitFileRow) {
+				if name == "wait-files" && f.path == files["plain"] {
+					row.dirty, row.lines, row.evLines = 1, 0, 0
+				}
+			}
+			queueDir := t.TempDir()
+			marker := filepath.Join(queueDir, "called")
+			graft := filepath.Join(queueDir, "graft")
+			script := fmt.Sprintf("#!/bin/sh\ntouch %q\n%s\n", marker, tc.queueBody)
+			if err := os.WriteFile(graft, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", queueDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+			unsetEnv(t, "GRAFT_THREADS")
+			old := heavyThreshold
+			heavyThreshold = 1
+			t.Cleanup(func() { heavyThreshold = old })
+			journal := filepath.Join(t.TempDir(), "journal.jsonl")
+			t.Setenv("TL_SHADOW_JOURNAL", journal)
+			t.Setenv("TL_SHADOW_RATE", "0")
+			var out, stderr bytes.Buffer
+			code := start([]string{"00000011-0000", "00000012-0000", "--wait-all"}, e.now, &out, &stderr)
+			if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "transcript is loaded in part (dirty=1") {
+				t.Fatalf("dirty snapshot was not refused before queue: exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("queue ran before dirty snapshot refusal: stat error=%v", err)
+			}
+			records := readShadowRecords(t, journal)
+			if len(records) != 1 || len(records[0].Refused) != 1 || records[0].DBCode != code {
+				t.Fatalf("dirty wait refusal journal should have one cause: %+v", records)
+			}
+		})
+	}
+}
+
+func TestDirtySnapshotPredicateAndValidatorThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		lines    uint32
+		wantFail bool
+	}{
+		{lines: 0, wantFail: true},
+		{lines: 1, wantFail: false},
+	} {
+		t.Run(fmt.Sprintf("lines-%d", tc.lines), func(t *testing.T) {
+			row := transcriptdb.File{ID: 1, Dirty: 1, Lines: tc.lines}
+			if got := dirtySnapshotNeedsRefusal(row); got != tc.wantFail {
+				t.Fatalf("dirtySnapshotNeedsRefusal(lines=%d) = %v, want %v", tc.lines, got, tc.wantFail)
+			}
+			d := &dbPath{}
+			err := d.validateDBOnlyDirty(row)
+			if (err != nil) != tc.wantFail {
+				t.Fatalf("validateDBOnlyDirty(lines=%d) error = %v, want failure %v", tc.lines, err, tc.wantFail)
+			}
+
+			e, files, _ := waitCorpus(t)
+			ch := waitServer(t, files)
+			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch.row = func(name string, _ int, f *chFile, snapshot *waitFileRow) {
+				if name == "wait-files" && f.path == files["plain"] {
+					snapshot.dirty, snapshot.lines, snapshot.evLines = 1, int(tc.lines), 0
+				}
+			}
+			queueDir := t.TempDir()
+			marker := filepath.Join(queueDir, "called")
+			graft := filepath.Join(queueDir, "graft")
+			if err := os.WriteFile(graft, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\necho queued\nexit 0\n", marker)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", queueDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+			unsetEnv(t, "GRAFT_THREADS")
+			oldThreshold := heavyThreshold
+			heavyThreshold = 1
+			t.Cleanup(func() { heavyThreshold = oldThreshold })
+			var out, stderr bytes.Buffer
+			code := start([]string{"00000011-0000", "00000012-0000", "--wait-all"}, e.now, &out, &stderr)
+			_, markerErr := os.Stat(marker)
+			if tc.wantFail {
+				if code != exitUsage || out.Len() != 0 || !os.IsNotExist(markerErr) {
+					t.Fatalf("early refusal lines=%d: exit=%d stdout=%q queue stat=%v stderr=%q", tc.lines, code, out.String(), markerErr, stderr.String())
+				}
+			} else if code != 0 || markerErr != nil {
+				t.Fatalf("queue admission lines=%d: exit=%d stdout=%q queue stat=%v stderr=%q", tc.lines, code, out.String(), markerErr, stderr.String())
 			}
 		})
 	}
