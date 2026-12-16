@@ -131,6 +131,36 @@ func TestDBOnlyDirectSubagentMatchesFilesWithoutOpeningFiles(t *testing.T) {
 	}
 }
 
+func TestDBOnlyIDPrefixedLiveNamesMatchFiles(t *testing.T) {
+	e := fakeHome(t)
+	const parentID = "7f7f7f7f-0000-4000-8000-000000000001"
+	parent := writeReviewClaude(t, e, "-home-x-proj", parentID,
+		userRecord("2026-10-25T10:00:00Z", "parent first"),
+		userRecord("2026-10-25T10:00:01Z", "parent second"))
+	nameLiveSession(t, e.home, "lead", parentID)
+	paths := []string{parent}
+	ch := newFakeCH(t, paths, nil)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	dbOnlyEnvironment(t, e, srv.URL)
+	t.Setenv("TL_SHADOW_RATE", "0")
+	t.Setenv("TL_FALLBACK_CHILD", "")
+
+	for _, arg := range []string{"id:lead", "id:lead:1", "lead", "lead:1"} {
+		t.Run(arg, func(t *testing.T) {
+			var dbOut, dbErr bytes.Buffer
+			dbCode := start([]string{arg}, e.now, &dbOut, &dbErr)
+			t.Setenv("TL_BACKEND", backendFiles)
+			var fileOut, fileErr bytes.Buffer
+			fileCode := start([]string{arg}, e.now, &fileOut, &fileErr)
+			t.Setenv("TL_BACKEND", backendDBOnly)
+			if dbCode != fileCode || dbOut.String() != fileOut.String() {
+				t.Fatalf("db-only=(%d,%q,%q), files=(%d,%q,%q)", dbCode, dbOut.String(), dbErr.String(), fileCode, fileOut.String(), fileErr.String())
+			}
+		})
+	}
+}
+
 func TestDBOnlyRefusalsJournalMissingLivePathAndAmbiguousPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
