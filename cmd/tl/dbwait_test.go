@@ -758,8 +758,8 @@ func TestDirtySnapshotPredicateAndValidatorThreshold(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("lines-%d", tc.lines), func(t *testing.T) {
 			row := transcriptdb.File{ID: 1, Dirty: 1, Lines: tc.lines}
-			if got := dirtySnapshotNeedsRefusal(row); got != tc.wantFail {
-				t.Fatalf("dirtySnapshotNeedsRefusal(lines=%d) = %v, want %v", tc.lines, got, tc.wantFail)
+			if got := row.DirtyWithoutLines(); got != tc.wantFail {
+				t.Fatalf("DirtyWithoutLines(lines=%d) = %v, want %v", tc.lines, got, tc.wantFail)
 			}
 			d := &dbPath{}
 			err := d.validateDBOnlyDirty(row)

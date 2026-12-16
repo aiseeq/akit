@@ -365,11 +365,6 @@ func newTranscriptDBFile(id uint64, path, kind, session, parent, description str
 		Lines: uint32(lines), EvLines: uint32(evLines), Dirty: dirty, Ingested: ingested, Size: size}
 }
 
-// dirtySnapshotNeedsRefusal reports a dirty snapshot with no loaded lines to answer from.
-func dirtySnapshotNeedsRefusal(row transcriptdb.File) bool {
-	return row.Dirty != 0 && row.Lines == 0
-}
-
 // noteDBOnlyDirty is shared by wait and ordinary database forms. Lines is the trusted boundary of an in-progress load.
 func (d *dbPath) noteDBOnlyDirty(row transcriptdb.File, id string) error {
 	if err := d.validateDBOnlySelectedSnapshot(row); err != nil {
@@ -420,7 +415,7 @@ func (d *dbPath) validateDBOnlyDirty(row transcriptdb.File) error {
 	if validateDBOnlyDirtyHook != nil {
 		validateDBOnlyDirtyHook()
 	}
-	if dirtySnapshotNeedsRefusal(row) {
+	if row.DirtyWithoutLines() {
 		return fmt.Errorf("transcript is loaded in part (dirty=%d, ingested=%d, size=%d, lines=%d, ev_lines=%d)",
 			row.Dirty, row.Ingested, row.Size, row.Lines, row.EvLines)
 	}

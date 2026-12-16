@@ -79,14 +79,8 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		return 0, false, err
 	}
 	d.tracef("wait snapshot", start, len(files))
-	if d.e.backend == backendDBOnly {
-		for i := range files {
-			if dirtySnapshotNeedsRefusal(files[i].row) {
-				if err := d.validateDBOnlySelectedSnapshot(files[i].row); err != nil {
-					return 0, false, err
-				}
-			}
-		}
+	if err := d.validateWaitDirty(files, true); err != nil {
+		return 0, false, err
 	}
 	stored, rest, queued := d.waitFast(files, func(size int64) (queued bool) {
 		code, queued = d.waitAdmit(size, nil, stdout, stderr)
@@ -106,14 +100,8 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 			return code, queued, err
 		}
 	}
-	if d.e.backend == backendDBOnly {
-		for i := range files {
-			if files[i].row.Dirty != 0 && !dirtySnapshotNeedsRefusal(files[i].row) {
-				if err := d.validateDBOnlySelectedSnapshot(files[i].row); err != nil {
-					return 0, false, err
-				}
-			}
-		}
+	if err := d.validateWaitDirty(files, false); err != nil {
+		return 0, false, err
 	}
 	start = time.Now()
 	res, err := d.waitRead(selected)
@@ -163,6 +151,24 @@ func (d *dbPath) waitAdmitRead(files, selected []waitFile, scanned int64, stdout
 		fmt.Fprintf(stderr, "tl: selection for the queue: %v\n", err)
 	}
 	return code, queued, nil
+}
+
+// validateWaitDirty checks the dirty snapshots of db-only: before the heavy queue those with no loaded lines, which
+// are refused at once; after it the rest, which answer up to their loaded lines.
+func (d *dbPath) validateWaitDirty(files []waitFile, beforeQueue bool) error {
+	if d.e.backend != backendDBOnly {
+		return nil
+	}
+	for i := range files {
+		row := files[i].row
+		if row.Dirty == 0 || row.DirtyWithoutLines() != beforeQueue {
+			continue
+		}
+		if err := d.validateDBOnlySelectedSnapshot(row); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func waitReadSize(files []waitFile) int64 {

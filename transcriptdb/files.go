@@ -104,6 +104,9 @@ func (f File) ModifiedNotBefore(t time.Time) bool {
 // a file that grew past its loaded lines. Its lines are read from disk, as without the database.
 func (f File) NeedsDiskRead() bool { return f.Dirty != 0 || f.Ingested < f.Size }
 
+// DirtyWithoutLines reports a row of a send in progress that has no loaded lines yet: nothing in it can answer.
+func (f File) DirtyWithoutLines() bool { return f.Dirty != 0 && f.Lines == 0 }
+
 // DateTimeParam is the value of a {name:DateTime('UTC')} parameter: t to the second, in UTC.
 func DateTimeParam(t time.Time) string { return t.UTC().Format(time.DateTime) }
 
