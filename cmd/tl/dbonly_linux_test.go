@@ -136,8 +136,9 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 	const b = "8f8f8f8f-0000-4000-8000-000000000002"
 	for _, tc := range []struct {
 		name, args, events                           string
-		liveB                                        string
+		liveB, diagnostic                            string
 		broken, dirty, unloaded, refuseTail, unknown bool
+		duplicate, removeLatest, sameMTime           bool
 		code, opens                                  int
 	}{
 		{name: "live", args: "lead", events: "A1 A2"},
@@ -172,6 +173,13 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 		{name: "id path list", args: "id:PATH:1,2", events: "A1 A2"},
 		{name: "tail control", args: a + ":1-2", events: "A1 A2", unloaded: true, opens: 1},
 		{name: "prefixed tail", args: "id:" + a + ":2", events: "A2", unloaded: true, refuseTail: true},
+		{name: "removed latest line", args: a + ":2", events: "A2", removeLatest: true, refuseTail: true},
+		{name: "removed latest range", args: a + ":1-2", events: "A1 A2", removeLatest: true, sameMTime: true, refuseTail: true},
+		{name: "ambiguous session", args: a, duplicate: true, code: exitUsage},
+		{name: "ambiguous id session", args: "id:" + a, duplicate: true, code: exitUsage},
+		{name: "broken missing session", args: "goneforever", broken: true, code: exitRead},
+		{name: "broken missing ref", args: "goneforever:1", broken: true, code: exitRead},
+		{name: "invalid range", args: "id:lead:0-1", liveB: "lead:0-1", code: exitUsage, diagnostic: "line number must be between"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := fakeHome(t)
@@ -201,7 +209,25 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 			if tc.unloaded {
 				unloaded[parent] = 1
 			}
+			if tc.duplicate || tc.removeLatest {
+				latest := writeReviewClaude(t, e, "-home-x-new", a, lines("N")...)
+				paths = append(paths, latest)
+				if tc.removeLatest {
+					unloaded[parent], unloaded[latest] = 1, 1
+				}
+			}
 			ch := newFakeCH(t, paths, unloaded)
+			if tc.removeLatest {
+				old, latest := ch.files[0], ch.files[len(ch.files)-1]
+				latest.mtime = old.mtime
+				if !tc.sameMTime {
+					// The newer mtime must win even with the smaller file ID.
+					latest.mtime = old.mtime.Add(time.Hour)
+					old.id, latest.id = latest.id, old.id
+				}
+				mustDo(t, os.Remove(latest.path))
+				paths = paths[:len(paths)-1]
+			}
 			if tc.dirty {
 				for _, f := range ch.files[:2] {
 					f.dirty, f.lines, f.evLines = 1, 0, 0
@@ -222,10 +248,15 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 			code := start(args, e.now, &out, &stderr)
 			opens := openCount()
 			var tails []string
+			var records []shadowRecord
 			if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
-				for _, rec := range readShadowRecords(t, journal) {
+				records = readShadowRecords(t, journal)
+				for _, rec := range records {
 					tails = append(tails, rec.Tail...)
 				}
+			}
+			if tc.code == exitRead && (len(records) != 1 || len(records[0].Refused) == 0 || records[0].DBCode != exitRead) {
+				t.Errorf("missing read refusal: %+v", records)
 			}
 			t.Setenv("TL_BACKEND", backendFiles)
 			var fileOut, fileErr bytes.Buffer
@@ -240,8 +271,11 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 			e.backend = backendDB
 			innerCode, innerOut, innerErr := runTL(t, e, args...)
 			t.Logf("files=%d[%s] db-only=%d[%s] equal=%t opens=%d tail=%d db=%d[%s]", fileCode, events(fileOut.String()), code, events(out.String()), code == fileCode && out.String() == fileOut.String(), opens, len(tails), innerCode, events(innerOut))
-			if fileCode != tc.code || events(fileOut.String()) != tc.events {
+			if fileCode != tc.code || events(fileOut.String()) != tc.events || tc.events == "" && fileOut.Len() != 0 {
 				t.Errorf("files: exit=%d stdout=%q stderr=%q", fileCode, fileOut.String(), fileErr.String())
+			}
+			if tc.diagnostic != "" && (!strings.Contains(fileErr.String(), tc.diagnostic) || !strings.Contains(stderr.String(), tc.diagnostic) || !strings.Contains(innerErr, tc.diagnostic)) {
+				t.Errorf("want %q in stderr, files=%q db-only=%q db=%q", tc.diagnostic, fileErr.String(), stderr.String(), innerErr)
 			}
 			if innerCode != fileCode || innerOut != fileOut.String() {
 				t.Errorf("internal db differs from files: exit=%d stdout=%q stderr=%q", innerCode, innerOut, innerErr)
@@ -258,6 +292,22 @@ func TestDBOnlySessionArgumentMatrixMatchesFiles(t *testing.T) {
 				t.Errorf("opens=%d tail=%v", opens, tails)
 			}
 		})
+	}
+}
+
+func TestDBOnlyRepeatedIDBeforeDatabaseLookup(t *testing.T) {
+	e := fakeHome(t)
+	ch := newFakeCH(t, nil, nil)
+	ch.fail = map[string]bool{"files": true}
+	srv := httptest.NewServer(ch)
+	defer srv.Close()
+	dbOnlyEnvironment(t, e, srv.URL)
+	for _, arg := range []string{"id:id:lead", "id:id:lead:1-2"} {
+		var out, stderr bytes.Buffer
+		code := start([]string{arg}, e.now, &out, &stderr)
+		if code != exitUsage || out.Len() != 0 || !strings.Contains(stderr.String(), "unknown SESSION") || len(ch.requests()) != 0 {
+			t.Fatalf("%s: exit=%d stdout=%q stderr=%q queries=%v", arg, code, out.String(), stderr.String(), ch.requests())
+		}
 	}
 }
 

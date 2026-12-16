@@ -21,7 +21,7 @@ func (e readError) Unwrap() error { return e.error }
 func failureCode(err error) int {
 	var read readError
 	var path *os.PathError
-	if errors.As(err, &read) || errors.As(err, &path) && !errors.Is(path, os.ErrNotExist) {
+	if errors.Is(err, transcript.ErrLiveSessionRegistry) || errors.As(err, &read) || errors.As(err, &path) && !errors.Is(path, os.ErrNotExist) {
 		return exitRead
 	}
 	return exitUsage

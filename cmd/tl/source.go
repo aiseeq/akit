@@ -300,7 +300,8 @@ func parseEventRefs(arg string) ([]eventRef, bool, error) {
 	for _, part := range parts {
 		n, parseErr := strconv.Atoi(part)
 		if parseErr != nil || n < 1 || n > 999999999 {
-			if strings.HasPrefix(arg, idPrefix) {
+			// The only colon in id:active-fixture belongs to the prefix.
+			if arg[:colon+1] == idPrefix {
 				return nil, false, nil
 			}
 			return nil, true, fmt.Errorf("ref %s: line number must be between 1 and 999999999", arg)

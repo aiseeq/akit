@@ -769,7 +769,7 @@ func (d *dbPath) resolver() *transcript.EventResolver {
 	return d.e.resolver
 }
 
-func (d *dbPath) resolveSource(arg string) (source, error) {
+func (d *dbPath) resolveSource(arg string, line int) (source, error) {
 	if d.lookup == nil {
 		files := make([]transcriptdb.File, 0, len(d.files))
 		for path, f := range d.files {
@@ -779,17 +779,21 @@ func (d *dbPath) resolveSource(arg string) (source, error) {
 		}
 		d.lookup = d.resolver().WithFiles(files, d.e.backend == backendDBOnly)
 	}
-	src, err := d.lookup.Resolve(arg)
+	src, err := d.lookup.ResolveLine(arg, line)
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		return source{}, fmt.Errorf("%w: %q", errLiveSessionNotLoaded, arg)
 	}
 	return src, err
 }
 
+func unknownSession(err error) error {
+	return fmt.Errorf("unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c): %w", err)
+}
+
 func (d *dbPath) find(arg string) (string, error) {
-	src, err := d.resolveSource(arg)
+	src, err := d.resolveSource(arg, 0)
 	if d.e.usesDB() && (errors.Is(err, transcript.ErrTranscriptIDNotInDatabase) || errors.Is(err, transcript.ErrInvalidSession)) {
-		return "", fmt.Errorf("unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c): %w", err)
+		return "", unknownSession(err)
 	}
 	return src.Path, err
 }
@@ -1706,7 +1710,7 @@ func (d *dbPath) resolveRefs(refs []eventRef) map[string]*refGroup {
 	for _, ref := range refs {
 		g := groups[ref.id]
 		if g == nil {
-			src, err := d.resolveSource(ref.id)
+			src, err := d.resolveSource(ref.id, ref.line)
 			g = &refGroup{src: src, err: err}
 			groups[ref.id] = g
 			if err != nil {
@@ -1851,6 +1855,10 @@ func (d *dbPath) showRef(ref eventRef, g *refGroup, width int, w, stderr io.Writ
 
 func readDBOnlyTail(file *dbFile, wanted map[int]bool) *dbOnlyTailRead {
 	read := &dbOnlyTailRead{file: file, events: make(map[int][]transcript.Event)}
+	if _, err := os.Stat(file.path); err != nil {
+		read.err = fmt.Errorf("stat transcript: %w", err)
+		return read
+	}
 	f, err := os.Open(file.path)
 	if err != nil {
 		read.err = fmt.Errorf("open transcript: %w", err)

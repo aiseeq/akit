@@ -35,6 +35,9 @@ var ErrTranscriptIDNotInDatabase = errors.New("no transcript with this id in the
 // ErrNoLiveSessionOrTranscript means a name matches neither a live session nor a transcript.
 var ErrNoLiveSessionOrTranscript = errors.New("no live session with this name and no transcript with this id")
 
+// ErrLiveSessionRegistry marks a failed lookup with an incomplete live registry.
+var ErrLiveSessionRegistry = errors.New("live sessions read with error")
+
 // EventRoots names the transcript directories searched for event references.
 type EventRoots struct {
 	Home                 string
@@ -125,7 +128,7 @@ func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files 
 			return Source{}, 0, nil, err
 		}
 	}
-	source, err := resolver.Resolve(name)
+	source, err := resolver.ResolveLine(name, line)
 	if err != nil {
 		return Source{}, 0, nil, err
 	}
@@ -466,8 +469,7 @@ func CodexEventMessageKinds(raw string) (user, agent bool) {
 }
 
 // EventResolver shares one registry snapshot and normalized names between the
-// database predicate and source selection. Arguments to Resolve are SESSIONs
-// or the session portion of an already parsed REF, including any id: prefix.
+// database predicate and source selection. Pass names with any id: prefix intact.
 type EventResolver struct {
 	roots      EventRoots
 	alive      map[string]session.Info
@@ -512,8 +514,11 @@ func (r *EventResolver) ExplicitPath(arg string) string { return r.name(arg).pat
 // IsLiveClaudeFile allows a disk tail only for the literal, full live UUID
 // of the selected Claude transcript. Session is a short ID in the files table.
 func (r *EventResolver) IsLiveClaudeFile(arg, path string) bool {
-	f := r.files[path]
-	return f != nil && f.Kind == "claude" && filepath.Base(path) == arg+".jsonl" && r.liveUUID(arg)
+	return isClaudeCopy(r.files[path], arg) && r.liveUUID(arg)
+}
+
+func isClaudeCopy(f *transcriptdb.File, id string) bool {
+	return f != nil && f.Kind == "claude" && filepath.Base(f.Path) == id+".jsonl"
 }
 
 func (r *EventResolver) liveUUID(id string) bool {
@@ -544,7 +549,7 @@ func ResolveEventRef(ref string, roots EventRoots, candidates ...[]Source) (Sour
 	}
 	r := NewEventResolver(roots)
 	r.candidates = candidates
-	src, err := r.Resolve(id)
+	src, err := r.ResolveLine(id, line)
 	if err != nil {
 		return Source{}, 0, err
 	}
@@ -554,19 +559,37 @@ func ResolveEventRef(ref string, roots EventRoots, candidates ...[]Source) (Sour
 // ErrInvalidSession identifies an invalid session argument before candidate matching.
 var ErrInvalidSession = errors.New("invalid session name or id")
 
-// Resolve selects one transcript without reading events. A live name always
-// wins, even if it spells another transcript's full UUID.
-func (r *EventResolver) Resolve(arg string) (Source, error) {
-	n := r.name(arg)
-	if n.invalid {
-		return Source{}, fmt.Errorf("%q: %w: repeated id: prefix", arg, ErrInvalidSession)
+// ValidateName reports syntax errors that need no candidate lookup.
+func (r *EventResolver) ValidateName(arg string) error {
+	if r.name(arg).invalid {
+		return fmt.Errorf("%q: %w: repeated id: prefix", arg, ErrInvalidSession)
 	}
+	return nil
+}
+
+// Resolve selects a SESSION without reading events.
+func (r *EventResolver) Resolve(arg string) (Source, error) {
+	return r.ResolveLine(arg, 0)
+}
+
+// ResolveLine selects the source for a parsed REF, or a SESSION when line is zero.
+// A live name always wins, even if it spells another transcript's full UUID.
+func (r *EventResolver) ResolveLine(arg string, line int) (Source, error) {
+	if err := r.ValidateName(arg); err != nil {
+		return Source{}, err
+	}
+	n := r.name(arg)
 	if n.path != "" {
 		candidates := r.candidates
 		if r.files != nil {
 			candidates = [][]Source{r.paths}
 		}
 		return findEventPath(n.path, r.roots, candidates)
+	}
+	if line > 0 && r.roots.databaseOnly && (n.liveID == "" || n.liveID == arg) && r.liveUUID(arg) {
+		if latest, ok := r.latestClaudeCopy(arg); ok {
+			return latest, nil
+		}
 	}
 	if n.liveID != "" {
 		path, err := session.TranscriptPath(session.ProjectsDir(r.roots.Home), n.liveID)
@@ -613,6 +636,9 @@ func findLiveEventSource(id, path string, roots EventRoots, candidates [][]Sourc
 func (r *EventResolver) findEventID(id string) (Source, error) {
 	roots := r.roots
 	if len(id) < refMinID || strings.ContainsAny(id, "*?[") {
+		if r.aliveErr != nil {
+			return noEventSource(id, roots, len(r.candidates) != 0, r.aliveErr)
+		}
 		if roots.DatabaseSemantics {
 			return Source{}, fmt.Errorf("%q: %w: session id must be at least 6 characters", id, ErrInvalidSession)
 		}
@@ -621,11 +647,6 @@ func (r *EventResolver) findEventID(id string) (Source, error) {
 	for _, group := range r.candidates {
 		matches := matchingEventSources(group, id)
 		if len(matches) > 0 {
-			if len(matches) > 1 && roots.databaseOnly && r.liveUUID(id) {
-				if latest, ok := r.latestClaudeCopy(matches, id); ok {
-					return latest, nil
-				}
-			}
 			return chooseEventSource(id, matches, roots, r.aliveErr)
 		}
 	}
@@ -645,21 +666,21 @@ func (r *EventResolver) findEventID(id string) (Source, error) {
 	return chooseEventSource(id, matchingEventSources(pathSources(paths), id), roots, r.aliveErr)
 }
 
-// A live Claude session resumed from a second project can have several copies.
-// Only exact copies of that UUID can be ordered by database modification time.
-func (r *EventResolver) latestClaudeCopy(matches []Source, id string) (Source, bool) {
+// A live REF uses one snapshot for stored lines and the tail. A missing newest
+// copy must never redirect the tail to an older file still on disk.
+func (r *EventResolver) latestClaudeCopy(id string) (Source, bool) {
 	var latest Source
-	for _, src := range matches {
+	for _, src := range r.paths {
 		f := r.files[src.Path]
-		if f == nil || f.Kind != "claude" || filepath.Base(f.Path) != id+".jsonl" {
-			return Source{}, false
+		if !isClaudeCopy(f, id) {
+			continue
 		}
 		old := r.files[latest.Path]
 		if old == nil || f.MTimeMS > old.MTimeMS || f.MTimeMS == old.MTimeMS && f.ID > old.ID {
 			latest = src
 		}
 	}
-	return latest, true
+	return latest, latest.Path != ""
 }
 
 func candidateByPath(path string, groups [][]Source) (Source, bool) {
@@ -701,7 +722,7 @@ func noEventSource(id string, roots EventRoots, supplied bool, aliveErr error) (
 		return Source{}, roots.codexErr
 	}
 	if aliveErr != nil {
-		return Source{}, fmt.Errorf("%q: no transcript with this id; live sessions read with error: %w", id, aliveErr)
+		return Source{}, fmt.Errorf("%q: no transcript with this id; %w: %w", id, ErrLiveSessionRegistry, aliveErr)
 	}
 	if roots.DatabaseSemantics {
 		return Source{}, fmt.Errorf("%q: %w", id, ErrTranscriptIDNotInDatabase)

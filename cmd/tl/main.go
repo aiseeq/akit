@@ -807,6 +807,11 @@ func answerThroughDB(opts options, e env, refs []eventRef, stdout, stderr io.Wri
 	}
 	code, ok, err := runOutputDB(opts, e, refs, stdout, stderr)
 	if !ok && e.backend == backendDBOnly {
+		if errors.Is(err, transcript.ErrLiveSessionRegistry) {
+			addDBOnlyRefusal(e, err.Error())
+			fmt.Fprintf(stderr, "tl: %v\n", err)
+			return exitRead, true
+		}
 		reason := "the database did not answer"
 		if err != nil {
 			reason = err.Error()
@@ -886,10 +891,21 @@ func finishFallback(fallback *fallbackState) {
 
 // runOutputDB answers through the database. A false result leaves the fallback or refusal to the caller.
 func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool, error) {
+	args := sessionArgs(opts.args, refs)
 	if !opts.all {
 		e.resolver = newDBResolver(e.home)
+		// Mixed REF groups still need candidates for their valid members.
+		for _, arg := range args {
+			err := e.resolver.ValidateName(arg)
+			if err != nil && (len(refs) == 0 || len(args) == 1) {
+				err = unknownSession(err)
+				addDBOnlyRefusal(e, err.Error())
+				fmt.Fprintf(stderr, "tl: %v\n", err)
+				return exitUsage, true, nil
+			}
+		}
 	}
-	if path := missingExplicitPath(sessionArgs(opts.args, refs), e.resolver); path != "" {
+	if path := missingExplicitPath(args, e.resolver); path != "" {
 		if e.backend == backendDBOnly {
 			return 0, false, fmt.Errorf("explicit transcript path %s does not exist on disk", path)
 		}
