@@ -121,10 +121,10 @@ func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files 
 	candidates := [][]Source{current, rotated}
 	if eventRefNamesPath(ref) {
 		candidates = [][]Source{paths}
-	} else if _, _, ok, _ := ParseEventRef(ref); ok {
+	} else if _, _, ok, err := ParseEventRef(ref); ok && err == nil {
 		var external []Source
-		for _, file := range files {
-			if file.Kind == transcriptdb.KindCodexExt {
+		for i := range files {
+			if file := &files[i]; file.Kind == transcriptdb.KindCodexExt {
 				external = append(external, Source{Path: file.Path, ID: file.Session, ParentID: file.Parent, Description: file.Description})
 			}
 		}

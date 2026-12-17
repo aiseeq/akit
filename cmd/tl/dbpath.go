@@ -1917,27 +1917,19 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 		}
 	}
 	if match == nil && looksLikeSessionID(id) {
-		for _, file := range d.files {
-			if file.kind == transcriptdb.KindCodexExt || !strings.HasPrefix(file.session, id) {
-				continue
-			}
-			if match != nil {
-				src, _, _, err := d.findEvents(name)
-				return src, err
-			}
-			match = file
+		// regular files first; an external rollout by the UUID in its name only when none matches
+		var ambiguous bool
+		match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
+			return f.kind != transcriptdb.KindCodexExt && strings.HasPrefix(f.session, id)
+		})
+		if match == nil && !ambiguous {
+			match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
+				return f.kind == transcriptdb.KindCodexExt && strings.HasPrefix(transcript.FindSessionID(filepath.Base(f.path)), id)
+			})
 		}
-	}
-	if match == nil && looksLikeSessionID(id) {
-		for _, file := range d.files {
-			if file.kind != transcriptdb.KindCodexExt || !strings.HasPrefix(transcript.FindSessionID(filepath.Base(file.path)), id) {
-				continue
-			}
-			if match != nil {
-				src, _, _, err := d.findEvents(name)
-				return src, err
-			}
-			match = file
+		if ambiguous {
+			src, _, _, err := d.findEvents(name)
+			return src, err
 		}
 	}
 	if match != nil {
@@ -1945,6 +1937,20 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 	}
 	src, _, _, err := d.findEvents(name)
 	return src, err
+}
+
+// uniqueRefFile is the one loaded file that matches; ambiguous when more than one does.
+func (d *dbPath) uniqueRefFile(matches func(*dbFile) bool) (match *dbFile, ambiguous bool) {
+	for _, file := range d.files {
+		if !matches(file) {
+			continue
+		}
+		if match != nil {
+			return nil, true
+		}
+		match = file
+	}
+	return match, false
 }
 
 func refName(ref eventRef, home string) string {
