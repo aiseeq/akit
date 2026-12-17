@@ -14,6 +14,9 @@ import (
 // maxSaid — сколько записей указателя показывать.
 const maxSaid = 10
 
+// saidSupersedeName — имя служебной строки said.tsv, которая лишь помечает прежнюю запись ошибочной (aguard said supersede).
+const saidSupersedeName = "said-supersede"
+
 // saidFields — поля строки said.tsv: time session name project scope kind words quote ref supersedes.
 const saidFields = 10
 
@@ -85,6 +88,9 @@ func saidHits(data string, q query) (hits []*saidEntry, bad, firstBad int) {
 			supersedes: f[9]}
 		if e.supersedes != "" {
 			changed[e.supersedes] = e.ref
+		}
+		if e.name == saidSupersedeName {
+			continue // служебная пометка замены: только помечает прежнюю запись, сама не находка
 		}
 		if e.name == "" {
 			e.name = shortID(f[1])

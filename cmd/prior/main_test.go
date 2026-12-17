@@ -271,6 +271,32 @@ func TestMechanismsLimit(t *testing.T) {
 	}
 }
 
+func TestSaidSupersedeMarksOnly(t *testing.T) {
+	home := t.TempDir()
+	var b strings.Builder
+	b.WriteString("time\tsession\tname\tproject\tscope\tkind\twords\tquote\tref\tsupersedes\n")
+	for i := range 15 {
+		fmt.Fprintf(&b, "2026-10-20T10:%02d:00+02:00\t3333cccc-0000\tmain\t~\tglobal\tdecision\tпауза стоп\tПауза %d\t3333cccc:%d\t\n", i, i, i+1)
+	}
+	for i := range 15 {
+		fmt.Fprintf(&b, "2026-10-21T10:%02d:00+02:00\t4444dddd-0000\tsaid-supersede\t~\t~\tdecision\tsaid-supersede служебная пометка\tРазовая пауза\t4444dddd:1#s%d\t3333cccc:%d\n", i, i+1, i+1)
+	}
+	write(t, home+"/.claude/said.tsv", b.String())
+	got := sectionOf(runPrior(t, home, "пауза"), "сказанное")
+	if len(got) == 0 {
+		t.Fatal("нет раздела сказанного")
+	}
+	for _, l := range got {
+		if strings.Contains(l, "4444dddd:1#s") && !strings.Contains(l, "ОТМЕНЕНА") || strings.Contains(l, "Разовая пауза") {
+			t.Errorf("служебная пометка выведена находкой: %q", l)
+		}
+	}
+	if got[0] != "(совпадений 15, ниже 10 лучших - сузьте слова)" || !strings.Contains(got[1], "(tl 3333cccc:") ||
+		!strings.Contains(got[1], "ОТМЕНЕНА или изменена записью 4444dddd:1#s") {
+		t.Errorf("служебные строки в счёте или прежняя запись не помечена: %q", got[:2])
+	}
+}
+
 func TestSaid(t *testing.T) {
 	home := t.TempDir()
 	write(t, home+"/.claude/said.tsv", "time\tsession\tname\tproject\tscope\tkind\twords\tquote\tref\tsupersedes\n"+
