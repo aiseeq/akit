@@ -5,12 +5,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aiseeq/akit/transcript"
 )
 
 func TestDBWorktimeTokenCountPrefilterAnyPercentage(t *testing.T) {
@@ -23,42 +20,16 @@ func TestDBWorktimeTokenCountPrefilterAnyPercentage(t *testing.T) {
 		{name: "fractional", used: 50.4, searchKey: "50% of"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "rollout-2026-10-25T10-00-00-90000000-0000-4000-8000-000000000700.jsonl")
 			raw := fmt.Sprintf(`{"timestamp":"2026-10-25T10:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":%g,"window_minutes":10080}}}}`, tc.used)
-			writeWorkFile(t, p, []string{raw})
-			re := regexp.MustCompile("(?i)" + worktimePattern(tc.searchKey))
-			var all, filtered []string
-			_, err := transcript.Read(p, nil, func(ev transcript.Event) {
-				if isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
-					all = append(all, ev.Shown())
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			literals, err := worktimePrefilter(worktimePattern(tc.searchKey))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = transcript.ReadWithTools(p, worktimeKeep(literals), func(ev transcript.Event) {
-				if isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
-					filtered = append(filtered, ev.Shown())
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(all) != 1 || len(filtered) != len(all) || filtered[0] != all[0] {
-				t.Fatalf("prefilter changed synthesized token_count event: all=%q filtered=%q", all, filtered)
-			}
-			if !strings.Contains(all[0], "limit 50% of 10080 min") {
-				t.Fatalf("unexpected synthesized event text for used_percent=%g: %q", tc.used, all[0])
+			e := keyCorpus(t, true, []string{raw})
+			if code, out := keyAnswer(t, e, tc.searchKey); code != 0 || !strings.Contains(out, "total\t15m") {
+				t.Fatalf("key %q: exit=%d stdout=%q", tc.searchKey, code, out)
 			}
 		})
 	}
 }
 
-func TestDBWorktimeUnicodeOriginalTextMatchesFiles(t *testing.T) {
+func TestDBWorktimeUnicodeOriginalText(t *testing.T) {
 	e := fakeHome(t)
 	if err := os.Remove(filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")); err != nil {
 		t.Fatal(err)
@@ -72,11 +43,8 @@ func TestDBWorktimeUnicodeOriginalTextMatchesFiles(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	fc, fo, _ := runTL(t, e, "--all", "--worktime", "--grep", "i")
-	e.backend = backendDB
 	dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "i")
-	if fc != dc || fo != dout || strings.Contains(de, "reading files instead") {
-		t.Fatalf("files=(%d,%q) database=(%d,%q,%q)", fc, fo, dc, dout, de)
+	if dc != exitNone || !strings.Contains(dout, "no sessions with matching key") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", dc, dout, de)
 	}
 }

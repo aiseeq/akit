@@ -1,18 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
-	"regexp"
-	"regexp/syntax"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/transcript"
@@ -31,20 +26,11 @@ type sourceActivity struct {
 	parentPath string
 	events     []time.Time
 	keyTimes   []time.Time
-	loaded     bool
 }
 
 var worktimeActivityRoleList = []transcript.Role{transcript.User, transcript.Ask, transcript.Peer, transcript.Agent, transcript.Cmd, transcript.Out, transcript.Note}
 var worktimeKeyRoleList = []transcript.Role{transcript.User, transcript.Agent, transcript.Cmd, transcript.Note, transcript.Peer}
 var worktimeActivityRoles = roleSet(worktimeActivityRoleList...)
-
-func isActivityEvent(role transcript.Role) bool {
-	return worktimeActivityRoles[role]
-}
-
-func isKeyEvent(role transcript.Role) bool {
-	return slices.Contains(worktimeKeyRoleList, role)
-}
 
 // activitySegments bounds each burst by its event times and gives every burst at least one minute.
 func activitySegments(events []time.Time, gap time.Duration) []interval {
@@ -127,66 +113,6 @@ func jiraDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh %dm", hours, mins)
 }
 
-// worktimeKeep is the raw prefilter of the key search: the one of --grep over the literals of the key. A nil one
-// keeps every line.
-func worktimeKeep(literals []string) func([]byte, transcript.ToolNames) bool {
-	if len(literals) == 0 {
-		return nil
-	}
-	f := &filter{needles: [][]string{literals}}
-	numeric := slices.ContainsFunc(literals, hasNumber)
-	return func(raw []byte, tools transcript.ToolNames) bool {
-		// the numbers in the text of a token_count are formatted by the parser: 50.4 is written as 50
-		return numeric && bytes.Contains(raw, []byte("token_count")) || f.keepWithState(raw, tools)
-	}
-}
-
-func readKeyTimes(src source, re *regexp.Regexp, literals []string) ([]time.Time, error) {
-	var times []time.Time
-	_, err := transcript.ReadWithTools(src.Path, worktimeKeep(literals), func(ev transcript.Event) {
-		if !ev.Time.IsZero() && isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
-			times = append(times, ev.Time)
-		}
-	})
-	return times, err
-}
-
-func readActivityTimes(src source) ([]time.Time, transcript.Meta, error) {
-	var times []time.Time
-	meta, err := transcript.ReadWithTools(src.Path, nil, func(ev transcript.Event) {
-		if !ev.Time.IsZero() && isActivityEvent(ev.Role) {
-			times = append(times, ev.Time)
-		}
-	})
-	return times, meta, err
-}
-
-// worktimePrefilter is the most selective group of literals every match of pattern has, one of which its raw line
-// has too; none when every group may come from a text the parser composes.
-func worktimePrefilter(pattern string) ([]string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
-	if err != nil {
-		return nil, fmt.Errorf("parse regexp syntax: %w", err)
-	}
-	var best []string
-	bestMin := 0
-	for _, group := range requiredLiterals(parsed) {
-		if len(group) == 0 || syntheticWords(group) {
-			continue
-		}
-		shortest := len(group[0])
-		for _, literal := range group[1:] {
-			if len(literal) < shortest {
-				shortest = len(literal)
-			}
-		}
-		if shortest > bestMin {
-			best, bestMin = group, shortest
-		}
-	}
-	return best, nil
-}
-
 // plainWorktimeKey tells a key without regexp operators.
 func plainWorktimeKey(key string) bool { return !strings.ContainsAny(key, `.+*?()|[]{}^$\\`) }
 
@@ -246,28 +172,6 @@ func childStartsInParentWindow(windows []interval, at time.Time) bool {
 	return false
 }
 
-func collectActivities(sources []source, re *regexp.Regexp, literals []string, keyGap time.Duration, stderr io.Writer) (map[string]sourceActivity, map[string][]interval, error) {
-	activities := make(map[string]sourceActivity, len(sources))
-	matchedParent := make(map[string]bool, len(sources))
-	keyTimes, keyErrors := readKeyTimesParallel(sources, re, literals)
-	for i, src := range sources {
-		if keyErrors[i] != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", src.Path, keyErrors[i])
-		}
-		parentPath := parentTranscriptPath(src)
-		activities[src.Path] = sourceActivity{src: src, parentPath: parentPath, keyTimes: keyTimes[i]}
-		matchedParent[src.Path] = len(keyTimes[i]) > 0
-	}
-	if err := loadMissingParentKeys(sources, activities, matchedParent, re, literals, stderr); err != nil {
-		return nil, nil, err
-	}
-	if err := loadSelectedActivityEvents(sources, activities, matchedParent, stderr); err != nil {
-		return nil, nil, err
-	}
-	parentWindows := matchedParentWindows(activities, matchedParent, keyGap)
-	return activities, parentWindows, nil
-}
-
 func parentTranscriptPath(src source) string {
 	// A subagent lies in <parent id>/subagents/, and its short ParentID comes from that directory.
 	if src.ParentID == "" {
@@ -279,98 +183,6 @@ func parentTranscriptPath(src source) string {
 		return parentDir + ".jsonl"
 	}
 	return ""
-}
-
-func readKeyTimesParallel(sources []source, re *regexp.Regexp, literals []string) ([][]time.Time, []error) {
-	times := make([][]time.Time, len(sources))
-	errs := make([]error, len(sources))
-	if len(sources) == 0 {
-		return times, errs
-	}
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for range min(scanWorkerCount(), len(sources)) {
-		wg.Go(func() {
-			for i := range jobs {
-				times[i], errs[i] = readKeyTimes(sources[i], re, literals)
-			}
-		})
-	}
-	for i := range sources {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	return times, errs
-}
-
-func loadMissingParentKeys(sources []source, activities map[string]sourceActivity, matched map[string]bool,
-	re *regexp.Regexp, literals []string, stderr io.Writer) error {
-	warned := map[string]bool{}
-	for _, src := range sources {
-		child := activities[src.Path]
-		parentPath := child.parentPath
-		if parentPath == "" || len(child.keyTimes) == 0 {
-			continue
-		}
-		if _, present := activities[parentPath]; present {
-			continue
-		}
-		parent := transcript.NewSource(parentPath)
-		if _, err := os.Stat(parentPath); err != nil {
-			if os.IsNotExist(err) {
-				if !warned[parentPath] {
-					fmt.Fprintf(stderr, "tl: warning: parent transcript %s is missing; subagent uses its own key window\n", parentPath)
-					warned[parentPath] = true
-				}
-				continue
-			}
-			return fmt.Errorf("stat parent %s: %w", parentPath, err)
-		}
-		parentSrc := source{Path: parentPath, ID: parent.ID}
-		keyTimes, err := readKeyTimes(parentSrc, re, literals)
-		if err != nil {
-			return fmt.Errorf("read parent %s: %w", parentPath, err)
-		}
-		activities[parentPath] = sourceActivity{src: parentSrc, keyTimes: keyTimes}
-		matched[parentPath] = len(keyTimes) > 0
-	}
-	return nil
-}
-
-func loadSelectedActivityEvents(sources []source, activities map[string]sourceActivity, matched map[string]bool, stderr io.Writer) error {
-	load := func(path string) error {
-		activity := activities[path]
-		if activity.loaded {
-			return nil
-		}
-		events, meta, err := readActivityTimes(activity.src)
-		if err != nil {
-			return fmt.Errorf("read activity %s: %w", activity.src.Path, err)
-		}
-		if meta.Bad > 0 {
-			fmt.Fprintf(stderr, "tl: warning: %s: skipped %d unparsable transcript line(s); first: %v\n", activity.src.Path, meta.Bad, meta.FirstBad)
-		}
-		activity.events, activity.loaded = events, true
-		activities[path] = activity
-		return nil
-	}
-	for _, src := range sources {
-		activity := activities[src.Path]
-		if len(activity.keyTimes) > 0 || matched[activity.parentPath] {
-			if err := load(src.Path); err != nil {
-				return err
-			}
-		}
-	}
-	for path, hasKey := range matched {
-		if hasKey {
-			if err := load(path); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func matchedParentWindows(activities map[string]sourceActivity, matched map[string]bool, keyGap time.Duration) map[string][]interval {
@@ -420,34 +232,6 @@ func firstTime(events []time.Time) time.Time {
 		}
 	}
 	return first
-}
-
-func reportWorktime(sources []source, opts options, e env, w, stderr io.Writer) int {
-	workRE, err := regexp.Compile("(?i)" + worktimePattern(opts.grep))
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: --grep: %v\n", err)
-		return exitUsage
-	}
-	literals, err := worktimePrefilter(worktimePattern(opts.grep))
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: parse --grep for prefilter: %v\n", err)
-		return exitUsage
-	}
-	activities, parentWindows, err := collectActivities(sources, workRE, literals, opts.keyGap, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitRead
-	}
-	since := opts.since
-	if since.IsZero() {
-		since = e.now.Add(-sinceDefault)
-	}
-	until := opts.until
-	if until.IsZero() {
-		until = time.Date(maxWorktimeYear, time.December, 31, 23, 59, 59, 999999999, time.Local)
-	}
-	intervals, matched := worktimeIntervals(activities, parentWindows, opts.gap, opts.keyGap, interval{since, until})
-	return writeWorktimeOutput(intervals, matched, w)
 }
 
 func writeWorktimeOutput(intervals []interval, matched bool, w io.Writer) int {

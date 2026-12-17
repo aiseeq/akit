@@ -7,10 +7,9 @@ import (
 )
 
 // The older codex form polls with a function_call write_stdin. The wait ends at
-// its final answer on the first read and on a read served from the wait cache.
-func TestWaitCodexOldFormPollColdAndWarm(t *testing.T) {
+// its final answer.
+func TestWaitCodexOldFormPoll(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	call := func(at, id, name, args string) string {
 		return fmt.Sprintf(`{"timestamp":"2026-10-25T%sZ","type":"response_item","payload":{"type":"function_call","call_id":%q,"name":%q,"arguments":%q}}`, at, id, name, args)
 	}
@@ -30,10 +29,9 @@ func TestWaitCodexOldFormPollColdAndWarm(t *testing.T) {
 	}
 	path := writeWaitTranscript(t, e, "rollout-old-poll.jsonl", strings.Join(rows, "\n")+"\n")
 	args := []string{"--wait", "tk done", "--q", "50", path}
-	for _, read := range []string{"cold", "warm"} {
-		code, got, errOut := runTL(t, e, args...)
-		if code != 0 || got != "40000\n" || !strings.Contains(errOut, "3 wait event(s)") {
-			t.Errorf("%s: code=%d out=%q stderr=%q", read, code, got, errOut)
-		}
+
+	code, got, errOut := runFixture(t, e, args...)
+	if code != 0 || got != "40000\n" || !strings.Contains(errOut, "3 wait event(s)") {
+		t.Errorf("code=%d out=%q stderr=%q", code, got, errOut)
 	}
 }

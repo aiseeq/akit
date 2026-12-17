@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -373,10 +374,6 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			row(f.path, f.session, f.kind)
-		}
-	case "shadow_files":
-		for _, f := range s.files {
-			row(f.path, f.lines)
 		}
 	case "usage":
 		for _, u := range s.usageAnswer(q, sql) {
@@ -856,9 +853,7 @@ func (s *fakeCH) match(q url.Values, sql string, f *chFile, e chEvent) bool {
 	if _, conditions, ok := strings.Cut(grep, " FROM events WHERE "); ok {
 		grep = conditions
 	}
-	if i := strings.Index(grep, "(file_id, line) IN (SELECT"); i >= 0 {
-		grep = grep[:i]
-	}
+	grep = strings.ReplaceAll(grep, rawLinesSQL, "")
 	// every condition over the text the query has must hold; the server's own semantics of each
 	if !hayPrefilterHolds(s.t, grep, hay, param) {
 		return false
@@ -1061,15 +1056,9 @@ func checkRawHiddenSummary(t *testing.T, e env) {
 	}
 }
 
-func TestRawHiddenRoleSummaryFiles(t *testing.T) {
-	e, _ := rawHiddenCorpus(t)
-	e.backend = backendFiles
-	checkRawHiddenSummary(t, e)
-}
-
 func TestRawHiddenSummaryWithVisibleEventsAndFilters(t *testing.T) {
-	e, _ := rawHiddenCorpus(t)
-	e.backend = backendFiles
+	e, paths := rawHiddenCorpus(t)
+	probeServe(t, paths, nil)
 	for _, test := range []struct {
 		name string
 		args []string
@@ -1099,26 +1088,14 @@ func TestRawHiddenSummaryMergesAcrossFiles(t *testing.T) {
 	second := writeReviewClaude(t, e, "-home-x-other", "7a7b8c9d-0000-4000-8000-000000000004",
 		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"attach-model"}}`)
 	paths = append(paths, second)
-	for _, backend := range []string{backendFiles, backendDB} {
-		t.Run(backend, func(t *testing.T) {
-			e.backend = backend
-			var ch *fakeCH
-			var srv *httptest.Server
-			if backend == backendDB {
-				ch = newFakeCH(t, paths, map[string]int{})
-				srv = httptest.NewServer(ch)
-				defer srv.Close()
-				t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			}
-			code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|attach-model", "--max", "0")
-			if code != 0 && code != exitNone {
-				t.Fatalf("exit %d: %s\n%s", code, errOut, out)
-			}
-			want := "2 line(s) matched --raw only in hidden roles (think, cmd, attach): --role all"
-			if !strings.Contains(out, want) {
-				t.Fatalf("summary = %q, want %q", out, want)
-			}
-		})
+	probeServe(t, paths, nil)
+	code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|attach-model", "--max", "0")
+	if code != 0 && code != exitNone {
+		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
+	}
+	want := "2 line(s) matched --raw only in hidden roles (think, cmd, attach): --role all"
+	if !strings.Contains(out, want) {
+		t.Fatalf("summary = %q, want %q", out, want)
 	}
 }
 
@@ -1127,23 +1104,14 @@ func TestRawHiddenSummaryDeduplicatesMergedRoles(t *testing.T) {
 	second := writeReviewClaude(t, e, "-home-x-other", "7a7b8c9d-0000-4000-8000-000000000005",
 		`{"type":"assistant","timestamp":"2026-10-25T10:10:03Z","message":{"model":"duplicate-model","content":[{"type":"thinking","thinking":"private synthetic detail"},{"type":"tool_use","name":"Bash","input":{"command":"private synthetic detail"}}]}}`)
 	paths = append(paths, second)
-	for _, backend := range []string{backendFiles, backendDB} {
-		t.Run(backend, func(t *testing.T) {
-			e.backend = backend
-			if backend == backendDB {
-				srv := httptest.NewServer(newFakeCH(t, paths, map[string]int{}))
-				defer srv.Close()
-				t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			}
-			code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|duplicate-model", "--max", "0")
-			if code != 0 && code != exitNone {
-				t.Fatalf("exit %d: %s\n%s", code, errOut, out)
-			}
-			want := "2 line(s) matched --raw only in hidden roles (think, cmd): --role all"
-			if !strings.Contains(out, want) || strings.Contains(out, "think, cmd, think") {
-				t.Fatalf("summary = %q, want unique merged roles %q", out, want)
-			}
-		})
+	probeServe(t, paths, nil)
+	code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|duplicate-model", "--max", "0")
+	if code != 0 && code != exitNone {
+		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
+	}
+	want := "2 line(s) matched --raw only in hidden roles (think, cmd): --role all"
+	if !strings.Contains(out, want) || strings.Contains(out, "think, cmd, think") {
+		t.Fatalf("summary = %q, want unique merged roles %q", out, want)
 	}
 }
 
@@ -1203,7 +1171,7 @@ func TestRawLinesSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}, e: env{backend: backendDBOnly}}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}, e: env{}}
 	inDB := []stored{{file: &dbFile{id: 11, lines: 3}}, {file: &dbFile{id: 12, lines: 7}}}
 	got, err := d.readRawLines(inDB)
 	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
@@ -1229,7 +1197,6 @@ func TestRawLinesSQL(t *testing.T) {
 // files.
 func TestRawLinesReadOncePerCall(t *testing.T) {
 	e, paths := rawHiddenCorpus(t)
-	e.backend = backendDB
 	for _, test := range []struct {
 		name string
 		args []string
@@ -1250,9 +1217,9 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 			srv := httptest.NewServer(ch)
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			_, _, errOut := runTL(t, e, test.args...)
-			if strings.Contains(errOut, "reading files instead") != (test.fail != "") {
-				t.Errorf("fallback to the files: %q", errOut)
+			code, out, errOut := runTL(t, e, test.args...)
+			if (code == exitUsage) != (test.fail != "") || test.fail != "" && (out != "" || !strings.Contains(errOut, "synthetic query failure")) {
+				t.Errorf("query %s: %d %q %q", test.fail, code, out, errOut)
 			}
 			if test.want == nil {
 				return // the count runs beside the listing and may not have started
@@ -1322,7 +1289,6 @@ func TestRawHiddenRoleSummaryDB(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	checkRawHiddenSummary(t, e)
 	if !slices.Contains(ch.requests(), "raw-hidden") {
 		t.Fatal("database did not query the hidden-role aggregate")
@@ -1336,9 +1302,8 @@ func TestRawHiddenDBFailureKeepsEventsAndReportsProblem(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, errOut := runTL(t, e, "--all", "--raw", "mixed-model", "--max", "0")
-	if code != 0 || !strings.Contains(out, "event(s)") || !strings.Contains(out, "raw summary unavailable") || strings.Contains(errOut, "reading files instead") {
+	if code != 0 || !strings.Contains(out, "event(s)") || !strings.Contains(out, "raw summary unavailable") {
 		t.Fatalf("database raw-summary failure changed event result: exit=%d out=%q stderr=%q", code, out, errOut)
 	}
 }
@@ -1349,14 +1314,13 @@ func TestRawHiddenDBUsageSkipsAggregate(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	_, _, errOut := runTL(t, e, "--all", "--usage", "--raw", "model", "--max", "0")
-	if strings.Contains(errOut, "reading files instead") || slices.Contains(ch.requests(), "raw-hidden") {
-		t.Fatalf("usage ran the hidden raw aggregate or fell back: requests=%v stderr=%q", ch.requests(), errOut)
+	if slices.Contains(ch.requests(), "raw-hidden") {
+		t.Fatalf("usage ran the hidden raw aggregate: requests=%v stderr=%q", ch.requests(), errOut)
 	}
 }
 
-// dbCorpus is a synthetic home for both paths: the fixture session, a session with long texts, secrets, usage and
+// dbCorpus is a synthetic home: the fixture session, a session with long texts, secrets, usage and
 // a subagent, and a codex rollout. All rows are loaded unless a test marks lines as pending.
 func dbCorpus(t *testing.T) (env, []string, map[string]int) {
 	t.Helper()
@@ -1466,9 +1430,11 @@ var dbForms = [][]string{
 	{sessionID[:8] + ":999"},
 }
 
-// The database path prints what the file path prints for the same loaded corpus: listings, filters, cut and masked
-// texts, --usage, sessions with subagents and single events; the events of one line in the order of seq.
-func TestDBPrintsAsFiles(t *testing.T) {
+func TestDBListingForms(t *testing.T) {
+	plainMask(t)
+	local := time.Local
+	time.Local = time.FixedZone("CET", 3600)
+	t.Cleanup(func() { time.Local = local })
 	e, paths, _ := dbCorpus(t)
 	seven := writeReviewClaude(t, e, "-home-x-proj", "7f7f7f7f-0000-4000-8000-00000000000a",
 		userRecord("2026-10-25T10:20:00.000Z", "needle first"),
@@ -1503,12 +1469,29 @@ func TestDBPrintsAsFiles(t *testing.T) {
 			t.Error("usage queried raw for price details")
 		}
 	}()
-	printsAsFiles(t, e, ch, forms, nil)
+	// The fixture pins the exit code and SHA-256 of the complete synthetic stdout.
+	data, err := os.ReadFile("testdata/listings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected map[string]string
+	if err := json.Unmarshal(data, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if len(expected) != len(forms) {
+		t.Fatalf("expected %d forms, got %d", len(expected), len(forms))
+	}
+	checkListingForms(t, e, ch, forms, func(args []string, code int, out string) {
+		key := strings.Join(args, " ")
+		got := fmt.Sprintf("%d %x", code, sha256.Sum256([]byte(strings.ReplaceAll(out, e.home, "~"))))
+		if want := expected[key]; want != got {
+			t.Errorf("%q: got %s, want %s, stdout %q", args, got, want, out)
+		}
+	})
 }
 
-// printsAsFiles holds that the database path prints for each form what the file path prints, with and without
-// flat_len and whole texts; check, when set, gets the files output of each form.
-func printsAsFiles(t *testing.T, e env, ch *fakeCH, forms [][]string, check func(args []string, out string)) {
+// Check both storage layouts with and without whole texts.
+func checkListingForms(t *testing.T, e env, ch *fakeCH, forms [][]string, check func(args []string, code int, out string)) {
 	t.Helper()
 	// rows with flat_len come as their start past the cut; rows without it (loaded before the column) as before
 	// it: texts up to wholeText whole and cut here, and with 0 every long one as its start and the server's count
@@ -1519,22 +1502,11 @@ func printsAsFiles(t *testing.T, e env, ch *fakeCH, forms [][]string, check func
 		for _, whole := range []int{wholeText, 0} {
 			wholeText = whole
 			for _, args := range forms {
-				e.backend = backendFiles
-				codeF, outF, _ := runTL(t, e, args...)
-				e.backend = backendDB
-				codeD, outD, errD := runTL(t, e, args...)
-				if strings.Contains(errD, "instead") {
-					t.Errorf("no flat_len %v, whole %d, %q: the database path fell back: %s", noFlatLen, whole, args, errD)
+				code, out, errs := runTL(t, e, args...)
+				if code == exitUsage && errs == "" {
+					t.Errorf("%q: missing refusal reason", args)
 				}
-				if codeF != codeD || outF != outD {
-					t.Errorf("no flat_len %v, whole %d, %q: files exit %d, db exit %d\nfiles:\n%s\ndb:\n%s", noFlatLen, whole, args, codeF, codeD, outF, outD)
-				}
-				if outD == "" {
-					t.Errorf("database %q: empty answer", args)
-				}
-				if check != nil {
-					check(args, outF)
-				}
+				check(args, code, out)
 			}
 		}
 	}
@@ -1565,12 +1537,9 @@ func TestDBStartOfTextAtTheWidth(t *testing.T) {
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 			args := []string{paths[0], "--grep", marker, "--role", "agent", "--width", strconv.Itoa(width)}
-			e.backend = backendFiles
-			wantCode, wantOut, _ := runTL(t, e, args...)
-			e.backend = backendDB
 			code, out, stderr := runTL(t, e, args...)
-			if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
-				t.Fatalf("files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+			if code != 0 || !strings.Contains(out, maskedShort(text, width)) {
+				t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
 			}
 			ch.mu.Lock()
 			defer ch.mu.Unlock()
@@ -1585,7 +1554,7 @@ func TestDBStartOfTextAtTheWidth(t *testing.T) {
 }
 
 // A text whose start loses the cut to masking, a secret at the end of the first window, comes whole by a second
-// query and is cut as the files cut it, though its row has flat_len and it came as its start.
+// query and is cut to the requested width, though its row has flat_len and it came as its start.
 func TestDBMaskedStartReadsWholeText(t *testing.T) {
 	plainMask(t) // the label length below is that of the mask without length and tag
 	e, paths, unloaded := dbCorpus(t)
@@ -1605,12 +1574,9 @@ func TestDBMaskedStartReadsWholeText(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "60"}
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, args...)
-	if code != wantCode || out != wantOut || !strings.Contains(out, "потом") || strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("masked start differs: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != 0 || !strings.Contains(out, maskedShort(text, 60)) || !strings.Contains(out, "потом") {
+		t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
 	}
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
@@ -1644,12 +1610,9 @@ func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
-	code, ok, err := runOutputDB(opts, e, nil, &out, &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok || code != 0 {
-		t.Fatalf("db answer code=%d ok=%v: %s", code, ok, stderr.String())
+	code, err := runOutputDB(opts, e, nil, &out, &stderr)
+	if err != nil || code != 0 {
+		t.Fatalf("db answer code=%d err=%v: %s", code, err, stderr.String())
 	}
 	want := "данные актуальны на " + through.Local().Format("15:04:05")
 	if !strings.Contains(stderr.String(), want) {
@@ -1663,19 +1626,16 @@ func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
 	}
 }
 
-func TestDBFallsBackForFilesMissingFromFilesTable(t *testing.T) {
+func TestDBRejectsMissingFilesTableRow(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	ch.files = ch.files[:1]
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	wantCode, _, _ := runTL(t, e, dbOtherSession[:8], "--role", "all")
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, dbOtherSession[:8], "--role", "all")
-	if wantCode != 0 || code != 0 || !strings.Contains(out, "== "+dbOtherSession[:8]) || !strings.Contains(stderr, "no transcript with this id in the database") {
-		t.Fatalf("missing files-table row fallback failed: files code=%d, db=(%d,%q,%q)", wantCode, code, out, stderr)
+	if code != exitUsage || out != "" || !strings.Contains(stderr, "no transcript with this id in the database") {
+		t.Fatalf("missing row: %d %q %q", code, out, stderr)
 	}
 }
 
@@ -1689,7 +1649,6 @@ func TestDBFindRotatedTranscriptByID(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	for _, args := range [][]string{{dbOtherSession[:8]}, {dbOtherSession[:8] + ":2"}} {
 		code, out, stderr := runTL(t, e, args...)
 		if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(stderr, "no transcript with this id") {
@@ -1698,13 +1657,12 @@ func TestDBFindRotatedTranscriptByID(t *testing.T) {
 	}
 }
 
-func TestDBREFBeyondStoredLinesReportsMissingDiskFile(t *testing.T) {
+func TestDBREFBeyondStoredLinesReportsUnloadedLine(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	data, err := os.ReadFile(paths[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep the header and first event in the database; REF line 3 must fall back to disk.
 	unloaded := strings.Count(string(data), "\n") - 2
 	ch := newFakeCH(t, paths, map[string]int{paths[1]: unloaded})
 	if err := os.Remove(paths[1]); err != nil {
@@ -1713,10 +1671,9 @@ func TestDBREFBeyondStoredLinesReportsMissingDiskFile(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, _, stderr := runTL(t, e, dbOtherSession[:8]+":3")
-	if code == 0 || !strings.Contains(stderr, "no such file or directory") || strings.Contains(stderr, "no transcript with this id in the database") {
-		t.Fatalf("missing disk file reason: code=%d stderr=%q", code, stderr)
+	if code != exitUsage || !strings.Contains(stderr, "REF ") || strings.Contains(stderr, "no transcript with this id in the database") {
+		t.Fatalf("line beyond stored range: code=%d stderr=%q", code, stderr)
 	}
 }
 
@@ -1734,7 +1691,6 @@ func TestDBFindPrefersDiskTranscriptToStalePrefix(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, dbOtherSession[:8])
 	if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(out, "привет, сделай sub") || strings.Contains(stderr, "ambiguous") {
 		t.Fatalf("disk transcript did not win over stale row: code=%d out=%q stderr=%q", code, out, stderr)
@@ -1753,9 +1709,8 @@ func TestDBSubagentsUseStoredFilesWhenRotated(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, dbOtherSession[:8], "--subagents", "--role", "all", "--max", "0")
-	if code != 0 || !strings.Contains(out, "задача субагенту: sub") || strings.Contains(stderr, "reading files instead") {
+	if code != 0 || !strings.Contains(out, "задача субагенту: sub") {
 		t.Fatalf("rotated db subagent missing: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
@@ -1782,7 +1737,6 @@ func TestDBFindAmbiguousRotatedPrefix(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, _, stderr := runTL(t, e, dbOtherSession[:8])
 	if code != exitUsage || !strings.Contains(stderr, "ambiguous") {
 		t.Fatalf("two rotated matches: code=%d stderr=%q", code, stderr)
@@ -1795,7 +1749,6 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, _, stderr := runTL(t, e, "ffffff00")
 	if code == 0 || !strings.Contains(stderr, "no transcript with this id in the database") {
 		t.Fatalf("missing ID error changed: code=%d stderr=%q", code, stderr)
@@ -1805,18 +1758,8 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 	}
 	dir := filepath.Dir(paths[1])
 	mustDo(t, os.Symlink(paths[1], filepath.Join(dir, "ffffff11-0000-4000-8000-000000000001.jsonl")))
-	if code, _, stderr := runTL(t, e, "ffffff11:1"); code != exitNone || !strings.Contains(stderr, "reading files instead") {
+	if code, _, stderr := runTL(t, e, "ffffff11:1"); code != exitUsage || !strings.Contains(stderr, "in the database") {
 		t.Errorf("a line of a session the database does not know: code=%d stderr=%q", code, stderr)
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("permission checks do not restrict root")
-	}
-	mustDo(t, os.Chmod(dir, 0))
-	t.Cleanup(func() { mustDo(t, os.Chmod(dir, 0o700)) })
-	for _, arg := range []string{"ffffff00"} {
-		if code, _, stderr := runTL(t, e, arg); code != exitRead || !strings.Contains(stderr, dir) {
-			t.Errorf("%s with a closed folder: code=%d stderr=%q", arg, code, stderr)
-		}
 	}
 }
 
@@ -1827,9 +1770,8 @@ func TestDBDoesNotReadUnloadedTail(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, "--all", "--role", "all", "--grep", "хвост", "--max", "0")
-	if code != exitNone || strings.Contains(out, " user хвост:") || strings.Contains(stderr, "reading files instead") {
+	if code != exitNone || strings.Contains(out, " user хвост:") {
 		t.Fatalf("db included un-ingested tail: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
@@ -1855,7 +1797,8 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writeErr := fmt.Fprintln(f, userRecord("2026-10-25T11:00:00Z", marker+strings.Repeat("x", 68_000)))
+	text := marker + strings.Repeat("x", 68000)
+	_, writeErr := fmt.Fprintln(f, userRecord("2026-10-25T11:00:00Z", text))
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -1864,13 +1807,10 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "33000"}
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, args...)
 	wantWhole := strconv.Itoa(max(wholeText, textCut(33000)))
-	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("wide listing differs: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != 0 || !strings.Contains(out, maskedShort(text, 33000)) {
+		t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
 	}
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
@@ -1898,15 +1838,12 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "80"}
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, args...)
-	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("short-cut listing differs: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != 0 || !strings.Contains(out, maskedShort(text, 80)) {
+		t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
 	}
-	if !strings.Contains(wantOut, sessionID[:8]+":15 user") {
-		t.Fatalf("files output did not include the event matched after the short cut: %q", wantOut)
+	if !strings.Contains(out, sessionID[:8]+":15 user") {
+		t.Fatalf("missing event past cut: %q", out)
 	}
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
@@ -1936,14 +1873,11 @@ func TestDBCutsByStoredFlatLen(t *testing.T) {
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	for _, width := range []string{"60", "80", "200"} {
 		args := []string{paths[0], "--grep", marker, "--role", "user", "--width", width}
-		e.backend = backendFiles
-		wantCode, wantOut, _ := runTL(t, e, args...)
-		e.backend = backendDB
-		code, out, stderr := runTL(t, e, args...)
-		if code != wantCode || out != wantOut || !strings.Contains(out, "…(+") || strings.Contains(stderr, "reading files instead") {
-			t.Fatalf("width %s: listing by the stored length differs: files=(%d,%q), db=(%d,%q,%q)", width, wantCode, wantOut, code, out, stderr)
-		}
 		w, _ := strconv.Atoi(width)
+		code, out, stderr := runTL(t, e, args...)
+		if code != 0 || !strings.Contains(out, maskedShort(text, w)) || !strings.Contains(out, "…(+") {
+			t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
+		}
 		ch.mu.Lock()
 		runes, names := slices.Clone(ch.eventRunes), slices.Clone(ch.names)
 		ch.eventRunes, ch.names = nil, nil
@@ -1957,28 +1891,19 @@ func TestDBCutsByStoredFlatLen(t *testing.T) {
 	}
 }
 
-// A database that does not answer leaves the call to the files, with a warning.
-func TestDBUnavailableReadsFiles(t *testing.T) {
+func TestDBUnavailableRefuses(t *testing.T) {
 	e, _, _ := dbCorpus(t)
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{"--all", "--grep", "sub"}
-	e.backend = backendFiles
-	codeF, outF, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	codeD, outD, errD := runTL(t, e, args...)
-	if codeF != codeD || outF != outD {
-		t.Errorf("files exit %d, unavailable db exit %d\n%s\n%s", codeF, codeD, outF, outD)
-	}
-	if !strings.Contains(errD, "database unavailable") || !strings.Contains(errD, "reading files instead") {
-		t.Errorf("no warning: %q", errD)
+	if codeD != exitUsage || outD != "" || !strings.Contains(errD, "database unavailable") {
+		t.Errorf("unavailable: %d %q %q", codeD, outD, errD)
 	}
 }
 
-// A server that takes the connection and does not answer sends the call to the files after the bound of the
-// first query, not after the bound of the whole call.
-func TestDBHungServerReadsFiles(t *testing.T) {
+func TestDBHungServerRefuses(t *testing.T) {
 	e, _, _ := dbCorpus(t)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
@@ -1988,10 +1913,9 @@ func TestDBHungServerReadsFiles(t *testing.T) {
 	old := filesTimeout
 	filesTimeout = 200 * time.Millisecond
 	defer func() { filesTimeout = old }()
-	e.backend = backendDB
 	start := time.Now()
 	code, out, errOut := runTL(t, e, sessionID[:8])
-	if code != 0 || out == "" || !strings.Contains(errOut, "reading files instead") {
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "database") {
 		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
 	}
 	if took := time.Since(start); took > 5*time.Second {
@@ -1999,22 +1923,20 @@ func TestDBHungServerReadsFiles(t *testing.T) {
 	}
 }
 
-// A server error is a fallback too, not an answer.
-func TestDBServerErrorReadsFiles(t *testing.T) {
+func TestDBServerErrorRefuses(t *testing.T) {
 	e, _, _ := dbCorpus(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "Code: 60. DB::Exception: Unknown table expression identifier 'files'", http.StatusNotFound)
 	}))
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, errOut := runTL(t, e, sessionID[:8])
-	if code != 0 || out == "" || !strings.Contains(errOut, "code") || !strings.Contains(errOut, "reading files instead") {
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "code") {
 		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
 	}
 }
 
-func TestDBUsageIncompleteSessionFallsBackToFiles(t *testing.T) {
+func TestDBUsageIncompleteSessionRefuses(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	rollout := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199bbbb-0000-7000-8000-000000000001.jsonl")
 	writeWorkFile(t, rollout, extRolloutRows("/work/extproj", "внешний запуск"))
@@ -2031,26 +1953,19 @@ func TestDBUsageIncompleteSessionFallsBackToFiles(t *testing.T) {
 	}
 	// a Codex token report loaded before the usage columns existed has neither an id nor a model
 	for _, args := range [][]string{{"--all", "--usage"}, {rollout, "--usage"}} {
-		e.backend = backendFiles
-		codeFiles, outFiles, _ := runTL(t, e, args...)
-		e.backend = backendDB
 		codeDB, outDB, warning := runTL(t, e, args...)
-		if codeFiles != 0 || codeDB != codeFiles || outDB != outFiles || !strings.Contains(warning, "usage session metadata is incomplete") || !strings.Contains(warning, "reading files instead") {
-			t.Errorf("%q: incomplete usage did not fall back: files=(%d,%q), db=(%d,%q,%q)", args, codeFiles, outFiles, codeDB, outDB, warning)
+		if codeDB != exitUsage || outDB != "" || !strings.Contains(warning, "usage session metadata is incomplete") {
+			t.Errorf("%q: incomplete usage: %d %q %q", args, codeDB, outDB, warning)
 		}
 	}
 }
 
-// usageSameAsFiles runs tl --usage through both paths, requires the same answer and returns it.
-func usageSameAsFiles(t *testing.T, e env, args ...string) (int, string) {
+func usageAnswer(t *testing.T, e env, args ...string) (int, string) {
 	t.Helper()
 	args = append([]string{"--usage"}, args...)
-	e.backend = backendFiles
-	codeF, outF, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	codeD, outD, errD := runTL(t, e, args...)
-	if codeF != codeD || outF != outD || strings.Contains(errD, "instead") {
-		t.Errorf("%q: files (%d):\n%s\ndb (%d, %s):\n%s", args, codeF, outF, codeD, errD, outD)
+	if codeD > exitNone {
+		t.Errorf("%q: exit %d: %s", args, codeD, errD)
 	}
 	return codeD, outD
 }
@@ -2115,7 +2030,7 @@ func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
 		if tc.until != "" {
 			args = append(args, "--until", day+tc.until)
 		}
-		code, out := usageSameAsFiles(t, e, args...)
+		code, out := usageAnswer(t, e, args...)
 		if tc.out == "" {
 			if code != exitNone {
 				t.Errorf("%s: exit %d, want %d:\n%s", tc.name, code, exitNone, out)
@@ -2131,7 +2046,7 @@ func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
 
 // A reply belongs to the session that has its first event in the window, whichever session has the most output;
 // replies without ids are counted at every event, a repeated token report of Codex is not a call.
-func TestDBUsageCountsRepliesAsFiles(t *testing.T) {
+func TestDBUsageCountsReplies(t *testing.T) {
 	e := fakeHome(t)
 	project := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	at := func(record, clock string) string { return strings.ReplaceAll(record, "10:00:00Z", clock) }
@@ -2175,7 +2090,7 @@ func TestDBUsageCountsRepliesAsFiles(t *testing.T) {
 		{"2", []string{one, "--subagents"}},
 		{"1", []string{paths[4]}},
 	} {
-		_, out := usageSameAsFiles(t, e, tc.args...)
+		_, out := usageAnswer(t, e, tc.args...)
 		rows := strings.Split(out, "\n")
 		if i := slices.IndexFunc(rows, func(r string) bool { return strings.HasPrefix(r, "total\t") }); i < 0 || strings.Split(rows[i], "\t")[1] != tc.replies {
 			t.Errorf("%q: want %s replies:\n%s", tc.args, tc.replies, out)
@@ -2188,7 +2103,7 @@ func TestDBUsageCountsRepliesAsFiles(t *testing.T) {
 	}
 }
 
-// Every form of a session and of a reference means the same through both paths.
+// Every form of a session and of a reference means the same.
 func TestDBSessionReferencePrefixes(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
@@ -2219,16 +2134,9 @@ func TestDBSessionReferencePrefixes(t *testing.T) {
 		{"id::2", exitUsage},
 		{"id:", exitUsage},
 	} {
-		e.backend = backendFiles
-		codeF, outF, errF := runTL(t, e, tc.arg)
-		e.backend = backendDB
 		codeD, outD, errD := runTL(t, e, tc.arg)
-		if codeF != tc.code || codeD != tc.code || outF != outD || tc.code == 0 && strings.Contains(errD, "instead") {
-			t.Errorf("%q: want exit %d: files=(%d,%q), db=(%d,%q,%q)", tc.arg, tc.code, codeF, outF, codeD, outD, errD)
-		}
-		// a reference prints its id without the prefix; an empty id is named so on both paths
-		if strings.Contains(outF, " id:") || tc.arg == "id::2" && (!strings.Contains(errF, "empty id") || !strings.Contains(errD, "empty id")) {
-			t.Errorf("%q: files=(%q,%q), db=(%q,%q)", tc.arg, outF, errF, outD, errD)
+		if codeD != tc.code || strings.Contains(outD, " id:") || tc.code == 0 && !strings.Contains(outD, "простое решение") || tc.arg == "id::2" && !strings.Contains(errD, "empty id") {
+			t.Errorf("%q: want exit %d, got (%d,%q,%q)", tc.arg, tc.code, codeD, outD, errD)
 		}
 	}
 }
@@ -2248,21 +2156,20 @@ func TestDBReferenceRangesThroughTL(t *testing.T) {
 		{id + ":2..4", []string{id + ":2", id + ":3", id + ":4"}},
 		{id + ":2,4", []string{id + ":2", id + ":4"}},
 	} {
-		args := make([]string, len(tc.want))
-		for i, ref := range tc.want {
-			args[i] = ref
+		var wantOut strings.Builder
+		wantCode := 0
+		for _, ref := range tc.want {
+			code, out, _ := runTL(t, e, ref)
+			wantCode = max(wantCode, code)
+			wantOut.WriteString(out)
 		}
-		wantCode, wantOut, _ := runTL(t, e, args...)
-		e.backend = backendDB
 		ch.rawQueries = nil
 		gotCode, gotOut, gotErr := runTL(t, e, tc.ref)
 		if len(ch.rawQueries) != 1 || !strings.Contains(ch.rawQueries[0], "line IN {lines:Array(UInt32)}") {
 			t.Errorf("%s: raw queries = %v, stderr=%q; want one restricted query for the file", tc.ref, ch.rawQueries, gotErr)
 		}
-		e.backend = backendFiles
-		fileCode, fileOut, _ := runTL(t, e, tc.ref)
-		if gotCode != wantCode || gotOut != wantOut || fileCode != wantCode || fileOut != wantOut || strings.Contains(gotErr, "reading files instead") {
-			t.Errorf("%s: individual=(%d,len=%d,%q), DB=(%d,len=%d,%q,%q), files=(%d,len=%d,%q)", tc.ref, wantCode, len(wantOut), shortOutput(wantOut), gotCode, len(gotOut), shortOutput(gotOut), gotErr, fileCode, len(fileOut), shortOutput(fileOut))
+		if gotCode != wantCode || gotOut != wantOut.String() {
+			t.Errorf("%s: individual=(%d,%q), grouped=(%d,%q,%q)", tc.ref, wantCode, shortOutput(wantOut.String()), gotCode, shortOutput(gotOut), gotErr)
 		}
 	}
 }
@@ -2296,7 +2203,6 @@ func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, errOut := runTL(t, e, "1211-0127")
 	if code != exitUsage || out != "" || !strings.Contains(errOut, "id:line") {
 		t.Fatalf("unknown session = (%d,%q,%q)", code, out, errOut)
@@ -2305,15 +2211,15 @@ func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
 		t.Fatalf("unknown session queried the database: %v", ch.names)
 	}
 	code, _, errOut = runTL(t, e, "zzzzzzzz:1-2")
-	if code != exitUsage || strings.Contains(errOut, "reading files instead") {
-		t.Fatalf("unknown REF fell back to files: (%d,%q)", code, errOut)
+	if code != exitUsage {
+		t.Fatalf("unknown REF was accepted: (%d,%q)", code, errOut)
 	}
 	if len(ch.names) != 0 {
 		t.Fatalf("unknown REF queried the database: %v", ch.names)
 	}
 }
 
-func TestDBReferenceForUnloadedIDReadsNewSessionFile(t *testing.T) {
+func TestDBReferenceRejectsUnloadedID(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	newID := "abcdef12-0000-4000-8000-000000000099"
 	newPath := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", newID+".jsonl")
@@ -2322,27 +2228,13 @@ func TestDBReferenceForUnloadedIDReadsNewSessionFile(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, errOut := runTL(t, e, newID[:8]+":1")
-	if code != 0 || !strings.Contains(out, "fresh transcript event") || !strings.Contains(errOut, "reading files instead") {
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "in the database") {
 		t.Fatalf("unloaded ID = (%d,%q,%q)", code, out, errOut)
 	}
 }
 
-func TestMissingDatabaseTranscriptAllowsFileFallback(t *testing.T) {
-	missing := fmt.Errorf("lookup: %w", transcript.ErrTranscriptIDNotInDatabase)
-	if !canReadRefFiles(missing) {
-		t.Fatal("missing database transcript was not recognized for file fallback")
-	}
-	if canReadRefFiles(errNonRegularTranscript) {
-		t.Fatal("non-regular transcript error allowed file fallback")
-	}
-	if canReadRefFiles(errors.New("unrelated lookup failure")) {
-		t.Fatal("unrelated lookup failure allowed file fallback")
-	}
-}
-
-func TestDBReferenceFallbackReadsSelectedFile(t *testing.T) {
+func TestDBReferenceFailureIgnoresUnindexedDuplicate(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	writeReviewClaude(t, e, "-home-x-proj", dbOtherSession[:8]+"-0000-4000-8000-000000000099",
 		userRecord("2026-10-25T10:10:51.000Z", "unindexed duplicate prefix"))
@@ -2351,14 +2243,13 @@ func TestDBReferenceFallbackReadsSelectedFile(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, dbOtherSession[:8]+":2")
-	if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(out, "unindexed duplicate prefix") || !strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("selected-file fallback = (%d,%q,%q)", code, out, stderr)
+	if code != exitUsage || out != "" || !strings.Contains(stderr, "synthetic query failure") {
+		t.Fatalf("REF query failure = (%d,%q,%q)", code, out, stderr)
 	}
 }
 
-func TestDBDataQueryErrorsReadFiles(t *testing.T) {
+func TestDBDataQueryErrorsRefuse(t *testing.T) {
 	for _, query := range []string{"events", "link_names"} {
 		t.Run(query, func(t *testing.T) {
 			e, paths, unloaded := dbCorpus(t)
@@ -2368,12 +2259,9 @@ func TestDBDataQueryErrorsReadFiles(t *testing.T) {
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 			args := []string{"--all", "--role", "all", "--grep", "sub", "--max", "0"}
-			e.backend = backendFiles
-			codeF, outF, _ := runTL(t, e, args...)
-			e.backend = backendDB
 			codeD, outD, errD := runTL(t, e, args...)
-			if codeD != codeF || outD != outF || !strings.Contains(errD, "synthetic query failure") || !strings.Contains(errD, "reading files instead") {
-				t.Fatalf("query error did not fall back: files=(%d,%q), db=(%d,%q,%q)", codeF, outF, codeD, outD, errD)
+			if codeD != exitUsage || outD != "" || !strings.Contains(errD, "synthetic query failure") {
+				t.Fatalf("query failure = (%d,%q,%q)", codeD, outD, errD)
 			}
 		})
 	}
@@ -2545,15 +2433,9 @@ func TestFakeGrepFoldedAlternateKeepsUnfoldableBranch(t *testing.T) {
 	}
 }
 
-// rawSummaryLine runs tl over paths on the files or the database path and returns its last output line.
-func rawSummaryLine(t *testing.T, e env, paths []string, backend string, args ...string) string {
+func rawSummaryLine(t *testing.T, e env, paths []string, args ...string) string {
 	t.Helper()
-	e.backend = backend
-	if backend == backendDB {
-		srv := httptest.NewServer(newFakeCH(t, paths, map[string]int{}))
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	}
+	probeServe(t, paths, nil)
 	code, out, errOut := runTL(t, e, args...)
 	if code != 0 && code != exitNone {
 		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
@@ -2566,19 +2448,15 @@ func rawSummaryLine(t *testing.T, e env, paths []string, backend string, args ..
 func TestRawSummaryKeepsToTheWindow(t *testing.T) {
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-window", "6a7b8c9d-0000-4000-8000-000000000007",
-		rawModelRecord("2020-01-01T10:00:00Z", "window-model", false),
+		rawModelRecord("2026-10-01T10:00:00Z", "window-model", false),
 		`{"type":"api-request","timestamp":"2026-10-25T10:00:00Z","model":"window-model"}`,
 		rawModelRecord("2026-10-25T10:00:01Z", "window-model", false),
 	)
 	const want = "agent); 1 line(s) matched --raw only in hidden roles (think, cmd): --role all"
-	for _, backend := range []string{backendFiles, backendDB} {
-		t.Run(backend, func(t *testing.T) {
-			got := rawSummaryLine(t, e, []string{path}, backend, "--all", "--raw", "window-model",
-				"--since", "2020-01-01T00:00:00Z", "--until", "2020-01-02T00:00:00Z", "--max", "0")
-			if !strings.HasSuffix(got, want) {
-				t.Errorf("summary of a 2020 window:\n got %s\nwant %s", got, want)
-			}
-		})
+	got := rawSummaryLine(t, e, []string{path}, "--all", "--raw", "window-model",
+		"--since", "2026-10-01T00:00:00Z", "--until", "2026-10-02T00:00:00Z", "--max", "0")
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("summary of the selected window:\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -2590,16 +2468,14 @@ func TestRawSummaryMatchesLinesWithoutNewline(t *testing.T) {
 		`{"type":"api-request","model":"empty-model"}`,
 		rawModelRecord("2026-10-25T10:10:00Z", "hidden-model", false),
 	)
-	for _, backend := range []string{backendFiles, backendDB} {
-		for _, test := range []struct{ raw, want string }{
-			{`empty-model"}\n`, "agent)"},
-			{`hidden-model.*}$`, "agent); 1 line(s) matched --raw only in hidden roles (think, cmd): --role all"},
-		} {
-			t.Run(backend+"/"+test.raw, func(t *testing.T) {
-				if got := rawSummaryLine(t, e, []string{path}, backend, "--all", "--raw", test.raw, "--max", "0"); !strings.HasSuffix(got, test.want) {
-					t.Errorf("summary of --raw %s:\n got %s\nwant %s", test.raw, got, test.want)
-				}
-			})
-		}
+	for _, test := range []struct{ raw, want string }{
+		{`empty-model"}\n`, "agent)"},
+		{`hidden-model.*}$`, "agent); 1 line(s) matched --raw only in hidden roles (think, cmd): --role all"},
+	} {
+		t.Run(test.raw, func(t *testing.T) {
+			if got := rawSummaryLine(t, e, []string{path}, "--all", "--raw", test.raw, "--max", "0"); !strings.HasSuffix(got, test.want) {
+				t.Errorf("summary of --raw %s:\n got %s\nwant %s", test.raw, got, test.want)
+			}
+		})
 	}
 }

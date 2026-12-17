@@ -39,9 +39,8 @@ tasks:
   build:
     desc: собрать утилиты в bin/
     heavy: true
-    # go build с кодами кэшей для tl (хеши исходников); без них tl кэш не читает и не пишет.
     run:
-      - go run ./internal/gobuild -o bin/ ./cmd/...
+      - go build -o bin/ ./cmd/...
   install:
     desc: поставить утилиты из bin/ в bin_dir (~/bin), только закоммиченное
     heavy: true

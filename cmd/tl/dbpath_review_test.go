@@ -12,7 +12,7 @@ import (
 	"github.com/aiseeq/akit/transcript"
 )
 
-func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
+func TestRelativeTranscriptPaths(t *testing.T) {
 	originalDir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -30,13 +30,6 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 	target := filepath.Join(project, "x.jsonl")
 	writeWorkFile(t, target, []string{userRecord("2026-10-25T11:00:00.000Z", "synthetic relative path")})
 	paths = append(paths, target)
-	filePaths, err := transcriptPaths(e.home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(filePaths, paths[2]) || !slices.Contains(filePaths, paths[1]) {
-		t.Fatalf("file path search misses parent or subagent: parent=%t subagent=%t", slices.Contains(filePaths, paths[1]), slices.Contains(filePaths, paths[2]))
-	}
 	alias := filepath.Join(parent, "project-alias")
 	if err := os.Symlink(project, alias); err != nil {
 		t.Fatal(err)
@@ -85,19 +78,19 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 					t.Errorf("restore working directory: %v", err)
 				}
 			})
-			probeComparePath(t, e, form.name, form.arg, false, form.valid)
+			checkDBPath(t, e, form.name, form.arg, form.valid)
 		})
 	}
 	t.Run("uuid in a linked project", func(t *testing.T) {
-		// The loader lists the transcript under the link and under the project: ambiguous on both backends.
-		probeComparePath(t, e, "uuid in a linked project", dbOtherSession, true, false)
+		// The loader lists the transcript under the link and under the project: ambiguous.
+		checkDBPath(t, e, "uuid in a linked project", dbOtherSession, false)
 	})
 	t.Run("missing relative path", func(t *testing.T) {
 		if err := os.Chdir(project); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chdir(project) })
-		probeComparePath(t, e, "missing relative path", "missing.jsonl", true, false)
+		checkDBPath(t, e, "missing relative path", "missing.jsonl", false)
 	})
 	t.Run("missing path through symlink and dot dot", func(t *testing.T) {
 		// far/.. is parent/from by the kernel; a lexical clean would name the existing parent/<project>/x.jsonl.
@@ -112,11 +105,7 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chdir(project) })
 		arg := "far/../" + projectName + "/x.jsonl"
-		e.backend = backendFiles
-		if code, out, _ := runTL(t, e, arg, "--role", "all", "--max", "0"); code == 0 || out != "" {
-			t.Fatalf("files %q: exit %d, output %q; want a missing transcript", arg, code, out)
-		}
-		probeComparePath(t, e, "missing path through symlink and dot dot", arg, true, false)
+		checkDBPath(t, e, "missing path through symlink and dot dot", arg, false)
 	})
 	t.Run("broken codex roots file", func(t *testing.T) {
 		// The roots file serves --codex-ext; a bad line in it must not fail a Claude transcript path.
@@ -126,18 +115,18 @@ func TestRelativeTranscriptPathsMatchFilesAndDB(t *testing.T) {
 		if err := os.Chdir(project); err != nil {
 			t.Fatal(err)
 		}
-		probeComparePath(t, e, "broken codex roots file", "x.jsonl", false, true)
+		checkDBPath(t, e, "broken codex roots file", "x.jsonl", true)
 	})
 	t.Run("looping project link", func(t *testing.T) {
 		if err := os.Symlink("loop", filepath.Join(parent, "loop")); err != nil {
 			t.Fatal(err)
 		}
-		// The project link makes the Claude ids ambiguous on both backends, as the loader lists both names; a rollout is not.
-		probeComparePath(t, e, "looping project link", transcript.FindSessionID(filepath.Base(rollout)), false, true)
+		// The project link makes the Claude ids ambiguous, as the loader lists both names; a rollout is not.
+		checkDBPath(t, e, "looping project link", transcript.FindSessionID(filepath.Base(rollout)), true)
 	})
 }
 
-func TestDBEventQueryErrorFallsBackToTranscriptFile(t *testing.T) {
+func TestDBEventQueryErrorRefused(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	ch.fail = map[string]bool{"raw": true}
@@ -145,16 +134,13 @@ func TestDBEventQueryErrorFallsBackToTranscriptFile(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	arg := sessionID + ":7"
-	e.backend = backendFiles
-	codeFiles, outFiles, _ := runTL(t, e, arg)
-	e.backend = backendDB
 	codeDB, outDB, errDB := runTL(t, e, arg)
-	if codeDB != codeFiles || outDB != outFiles || !strings.Contains(errDB, "synthetic query failure") {
-		t.Fatalf("event query error did not fall back: files=(%d,%q), db=(%d,%q,%q)", codeFiles, outFiles, codeDB, outDB, errDB)
+	if codeDB != exitUsage || outDB != "" || !strings.Contains(errDB, "synthetic query failure") {
+		t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", codeDB, outDB, errDB)
 	}
 }
 
-func TestDBRotatedPathReferencesMatchFilesBackend(t *testing.T) {
+func TestDBRotatedPathReferencesRefused(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	srv := httptest.NewServer(ch)
@@ -166,45 +152,31 @@ func TestDBRotatedPathReferencesMatchFilesBackend(t *testing.T) {
 	}
 	for _, arg := range []string{path, path + ":1"} {
 		t.Run(arg, func(t *testing.T) {
-			e.backend = backendFiles
-			codeFiles, outFiles, errFiles := runTL(t, e, arg)
-			e.backend = backendDB
 			codeDB, outDB, errDB := runTL(t, e, arg)
-			if codeFiles != 2 || codeDB != codeFiles || outDB != outFiles || errDB != errFiles {
-				t.Fatalf("rotated path %q differs: files=(%d,%q,%q), db=(%d,%q,%q)", arg, codeFiles, outFiles, errFiles, codeDB, outDB, errDB)
+			if codeDB != exitUsage || outDB != "" || !strings.Contains(errDB, "does not exist on disk") {
+				t.Fatalf("rotated path %q: exit=%d stdout=%q stderr=%q", arg, codeDB, outDB, errDB)
 			}
 		})
 	}
 }
 
-func probeComparePath(t *testing.T, e env, label, arg string, allowMissing, wantTranscript bool) {
+func checkDBPath(t *testing.T, e env, label, arg string, wantTranscript bool) {
 	t.Helper()
-	e.backend = backendFiles
-	codeF, outF, errF := runTL(t, e, arg, "--role", "all", "--max", "0")
-	e.backend = backendDB
-	codeD, outD, errD := runTL(t, e, arg, "--role", "all", "--max", "0")
-	errComparable := errD
-	if allowMissing {
-		if warning, rest, ok := strings.Cut(errD, "\n"); ok && strings.Contains(warning, "reading files instead") {
-			errComparable = rest
+	code, out, errs := runTL(t, e, arg, "--role", "all", "--max", "0")
+	if wantTranscript {
+		if code != 0 || out == "" {
+			t.Errorf("%s %q: exit=%d stdout=%q stderr=%q", label, arg, code, out, errs)
 		}
-	}
-	if codeF != codeD || outF != outD || errF != errComparable || !allowMissing && strings.Contains(errD, "is not in the database") {
-		t.Errorf("%s %q: files exit %d, db exit %d\nfiles out:\n%s\ndb out:\n%s\nfiles err: %s\ndb err: %s", label, arg, codeF, codeD, outF, outD, errF, errD)
-	}
-	if wantTranscript && (codeF != 0 || codeD != 0 || outF == "" || outD == "") {
-		t.Errorf("%s %q: expected both backends to succeed with output; files exit %d, db exit %d; files output %q; db output %q", label, arg, codeF, codeD, outF, outD)
+	} else if code != exitUsage || out != "" || errs == "" {
+		t.Errorf("%s %q: exit=%d stdout=%q stderr=%q", label, arg, code, out, errs)
 	}
 }
 
-func probeCompare(t *testing.T, e env, label string, args ...string) {
+func checkDBOutput(t *testing.T, e env, wantCode int, want, absent string, args ...string) {
 	t.Helper()
-	e.backend = backendFiles
-	codeF, outF, errF := runTL(t, e, args...)
-	e.backend = backendDB
-	codeD, outD, errD := runTL(t, e, args...)
-	if codeF != codeD || outF != outD || errF != errD {
-		t.Errorf("%s %q: files exit %d, db exit %d\nfiles out:\n%s\nfiles err: %s\ndb out:\n%s\ndb err: %s", label, args, codeF, codeD, outF, errF, outD, errD)
+	code, out, errs := runTL(t, e, args...)
+	if code != wantCode || !strings.Contains(out, want) || absent != "" && strings.Contains(out, absent) {
+		t.Errorf("%q: want exit %d, containing %q, excluding %q, got exit=%d stdout=%q stderr=%q", args, wantCode, want, absent, code, out, errs)
 	}
 }
 
@@ -219,8 +191,8 @@ func TestProbeBadRecordUnderGrep(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "bad record, needle elsewhere", "--all", "--grep", "needle", "--max", "0")
-	probeCompare(t, e, "bad record, no grep", "--all", "--max", "0")
+	checkDBOutput(t, e, 0, "обычная строка needle", "7e7e7e7e:2", "--all", "--grep", "needle", "--max", "0")
+	checkDBOutput(t, e, 0, "unparsable line", "", "--all", "--max", "0")
 }
 
 func TestProbeTextEndsNewlineDollar(t *testing.T) {
@@ -232,7 +204,7 @@ func TestProbeTextEndsNewlineDollar(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "dot over newline, case-sensitive", "--all", "--grep", "(?-i)Error.X", "--max", "0")
+	checkDBOutput(t, e, 1, "no events", "X tail", "--all", "--grep", "(?-i)Error.X", "--max", "0")
 }
 
 // The loader stores transcript paths as spelled under HOME; a HOME or a projects root reached through a symlink must
@@ -295,10 +267,9 @@ func TestTranscriptPathsThroughLinkedHome(t *testing.T) {
 			if err := os.Chdir(form.dir); err != nil {
 				t.Fatal(err)
 			}
-			probeComparePath(t, e, form.label, form.arg, false, true)
+			checkDBPath(t, e, form.label, form.arg, true)
 		})
 	}
-	e.backend = backendFiles
 	if code, out, errOut := runTL(t, e, real+strings.TrimPrefix(rollout, link), "--role", "all", "--max", "0"); code != 0 || strings.Contains(out, real) {
 		t.Errorf("resolved rollout: exit %d, the output names the resolved path instead of a short id:\n%s\n%s", code, out, errOut)
 	}
@@ -333,7 +304,7 @@ func TestTranscriptPathsThroughLinkedProjectsRoot(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeComparePath(t, e, "resolved codex session", filepath.Join(codexStore, codexRel), false, true)
+	checkDBPath(t, e, "resolved codex session", filepath.Join(codexStore, codexRel), true)
 	workers := filepath.Join(e.home, ".local", "state", "worker")
 	workerStore := filepath.Join(t.TempDir(), "worker")
 	if err := os.Rename(workers, workerStore); err != nil {
@@ -347,11 +318,10 @@ func TestTranscriptPathsThroughLinkedProjectsRoot(t *testing.T) {
 	if !ok {
 		t.Fatalf("rollout %s is not under %s", rollout, workers)
 	}
-	probeComparePath(t, e, "resolved worker rollout", workerStore+rest, false, true)
+	checkDBPath(t, e, "resolved worker rollout", workerStore+rest, true)
 	resolved := filepath.Join(store, "-home-x-proj", dbOtherSession+".jsonl")
 	for _, arg := range []string{dbOtherSession, resolved} {
-		probeComparePath(t, e, "linked projects root", arg, false, true)
-		e.backend = backendFiles
+		checkDBPath(t, e, "linked projects root", arg, true)
 		if _, out, _ := runTL(t, e, arg, "--role", "all", "--max", "0"); strings.Contains(out, store) {
 			t.Errorf("%q: the output names the resolved projects root:\n%s", arg, out)
 		}
@@ -386,6 +356,6 @@ func TestTranscriptPathsThroughProjectLinkOutOfRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, arg := range []string{id, filepath.Join("linked-out", id+".jsonl")} {
-		probeComparePath(t, e, "project link out of the root", arg, false, true)
+		checkDBPath(t, e, "project link out of the root", arg, true)
 	}
 }

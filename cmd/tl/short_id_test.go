@@ -31,7 +31,7 @@ func TestCollidingRolloutLinksStayDistinct(t *testing.T) {
 		paths[i] = path
 	}
 	e.now = start.Add(time.Hour)
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-14T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-14T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("listing code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -48,21 +48,21 @@ func TestCollidingRolloutLinksStayDistinct(t *testing.T) {
 		if got := ref[1]; got != ids[i][:13] {
 			t.Errorf("listing reference %d is not a longer matching prefix: %q", i, got)
 		}
-		code, opened, stderr := runTL(t, e, ref[1]+":"+ref[2])
+		code, opened, stderr := runFixture(t, e, ref[1]+":"+ref[2])
 		if code != 0 || stderr != "" || !strings.Contains(opened, names[i]) {
 			t.Errorf("ref %d opened wrong source: code %d, stderr %q, output %q", i, code, stderr, opened)
 		}
-		code, opened, stderr = runTL(t, e, ref[1])
+		code, opened, stderr = runFixture(t, e, ref[1])
 		if code != 0 || stderr != "" || !strings.Contains(opened, names[i]) {
 			t.Errorf("id %d opened wrong source: code %d, stderr %q, output %q", i, code, stderr, opened)
 		}
 	}
-	code, _, stderr = runTL(t, e, ids[0][:8]+":3")
+	code, _, stderr = runFixture(t, e, ids[0][:8]+":3")
 	if code != exitUsage || !strings.Contains(stderr, ids[0]) || !strings.Contains(stderr, ids[1]) {
 		t.Errorf("ambiguous short ref code %d, stderr %q", code, stderr)
 	}
 	for i, id := range ids {
-		code, opened, stderr := runTL(t, e, id+":3")
+		code, opened, stderr := runFixture(t, e, id+":3")
 		if code != 0 || stderr != "" || !strings.Contains(opened, names[i]) {
 			t.Errorf("full ref %d code %d, stderr %q, output %q", i, code, stderr, opened)
 		}
@@ -81,7 +81,7 @@ func TestDistinctClaudeIDsKeepEightCharacterLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.now = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
-	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--since", "2026-11-14T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--grep", "X", "--since", "2026-11-14T00:00:00Z")
 	if code != 0 || stderr != "" || !strings.Contains(out, "89abcdef:1") {
 		t.Fatalf("code %d, stderr %q, output:\n%s", code, stderr, out)
 	}

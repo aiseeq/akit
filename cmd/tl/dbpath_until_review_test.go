@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Files and database answers agree for transcripts around --since and --until.
+// Check transcript starts around --since and --until.
 func TestDBUntilAroundTheWindow(t *testing.T) {
 	until := time.Date(2026, 10, 25, 11, 30, 0, 0, time.UTC)
 	since := time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
@@ -29,7 +29,7 @@ func TestDBUntilAroundTheWindow(t *testing.T) {
 		{"mtime at until, first event after it", func(t *testing.T) []string {
 			return []string{`{"type":"queue-operation","timestamp":"2026-10-25T11:29:59.500Z"}`, workRecord(t, "user", until.Add(200*time.Millisecond), "AFTER", "")}
 		}, until, false},
-		// a head timestamp past mtime and until, earlier events: files leave it out
+		// a head timestamp past mtime and until, earlier events: exclude it
 		{"future head line, mtime before until", func(t *testing.T) []string {
 			return []string{`{"type":"queue-operation","timestamp":"2026-10-25T12:40:00Z"}`, workRecord(t, "user", until.Add(-time.Hour), "BEFORE", "")}
 		}, until.Add(-time.Minute), true},

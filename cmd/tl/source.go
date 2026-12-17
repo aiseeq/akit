@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,119 +11,12 @@ import (
 
 	"github.com/aiseeq/akit/session"
 	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
 )
 
 type source = transcript.Source
 
 // sinceDefault — окно --all без --since: за неделю транскриптов около 2 ГБ, за всё время — больше 10.
 const sinceDefault = 7 * 24 * time.Hour
-
-func resolve(opts options, e env) ([]source, error) {
-	return resolveWith(opts, e, func(since time.Time) ([]source, error) {
-		sources, err := transcript.AllSourcesWindow(e.home, since, opts.until, opts.project, opts.codex, !opts.noSubagents)
-		if err != nil || !opts.codexExt {
-			return sources, err
-		}
-		roots, err := transcript.CodexRoots(e.home)
-		if err != nil {
-			return nil, err
-		}
-		ext, err := transcript.CodexRootSources(roots, since, opts.until, opts.project)
-		if err != nil {
-			return nil, err
-		}
-		sources = append(sources, ext...)
-		sort.Slice(sources, func(i, j int) bool { return sources[i].Path < sources[j].Path })
-		return sources, nil
-	}, func(arg string) (string, error) { return find(arg, e.home) })
-}
-
-// resolveWith is resolve over a listing of the --all window and a find of a named session: the folders or the
-// database's list of files give them.
-func resolveWith(opts options, e env, window func(since time.Time) ([]source, error), find func(string) (string, error)) ([]source, error) {
-	if err := allWithSessionError(opts); err != nil {
-		return nil, err
-	}
-	if opts.all {
-		since := opts.since
-		if since.IsZero() {
-			since = e.now.Add(-sinceDefault)
-		}
-		sources, err := window(since)
-		if err != nil {
-			return nil, readError{err}
-		}
-		return sources, nil
-	}
-	args := opts.args
-	current := len(args) == 0
-	if current {
-		if e.sessionID == "" {
-			return nil, errors.New("no SESSION and not inside a Claude Code session; name one or use --all")
-		}
-		args = []string{e.sessionID}
-	}
-	var out []source
-	for _, a := range args {
-		path, err := find(a)
-		if err != nil {
-			return nil, err
-		}
-		if current {
-			e.collect.pinCurrent(a, path)
-		} else {
-			e.collect.pin(a, e.home, path)
-		}
-		src, err := transcript.SourceAt(path)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, src)
-		if opts.subagents {
-			subs, err := transcript.SubSources(path)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, subs...)
-		}
-	}
-	return out, nil
-}
-
-// find — файл транскрипта по пути, имени живой сессии или id (префиксу id).
-func find(arg, home string) (string, error) {
-	return findIn(arg, home, func() ([]string, error) { return transcriptPaths(home) })
-}
-
-// findIn is find over the transcript names that names lists: the folders, or the database's list of files.
-func findIn(arg, home string, names func() ([]string, error)) (string, error) {
-	arg = transcript.RefName(arg, home)
-	roots := transcript.EventRootsForHome(home)
-	if strings.HasSuffix(arg, ".jsonl") || strings.Contains(arg, string(filepath.Separator)) {
-		src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, nil, nil, transcript.EventLookupOptions{})
-		if err != nil {
-			return "", err
-		}
-		return src.Path, nil
-	}
-	if src, _, _, err := transcript.FindEvents(arg, roots, []transcript.Source{}); err == nil {
-		return src.Path, nil
-	}
-	paths, err := names()
-	if err != nil {
-		return "", err
-	}
-	candidates := make([]transcriptdb.File, 0, len(paths))
-	for _, path := range paths {
-		candidates = append(candidates, transcriptdb.File{Path: path})
-	}
-	src, _, _, err := transcript.FindEventsInFiles(context.Background(), arg, roots, candidates, nil, transcript.EventLookupOptions{})
-	if err != nil {
-		return "", searchError(arg, home, err)
-	}
-	return src.Path, nil
-}
 
 const idPrefix = "id:"
 
@@ -143,32 +35,6 @@ func sourceFullID(src source) string {
 		return id
 	}
 	return src.ID
-}
-
-// transcriptPaths lists only transcript names in the same roots searched by find. A test counts the listings.
-var transcriptPaths = listTranscriptPaths
-
-func listTranscriptPaths(home string) ([]string, error) {
-	var paths []string
-	for _, pattern := range transcriptPatterns(home) {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return nil, fmt.Errorf("glob transcript names: %w", err)
-		}
-		paths = append(paths, matches...)
-	}
-	sort.Strings(paths)
-	return paths, nil
-}
-
-// transcriptPatterns — the names find and the link ids know: Claude Code sessions, their subagents, worker rollouts.
-func transcriptPatterns(home string) []string {
-	projects := session.ProjectsDir(home)
-	return []string{
-		filepath.Join(projects, "*", "*.jsonl"),
-		filepath.Join(projects, "*", "*", "subagents", "agent-*.jsonl"),
-		filepath.Join(transcript.WorkerSessions(home), "*", "*", "*", "rollout-*.jsonl"),
-	}
 }
 
 // liveSessionNames returns the names readable now; the error names registry records skipped because they are being written.
@@ -252,7 +118,7 @@ func commonPrefix(a, b string) int {
 }
 
 type eventRef struct {
-	id   string // as given, the "id:" prefix included: find takes it off
+	id   string // as given, the "id:" prefix included: resolution takes it off
 	line int
 }
 

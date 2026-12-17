@@ -10,7 +10,6 @@ import (
 	"regexp/syntax"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
 )
 
 // hit — событие с его файлом.
@@ -34,7 +32,7 @@ type hit struct {
 type result struct {
 	hits        []hit
 	raw         rawSummary      // --raw: what matched beyond the listed events
-	waits       []time.Duration // --wait: ожидания вывода, сведённые по ходу чтения файлов
+	waits       []time.Duration // --wait: ожидания вывода команд
 	waitRows    []waitSample
 	names       map[string]string // path → имя сессии
 	linkIDs     map[string]string // path → уникальный id для ссылок в этой выборке
@@ -42,8 +40,7 @@ type result struct {
 	liveNames   map[string]bool   // names that take precedence in find
 	liveErr     error             // registry records not read: links may coincide with their names
 	files       int
-	errs        []error // файлы, которые не прочитались: их события не вошли
-	bad         int     // строк, которые не разобрать, по всем файлам
+	bad         int // строк, которые не разобрать, по всем файлам
 	// firstBad — первая из них с id файла, чтобы было куда смотреть.
 	firstBad error
 }
@@ -51,7 +48,6 @@ type result struct {
 // filter — отбор событий одного файла: роль, время, поиск и окрестность найденного.
 type filter struct {
 	opts    options
-	re      *regexp.Regexp
 	rawRE   *regexp.Regexp
 	needles [][]string // обязательные условия: внутри условие — варианты, условия выполняются все
 }
@@ -68,11 +64,10 @@ func newFilter(opts options) (*filter, error) {
 	if opts.grep == "" {
 		return f, nil
 	}
-	re, err := regexp.Compile("(?i)" + opts.grep)
+	_, err := regexp.Compile("(?i)" + opts.grep)
 	if err != nil {
 		return nil, fmt.Errorf("--grep: %w", err)
 	}
-	f.re = re
 	// Отсев возможен только по фрагменту, который после сборки события остаётся в исходном JSON подряд.
 	if parsed, err := syntax.Parse(opts.grep, syntax.Perl); err == nil && opts.context == 0 {
 		for _, group := range requiredLiterals(parsed) {
@@ -97,7 +92,6 @@ func syntheticWords(group []string) bool {
 
 func hasNumber(needle string) bool { return strings.IndexFunc(needle, unicode.IsNumber) >= 0 }
 
-// Пропущенный вызов мог дать Who результата: сохраняем как возможные все условия, не опровергнутые строкой.
 // keepsBad tells whether a read with this filter parses a line that is not JSON: the prefilter of --grep and
 // --raw passes it.
 func (f *filter) keepsBad(raw []byte) bool {
@@ -108,249 +102,6 @@ func (f *filter) keepsBad(raw []byte) bool {
 		if !slices.ContainsFunc(alternatives, func(needle string) bool { return hasFolded(raw, needle) }) {
 			return false
 		}
-	}
-	return true
-}
-
-func (f *filter) keepWithState(raw []byte, tools transcript.ToolNames) bool {
-	keep, absent := f.keepRawState(raw, tools)
-	if !keep && absent >= 0 {
-		tools.PlainType()
-	}
-	if keep || absent >= 0 && len(f.needles) == 1 ||
-		!bytes.Contains(raw, []byte(`"tool_use"`)) && !bytes.Contains(raw, []byte(`\u`)) {
-		return keep
-	}
-	for i, alternatives := range f.needles {
-		if i == absent {
-			continue
-		}
-		for _, needle := range alternatives {
-			if absent < 0 && bytes.Contains(raw, []byte(`\u`)) || hasFolded(raw, needle) {
-				tools.AddPossible(needle)
-			}
-		}
-	}
-
-	return false
-}
-
-func (f *filter) keepRawState(raw []byte, tools transcript.ToolNames) (bool, int) {
-	for index, alternatives := range f.needles {
-		found := false
-		for _, needle := range alternatives {
-			if hasFolded(raw, needle) {
-				found = true
-				break
-			}
-		}
-
-		if found && bytes.Contains(raw, []byte(transcript.ReminderOpen)) && !unsafeEscapes(raw) &&
-			!outsideReminders(raw, alternatives) && !reminderMayJoin(raw, alternatives) && transcript.RemovesReminders(raw) {
-			return false, -1
-		}
-		if !found {
-			if f.possibleMissing(raw, tools, alternatives) {
-				return f.rawRE == nil || f.rawRE.Match(raw), -1
-			}
-			return false, index
-		}
-	}
-	return f.rawRE == nil || f.rawRE.Match(raw), -1
-}
-
-// possibleMissing сохраняет строки, в которых фрагмент может появиться при сборке события.
-func (f *filter) possibleMissing(raw []byte, tools transcript.ToolNames, alternatives []string) bool {
-	unsafe, hasUnicode := inspectEscapesFor(raw, alternatives)
-	if !hasUnicode {
-		tools.NoUnicodeEscapes()
-	}
-	if unsafe || hasUnicode && transcript.MayHideType(raw) || reminderMayJoin(raw, alternatives) {
-		return true
-	}
-	return tools.Any(func(name string) bool {
-		for _, needle := range alternatives {
-			if hasFolded([]byte(name), needle) {
-				return true
-			}
-		}
-		return false
-	}) && (bytes.Contains(raw, []byte(`"tool_result"`)) || bytes.Contains(raw, []byte(`"function_call_output"`)) ||
-		bytes.Contains(raw, []byte(`"custom_tool_call_output"`)))
-}
-
-// Экранированная буква может входить в искомый фрагмент, а суррогат — быть частью такой буквы.
-// Остальная пунктуация лишь разделяет фрагменты; исключение — удаляемое целиком напоминание.
-func unsafeEscapes(raw []byte) bool {
-	unsafe, _ := inspectEscapes(raw)
-	return unsafe
-}
-
-func inspectEscapes(raw []byte) (bool, bool) {
-	return inspectEscapesFor(raw, nil)
-}
-
-func inspectEscapesFor(raw []byte, alternatives []string) (bool, bool) {
-	i := bytes.Index(raw, []byte(`\u`))
-	if i < 0 {
-		return false, false
-	}
-	if bytes.Contains(raw, []byte("reminder")) {
-		return true, true
-	}
-	for i >= 0 {
-		if i+6 > len(raw) {
-			return true, true
-		}
-		var r rune
-		for _, b := range raw[i+2 : i+6] {
-			r <<= 4
-			switch {
-			case b >= '0' && b <= '9':
-				r += rune(b - '0')
-			case b >= 'a' && b <= 'f':
-				r += rune(b - 'a' + 10)
-			case b >= 'A' && b <= 'F':
-				r += rune(b - 'A' + 10)
-			default:
-				return true, true
-			}
-		}
-		if escapedMayMatter(raw, r, alternatives) {
-			return true, true
-		}
-		i += 6
-		next := bytes.Index(raw[i:], []byte(`\u`))
-		if next < 0 {
-			break
-		}
-		i += next
-	}
-	return false, true
-}
-
-func escapedMayMatter(raw []byte, r rune, alternatives []string) bool {
-	if r >= 0xd800 && r <= 0xdfff {
-		return true
-	}
-	return (safeLiteralRune(r) || unicode.SimpleFold(r) != r) &&
-		(alternatives == nil || escapedMatches(r, alternatives) || bytes.Contains(raw, []byte("<")) ||
-			bytes.Contains(raw, []byte(`\u003c`)) || bytes.Contains(raw, []byte(`\u003C`)))
-}
-
-// Экранированная руна опасна, если может входить в обязательный фрагмент с учётом свёртки.
-func escapedMatches(r rune, alternatives []string) bool {
-	for _, needle := range alternatives {
-		for _, want := range needle {
-			if simpleFoldEqual(r, want) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// outsideReminders ищет условие вне пар тегов, целиком находящихся в одной строке JSON.
-func outsideReminders(raw []byte, alternatives []string) bool {
-	const open, close = transcript.ReminderOpen, transcript.ReminderClose
-	start, search := 0, 0
-	contains := func(p []byte) bool {
-		for _, needle := range alternatives {
-			if hasFolded(p, needle) {
-				return true
-			}
-		}
-		return false
-	}
-	for search < len(raw) {
-		i := bytes.Index(raw[search:], []byte(open))
-		if i < 0 {
-			break
-		}
-		i += search
-		end := bytes.Index(raw[i+len(open):], []byte(close))
-		if end < 0 {
-			break
-		}
-		end += i + len(open) + len(close)
-		sameString := true
-		for j := i; j < end; j++ {
-			if raw[j] == '\\' {
-				j++
-			} else if raw[j] == '"' {
-				sameString = false
-				break
-			}
-		}
-		if !sameString {
-			search = i + len(open)
-			continue
-		}
-		if contains(raw[start:i]) {
-			return true
-		}
-		start, search = end, end
-	}
-	return contains(raw[start:])
-}
-
-// reminderMayJoin проверяет совпадение, которое могло возникнуть при вырезании одного или нескольких напоминаний.
-func reminderMayJoin(raw []byte, alternatives []string) bool {
-	const open = transcript.ReminderOpen
-	for offset := 0; offset < len(raw); {
-		i := bytes.Index(raw[offset:], []byte(open))
-		if i < 0 {
-			return false
-		}
-		i += offset
-		if bytes.Contains(raw[i+len(open):], []byte(`<\/`+transcript.ReminderClose[2:])) {
-			return true
-		}
-		for _, needle := range alternatives {
-			want := []rune(needle)
-			for split := 1; split < len(want); split++ {
-				if foldedBefore(raw[:i], want[:split]) && foldedAfterReminders(raw[i:], want[split:]) {
-					return true
-				}
-			}
-		}
-		offset = i + len(open)
-	}
-	return false
-}
-
-func foldedBefore(raw []byte, want []rune) bool {
-	for j := len(want) - 1; j >= 0; j-- {
-		if len(raw) == 0 {
-			return false
-		}
-		r, size := utf8.DecodeLastRune(raw)
-		if !simpleFoldEqual(r, want[j]) {
-			return false
-		}
-		raw = raw[:len(raw)-size]
-	}
-	return true
-}
-
-func foldedAfterReminders(raw []byte, want []rune) bool {
-	const open, close = transcript.ReminderOpen, transcript.ReminderClose
-	for _, r := range want {
-		for bytes.HasPrefix(raw, []byte(open)) {
-			end := bytes.Index(raw[len(open):], []byte(close))
-			if end < 0 {
-				return false
-			}
-			raw = raw[len(open)+end+len(close):]
-		}
-		if len(raw) == 0 {
-			return false
-		}
-		got, size := utf8.DecodeRune(raw)
-		if !simpleFoldEqual(got, r) {
-			return false
-		}
-		raw = raw[size:]
 	}
 	return true
 }
@@ -657,13 +408,6 @@ type rawSummary struct {
 	err    error
 }
 
-// add is the summary of two sets of files.
-func (s rawSummary) add(o rawSummary) rawSummary {
-	s.hidden += o.hidden
-	s.roles = mergeRoles(s.roles, o.roles)
-	return s
-}
-
 // notes is the part of the summary line about it.
 func (s rawSummary) notes() string {
 	if s.hidden == 0 {
@@ -675,193 +419,6 @@ func (s rawSummary) notes() string {
 	}
 	return fmt.Sprintf("; %d line(s) matched --raw only in hidden roles (%s): --role all", s.hidden, strings.Join(roles, ", "))
 }
-
-// mergeRoles is the roles of a and b once each, in the order of transcript.Roles.
-func mergeRoles(a, b []transcript.Role) []transcript.Role {
-	set := make(map[transcript.Role]bool, len(a)+len(b))
-	for _, role := range a {
-		set[role] = true
-	}
-	for _, role := range b {
-		set[role] = true
-	}
-	out := make([]transcript.Role, 0, len(set))
-	for _, role := range transcript.Roles {
-		if set[role] {
-			out = append(out, role)
-		}
-	}
-	return out
-}
-
-// rawLineRoles is what the events of one line --raw kept show: whether one passes all filters, and the hidden roles
-// of those that pass all but --role.
-type rawLineRoles struct {
-	visible bool
-	hidden  map[transcript.Role]bool
-}
-
-func (f *filter) recordRawLineRole(lines map[int]*rawLineRoles, ev transcript.Event) {
-	if f.rawRE == nil || !f.inTimeWindow(ev) || !f.match(ev) {
-		return
-	}
-	line := lines[ev.Line]
-	if line == nil {
-		line = &rawLineRoles{hidden: map[transcript.Role]bool{}}
-		lines[ev.Line] = line
-	}
-	if f.opts.roles[ev.Role] {
-		line.visible = true
-		return
-	}
-	line.hidden[ev.Role] = true
-}
-
-// rawHiddenSummary counts the lines of which no event is shown and some is hidden only by --role.
-func rawHiddenSummary(lines map[int]*rawLineRoles) rawSummary {
-	var s rawSummary
-	roles := map[transcript.Role]bool{}
-	for _, line := range lines {
-		if line.visible || len(line.hidden) == 0 {
-			continue
-		}
-		s.hidden++
-		for role := range line.hidden {
-			roles[role] = true
-		}
-	}
-	for _, role := range transcript.Roles {
-		if roles[role] {
-			s.roles = append(s.roles, role)
-		}
-	}
-	return s
-}
-
-func (f *filter) match(ev transcript.Event) bool {
-	return f.re == nil || f.re.MatchString(ev.Who+" "+ev.Shown())
-}
-
-// file читает один файл и отдаёт отобранные события с окрестностью -C; в режиме --wait вместо событий — ожидания
-// вывода: события в памяти не копятся.
-func (f *filter) file(src source) ([]hit, []time.Duration, []waitSample, transcript.Meta, error) {
-	hits, waits, rows, meta, _, err := f.fileWithRawSummary(src)
-	return hits, waits, rows, meta, err
-}
-
-// fileWithRawSummary is file with the rawSummary of the file under --raw.
-func (f *filter) fileWithRawSummary(src source) ([]hit, []time.Duration, []waitSample, transcript.Meta, rawSummary, error) {
-	keep := f.eventKeep()
-	wt := f.newWaitTracker()
-	if wt != nil && (f.opts.waitCache != nil || waitrec.IsRollout(src.Path)) {
-		hits, waits, rows, meta, err := f.cachedWaitFile(src, wt)
-		return hits, waits, rows, meta, rawSummary{}, err
-	}
-	return f.readFileWithContext(src, keep, wt, f.readEvents)
-}
-
-func (f *filter) eventKeep() func([]byte, transcript.ToolNames) bool {
-	if len(f.needles) > 0 || f.rawRE != nil {
-		return f.keepWithState
-	}
-	return nil
-}
-
-func (f *filter) newWaitTracker() *waitTracker {
-	if f.opts.waitProg != "" || f.opts.waitAll {
-		return newWaitTracker(f.opts)
-	}
-	return nil
-}
-
-func (f *filter) readFileWithContext(src source, keep func([]byte, transcript.ToolNames) bool, wt *waitTracker, read func(string, func([]byte, transcript.ToolNames) bool, func(transcript.Event)) (transcript.Meta, error)) ([]hit, []time.Duration, []waitSample, transcript.Meta, rawSummary, error) {
-	var out []hit
-	window := contextStream{src: src, radius: f.opts.context}
-	lineRoles := map[int]*rawLineRoles{}
-	consume := func(ev transcript.Event) {
-		f.recordRawLineRole(lineRoles, ev)
-		if wt != nil {
-			if !f.opts.waitAll && !f.inWindow(ev) {
-				return
-			}
-			wt.event(ev)
-			return
-		}
-		if !f.inWindow(ev) {
-			return
-		}
-		if f.opts.context > 0 {
-			window.add(ev, f.match(ev))
-			return
-		}
-		if f.match(ev) {
-			out = append(out, hit{src: src, ev: ev})
-		}
-	}
-	meta, err := read(src.Path, keep, consume)
-	var waits []time.Duration
-	var waitRows []waitSample
-	if wt != nil {
-		waits = wt.waits
-		waitRows = f.waitRowsInWindow(wt.waitRows)
-	}
-	if err != nil {
-		if f.opts.context > 0 {
-			out = window.hits()
-		}
-		return out, waits, waitRows, meta, rawSummary{}, fmt.Errorf("read %s: %w", src.Path, err)
-	}
-	if f.opts.context > 0 {
-		out = window.hits()
-	}
-	return out, waits, waitRows, meta, rawHiddenSummary(lineRoles), nil
-}
-
-// contextStream holds only the last radius events and the selected result while scanning a file.
-type contextStream struct {
-	src    source
-	radius int
-	before []transcript.Event
-	head   int
-	after  int
-	out    []hit
-}
-
-func (s *contextStream) add(ev transcript.Event, matched bool) {
-	if matched {
-		for i := range s.before {
-			pos := s.head + i
-			if pos >= len(s.before) {
-				pos -= len(s.before)
-			}
-			s.out = append(s.out, hit{src: s.src, ev: s.before[pos]})
-		}
-		s.before = s.before[:0]
-		s.head = 0
-		s.out = append(s.out, hit{src: s.src, ev: ev})
-		s.after = s.radius
-		return
-	}
-	if s.after > 0 {
-		s.out = append(s.out, hit{src: s.src, ev: ev})
-		s.after--
-		return
-	}
-	if s.radius == 0 {
-		return
-	}
-	if len(s.before) < s.radius {
-		s.before = append(s.before, ev)
-		return
-	}
-	s.before[s.head] = ev
-	s.head++
-	if s.head == s.radius {
-		s.head = 0
-	}
-}
-
-func (s *contextStream) hits() []hit { return s.out }
 
 // contextWindow marks events within n positions of any match in the already-filtered file order.
 func contextWindow(matches []bool, n int) []bool {
@@ -895,15 +452,6 @@ func contextWindow(matches []bool, n int) []bool {
 // contextWindowBounds uses the remaining distance to the file edge before adding n, avoiding integer overflow.
 func contextWindowBounds(pos, n, length int) (int, int) {
 	return max(0, pos-n), pos + min(n, length-1-pos)
-}
-
-func (f *filter) cachedWaitFile(src source, wt *waitTracker) ([]hit, []time.Duration, []waitSample, transcript.Meta, error) {
-	events, err := f.waitEvents(src.Path)
-	if err != nil {
-		return nil, nil, nil, transcript.Meta{}, fmt.Errorf("read %s: %w", src.Path, err)
-	}
-	waits, rows := f.trackWaits(events, wt)
-	return nil, waits, rows, transcript.Meta{}, nil
 }
 
 // trackWaits is what the tracker finds in the wait events of one file.
@@ -941,99 +489,6 @@ func (f *filter) waitRowsInWindow(rows []waitSample) []waitSample {
 	return selected
 }
 
-// readEvents сохраняет прежний читатель для промахов и его диагностику ошибок.
-func (f *filter) readEvents(path string, keep func([]byte, transcript.ToolNames) bool, consume func(transcript.Event)) (transcript.Meta, error) {
-	if f.opts.replyCache != nil {
-		events, meta, used, err := f.opts.replyCache.Events(path, len(f.needles) > 0)
-		if err == nil && used {
-			for i := range events {
-				consume(events[i])
-			}
-			return meta, nil
-		}
-	}
-	return transcript.ReadWithTools(path, keep, consume)
-}
-
-// waitEvents: through the cache when there is one; a codex rollout without it is
-// read the same way, since its command completions need matching to the calls.
-func (f *filter) waitEvents(path string) ([]cachedWaitEvent, error) {
-	if f.opts.waitCache != nil {
-		return f.opts.waitCache.events(path)
-	}
-	return readWaitEvents(path)
-}
-
-// scan читает файлы параллельно; ошибка одного файла не мешает остальным и уходит в итог (result.errs).
-func scan(sources []source, opts options, home string) (result, error) {
-	f, err := newFilter(opts)
-	if err != nil {
-		return result{}, err
-	}
-	allPaths, err := transcriptPaths(home)
-	if err != nil {
-		return result{}, fmt.Errorf("list transcript names: %w", err)
-	}
-	// A record being written does not stop reading transcripts, as in find; the summary names it.
-	liveNames, liveErr := liveSessionNames(home)
-	res := result{names: map[string]string{}, linkIDs: sourceLinkIDs(sources, allPaths, home, liveNames), searchPaths: allPaths, liveNames: liveNames, liveErr: liveErr, files: len(sources)}
-	type fileResult struct {
-		hits     []hit
-		waits    []time.Duration
-		waitRows []waitSample
-		meta     transcript.Meta
-		raw      rawSummary
-		err      error
-	}
-	results := make([]fileResult, len(sources))
-	var (
-		wg   sync.WaitGroup
-		jobs = make(chan int)
-	)
-	for range scanWorkerCount() {
-		wg.Go(func() {
-			for i := range jobs {
-				hits, waits, waitRows, meta, raw, err := f.fileWithRawSummary(sources[i])
-				results[i] = fileResult{hits, waits, waitRows, meta, raw, err}
-			}
-		})
-	}
-	for i := range sources {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	for i := range results {
-		item := &results[i]
-		src := sources[i]
-		res.hits = append(res.hits, item.hits...)
-		res.waits = append(res.waits, item.waits...)
-		res.waitRows = append(res.waitRows, item.waitRows...)
-		res.raw = res.raw.add(item.raw)
-		res.bad += item.meta.Bad
-		if item.meta.FirstBad != nil && res.firstBad == nil {
-			res.firstBad = fmt.Errorf("%s %w", res.linkIDs[src.Path], item.meta.FirstBad)
-		}
-		if item.meta.Name != "" {
-			res.names[src.Path] = item.meta.Name
-		}
-		if item.err != nil {
-			res.errs = append(res.errs, item.err)
-		}
-	}
-	sort.SliceStable(res.hits, func(i, j int) bool {
-		a, b := res.hits[i], res.hits[j]
-		if !a.ev.Time.Equal(b.ev.Time) {
-			return a.ev.Time.Before(b.ev.Time)
-		}
-		if a.src.Path != b.src.Path {
-			return a.src.Path < b.src.Path
-		}
-		return a.ev.Line < b.ev.Line
-	})
-	return res, nil
-}
-
 // problems — что не прочиталось, для итоговой строки: события оттуда в ответ не вошли.
 func (res result) problems() string {
 	var s string
@@ -1043,9 +498,6 @@ func (res result) problems() string {
 			problem = problem[:117] + "..."
 		}
 		s += fmt.Sprintf("; raw summary unavailable: %s", problem)
-	}
-	if n := len(res.errs); n > 0 {
-		s += fmt.Sprintf("; %d transcript(s) unreadable, first: %v", n, res.errs[0])
 	}
 	if res.bad > 0 {
 		s += fmt.Sprintf("; %d unparsable line(s) skipped, first: %v", res.bad, res.firstBad)
@@ -1064,9 +516,6 @@ func report(res result, opts options, e env, w io.Writer) int {
 	hits := res.hits
 	if len(hits) == 0 {
 		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(), res.problems())
-		if len(res.errs) > 0 {
-			return exitRead
-		}
 		return exitNone
 	}
 	skipped := 0
@@ -1139,21 +588,6 @@ func writeHitLine(w io.Writer, h *hit, width int) {
 	}
 	fmt.Fprintf(w, "%s %s:%d %s %s%s\n",
 		h.ev.Time.Local().Format("02.01 15:04:05"), h.src.ID, h.ev.Line, h.ev.Role, who, text)
-}
-
-func line(h *hit, width int) string {
-	who := ""
-	if h.ev.Who != "" {
-		who = strings.TrimSpace(h.ev.Who+" "+h.ev.Subtype) + ": "
-	}
-	text := ""
-	if h.cut != nil {
-		text = *h.cut
-	} else {
-		text = maskedShort(h.ev.Shown(), width)
-	}
-	return fmt.Sprintf("%s %s:%d %s %s%s", h.ev.Time.Local().Format("02.01 15:04:05"), h.src.ID, h.ev.Line, h.ev.Role,
-		who, text)
 }
 
 // parallelHits is the shortest listing whose texts are masked and cut on all processors: masking is most of the
@@ -1359,29 +793,6 @@ func tilde(path, home string) string {
 		return "~/" + rest
 	}
 	return path
-}
-
-// showRef печатает одно событие полностью: все события строки ref (у вызова их бывает несколько).
-func showRef(ref string, lineNo, width int, e env, w, stderr io.Writer) int {
-	fullRef := fmt.Sprintf("%s:%d", ref, lineNo)
-	roots := transcript.EventRootsForHome(e.home)
-	src, _, events, err := transcript.FindEvents(fullRef, roots)
-	if err != nil {
-		err = refError(eventRef{id: ref, line: lineNo}, e.home, err)
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return failureCode(err)
-	}
-	e.collect.pin(ref, e.home, src.Path)
-	found := make([]sortedHit, len(events))
-	for i := range events {
-		found[i] = sortedHit{hit: hit{src: src, ev: events[i]}}
-	}
-	if e.collect != nil {
-		for i := range found {
-			e.collect.refs = append(e.collect.refs, found[i].hit)
-		}
-	}
-	return printRef(ref, lineNo, width, found, w)
 }
 
 // maskEventText sees the complete event, including any embedded line breaks.

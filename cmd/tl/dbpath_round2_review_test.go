@@ -101,12 +101,9 @@ func TestDBResultUsesNamesOutsideFilteredFiles(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{"--all", "--project", "-home-x-proj", "--role", "all", "--max", "0"}
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, args...)
-	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("filtered link ids differ: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != 0 || !strings.Contains(out, "1a2b3c4d-0:") || strings.Contains(out, "outside project") {
+		t.Fatalf("filtered link ids: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 
@@ -133,12 +130,9 @@ func TestDBResultAvoidsLiveSessionLinkNames(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	args := []string{"--all", "--role", "all", "--max", "0"}
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, args...)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, args...)
-	if code != wantCode || out != wantOut || strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("live-name links differ: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != 0 || !strings.Contains(out, "1a2b3c4d-:") || strings.Contains(out, " 1a2b3c4d:") {
+		t.Fatalf("live-name links: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 
@@ -151,7 +145,7 @@ func TestDBCodexProjectUsesRolloutCWD(t *testing.T) {
 		`{"timestamp":"2026-11-24T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"codex project match"}]}}`,
 	})
 	probeServe(t, append(paths, rollout), unloaded)
-	probeCompare(t, e, "codex cwd project", "--all", "--codex", "--project", "akit", "--role", "all", "--max", "0")
+	checkDBOutput(t, e, 0, "codex project match", "", "--all", "--codex", "--project", "akit", "--role", "all", "--max", "0")
 }
 
 func TestDBFindUsesSharedEventResolver(t *testing.T) {
@@ -205,7 +199,7 @@ func TestDBFindRejectsShortIDsAndUnloadedLiveSessions(t *testing.T) {
 	}
 }
 
-func TestDBUnloadedLiveSessionFallsBackToFiles(t *testing.T) {
+func TestDBUnloadedLiveSessionRefused(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	writeWorkFile(t, paths[0], []string{userRecord("2026-10-25T10:00:00.000Z", "synthetic live session")})
 	stat, err := proc.ReadStat("/proc", os.Getpid())
@@ -229,16 +223,13 @@ func TestDBUnloadedLiveSessionFallsBackToFiles(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	wantCode, wantOut, _ := runTL(t, e, "active-fixture", "--role", "all")
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, "active-fixture", "--role", "all")
-	if code != wantCode || code != 0 || out != wantOut || !strings.Contains(stderr, "not loaded in the database") || !strings.Contains(stderr, "reading files instead") {
-		t.Fatalf("live fallback: files=(%d,%q), db=(%d,%q,%q)", wantCode, wantOut, code, out, stderr)
+	if code != exitUsage || out != "" || !strings.Contains(stderr, "not loaded in the database") {
+		t.Fatalf("unloaded live session: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 
-func TestDBTranscriptMissingFromFilesFallsBackForAllSessionForms(t *testing.T) {
+func TestDBTranscriptMissingFromFilesRefusedForAllSessionForms(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	e.sessionID = sessionID
 	stat, err := proc.ReadStat("/proc", os.Getpid())
@@ -268,17 +259,14 @@ func TestDBTranscriptMissingFromFilesFallsBackForAllSessionForms(t *testing.T) {
 		{paths[0], "--role", "all"},
 		{"--role", "all"},
 	} {
-		e.backend = backendFiles
-		wantCode, wantOut, _ := runTL(t, e, args...)
-		e.backend = backendDB
 		code, out, warning := runTL(t, e, args...)
-		if wantCode != 0 || code != 0 || out != wantOut || !strings.Contains(warning, "reading files instead") {
-			t.Errorf("args %q: files=(%d,%q), db=(%d,%q,%q)", args, wantCode, wantOut, code, out, warning)
+		if code != exitUsage || out != "" || !strings.Contains(warning, "database:") {
+			t.Errorf("%q: exit=%d stdout=%q stderr=%q", args, code, out, warning)
 		}
 	}
 }
 
-func TestDBRetentionBoundaryFallsBackAt89Days(t *testing.T) {
+func TestDBRetentionBoundaryAt89Days(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	path := "/p/session.jsonl"
 	src := source{Path: path}
@@ -288,7 +276,7 @@ func TestDBRetentionBoundaryFallsBackAt89Days(t *testing.T) {
 	}
 	files[path].first = now.Add(-88 * 24 * time.Hour)
 	if dbRetentionExceeded(options{}, []source{src}, files, now) {
-		t.Fatal("recent session fell back")
+		t.Fatal("recent session refused")
 	}
 	if !dbRetentionExceeded(options{since: now.Add(-90 * 24 * time.Hour)}, nil, nil, now) {
 		t.Fatal("old --since window stayed on the database path")
@@ -299,7 +287,7 @@ func TestDBRetentionTreatsZeroFirstTimestampAsUnknown(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	path := "/p/empty.jsonl"
 	if dbRetentionExceeded(options{}, []source{{Path: path}}, map[string]*dbFile{path: {path: path}}, now) {
-		t.Fatal("unknown first timestamp caused retention fallback")
+		t.Fatal("unknown first timestamp caused retention refusal")
 	}
 }
 
@@ -323,7 +311,7 @@ func TestDBEmptyFilesRowKeepsZeroFirstTimestampUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !d.files[path].first.IsZero() || dbRetentionExceeded(options{}, []source{{Path: path}}, d.files, now) {
-		t.Fatalf("empty files first=%v triggered retention fallback", d.files[path].first)
+		t.Fatalf("empty files first=%v triggered retention refusal", d.files[path].first)
 	}
 }
 
@@ -353,8 +341,8 @@ func TestProbeCodexBadLineWithMessageEvents(t *testing.T) {
 		`{"timestamp":"2026-10-25T11:00:03.000Z","type":"event_msg","payload":{"type":"agent_message","message":"ответ sub"}}`,
 	})
 	probeServe(t, append(paths, rollout), unloaded)
-	probeCompare(t, e, "codex bad + message events", "--all", "--codex", "--role", "all", "--max", "0")
-	probeCompare(t, e, "codex bad + message events grep", "--all", "--codex", "--grep", "sub", "--max", "0")
+	checkDBOutput(t, e, 0, "ответ sub", "", "--all", "--codex", "--role", "all", "--max", "0")
+	checkDBOutput(t, e, 0, "привет sub", "", "--all", "--codex", "--grep", "sub", "--max", "0")
 }
 
 // Raw line accounting includes a bad line after the last stored event line.
@@ -372,7 +360,7 @@ func TestProbeBadRawLinePastLastEvent(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "bad raw line after last event", "--all", "--grep", "needle", "--max", "0")
+	checkDBOutput(t, e, 0, "unparsable line", "", "--all", "--grep", "needle", "--max", "0")
 }
 
 // A Claude transcript with a bad line among records, no grep and grep.
@@ -384,10 +372,10 @@ func TestProbeClaudeBadLines(t *testing.T) {
 		`{"type":"user","timestamp":"bad","message":{"role":"user","content":"плохое время sub"}}`,
 		userRecord("2026-10-25T10:20:02.000Z", "третья"))
 	probeServe(t, append(paths, p), unloaded)
-	probeCompare(t, e, "bad no grep", "--all", "--role", "all", "--max", "0")
-	probeCompare(t, e, "bad grep sub", "--all", "--grep", "sub", "--max", "0")
-	probeCompare(t, e, "bad grep broken", "--all", "--grep", "broken", "--max", "0")
-	probeCompare(t, e, "bad session", "4a4a4a4a", "--role", "all")
+	checkDBOutput(t, e, 0, "первая sub", "", "--all", "--role", "all", "--max", "0")
+	checkDBOutput(t, e, 0, "первая sub", "третья", "--all", "--grep", "sub", "--max", "0")
+	checkDBOutput(t, e, 1, "unparsable line", "", "--all", "--grep", "broken", "--max", "0")
+	checkDBOutput(t, e, 0, "третья", "", "4a4a4a4a", "--role", "all")
 }
 
 // The home folder has a part named subagents: --no-subagents must keep the main transcripts.
@@ -410,10 +398,10 @@ func TestProbeHomeNamedSubagents(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "home/subagents --no-subagents", "--all", "--no-subagents", "--grep", "sub", "--max", "0")
+	checkDBOutput(t, e, 0, "главная сессия sub", "", "--all", "--no-subagents", "--grep", "sub", "--max", "0")
 }
 
-// The file cannot be opened although stat works: files path reports it, db path must not fail the whole call.
+// An unreadable transcript with accessible metadata must remain queryable.
 func TestProbeUnreadableStored(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads anything")
@@ -426,15 +414,14 @@ func TestProbeUnreadableStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, "--all", "--grep", "закрытый", "--max", "0")
-	if code != 0 || !strings.Contains(out, "закрытый sub") || strings.Contains(stderr, "reading files instead") {
+	if code != 0 || !strings.Contains(out, "закрытый sub") {
 		t.Fatalf("unreadable disk transcript affected database answer: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
 
 // The loader keeps the words of the user in Claude Code sessions past the event retention: a search of them alone
-// stays on the database at any depth, while any other role or a Codex rollout still falls back.
+// stays on the database at any depth, while any other role or a Codex rollout is refused.
 func TestDBRetentionKeepsClaudeUserWords(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-100 * 24 * time.Hour)

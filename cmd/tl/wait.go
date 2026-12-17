@@ -156,13 +156,6 @@ func newWaitTracker(opts options) *waitTracker {
 	return &waitTracker{prog: opts.waitProg, sub: opts.waitSub, waitAll: opts.waitAll, calls: map[string]*waitCall{}, messages: map[string][]*waitCall{}, sessions: map[string]*waitCall{}}
 }
 
-func (t *waitTracker) event(ev transcript.Event) {
-	record := waitrec.FromEvent(ev)
-	if waitrec.Keep(record) {
-		t.eventCall(cachedWaitEvent{Record: record})
-	}
-}
-
 func (t *waitTracker) eventCall(event cachedWaitEvent) {
 	if event.Role == transcript.Cmd {
 		t.trackCall(event)
@@ -477,16 +470,6 @@ func reportWaitAll(res result, stdout io.Writer) int {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%d\t%d\t%d\t%d\n", k.day, k.program, k.sub, len(waits), sum.Milliseconds(), p95.Milliseconds(), max.Milliseconds())
 	}
 	return 0
-}
-
-func waitSampleCount(samples []waitSample) int {
-	count := 0
-	for _, sample := range samples {
-		if !sample.Excluded {
-			count++
-		}
-	}
-	return count
 }
 
 func matchedWaitCommand(command, prog, sub string) bool {

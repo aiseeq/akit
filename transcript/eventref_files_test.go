@@ -521,6 +521,14 @@ func TestFindEventsInFilesEmptyDatabaseCandidateSetDoesNotSearchDisk(t *testing.
 	if !errors.Is(err, ErrTranscriptIDNotInDatabase) {
 		t.Fatalf("empty database candidate error = %v, want ErrTranscriptIDNotInDatabase", err)
 	}
+	_, _, _, err = FindEventsInFiles(context.Background(), "abcdef12:1", roots, []transcriptdb.File{}, nil, EventLookupOptions{})
+	if !errors.Is(err, ErrTranscriptIDNotInDatabase) {
+		t.Fatalf("explicit empty list without a client: got %v, want ErrTranscriptIDNotInDatabase", err)
+	}
+	_, _, events, err := FindEventsInFiles(context.Background(), "abcdef12:1", roots, nil, nil, EventLookupOptions{})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("no list or client: got %d events, %v", len(events), err)
+	}
 }
 
 func TestFindEventsInFilesLiveSessionMustBeCandidate(t *testing.T) {
@@ -553,5 +561,35 @@ func TestFindEventsInFilesLiveSessionMustBeCandidate(t *testing.T) {
 	_, _, _, err = FindEventsInFiles(context.Background(), "live:1", roots, nil, nil, EventLookupOptions{})
 	if !errors.Is(err, ErrLiveSessionNotInCandidates) {
 		t.Fatalf("error = %v, want ErrLiveSessionNotInCandidates", err)
+	}
+}
+
+func TestIndexedLivePath(t *testing.T) {
+	projects := t.TempDir()
+	id := "active-id"
+	path := func(project string) string { return filepath.Join(projects, project, id+".jsonl") }
+	a, b, other := path("a"), path("b"), path("newer-unindexed")
+	then := time.Unix(12345, 0)
+	for i, name := range []string{a, b, other} {
+		writeEventRefFixture(t, name, "{}")
+		mtime := then.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(name, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		got, err := indexedLivePath(projects, id, [][]Source{{{Path: b}, {Path: a}, {Path: path("gone")}}})
+		if err != nil || got != want {
+			t.Errorf("live copy = %q, %v, want %q", got, err, want)
+		}
+	}
+	check(b)
+	if err := os.Chtimes(b, then, then); err != nil {
+		t.Fatal(err)
+	}
+	check(a)
+	if _, err := indexedLivePath(projects, id, nil); !errors.Is(err, ErrLiveSessionNotInCandidates) {
+		t.Errorf("missing indexed file: %v", err)
 	}
 }

@@ -56,7 +56,7 @@ func TestUsage(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runTL(t, e, "--usage", path)
+	code, out, errOut := runFixture(t, e, "--usage", path)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
 	}
@@ -85,7 +85,7 @@ func TestUsage(t *testing.T) {
 	if !strings.Contains(rows[3], "read: "+path) || !strings.Contains(rows[3], "--no-session-persistence") {
 		t.Errorf("summary does not name what was read and what is left out: %q", rows[3])
 	}
-	if code, _, _ := runTL(t, e, "--usage", "--role", "user", path); code != exitNone {
+	if code, _, _ := runFixture(t, e, "--usage", "--role", "user", path); code != exitNone {
 		t.Errorf("--role user has no replies, code %d", code)
 	}
 }
@@ -192,7 +192,7 @@ func TestUsageProviderColumns(t *testing.T) {
 		usageRecord("o1", "gpt-6-luna", "openai", 1_000_000, 0, 0, 1))
 	claudeOnly := writeTranscript("claude-only.jsonl",
 		usageRecord("a2", "claude-opus-5-5", "anthropic", 3_750_000, 0, 0, 1))
-	code, out, errOut := runTL(t, e, "--usage", both, claudeOnly)
+	code, out, errOut := runFixture(t, e, "--usage", both, claudeOnly)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
 	}
@@ -247,7 +247,7 @@ func TestUsageFutureRatesKeepProviderColumnsAndMissingSummary(t *testing.T) {
 		usageRecord("o", "gpt-6-luna", "o", 1_000_000, 0, 0, 1)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runTL(t, e, "--usage", transcriptPath)
+	code, out, errOut := runFixture(t, e, "--usage", transcriptPath)
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%q", code, errOut)
 	}
@@ -286,7 +286,7 @@ func TestUsageRateErrorTextRemainsStable(t *testing.T) {
 			if err := os.WriteFile(transcriptPath, []byte(usageRecord("a", "claude-opus-5-5", "a", 2_500_000, 0, 0, 1)+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, out, _ := runTL(t, e, "--usage", transcriptPath)
+			_, out, _ := runFixture(t, e, "--usage", transcriptPath)
 			if !strings.Contains(out, ratesPath+tc.want) || strings.Contains(out, "parsing time") || strings.Contains(out, "ParseFloat") {
 				t.Fatalf("course error text changed: %q", out)
 			}
@@ -314,7 +314,7 @@ func TestUsageInvalidRateIsReportedAndNotUsed(t *testing.T) {
 	if err := os.WriteFile(transcriptPath, []byte(strings.Join(records, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runTL(t, e, "--usage", transcriptPath)
+	code, out, errOut := runFixture(t, e, "--usage", transcriptPath)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
 	}
@@ -379,7 +379,7 @@ func TestUsageColumnsIncludeReplyProviderWithoutCourse(t *testing.T) {
 	if err := os.WriteFile(transcriptPath, []byte(strings.Join(records, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runTL(t, e, "--usage", transcriptPath)
+	code, out, errOut := runFixture(t, e, "--usage", transcriptPath)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
 	}
@@ -421,7 +421,7 @@ func TestUsageNoRatesColumnsAndSortByAPIPrice(t *testing.T) {
 			}
 			cheap := write("a-cheap.jsonl", "gpt-6-luna", 1_000_000)
 			expensive := write("z-expensive.jsonl", "claude-opus-5-5", 2_500_000)
-			code, out, errOut := runTL(t, e, "--usage", cheap, expensive)
+			code, out, errOut := runFixture(t, e, "--usage", cheap, expensive)
 			if code != 0 {
 				t.Fatalf("code %d, stderr %s", code, errOut)
 			}
@@ -463,7 +463,7 @@ func TestUsageScopeAll(t *testing.T) {
 		{[]string{"--all", "--since", "1m", "--usage"}, "read: " + projects + "/*;", false, true},
 	}
 	for _, c := range cases {
-		_, out, errOut := runTL(t, e, c.args...)
+		_, out, errOut := runFixture(t, e, c.args...)
 		last := lastLine(out)
 		codexIncluded := strings.Contains(last, "codex rollout token_count included")
 		if !strings.Contains(last, c.read) || !strings.Contains(last, "--no-session-persistence") ||
@@ -484,7 +484,7 @@ func TestUsageCodexLastTokens(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runTL(t, e, "--usage", path)
+	code, out, errOut := runFixture(t, e, "--usage", path)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // grepCondition is --grep over the events table: match (RE2, the syntax and case folding of Go's regexp) over
-// who + ' ' + text as written decides, as the file path's regexp does; (?-s) turns off the server's default of a
+// who + ' ' + text as written decides, (?-s) turns off the server's default of a
 // dot matching a newline, which Go's regexp does not. Before it, a prefilter over hay — lowerUTF8 of the same
 // string — keeps the rows that hold the literals every match has (hayPrefilter): where every choice of a group has
 // a piece of three or more characters, its trigrams in the ngram index of hay, which the server answers from the
@@ -144,7 +144,7 @@ func likeEscape(s string) string {
 }
 
 // rawCondition is --raw over the raw lines: match (RE2, the syntax and case folding of Go's regexp) after a
-// case-insensitive search of the literals every match has, as the file path takes them for --grep.
+// case-insensitive search of the literals every match has.
 func rawCondition(pattern string) (string, map[string]string, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {

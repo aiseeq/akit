@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,11 +84,11 @@ func workChildPath(dir string) string {
 // runWorktime runs tl with gaps as wide as the synthetic sessions here need.
 func runWorktime(t *testing.T, e env, args ...string) (int, string, string) {
 	t.Helper()
-	return runTL(t, e, append([]string{"--gap", "15m", "--key-gap", "30m"}, args...)...)
+	return runFixture(t, e, append([]string{"--gap", "15m", "--key-gap", "30m"}, args...)...)
 }
 
 func TestActivitySegmentsSplitAtLongGaps(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.Local)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	got := activitySegments([]time.Time{base, base.Add(40 * time.Minute)}, 15*time.Minute)
 	if len(got) != 2 || got[0].end.Sub(got[0].start) != time.Minute || got[1].end.Sub(got[1].start) != time.Minute {
 		t.Fatalf("segments = %+v", got)
@@ -100,7 +99,7 @@ func TestActivitySegmentsSplitAtLongGaps(t *testing.T) {
 }
 
 func TestActivityGapBoundaryAndMinimumDuration(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	joined := activitySegments([]time.Time{base, base.Add(15 * time.Minute)}, 15*time.Minute)
 	if len(joined) != 1 || joined[0].end.Sub(joined[0].start) != 15*time.Minute {
 		t.Fatalf("events exactly at gap boundary = %+v", joined)
@@ -115,7 +114,7 @@ func TestActivityGapBoundaryAndMinimumDuration(t *testing.T) {
 }
 
 func TestUnionIntervalsDoesNotAddOverlap(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	got := unionIntervals([]interval{{base, base.Add(time.Hour)}, {base.Add(30 * time.Minute), base.Add(90 * time.Minute)},
 		{base.Add(35 * time.Minute), base.Add(45 * time.Minute)}, {base.Add(90 * time.Minute), base.Add(2 * time.Hour)}})
 	if len(got) != 1 || got[0].end.Sub(got[0].start) != 2*time.Hour {
@@ -124,7 +123,7 @@ func TestUnionIntervalsDoesNotAddOverlap(t *testing.T) {
 }
 
 func TestActivityIsClippedToParentWindow(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	got := clipIntervals([]interval{{base.Add(-time.Hour), base.Add(time.Hour)}},
 		interval{base, base.Add(30 * time.Minute)})
 	if len(got) != 1 || !got[0].start.Equal(base) || got[0].end.Sub(got[0].start) != 30*time.Minute {
@@ -197,14 +196,14 @@ func TestWorktimeReportsEachLocalDayAcrossMidnight(t *testing.T) {
 	row := func(at time.Time, text string) string {
 		return `{"type":"user","origin":{"kind":"human"},"timestamp":"` + at.Format(time.RFC3339) + `","message":{"role":"user","content":"` + text + `"}}`
 	}
-	start := time.Date(2026, 4, 5, 23, 55, 0, 0, time.Local)
+	start := time.Date(2026, 10, 5, 23, 55, 0, 0, time.Local)
 	content := row(start, "KEY-123 start") + "\n" + row(start.Add(10*time.Minute), "KEY-123 activity") + "\n"
 	path := filepath.Join(dir, "40000000-0000-4000-8000-000000000004.jsonl")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-04-05T00:00:00+02:00", "--until", "2026-04-07T00:00:00+02:00")
-	if code != 0 || !strings.Contains(out, "2026-04-05\t15m") || !strings.Contains(out, "2026-04-06\t15m") {
+	code, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123", "--since", "2026-10-05T00:00:00+02:00", "--until", "2026-10-07T00:00:00+02:00")
+	if code != 0 || !strings.Contains(out, "2026-10-05\t15m") || !strings.Contains(out, "2026-10-06\t15m") {
 		t.Fatalf("code %d, output:\n%s", code, out)
 	}
 }
@@ -277,19 +276,12 @@ func TestWorktimeCodexTokenCountSyntheticTextPassesRawPrefilter(t *testing.T) {
 }
 
 func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rows []string
-		bad  bool
-	}{
-		{name: "partial last line", bad: true},
-		{name: "string content"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, name := range []string{"partial last line", "string content"} {
+		t.Run(name, func(t *testing.T) {
 			e, dir := workHome(t)
 			start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 			rows := []string{workRecord(t, "user", start, "KEY-123", "human"), workRecord(t, "agent", start.Add(10*time.Minute), "work", "")}
-			if tc.name == "partial last line" {
+			if name == "partial last line" {
 				rows = append(rows, `{"type":"assistant","timestamp":"2026-11-10T09:15:00Z","message":{"role":"assistant"`)
 			} else {
 				rows = append(rows, `{"type":"assistant","timestamp":"2026-11-10T09:12:00Z","message":{"role":"assistant","content":"plain string"}}`)
@@ -299,11 +291,8 @@ func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
 			if code != 0 || !strings.Contains(out, "2026-11-10\t15m\n") || strings.Contains(out, "warning:") {
 				t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 			}
-			if strings.Contains(stderr, "warning:") != tc.bad {
-				t.Fatalf("stderr %q, warning expected %v", stderr, tc.bad)
-			}
-			if tc.bad && !strings.HasSuffix(stderr, "\n") {
-				t.Fatalf("warning is not newline-terminated: %q", stderr)
+			if stderr != "" {
+				t.Fatalf("unexpected worktime diagnostic: %q", stderr)
 			}
 		})
 	}
@@ -371,7 +360,7 @@ func TestWorktimeUsesDefaultSevenDayWindow(t *testing.T) {
 
 func TestWorktimeActivityRolesIncludeToolCallsAndCodexResultRoles(t *testing.T) {
 	for _, role := range []transcript.Role{transcript.Note, transcript.Out} {
-		if !isActivityEvent(role) {
+		if !worktimeActivityRoles[role] {
 			t.Errorf("isActivityEvent(%q) = false", role)
 		}
 	}
@@ -394,14 +383,6 @@ func TestWorktimeMissingParentIDDoesNotUseAdjacentTranscript(t *testing.T) {
 	child := source{Path: childPath, ID: "a1b2c3d4", ParentID: "ffffffff"}
 	if got := parentTranscriptPath(child); got != "" {
 		t.Fatalf("parent path for unrelated id = %q", got)
-	}
-	activities := map[string]sourceActivity{child.Path: {src: child, keyTimes: []time.Time{start.Add(time.Minute)}}}
-	matched := map[string]bool{child.Path: true}
-	if err := loadMissingParentKeys([]source{child}, activities, matched, regexp.MustCompile(`KEY-123`), []string{"KEY-123"}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, loaded := activities[parentPath]; loaded {
-		t.Fatal("adjacent transcript with a different parent ID was loaded")
 	}
 }
 
@@ -428,7 +409,7 @@ func TestWorktimeWaitsAreNotWork(t *testing.T) {
 			workRecord(t, "agent", at.Add(5*time.Minute+30*time.Second), "still waits", ""))
 	}
 	writeWorkFile(t, workParentPath(dir), rows)
-	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	code, out, stderr := runFixture(t, e, "--all", "--worktime", "--grep", "KEY-123")
 	if code != 0 || stderr != "" || out != "2026-11-10\t30m\ntotal\t30m\n" {
 		t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 	}
@@ -653,7 +634,7 @@ func TestWorktimeGapParsingReportsInvalidDuration(t *testing.T) {
 }
 
 func TestKeyWindowsGiveSingleMatchMinimumMinute(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.Local)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	got := keyWindows(sourceActivity{keyTimes: []time.Time{base}, events: []time.Time{base}}, 30*time.Minute)
 	if len(got) != 1 || !got[0].end.Equal(base.Add(time.Minute)) {
 		t.Fatalf("single-match key window = %+v, want one minute", got)
@@ -661,7 +642,7 @@ func TestKeyWindowsGiveSingleMatchMinimumMinute(t *testing.T) {
 }
 
 func TestKeyWindowsIncludeActivityAtExactKeyGapBoundary(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.Local)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	activity := sourceActivity{keyTimes: []time.Time{base}, events: []time.Time{base, base.Add(30 * time.Minute), base.Add(30*time.Minute + time.Second)}}
 	got := keyWindows(activity, 30*time.Minute)
 	if len(got) != 1 || !got[0].start.Equal(base) || !got[0].end.Equal(base.Add(30*time.Minute)) {
@@ -670,7 +651,7 @@ func TestKeyWindowsIncludeActivityAtExactKeyGapBoundary(t *testing.T) {
 }
 
 func TestKeyMatchesAtExactKeyGapStayInOneChunk(t *testing.T) {
-	base := time.Date(2026, 4, 5, 10, 0, 0, 0, time.Local)
+	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	activity := sourceActivity{keyTimes: []time.Time{base, base.Add(30 * time.Minute)},
 		events: []time.Time{base, base.Add(30 * time.Minute), base.Add(time.Hour)}}
 	got := keyWindows(activity, 30*time.Minute)
@@ -726,26 +707,13 @@ func TestWorktimeCodexRolloutRequiresOwnKey(t *testing.T) {
 		}
 		return workRecord(t, "agent", at, "parent work", "")
 	}))
-	parent := source{Path: parentPath, ID: "parent"}
 	keyless := codexLaunchFixture(t, start.Add(20*time.Minute), start.Add(80*time.Minute), "")
 	keyed := codexLaunchFixture(t, start.Add(2*time.Hour), start.Add(3*time.Hour), "brief KEY-123")
-	sources := []source{parent, keyless, keyed}
-	re := regexp.MustCompile(`(?i)\bKEY-123\b`)
-	activities, windows, err := collectActivities(sources, re, []string{"KEY-123"}, 30*time.Minute, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intervals, matched := worktimeIntervals(activities, windows, 15*time.Minute, 30*time.Minute,
-		interval{start.Add(-time.Minute), start.Add(4 * time.Hour)})
-	if !matched {
-		t.Fatal("matched key sessions were not reported")
-	}
-	var duration time.Duration
-	for _, span := range unionIntervals(intervals) {
-		duration += span.end.Sub(span.start)
-	}
-	if duration != time.Hour {
-		t.Fatalf("union duration %s, want 1h (parent + keyed rollout only)", duration)
+	e, _ := workHome(t)
+	probeServe(t, []string{parentPath, keyless.Path, keyed.Path}, nil)
+	code, out, errs := runTL(t, e, "--all", "--codex-ext", "--worktime", "--grep", "KEY-123", "--gap", "15m", "--key-gap", "30m")
+	if code != 0 || !strings.Contains(out, "total\t1h\n") {
+		t.Fatalf("parent and keyed rollout: exit=%d stdout=%q stderr=%q", code, out, errs)
 	}
 }
 
@@ -776,7 +744,7 @@ func TestWorktimeBareKeyUsesWordBoundaries(t *testing.T) {
 		if code != exitNone || stderr != "" || !strings.Contains(out, "no sessions with matching key") {
 			t.Fatalf("code %d, output %q, stderr %q", code, out, stderr)
 		}
-		code, out, stderr = runTL(t, e, "--all", "--grep", "KEY-12")
+		code, out, stderr = runFixture(t, e, "--all", "--grep", "KEY-12")
 		if code != 0 || stderr != "" || !strings.Contains(out, "KEY-123") {
 			t.Fatalf("plain grep changed: code %d, output %q, stderr %q", code, out, stderr)
 		}

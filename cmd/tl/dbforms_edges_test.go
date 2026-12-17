@@ -12,19 +12,14 @@ import (
 	"github.com/aiseeq/akit/transcript"
 )
 
-// sameFormAnswer runs the form over the files and over a database that has them all and wants one answer of both. A
-// call the database gave up on is a failure: its answer is the one of the files.
-func sameFormAnswer(t *testing.T, e env, paths []string, args ...string) (stdout, stderr string) {
+func formAnswer(t *testing.T, e env, paths []string, args ...string) (stdout, stderr string) {
 	t.Helper()
 	srv := httptest.NewServer(newFakeCH(t, paths, nil))
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	fc, fo, fe := runTL(t, e, args...)
-	e.backend = backendDB
 	dc, do, de := runTL(t, e, args...)
-	if fc != 0 || dc != 0 || fo != do || fe != de || strings.Contains(de, "reading files instead") {
-		t.Fatalf("%q\nfiles=%d %q stderr=%q\ndatabase=%d %q stderr=%q", args, fc, fo, fe, dc, do, de)
+	if dc != 0 {
+		t.Fatalf("%q: exit=%d stdout=%q stderr=%q", args, dc, do, de)
 	}
 	return do, de
 }
@@ -41,7 +36,7 @@ func TestDBWorktimeDefaultWindow(t *testing.T) {
 		return workRecord(t, "agent", e.now.Add(after), "work on EDGE-1", "")
 	}
 	writeWorkFile(t, path, []string{record(-sinceDefault - 24*time.Hour), record(-sinceDefault + 24*time.Hour), record(24 * time.Hour)})
-	out, _ := sameFormAnswer(t, e, []string{path}, "--all", "--worktime", "--grep", "EDGE-1")
+	out, _ := formAnswer(t, e, []string{path}, "--all", "--worktime", "--grep", "EDGE-1")
 	day := func(after time.Duration) string {
 		return e.now.Add(after).In(time.Local).Format(time.DateOnly) + "\t15m\n"
 	}
@@ -61,7 +56,7 @@ func TestDBWorktimeWarnsOnlyOfKeyedOrphan(t *testing.T) {
 	for i, text := range []string{"work on EDGE-2", "work on EDGE-2", "work on EDGE-2", "other work"} {
 		writeWorkFile(t, paths[i], []string{workRecord(t, "agent", e.now.Add(-time.Hour), text, "")})
 	}
-	_, stderr := sameFormAnswer(t, e, paths, "--all", "--worktime", "--grep", "EDGE-2")
+	_, stderr := formAnswer(t, e, paths, "--all", "--worktime", "--grep", "EDGE-2")
 	if want := "tl: warning: parent transcript " + keyed + " is missing; subagent uses its own key window\n"; stderr != want {
 		t.Fatalf("stderr %q, want %q", stderr, want)
 	}
@@ -86,7 +81,7 @@ func TestDBOpenQuestionsCodexModeOfBothKinds(t *testing.T) {
 			e := fakeHome(t)
 			path := filepath.Join(filepath.Dir(keyCorpusPath(e, true)), "rollout-2026-10-25T10-00-00-90000000-0000-4000-8000-000000000805.jsonl")
 			writeWorkFile(t, path, tc.lines)
-			if out, _ := sameFormAnswer(t, e, []string{path}, path, "--open-questions"); !strings.Contains(out, tc.want) {
+			if out, _ := formAnswer(t, e, []string{path}, path, "--open-questions"); !strings.Contains(out, tc.want) {
 				t.Fatalf("got %q, want %q", out, tc.want)
 			}
 		})
@@ -100,7 +95,7 @@ func TestDBOpenQuestionsTwoWindowsOfOneRecord(t *testing.T) {
 	const window = `{"type":"tool_use","id":"%","name":"AskUserQuestion","input":{"questions":[{"question":"Window %?"}]}}`
 	one, two := strings.ReplaceAll(window, "%", "1"), strings.ReplaceAll(window, "%", "2")
 	writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m","content":[` + one + `,` + two + `]}}`})
-	out, _ := sameFormAnswer(t, e, []string{path}, path, "--open-questions")
+	out, _ := formAnswer(t, e, []string{path}, path, "--open-questions")
 	if strings.Count(out, "\n") != 2 || !strings.Contains(out, "Window 1?") || !strings.Contains(out, "Window 2?") {
 		t.Fatalf("got %q", out)
 	}
@@ -112,7 +107,7 @@ func TestDBOpenQuestionsSortedAcrossSessions(t *testing.T) {
 	late, early := edgePath(e, "000000000807"), edgePath(e, "000000000808")
 	writeWorkFile(t, late, []string{workRecord(t, "agent", e.now.Add(-time.Hour), "Later?", "")})
 	writeWorkFile(t, early, []string{workRecord(t, "agent", e.now.Add(-2*time.Hour), "Earlier?", "")})
-	out, _ := sameFormAnswer(t, e, []string{late, early}, late, early, "--open-questions")
+	out, _ := formAnswer(t, e, []string{late, early}, late, early, "--open-questions")
 	if first, second := strings.Index(out, "Earlier?"), strings.Index(out, "Later?"); first < 0 || second < first {
 		t.Fatalf("got %q", out)
 	}
@@ -127,7 +122,7 @@ func TestDBOpenQuestionsWithoutTime(t *testing.T) {
 		workRecord(t, "agent", time.Time{}, "Timeless?", ""),
 		workRecord(t, "user", time.Time{}, "Yes.", "human"),
 	})
-	out, _ := sameFormAnswer(t, e, []string{path}, path, "--open-questions")
+	out, _ := formAnswer(t, e, []string{path}, path, "--open-questions")
 	if strings.Count(out, " открыт ") != 2 || strings.Contains(out, "1970-") || !strings.HasPrefix(out, "0001-") {
 		t.Fatalf("got %q", out)
 	}

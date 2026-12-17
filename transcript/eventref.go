@@ -109,7 +109,7 @@ func FindEvents(ref string, roots EventRoots, candidates ...[]Source) (Source, i
 // FindEventsInFiles resolves an event reference against a supplied transcript file list. If a selected file has
 // rotated off disk, client supplies its stored events when the requested line is in the events table.
 func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files []transcriptdb.File, client EventDBReader, options EventLookupOptions) (Source, int, []Event, error) {
-	if files == nil && client == nil && !options.DatabaseOnly {
+	if files == nil && client == nil && !options.DatabaseOnly { //nolint:nil-slice // An explicit empty list excludes all disk candidates.
 		return FindEvents(ref, roots)
 	}
 	source, line, roots, candidates, err := resolveEventInFiles(ref, roots, files, options)
@@ -574,7 +574,7 @@ func findEventSource(id string, roots EventRoots, candidates ...[]Source) (Sourc
 			}
 		}
 	}
-	path, ok, aliveErr, err := liveSessionPath(id, roots)
+	path, ok, aliveErr, err := liveSessionPath(id, roots, candidates)
 	if err != nil {
 		return Source{}, err
 	}
@@ -715,7 +715,7 @@ func sourceMatchesID(source Source, id string) bool {
 	return strings.HasPrefix(eventSourceID(source), id)
 }
 
-func liveSessionPath(id string, roots EventRoots) (string, bool, error, error) {
+func liveSessionPath(id string, roots EventRoots, candidates [][]Source) (string, bool, error, error) {
 	if roots.Home == "" {
 		return "", false, nil, nil
 	}
@@ -723,7 +723,7 @@ func liveSessionPath(id string, roots EventRoots) (string, bool, error, error) {
 	if in, ok := alive[id]; ok {
 		projects := session.ProjectsDir(roots.Home)
 		if roots.databaseOnly {
-			path, err := session.TranscriptPath(projects, in.SessionID)
+			path, err := indexedLivePath(projects, in.SessionID, candidates)
 			if err != nil {
 				return "", false, aliveErr, fmt.Errorf("session %s: %w", id, err)
 			}
@@ -736,6 +736,34 @@ func liveSessionPath(id string, roots EventRoots) (string, bool, error, error) {
 		return t.Path, true, aliveErr, nil
 	}
 	return "", false, aliveErr, nil
+}
+
+// indexedLivePath applies the live session's newest-copy rule only to indexed
+// paths. Equal modification times keep the lexically first project.
+func indexedLivePath(projects, id string, candidates [][]Source) (string, error) {
+	var path string
+	var newest int64
+	for _, group := range candidates {
+		for _, src := range group {
+			if filepath.Base(src.Path) != id+".jsonl" || filepath.Dir(filepath.Dir(src.Path)) != projects {
+				continue
+			}
+			info, err := os.Stat(src.Path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("stat indexed live transcript: %w", err)
+			}
+			if mt := info.ModTime().UnixNano(); path == "" || mt > newest || mt == newest && src.Path < path {
+				path, newest = src.Path, mt
+			}
+		}
+	}
+	if path == "" {
+		return "", ErrLiveSessionNotInCandidates
+	}
+	return path, nil
 }
 
 func eventTranscriptPaths(id string, roots EventRoots) ([]string, error) {

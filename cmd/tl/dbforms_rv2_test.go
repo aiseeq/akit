@@ -4,13 +4,10 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aiseeq/akit/transcript"
 )
 
 // Regression checks for the second review's synthetic cases.
@@ -38,59 +35,9 @@ func TestReview2SyntheticPrefilter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "test.jsonl")
-			if strings.HasPrefix(tc.name, "codex-") {
-				p = filepath.Join(t.TempDir(), ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-90000000-0000-4000-8000-000000000700.jsonl")
-			}
-			writeWorkFile(t, p, tc.raw)
-			re := regexp.MustCompile("(?i)" + worktimePattern(tc.key))
-			literals, err := worktimePrefilter(worktimePattern(tc.key))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var all, filtered []string
-			_, err = transcript.Read(p, nil, func(ev transcript.Event) {
-				if isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
-					all = append(all, ev.Who+" "+ev.Shown())
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = transcript.ReadWithTools(p, worktimeKeep(literals), func(ev transcript.Event) {
-				if isKeyEvent(ev.Role) && re.MatchString(ev.Who+" "+ev.Shown()) {
-					filtered = append(filtered, ev.Who+" "+ev.Shown())
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("literals=%q all=%q filtered=%q", literals, all, filtered)
-			if len(all) != 1 || strings.Join(all, "\n") != strings.Join(filtered, "\n") {
-				t.Fatalf("filtered events differ: all=%q filtered=%q", all, filtered)
-			}
-		})
-	}
-}
-
-func TestReview2RawPrefilterOnlyKeepsRelevantEscapes(t *testing.T) {
-	cases := []struct {
-		name    string
-		raw     string
-		literal string
-		keep    bool
-	}{
-		{"unrelated unicode escape", `{"message":"hello \u4e2d"}`, "TL_BACKEND", false},
-		{"escaped matching ascii", `{"message":"\u0046OO"}`, "FOO", true},
-		{"escaped matching unicode", `{"message":"\u0130"}`, "İ", true},
-		{"escaped space without phrase", `{"message":"hello\nworld"}`, "TL_BACKEND", false},
-		{"unrelated tool marker", `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"notes.txt"}}]}}`, "TL_BACKEND", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := worktimeKeep([]string{tc.literal})([]byte(tc.raw), transcript.ToolNames{})
-			if got != tc.keep {
-				t.Fatalf("worktimeKeep(%q, %q) = %v, want %v", tc.raw, tc.literal, got, tc.keep)
+			e := keyCorpus(t, strings.HasPrefix(tc.name, "codex-"), tc.raw)
+			if code, out := keyAnswer(t, e, tc.key); code != 0 || !strings.Contains(out, "total\t15m") {
+				t.Fatalf("key %q: exit=%d stdout=%q", tc.key, code, out)
 			}
 		})
 	}
@@ -104,13 +51,9 @@ func TestDBWorktimeNoLiteralFallback(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	fc, fo, fe := runTL(t, e, "--all", "--worktime", "--grep", "[a-z]+")
-	e.backend = backendDB
 	dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "[a-z]+")
-	t.Logf("files=%d %q %q db=%d %q %q", fc, fo, fe, dc, dout, de)
-	if fc != dc || fo != dout || strings.Contains(de, "reading files instead") || !slices.Contains(ch.requests(), "worktime") {
-		t.Fatalf("no-literal regexp was not answered from the database: files=%d %q (%q), db=%d %q (%q)", fc, fo, fe, dc, dout, de)
+	if dc != 0 || !strings.Contains(dout, "total\t15m") || !slices.Contains(ch.requests(), "worktime") {
+		t.Fatalf("no literal: exit=%d stdout=%q stderr=%q", dc, dout, de)
 	}
 }
 
@@ -136,7 +79,10 @@ func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dbPath{c: c, ctx: context.Background(), files: files}
+	d := &dbPath{c: c, ctx: context.Background(), files: files, filesByID: map[uint64]*dbFile{}}
+	for _, f := range files {
+		d.filesByID[f.id] = f
+	}
 	if err := d.loadFileStarts(); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +121,7 @@ func TestReview2UntilStartRows(t *testing.T) {
 			}
 			// loaded before the stored starts and modified after --until: only raw tells whether it starts after it
 			f := &dbFile{id: ch.files[0].id, path: p, first: tc.first, mtime: cutoff.Add(time.Hour), lines: len(tc.raw)}
-			d := &dbPath{c: c, ctx: context.Background(), opts: options{until: cutoff}, files: map[string]*dbFile{p: f}}
+			d := &dbPath{c: c, ctx: context.Background(), opts: options{until: cutoff}, files: map[string]*dbFile{p: f}, filesByID: map[uint64]*dbFile{f.id: f}}
 			if err := d.loadFileStarts(); err != nil {
 				t.Fatal(err)
 			}
@@ -195,13 +141,9 @@ func TestReview2CodexEventMode(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	fc, fo, fe := runTL(t, e, p, "--open-questions")
-	e.backend = backendDB
 	dc, dout, de := runTL(t, e, p, "--open-questions")
-	t.Logf("files=%d %q %q db=%d %q %q", fc, fo, fe, dc, dout, de)
-	if fc != dc || fo != dout || strings.Contains(de, "reading files instead") {
-		t.Fatalf("DB must parse event_msg like files: files=%d %q (%q), db=%d %q (%q)", fc, fo, fe, dc, dout, de)
+	if dc != 0 || !strings.Contains(dout, "Proceed?") {
+		t.Fatalf("event_msg: exit=%d stdout=%q stderr=%q", dc, dout, de)
 	}
 }
 
@@ -215,13 +157,9 @@ func TestReview2FoldAndCaseRegexp(t *testing.T) {
 			srv := httptest.NewServer(ch)
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			e.backend = backendFiles
-			fc, fo, fe := runTL(t, e, "--all", "--worktime", "--grep", tc.key)
-			e.backend = backendDB
 			dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", tc.key)
-			t.Logf("files=%d %q %q db=%d %q %q", fc, fo, fe, dc, dout, de)
-			if fc != dc || fo != dout || strings.Contains(de, "reading files instead") {
-				t.Fatalf("DB differs: files=%d %q (%q), db=%d %q (%q)", fc, fo, fe, dc, dout, de)
+			if dc != 0 || !strings.Contains(dout, "total\t15m") {
+				t.Fatalf("key %q: exit=%d stdout=%q stderr=%q", tc.key, dc, dout, de)
 			}
 		})
 	}

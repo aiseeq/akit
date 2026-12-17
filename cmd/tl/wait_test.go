@@ -1,12 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +47,6 @@ func claudeWaitRows(specs []struct {
 
 func TestWaitClaudePercentilesAndFiltering(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	specs := make([]struct {
 		command string
 		delay   int
@@ -86,15 +82,15 @@ func TestWaitClaudePercentilesAndFiltering(t *testing.T) {
 		}{command: "tk done task", delay: 1, output: false},
 	)
 	path := writeWaitTranscript(t, e, "wait-claude.jsonl", claudeWaitRows(specs))
-	code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "10000\n" || !strings.Contains(errOut, "20 wait event(s)") {
 		t.Errorf("q50 code=%d out=%q stderr=%q", code, out, errOut)
 	}
-	code, out, errOut = runTL(t, e, "--wait=tk done", "--q=95", path)
+	code, out, errOut = runFixture(t, e, "--wait=tk done", "--q=95", path)
 	if code != 0 || out != "19000\n" {
 		t.Errorf("q95 code=%d out=%q stderr=%q", code, out, errOut)
 	}
-	code, out, errOut = runTL(t, e, "--wait", "tk note", "--q", "95", path)
+	code, out, errOut = runFixture(t, e, "--wait", "tk note", "--q", "95", path)
 	if code != 3 || out != "" || !strings.Contains(errOut, "0 wait event") {
 		t.Errorf("SUB code=%d out=%q stderr=%q", code, out, errOut)
 	}
@@ -147,7 +143,6 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 	}
 
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	specs := []struct {
 		command string
 		delay   int
@@ -176,11 +171,11 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 		)
 	}
 	path := writeWaitTranscript(t, e, "loop-wait.jsonl", claudeWaitRows(specs))
-	code, out, errOut := runTL(t, e, "--wait", "glint rules", "--q", "95", path)
+	code, out, errOut := runFixture(t, e, "--wait", "glint rules", "--q", "95", path)
 	if code != 0 || out != "1000\n" || !strings.Contains(errOut, "22 wait event(s)") {
 		t.Errorf("--wait code=%d out=%q stderr=%q; want 22 non-loop program events", code, out, errOut)
 	}
-	code, out, errOut = runTL(t, e, "--wait-all", path)
+	code, out, errOut = runFixture(t, e, "--wait-all", path)
 	want := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly) + "\tglint\trules\t22\t22000\t1000\t1000"
 	if code != 0 || !strings.Contains(out, want) {
 		t.Errorf("--wait-all code=%d out=%q stderr=%q; want row %q", code, out, errOut, want)
@@ -236,12 +231,11 @@ func TestWaitAllUsesFirstWrapperWhenCommandHasNoProgram(t *testing.T) {
 
 func TestWaitAllCLIWindowIncludesCompletionAfterUntil(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	path := writeWaitTranscript(t, e, "midnight.jsonl", strings.Join([]string{
 		`{"type":"assistant","timestamp":"2026-10-25T23:59:59Z","message":{"id":"m","content":[{"type":"tool_use","id":"cross","name":"Bash","input":{"command":"alpha build"}}]}}`,
 		`{"type":"user","timestamp":"2026-10-26T00:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"cross","content":"ok"}]}}`,
 	}, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
+	code, out, errOut := runFixture(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
 	start, _ := time.Parse(time.RFC3339, "2026-10-25T23:59:59Z")
 	want := start.Local().Format(time.DateOnly) + "\talpha\tbuild\t1\t3000\t3000\t3000"
 	if code != 0 || !strings.Contains(out, want) || strings.Contains(errOut, "read "+path) {
@@ -251,7 +245,6 @@ func TestWaitAllCLIWindowIncludesCompletionAfterUntil(t *testing.T) {
 
 func TestWaitAllCLIWindowIncludesCodexSessionPollAfterUntil(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	rows := []string{
 		`{"timestamp":"2026-10-25T23:59:10Z","type":"response_item","payload":{"type":"function_call","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"alpha build\"}"}}`,
 		`{"timestamp":"2026-10-25T23:59:40Z","type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"Process running with session ID 4242\nOutput:\nrunning"}}`,
@@ -259,7 +252,7 @@ func TestWaitAllCLIWindowIncludesCodexSessionPollAfterUntil(t *testing.T) {
 		`{"timestamp":"2026-10-26T00:00:10Z","type":"response_item","payload":{"type":"function_call_output","call_id":"b","output":"Process exited with code 0\nOutput:\ndone"}}`,
 	}
 	path := writeWaitTranscript(t, e, "rollout-cross.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
+	code, out, errOut := runFixture(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
 	start, _ := time.Parse(time.RFC3339, "2026-10-25T23:59:10Z")
 	want := start.Local().Format(time.DateOnly) + "\talpha\tbuild\t1\t60000\t60000\t60000"
 	if code != 0 || !strings.Contains(out, want) || strings.Contains(errOut, "read "+path) {
@@ -269,7 +262,6 @@ func TestWaitAllCLIWindowIncludesCodexSessionPollAfterUntil(t *testing.T) {
 
 func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	rows := []string{
 		`{"timestamp":"2026-10-25T23:59:10Z","type":"response_item","payload":{"type":"function_call","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"alpha build\"}"}}`,
 		`{"timestamp":"2026-10-25T23:59:40Z","type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"Process running with session ID 4242\\nOutput:\\nrunning"}}`,
@@ -279,7 +271,7 @@ func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T)
 		`{"timestamp":"2026-10-26T00:00:10Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"Process exited with code 0\\nOutput:\\ndone"}}`,
 	}
 	path := writeWaitTranscript(t, e, "rollout-reused.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
+	code, out, errOut := runFixture(t, e, "--wait-all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z", path)
 	if code != 0 || out != "" || strings.Contains(errOut, "read "+path) {
 		t.Fatalf("reused session window = (%d, %q, %q), want no alpha row", code, out, errOut)
 	}
@@ -287,7 +279,6 @@ func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T)
 
 func TestWaitAllWindowMatchesDayRowsFromUnwindowedMixedTranscripts(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	claude := writeWaitTranscript(t, e, "claude.jsonl", claudeWaitRows([]struct {
 		command string
 		delay   int
@@ -305,7 +296,7 @@ func TestWaitAllWindowMatchesDayRowsFromUnwindowedMixedTranscripts(t *testing.T)
 		`{"timestamp":"2026-10-27T00:00:05Z","type":"response_item","payload":{"type":"function_call_output","call_id":"d","output":"done"}}`,
 	}
 	codex := writeWaitTranscript(t, e, "rollout-mixed.jsonl", strings.Join(codexRows, "\n")+"\n")
-	allCode, allOut, allErr := runTL(t, e, "--wait-all", claude, codex)
+	allCode, allOut, allErr := runFixture(t, e, "--wait-all", claude, codex)
 	if allCode != 0 || strings.Contains(allErr, "read "+claude) || strings.Contains(allErr, "read "+codex) {
 		t.Fatalf("unwindowed mixed wait-all = (%d, %q, %q)", allCode, allOut, allErr)
 	}
@@ -316,7 +307,7 @@ func TestWaitAllWindowMatchesDayRowsFromUnwindowedMixedTranscripts(t *testing.T)
 				want = append(want, line)
 			}
 		}
-		code, got, errOut := runTL(t, e, "--wait-all", "--since", localMidnight(day), "--until", localMidnight(nextDate(day)), claude, codex)
+		code, got, errOut := runFixture(t, e, "--wait-all", "--since", localMidnight(day), "--until", localMidnight(nextDate(day)), claude, codex)
 		if code != 0 || strings.Contains(errOut, "read "+claude) || strings.Contains(errOut, "read "+codex) || strings.TrimSpace(got) != strings.Join(want, "\n") {
 			t.Errorf("window %s = (%d, %q, %q), unwindowed day rows = %q", day, code, got, errOut, strings.Join(want, "\n"))
 		}
@@ -339,44 +330,8 @@ func localMidnight(day string) string {
 	return time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.Local).Format(time.RFC3339)
 }
 
-func TestWaitAllCLIReadErrorKeepsReadableRowsAndWaitExitCode(t *testing.T) {
-	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	var specs []struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}
-	for i := 1; i <= 20; i++ {
-		specs = append(specs, struct {
-			command string
-			delay   int
-			bg      bool
-			output  bool
-		}{command: "alpha build", delay: i, output: true})
-	}
-	good := writeWaitTranscript(t, e, "good.jsonl", claudeWaitRows(specs))
-	bad := filepath.Join(t.TempDir(), "bad.jsonl")
-	if err := os.Mkdir(bad, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	waitCode, waitOut, _ := runTL(t, e, "--wait", "alpha", "--q", "95", good, bad)
-	allCode, allOut, allErr := runTL(t, e, "--wait-all", good, bad)
-	if waitCode != 0 || waitOut != "19000\n" {
-		t.Fatalf("baseline --wait = (%d, %q), want 0/19000", waitCode, waitOut)
-	}
-	if allCode != waitCode || !strings.Contains(allOut, "\talpha\tbuild\t20\t210000\t19000\t20000\n") {
-		t.Fatalf("partial --wait-all = (%d, %q), want readable rows and code %d", allCode, allOut, waitCode)
-	}
-	if lines := strings.Split(strings.TrimSpace(allErr), "\n"); len(lines) != 1 || !strings.Contains(allErr, bad) || !strings.Contains(allErr, "read") {
-		t.Fatalf("--wait-all error diagnostic = %q, want one line with path and cause", allErr)
-	}
-}
-
 func TestWaitAllRepeatedWrapperUsesUnclassifiedRow(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	specs := make([]struct {
 		command string
 		delay   int
@@ -392,8 +347,8 @@ func TestWaitAllRepeatedWrapperUsesUnclassifiedRow(t *testing.T) {
 		}{command: "head -n 1 f | head -n 1", delay: 1, output: true}
 	}
 	path := writeWaitTranscript(t, e, "wrappers.jsonl", claudeWaitRows(specs))
-	waitCode, waitOut, _ := runTL(t, e, "--wait", "head", "--q", "95", path)
-	allCode, allOut, errOut := runTL(t, e, "--wait-all", path)
+	waitCode, waitOut, _ := runFixture(t, e, "--wait", "head", "--q", "95", path)
+	allCode, allOut, errOut := runFixture(t, e, "--wait-all", path)
 	if waitCode != 3 || waitOut != "" {
 		t.Fatalf("--wait head = (%d, %q), want no samples", waitCode, waitOut)
 	}
@@ -511,32 +466,6 @@ func TestWaitAllKeepsMidnightCrossingOnStartDay(t *testing.T) {
 	}
 }
 
-func TestWaitAllReadErrorMatchesWait(t *testing.T) {
-	e := fakeHome(t)
-	path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "unreadable.jsonl")
-	if err := os.Mkdir(path, 0o755); err != nil { // a directory at the transcript path reliably fails to read, including as root
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"--wait", "alpha"}, {"--wait-all"}} {
-		opts, err := parseArgs(append(args, path), e.now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := scan([]source{{Path: path}}, opts, e.home)
-		if err != nil || len(res.errs) != 1 {
-			t.Fatalf("scan %v: errs=%v, err=%v; want one unreadable transcript", args, res.errs, err)
-		}
-	}
-	waitCode, waitOut, _ := runTL(t, e, "--wait", "alpha", path)
-	allCode, allOut, allErr := runTL(t, e, "--wait-all", path)
-	if allCode != waitCode || allOut != waitOut {
-		t.Fatalf("--wait-all read error = (%d, %q), --wait = (%d, %q)", allCode, allOut, waitCode, waitOut)
-	}
-	if lines := strings.Split(strings.TrimSpace(allErr), "\n"); len(lines) != 1 || !strings.Contains(allErr, path) || !strings.Contains(allErr, "read") {
-		t.Fatalf("read error diagnostic = %q, want one line with path and cause", allErr)
-	}
-}
-
 func runWaitTrackerForSpecs(base time.Time, specs []waitAllTestSpec, program, sub, day string) []time.Duration {
 	filtered := newWaitTracker(options{waitProg: program, waitSub: sub})
 	for i, s := range specs {
@@ -559,7 +488,6 @@ func runWaitTrackerForSpecs(base time.Time, specs []waitAllTestSpec, program, su
 
 func TestWaitStartsAfterEarlierSerialCallInSameMessage(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	rows := []string{
 		waitRow("assistant", 0, `"id":"a","name":"Bash","input":{"command":"tk done one"}`, "m", ""),
 		waitRow("user", 23, `"tool_use_id":"a","content":"ok"`, "", ""),
@@ -572,7 +500,9 @@ func TestWaitStartsAfterEarlierSerialCallInSameMessage(t *testing.T) {
 	}
 	path := writeWaitTranscript(t, e, "sequential.jsonl", strings.Join(rows, "\n")+"\n")
 	roles := map[transcript.Role]bool{transcript.Cmd: true, transcript.Out: true}
-	_, waits, _, _, err := (&filter{opts: options{waitProg: "tk", waitSub: "done", roles: roles}}).file(source{Path: path})
+	events, err := readWaitEventsFrom(path, strings.NewReader(strings.Join(rows, "\n")+"\n"))
+	opts := options{waitProg: "tk", waitSub: "done", roles: roles}
+	waits, _ := (&filter{opts: opts}).trackWaits(events, newWaitTracker(opts))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -678,218 +608,17 @@ func readWaits(t *testing.T, e env, name string, rows []string) []time.Duration 
 	t.Helper()
 	path := writeWaitTranscript(t, e, name, strings.Join(rows, "\n")+"\n")
 	roles := map[transcript.Role]bool{transcript.Cmd: true, transcript.Out: true}
-	_, waits, _, _, err := (&filter{opts: options{waitProg: "tk", waitSub: "done", roles: roles}}).file(source{Path: path})
+	events, err := readWaitEventsFrom(path, strings.NewReader(strings.Join(rows, "\n")+"\n"))
+	opts := options{waitProg: "tk", waitSub: "done", roles: roles}
+	waits, _ := (&filter{opts: opts}).trackWaits(events, newWaitTracker(opts))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return waits
 }
 
-func TestWaitCacheColdWarmChangedAndCodeFingerprint(t *testing.T) {
+func TestWaitRepeatedCallID(t *testing.T) {
 	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	spec := []struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{{"tk done one", 1, false, true}, {"tk done two", 2, false, true}, {"tk done three", 3, false, true}}
-	path := writeWaitTranscript(t, e, "cache.jsonl", claudeWaitRows(spec))
-	args := []string{"--wait", "tk done", "--q", "50", path}
-	code, cold, coldErr := runTL(t, e, args...)
-	if code != 0 || cold != "2000\n" || !strings.Contains(coldErr, "3 wait event(s)") {
-		t.Fatalf("cold = (%d, %q, %q)", code, cold, coldErr)
-	}
-	code, warm, warmErr := runTL(t, e, args...)
-	if code != 0 || warm != cold || !strings.Contains(warmErr, "3 wait event(s)") {
-		t.Fatalf("warm = (%d, %q, %q), cold %q", code, warm, warmErr, cold)
-	}
-	cache := newWaitCache(io.Discard)
-	if !cache.valid(path) {
-		t.Fatal("cold call did not save a usable entry")
-	}
-	oldKey, err := cache.key(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldKey.Version--
-	cache.saveRecord(oldKey, nil)
-	if cache.valid(path) {
-		t.Fatal("cache entry from the previous wait rule version was accepted")
-	}
-	otherCode := &waitCache{dir: cache.dir, code: "different-code"}
-	if otherCode.valid(path) {
-		t.Fatal("entry from another code fingerprint was accepted")
-	}
-	// Ключ ловит каждое поле отдельно. Тот же размер, другой mtime: задержки 1, 5, 6 вместо 1, 2, 3 —
-	// строки той же длины, p50 сдвигается с 2 до 5 с.
-	sameSize := []struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{{"tk done one", 1, false, true}, {"tk done two", 5, false, true}, {"tk done three", 6, false, true}}
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(claudeWaitRows(sameSize)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stamp := before.ModTime().Add(time.Hour)
-	if err := os.Chtimes(path, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	if after, err := os.Stat(path); err != nil || after.Size() != before.Size() {
-		t.Fatalf("same-size rewrite changed the size: %v", err)
-	}
-	if code, out, errOut := runTL(t, e, args...); code != 0 || out != "5000\n" || !strings.Contains(errOut, "3 wait event(s)") {
-		t.Fatalf("same size, new mtime = (%d, %q, %q)", code, out, errOut)
-	}
-	withMore := append(spec, struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{"tk done four", 4, false, true}, struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{"tk done five", 5, false, true})
-	if err := os.WriteFile(path, []byte(claudeWaitRows(withMore)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Другой размер, тот же mtime: дописанные вызовы сдвигают p50 с 5 до 3 с.
-	if err := os.Chtimes(path, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	code, changed, changedErr := runTL(t, e, args...)
-	if code != 0 || changed != "3000\n" || !strings.Contains(changedErr, "5 wait event(s)") || !cache.valid(path) {
-		t.Fatalf("changed = (%d, %q, %q)", code, changed, changedErr)
-	}
-}
-
-func TestWaitCacheSkipsTranscriptChangedDuringRead(t *testing.T) {
-	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	spec := []struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{{"tk done one", 1, false, true}, {"tk done two", 2, false, true}, {"tk done three", 3, false, true}}
-	more := append(spec, struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{"tk done four", 4, false, true}, struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{"tk done five", 5, false, true})
-	path := writeWaitTranscript(t, e, "live.jsonl", claudeWaitRows(spec))
-	appended := false
-	afterWaitRead = func(read string) {
-		if read == path && !appended {
-			appended = true
-			if err := os.WriteFile(path, []byte(claudeWaitRows(more)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	t.Cleanup(func() { afterWaitRead = func(string) {} })
-	args := []string{"--wait", "tk done", "--q", "50", path}
-	// Первый вызов прочёл три вызова, файл тем временем дописан до пяти: его ответ — по прочитанному,
-	// а запись не сохраняется, и второй вызов читает файл заново.
-	if code, out, errOut := runTL(t, e, args...); code != 0 || out != "2000\n" || !strings.Contains(errOut, "3 wait event(s)") {
-		t.Fatalf("during append = (%d, %q, %q)", code, out, errOut)
-	}
-	if code, out, errOut := runTL(t, e, args...); code != 0 || out != "3000\n" || !strings.Contains(errOut, "5 wait event(s)") {
-		t.Fatalf("after append = (%d, %q, %q), want 3000 from a fresh read", code, out, errOut)
-	}
-}
-
-func TestWaitCacheCorruptionAndWindowSemantics(t *testing.T) {
-	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	specs := []struct {
-		command string
-		delay   int
-		bg      bool
-		output  bool
-	}{
-		{"tk done one", 1, false, true}, {"busy two", 2, false, true},
-		{"tk done three", 3, false, true}, {"tk done four", 4, false, true},
-	}
-	path := writeWaitTranscript(t, e, "window.jsonl", claudeWaitRows(specs))
-	queries := [][]string{
-		{"--wait", "tk done", "--since", "10:00:02", "--until", "10:00:08", "--q", "50", path},
-		{"--wait", "busy", "--since", "10:00:02", "--until", "10:00:08", "--q", "50", path},
-		{"--wait", "tk done", "--since", "10:00:00", "--until", "10:00:01", "--q", "50", path},
-	}
-	missLine := regexp.MustCompile(`(?m)^tl: wait cache: \d+ of \d+ transcript\(s\) read without cache.*\n`)
-	for i, args := range queries {
-		codeCold, outCold, errCold := runTL(t, e, args...)
-		codeWarm, outWarm, errWarm := runTL(t, e, args...)
-		if codeCold != codeWarm || outCold != outWarm || missLine.ReplaceAllString(errCold, "") != errWarm {
-			t.Errorf("query %q cold=(%d,%q,%q) warm=(%d,%q,%q)", args, codeCold, outCold, errCold, codeWarm, outWarm, errWarm)
-		}
-		if i == 0 && !missLine.MatchString(errCold) {
-			t.Errorf("first cold call does not report the cache miss: %q", errCold)
-		}
-	}
-	cache := newWaitCache(io.Discard)
-	record := cache.recordPath(path)
-	if err := os.WriteFile(record, []byte("broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, errOut := runTL(t, e, queries[0]...)
-	if code != 3 || strings.Contains(errOut, "unavailable") || !missLine.MatchString(errOut) {
-		t.Fatalf("corrupt entry result = (%d, %q)", code, errOut)
-	}
-	if !cache.valid(path) {
-		t.Fatal("corrupt entry was not replaced")
-	}
-	cachePath := cache.recordPath(path)
-	data, err := os.ReadFile(cachePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data[len(data)-1] ^= 1
-	if err := os.WriteFile(cachePath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Заголовок цел, события испорчены: допуск запись примет, но чтение событий даст промах и перечтёт транскрипт.
-	// Запрос — с ответом (tk done 1, 3, 4 с): пустой список событий вместо промаха ответ бы изменил.
-	full := []string{"--wait", "tk done", "--q", "50", path}
-	wantCode, wantOut, wantErr := runTL(t, e, full...)
-	if wantCode != 0 || wantOut != "3000\n" {
-		t.Fatalf("full window = (%d, %q, %q), want 3000", wantCode, wantOut, wantErr)
-	}
-	if _, _, err := cache.load(path, true); err != nil {
-		t.Fatalf("damaged payload was not rewritten: %v", err)
-	}
-	if err := os.WriteFile(cachePath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := cache.load(path, true); !errors.Is(err, errWaitCacheDecode) {
-		t.Fatalf("damaged payload decoded: %v", err)
-	}
-	code, out, errOut := runTL(t, e, full...)
-	if code != wantCode || out != wantOut || errOut != wantErr {
-		t.Fatalf("damaged payload result = (%d, %q, %q), want (%d, %q, %q)", code, out, errOut, wantCode, wantOut, wantErr)
-	}
-	if _, state, err := cache.load(path, true); err != nil || state != waitCacheHit {
-		t.Fatalf("damaged payload was not replaced: %v", err)
-	}
-}
-
-func TestWaitCachePreservesRepeatedCallIDSemantics(t *testing.T) {
-	e := fakeHome(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	duplicate := strings.Join([]string{
 		`{"type":"assistant","timestamp":"2026-10-25T09:59:58Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"same","name":"Bash","input":{"command":"tk done duplicate"}}]}}`,
 		`{"type":"assistant","timestamp":"2026-10-25T09:59:59Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"same","name":"Bash","input":{"command":"tk done duplicate"}}]}}`,
@@ -903,10 +632,9 @@ func TestWaitCachePreservesRepeatedCallIDSemantics(t *testing.T) {
 	}{{"tk done one", 1, false, true}, {"tk done two", 2, false, true}, {"tk done three", 3, false, true}}
 	path := writeWaitTranscript(t, e, "repeat.jsonl", duplicate+"\n"+claudeWaitRows(specs))
 	args := []string{"--wait", "tk done", "--q", "50", path}
-	codeCold, cold, errCold := runTL(t, e, args...)
-	codeWarm, warm, errWarm := runTL(t, e, args...)
-	if codeCold != 0 || codeWarm != codeCold || cold != "2000\n" || warm != cold || (!strings.Contains(errCold, "3 wait event(s)") || !strings.Contains(errWarm, "3 wait event(s)")) {
-		t.Fatalf("cold=(%d,%q,%q) warm=(%d,%q,%q)", codeCold, cold, errCold, codeWarm, warm, errWarm)
+	code, out, errs := runFixture(t, e, args...)
+	if code != 0 || out != "2000\n" || !strings.Contains(errs, "3 wait event(s)") {
+		t.Fatalf("repeated ID: exit=%d stdout=%q stderr=%q", code, out, errs)
 	}
 }
 
@@ -938,7 +666,7 @@ func TestWaitCodexAndInsufficientData(t *testing.T) {
 		{events: 20, q: "95", code: 0, out: "1000\n"},
 	} {
 		path := writeWaitTranscript(t, e, fmt.Sprintf("rollout-synthetic-%d.jsonl", tc.events), codexWaitRows(tc.events))
-		code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", tc.q, path)
+		code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", tc.q, path)
 		if code != tc.code || out != tc.out || !strings.Contains(errOut, tc.errOut) {
 			t.Errorf("events=%d q=%s: code=%d out=%q stderr=%q", tc.events, tc.q, code, out, errOut)
 		}
@@ -956,13 +684,9 @@ func TestWaitCodexUsesCompletedCommand(t *testing.T) {
 		)
 	}
 	path := writeWaitTranscript(t, e, "rollout-completed.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, stderr := runTL(t, e, "--wait", "sub", "--q", "50", path)
+	code, out, stderr := runFixture(t, e, "--wait", "sub", "--q", "50", path)
 	if code != 3 || !strings.Contains(stderr, "0 wait event(s)") || out != "" {
 		t.Fatalf("concatenated command counted as clean sub: (%d, %q, %q)", code, out, stderr)
-	}
-	code, out, stderr = runTL(t, e, "--wait", "sub", "--q", "50", path)
-	if code != 3 || !strings.Contains(stderr, "0 wait event(s)") || out != "" {
-		t.Fatalf("cached concatenated command counted as clean sub: (%d, %q, %q)", code, out, stderr)
 	}
 }
 
@@ -980,13 +704,9 @@ func TestWaitCodexUsesItemCompletionTime(t *testing.T) {
 		)
 	}
 	path := writeWaitTranscript(t, e, "rollout-completion-time.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, stderr := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
 		t.Fatalf("completion-time wait = (%d, %q, %q), want 5000ms", code, out, stderr)
-	}
-	code, out, stderr = runTL(t, e, "--wait", "tk done", "--q", "50", path)
-	if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
-		t.Fatalf("cached completion-time wait = (%d, %q, %q), want 5000ms", code, out, stderr)
 	}
 }
 
@@ -1011,7 +731,7 @@ func TestWaitCodexZeroCompletionUsesOutputTime(t *testing.T) {
 				)
 			}
 			path := writeWaitTranscript(t, e, "rollout-zero-completion.jsonl", strings.Join(rows, "\n")+"\n")
-			code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+			code, out, stderr := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 			if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
 				t.Fatalf("zero completion wait = (%d, %q, %q), want output-time 5000ms", code, out, stderr)
 			}
@@ -1036,7 +756,7 @@ func TestWaitCodexZeroCompletionDoesNotStealNextSameCommand(t *testing.T) {
 				)
 			}
 			path := writeWaitTranscript(t, e, "rollout-zero-steal.jsonl", strings.Join(rows, "\n")+"\n")
-			code, out, stderr := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+			code, out, stderr := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 			if code != 0 || out != "5000\n" || !strings.Contains(stderr, "3 wait event(s)") {
 				t.Fatalf("zero completion matching = (%d, %q, %q), want 5000ms from each output", code, out, stderr)
 			}
@@ -1044,11 +764,11 @@ func TestWaitCodexZeroCompletionDoesNotStealNextSameCommand(t *testing.T) {
 	}
 }
 
-func TestReportWaitOutputWithoutCache(t *testing.T) {
+func TestReportWaitOutputInsufficientEvents(t *testing.T) {
 	var stdout, stderr strings.Builder
-	code := reportWaitOutput(result{}, nil, options{q: 50}, &stdout, &stderr)
+	code := reportWaitOutput(result{}, options{q: 50}, &stdout, &stderr)
 	if code != 3 || !strings.Contains(stderr.String(), "0 wait event(s)") {
-		t.Fatalf("report without cache = (%d, %q, %q), want insufficient-events report", code, stdout.String(), stderr.String())
+		t.Fatalf("report = (%d, %q, %q), want insufficient-events report", code, stdout.String(), stderr.String())
 	}
 }
 
@@ -1077,7 +797,9 @@ func TestWaitCodexMatchesCommandResultsByText(t *testing.T) {
 	addDone("tk done alpha", base, base.Add(time.Second))
 	addDone("tk done beta", base, base.Add(2*time.Second))
 	path := writeWaitTranscript(t, e, "rollout-result-matching.jsonl", strings.Join(rows, "\n")+"\n")
-	_, waits, _, _, err := (&filter{opts: options{waitProg: "tk", waitSub: "done", roles: map[transcript.Role]bool{transcript.Cmd: true, transcript.Out: true}}}).file(source{Path: path})
+	events, err := readWaitEventsFrom(path, strings.NewReader(strings.Join(rows, "\n")+"\n"))
+	opts := options{waitProg: "tk", waitSub: "done", roles: map[transcript.Role]bool{transcript.Cmd: true, transcript.Out: true}}
+	waits, _ := (&filter{opts: opts}).trackWaits(events, newWaitTracker(opts))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1277,7 +999,7 @@ func TestWaitIgnoresNonShellAndMultipleCodexCommands(t *testing.T) {
 		`{"type":"user","timestamp":"2026-10-25T10:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"grep1","content":"match"}]}}`,
 	}, "\n") + "\n"
 	grepPath := writeWaitTranscript(t, e, "wait-grep.jsonl", grep)
-	code, out, errOut := runTL(t, e, "--wait", "sub", grepPath)
+	code, out, errOut := runFixture(t, e, "--wait", "sub", grepPath)
 	if code != 3 || out != "" || !strings.Contains(errOut, "0 wait event") {
 		t.Errorf("Grep code=%d out=%q stderr=%q", code, out, errOut)
 	}
@@ -1289,7 +1011,7 @@ func TestWaitIgnoresNonShellAndMultipleCodexCommands(t *testing.T) {
 		`{"timestamp":"2026-10-25T10:00:03Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"exec1","output":"ok"}}`,
 	}, "\n") + "\n"
 	codexPath := writeWaitTranscript(t, e, "rollout-multiple.jsonl", codex)
-	code, out, errOut = runTL(t, e, "--wait", "tk done", codexPath)
+	code, out, errOut = runFixture(t, e, "--wait", "tk done", codexPath)
 	if code != 3 || out != "" || !strings.Contains(errOut, "0 wait event") {
 		t.Errorf("multiple commands code=%d out=%q stderr=%q", code, out, errOut)
 	}

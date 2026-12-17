@@ -67,7 +67,7 @@ func TestRawMaskedNameComparable(t *testing.T) {
 	marker := func(s string) string {
 		return "[скрыто:sk_live len=" + strconv.Itoa(len(s)) + " #" + tagger.Tag(s) + "]"
 	}
-	code, out, _ := runTL(t, e, "9f8e7d6c", "--raw", "упал")
+	code, out, _ := runFixture(t, e, "9f8e7d6c", "--raw", "упал")
 	if code != 0 || strings.Contains(out, "ConnectionTimeoutCase") {
 		t.Fatalf("code %d, output:\n%s", code, out)
 	}

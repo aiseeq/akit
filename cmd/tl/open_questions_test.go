@@ -125,10 +125,10 @@ func TestOpenQuestionsLastParagraphSkipsIndentedListFence(t *testing.T) {
 func TestOpenQuestionMalformedAskInputIsIgnored(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"bad","name":"AskUserQuestion","input":{"questions":"not an array"}},{"type":"tool_use","id":"null","name":"AskUserQuestion","input":{"questions":null}},{"type":"tool_use","id":"scalar","name":"AskUserQuestion","input":"not an object"}]}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:01:00Z","message":{"content":[{"type":"text","text":"Ship the release?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"bad","name":"AskUserQuestion","input":{"questions":"not an array"}},{"type":"tool_use","id":"null","name":"AskUserQuestion","input":{"questions":null}},{"type":"tool_use","id":"scalar","name":"AskUserQuestion","input":"not an object"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:01:00Z","message":{"content":[{"type":"text","text":"Ship the release?"}]}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || strings.Count(errOut, "ignoring AskUserQuestion input") != 3 || !strings.Contains(out, "Ship the release?") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("malformed AskUserQuestion was not skipped with a warning: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -137,15 +137,15 @@ func TestOpenQuestionMalformedAskInputIsIgnored(t *testing.T) {
 func TestOpenQuestionsCommandJSONL(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"text","text":"`+strings.Repeat("context ", 35)+`. Ship it?"}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:01:00Z","origin":{"kind":"human"},"message":{"content":"yes"}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:02:00Z","message":{"content":[{"type":"text","text":"Would you like to ship this change today?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"`+strings.Repeat("context ", 35)+`. Ship it?"}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:01:00Z","origin":{"kind":"human"},"message":{"content":"yes"}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:02:00Z","message":{"content":[{"type":"text","text":"Would you like to ship this change today?"}]}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" {
 		t.Fatalf("code %d, stderr %q, output:\n%s", code, errOut, out)
 	}
-	wantReply := time.Date(2026, 1, 5, 10, 1, 0, 0, time.UTC).Local().Format("15:04:05")
+	wantReply := time.Date(2026, 10, 5, 10, 1, 0, 0, time.UTC).Local().Format("15:04:05")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], "закрыт") || !strings.Contains(lines[0], wantReply) || !strings.Contains(lines[0], "Ship it?") || !strings.HasSuffix(lines[0], path+":1") {
 		t.Fatalf("unexpected first question row: %q", out)
@@ -155,7 +155,7 @@ func TestOpenQuestionsCommandJSONL(t *testing.T) {
 	}
 	for _, line := range lines {
 		ref := line[strings.LastIndex(line, " ")+1:]
-		refCode, refOut, refErr := runTL(t, e, ref)
+		refCode, refOut, refErr := runFixture(t, e, ref)
 		if refCode != 0 || refErr != "" || !strings.Contains(refOut, "agent") {
 			t.Errorf("event reference %q: code %d, stderr %q, output %q", ref, refCode, refErr, refOut)
 		}
@@ -165,10 +165,10 @@ func TestOpenQuestionsCommandJSONL(t *testing.T) {
 func TestOpenQuestionsSortByQuestionTime(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:02:00Z","message":{"content":[{"type":"text","text":"Later?"}]}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:01:00Z","message":{"content":[{"type":"text","text":"Earlier?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:02:00Z","message":{"content":[{"type":"text","text":"Later?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:01:00Z","message":{"content":[{"type":"text","text":"Earlier?"}]}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if code != 0 || errOut != "" || len(lines) != 2 || !strings.Contains(lines[0], "Earlier?") || !strings.HasSuffix(lines[0], path+":2") || !strings.Contains(lines[1], "Later?") || !strings.HasSuffix(lines[1], path+":1") {
 		t.Fatalf("questions are not sorted by time: code %d, stderr %q, output %q", code, errOut, out)
@@ -178,12 +178,12 @@ func TestOpenQuestionsSortByQuestionTime(t *testing.T) {
 func TestOpenQuestionsQueuedReplyUsesFileOrder(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:07Z","message":{"content":[{"type":"text","text":"Stop the worker now?"}]}}`,
-		`{"type":"attachment","timestamp":"2026-01-05T10:00:03Z","attachment":{"type":"queued_command","prompt":"yes, stop it","origin":{"kind":"human"}}}`,
-		`{"type":"user","timestamp":"2026-01-05T11:00:00Z","origin":{"kind":"human"},"message":{"content":"unrelated later note"}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:07Z","message":{"content":[{"type":"text","text":"Stop the worker now?"}]}}`,
+		`{"type":"attachment","timestamp":"2026-10-05T10:00:03Z","attachment":{"type":"queued_command","prompt":"yes, stop it","origin":{"kind":"human"}}}`,
+		`{"type":"user","timestamp":"2026-10-05T11:00:00Z","origin":{"kind":"human"},"message":{"content":"unrelated later note"}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
-	wantReply := time.Date(2026, 1, 5, 10, 0, 3, 0, time.UTC).Local().Format("15:04:05")
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
+	wantReply := time.Date(2026, 10, 5, 10, 0, 3, 0, time.UTC).Local().Format("15:04:05")
 	if code != 0 || errOut != "" || strings.Count(out, "\n") != 1 || !strings.Contains(out, "закрыт") || !strings.Contains(out, wantReply) {
 		t.Fatalf("queued response did not close at its record time: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -192,10 +192,10 @@ func TestOpenQuestionsQueuedReplyUsesFileOrder(t *testing.T) {
 func TestOpenQuestionsIgnoreReminderOnlyReply(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:01:00Z","origin":{"kind":"human"},"message":{"content":"<system-reminder>synthetic reminder</system-reminder>"}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:01:00Z","origin":{"kind":"human"},"message":{"content":"<system-reminder>synthetic reminder</system-reminder>"}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" || !strings.Contains(out, "открыт") {
 		t.Fatalf("reminder-only message closed question: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -204,11 +204,11 @@ func TestOpenQuestionsIgnoreReminderOnlyReply(t *testing.T) {
 func TestOpenQuestionsIgnoreAskBlockedByHook(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","is_error":true,"content":"synthetic hook error"}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T11:00:00Z","origin":{"kind":"human"},"message":{"content":"unrelated note"}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","is_error":true,"content":"synthetic hook error"}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T11:00:00Z","origin":{"kind":"human"},"message":{"content":"unrelated note"}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || out != "" || errOut != "" {
 		t.Fatalf("blocked dialog was listed: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -217,10 +217,10 @@ func TestOpenQuestionsIgnoreAskBlockedByHook(t *testing.T) {
 func TestOpenQuestionsNonErrorAskResultRemainsOpen(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","is_error":false,"content":"window displayed"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","is_error":false,"content":"window displayed"}]}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" || !strings.Contains(out, "открыт") || !strings.Contains(out, "Which option?") {
 		t.Fatalf("non-error AskUserQuestion result was suppressed: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -229,10 +229,10 @@ func TestOpenQuestionsNonErrorAskResultRemainsOpen(t *testing.T) {
 func TestOpenQuestionsSuppressesOnlyMatchingBlockedAsk(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"blocked","name":"AskUserQuestion","input":{"questions":[{"question":"Blocked question?"}]}},{"type":"tool_use","id":"visible","name":"AskUserQuestion","input":{"questions":[{"question":"Visible question?"}]}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"blocked","is_error":true,"content":"synthetic hook error"},{"type":"tool_result","tool_use_id":"visible","is_error":false,"content":"window displayed"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"blocked","name":"AskUserQuestion","input":{"questions":[{"question":"Blocked question?"}]}},{"type":"tool_use","id":"visible","name":"AskUserQuestion","input":{"questions":[{"question":"Visible question?"}]}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"blocked","is_error":true,"content":"synthetic hook error"},{"type":"tool_result","tool_use_id":"visible","is_error":false,"content":"window displayed"}]}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" || strings.Contains(out, "Blocked question?") || !strings.Contains(out, "Visible question?") {
 		t.Fatalf("blocked call filtering crossed call IDs: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -241,12 +241,12 @@ func TestOpenQuestionsSuppressesOnlyMatchingBlockedAsk(t *testing.T) {
 func TestOpenQuestionsAskWindowAnswerClosesQuestion(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:01Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","content":"accepted"}]},"toolUseResult":{"answers":{"Choice":"accepted"}}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:01Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","content":"accepted"}]},"toolUseResult":{"answers":{"Choice":"accepted"}}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
-	wantReply := time.Date(2026, 1, 5, 10, 0, 2, 0, time.UTC).Local().Format("15:04:05")
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
+	wantReply := time.Date(2026, 10, 5, 10, 0, 2, 0, time.UTC).Local().Format("15:04:05")
 	if code != 0 || errOut != "" || !strings.Contains(out, "закрыт") || !strings.Contains(out, wantReply) {
 		t.Fatalf("AskUserQuestion answer did not close question: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -255,11 +255,11 @@ func TestOpenQuestionsAskWindowAnswerClosesQuestion(t *testing.T) {
 func TestOpenQuestionsEmptyAskWindowAnswerDoesNotCloseQuestion(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:01Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","content":""}]},"toolUseResult":{"answers":{"Choice":" "}}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:01Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"ask1","content":""}]},"toolUseResult":{"answers":{"Choice":" "}}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" || !strings.Contains(out, "открыт") || strings.Contains(out, "закрыт") {
 		t.Fatalf("empty AskUserQuestion answer closed question: code %d, stderr %q, output %q", code, errOut, out)
 	}
@@ -268,31 +268,23 @@ func TestOpenQuestionsEmptyAskWindowAnswerDoesNotCloseQuestion(t *testing.T) {
 func TestOpenQuestionsIgnoreNonHumanReplies(t *testing.T) {
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
-		`{"type":"assistant","timestamp":"2026-01-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
-		`{"type":"assistant","timestamp":"2026-01-05T10:01:00Z","message":{"content":[{"type":"tool_use","id":"tool1","name":"Bash","input":{"command":"echo answer"}}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:02:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"tool1","content":"answer"}]}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:03:00Z","origin":{"kind":"peer"},"message":{"content":"<cross-session-message from=\"peer\" from-name=\"synthetic-peer\">\nanswer from another session\n</cross-session-message>"}}`,
-		`{"type":"user","timestamp":"2026-01-05T10:04:00Z","isSidechain":true,"origin":{"kind":"human"},"message":{"content":"sidechain answer"}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-05T10:01:00Z","message":{"content":[{"type":"tool_use","id":"tool1","name":"Bash","input":{"command":"echo answer"}}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:02:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"tool1","content":"answer"}]}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:03:00Z","origin":{"kind":"peer"},"message":{"content":"<cross-session-message from=\"peer\" from-name=\"synthetic-peer\">\nanswer from another session\n</cross-session-message>"}}`,
+		`{"type":"user","timestamp":"2026-10-05T10:04:00Z","isSidechain":true,"origin":{"kind":"human"},"message":{"content":"sidechain answer"}}`,
 	)
-	code, out, errOut := runTL(t, e, "--open-questions", path)
+	code, out, errOut := runFixture(t, e, "--open-questions", path)
 	if code != 0 || errOut != "" || !strings.Contains(out, "открыт") || strings.Contains(out, "закрыт") {
 		t.Fatalf("non-human event closed question: code %d, stderr %q, output %q", code, errOut, out)
 	}
 }
 
 func TestOpenQuestionsIgnoreSubagentSources(t *testing.T) {
-	var out, stderr strings.Builder
-	code := reportOpenQuestions([]source{{Path: "missing.jsonl", ParentID: "parent"}}, &out, &stderr)
-	if code != 0 || out.Len() != 0 || stderr.Len() != 0 {
-		t.Fatalf("subagent source: code %d, stdout %q, stderr %q", code, out.String(), stderr.String())
-	}
-}
-
-func TestOpenQuestionsReadErrorIsReported(t *testing.T) {
-	var out, stderr strings.Builder
-	code := reportOpenQuestions([]source{{Path: filepath.Join(t.TempDir(), "missing.jsonl")}}, &out, &stderr)
-	if code != exitRead || out.Len() != 0 || stderr.Len() == 0 {
-		t.Fatalf("read error: code %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+	e, paths, _ := dbCorpus(t)
+	code, out, errs := runFixture(t, e, "--open-questions", paths[2])
+	if code != 0 || out != "" || errs != "" {
+		t.Fatalf("subagent: exit=%d stdout=%q stderr=%q", code, out, errs)
 	}
 }
 
@@ -313,7 +305,7 @@ func TestOpenQuestionsFlagCombinations(t *testing.T) {
 
 func TestOpenQuestionsRejectEventReference(t *testing.T) {
 	e := fakeHome(t)
-	code, out, errOut := runTL(t, e, "--open-questions", sessionID+":1")
+	code, out, errOut := runFixture(t, e, "--open-questions", sessionID+":1")
 	if code == 0 || out != "" || !strings.Contains(errOut, "event reference") {
 		t.Fatalf("event reference accepted: code %d, stdout %q, stderr %q", code, out, errOut)
 	}

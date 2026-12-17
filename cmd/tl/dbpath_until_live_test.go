@@ -14,9 +14,7 @@ import (
 	"time"
 )
 
-// Against a live server (AKIT_CLICKHOUSE_TEST=1): --all --until through the database answers as the files do over
-// what tlfeed wrote — with the starts it stores, with rows as loaded before them, after tlfeed --fill-starts, and
-// over a table not migrated yet; only rows without a start read their first lines from raw.
+// Each schema must give the same window. Only missing starts need raw lines.
 func TestLiveDBUntilStarts(t *testing.T) {
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
 		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
@@ -65,22 +63,34 @@ func TestLiveDBUntilStarts(t *testing.T) {
 	t.Setenv("TL_CLICKHOUSE_DB", db)
 
 	windows := [][2]time.Time{{since, until}, {since, until.Add(time.Hour)}, {since, until.Add(-2 * time.Hour)}, {until, until.Add(time.Second)}}
+	expected := map[[2]time.Time]string{}
 	answer := func(stage string, raw bool) {
 		t.Helper()
 		for _, w := range windows {
 			args := []string{"--all", "--role", "all", "--max", "0", "--project", "-home-x-other",
 				"--since", w[0].Format(time.RFC3339Nano), "--until", w[1].Format(time.RFC3339Nano)}
 			var trace bytes.Buffer
-			e.dbTrace, e.fallback = &trace, &fallbackState{}
-			e.backend = backendFiles
-			fc, fo, fe := runTL(t, e, args...)
-			e.backend = backendDB
+			e.dbTrace = &trace
 			dc, do, de := runTL(t, e, args...)
-			if fc != dc || fo != do || fe != de {
-				t.Errorf("%s %q:\nfiles %d %q %q\ndatabase %d %q %q", stage, args, fc, fo, fe, dc, do, de)
+			got := fmt.Sprintf("%d %q %q", dc, do, de)
+			if stage == "stored" {
+				expected[w] = got
 			}
-			if e.fallback.reason != "" || !strings.Contains(trace.String(), "tl: db events") {
-				t.Errorf("%s %q: the server did not answer: %q\n%s", stage, args, e.fallback.reason, trace.String())
+			if dc > exitNone || got != expected[w] || !strings.Contains(trace.String(), "tl: db events") {
+				t.Errorf("%s %q: got %s, want %s\n%s", stage, args, got, expected[w], trace.String())
+			}
+			for _, ev := range []struct {
+				at     time.Time
+				marker string
+			}{
+				{since.Add(time.Hour), "INSIDE"}, {until.Add(time.Minute), "LATER"}, {until.Add(200 * time.Millisecond), "AFTER"}, {until.Add(-time.Hour), "NO-HEAD"},
+			} {
+				if strings.Contains(do, ev.marker) != (!ev.at.Before(w[0]) && !ev.at.After(w[1])) {
+					t.Errorf("%q: wrong window for %s: %q", args, ev.marker, do)
+				}
+			}
+			if strings.Contains(do, "EARLY") || strings.Contains(do, "BEFORE") {
+				t.Errorf("outside window: %q", do)
 			}
 			if got := strings.Contains(trace.String(), "tl: db files-start-"); got != raw && w[1].Equal(until) {
 				t.Errorf("%s %q: raw read %t, want %t\n%s", stage, args, got, raw, trace.String())

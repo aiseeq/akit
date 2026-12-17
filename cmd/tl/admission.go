@@ -8,16 +8,13 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
-
-	"github.com/aiseeq/akit/transcript/replycache"
 )
 
 // heavyThreshold — с какого объёма чтения вызов тяжёлый: 512 МиБ — около 5 CPU-с при ~10 CPU-с на ГиБ; меньшее
 // чтение не стоит ожидания в очереди машины.
 var heavyThreshold int64 = 512 << 20
 
-// lightThreads — потоки лёгкого вызова: он идёт мимо очереди, и десяток таких сразу (тёплый кэш --wait у
-// нескольких агентов) не должен занять все ядра; до порога это не дольше пары секунд.
+// lightThreads caps the CPU use of small queries outside the queue.
 const lightThreads = 2
 
 const admissionTraceEnv = "TL_ADMISSION_TRACE"
@@ -41,34 +38,8 @@ func traceAdmission(stderr io.Writer, decision string, bytes int64, reason strin
 	}
 }
 
-// admission пускает тяжёлый вызов через очередь graft: перезапускает tl под `graft exec --heavy --local` и
-// отдаёт код дочернего; done — вызов уже выполнен там. Под очередью (GRAFT_THREADS задан) и для лёгкого
-// чтения — done false, читать здесь.
-func admission(sources []source, args []string, stdout, stderr io.Writer, cache *waitCache, replies *replycache.Cache, rejectBad bool) (int, bool, error) {
-	env := map[string]string{}
-	if backendFromEnv(io.Discard) == backendDB {
-		env["TL_FALLBACK_CHILD"] = "1"
-	}
-	return admitRead(func() int64 { return readSize(sources, cache, replies, rejectBad) }, env, args, stdout, stderr)
-}
-
-// readSize is what admission weighs: the bytes of sources a files read takes past the caches.
-func readSize(sources []source, cache *waitCache, replies *replycache.Cache, rejectBad bool) int64 {
-	var size int64
-	for _, src := range sources {
-		if cache != nil && cache.valid(src.Path) || replies != nil && replies.Valid(src.Path, rejectBad) {
-			continue
-		}
-		// Файл, пропавший после выбора, не в счёт: его ошибку чтения scan отдаст в итог, как раньше.
-		if info, err := os.Stat(src.Path); err == nil {
-			size += info.Size()
-		}
-	}
-	return size
-}
-
-// admitRead — admission для чтения в readSize байт; env — переменные перезапуска под очередью.
-func admitRead(readSize func() int64, env map[string]string, args []string, stdout, stderr io.Writer) (int, bool, error) {
+// admitRead restarts large queries under graft. When done is true the caller returns its exit code.
+func admitRead(size int64, env map[string]string, args []string, stdout, stderr io.Writer) (int, bool, error) {
 	threads, set, err := configuredThreads()
 	if err != nil {
 		return exitUsage, true, err
@@ -80,14 +51,6 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 		traceAdmission(stderr, "inline", 0, "graft-threads-set")
 	}
 	if !set {
-		// A shadow repeat reads where its launcher put it: a repeat run again under the queue would print its answer
-		// instead of comparing it.
-		if os.Getenv(shadowChildEnv) != "" {
-			traceAdmission(stderr, "inline", 0, "shadow-child")
-			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
-			return 0, false, nil
-		}
-		size := readSize()
 		if size < heavyThreshold {
 			traceAdmission(stderr, "inline", size, "below-threshold")
 			runtime.GOMAXPROCS(min(lightThreads, runtime.NumCPU()))
@@ -106,10 +69,13 @@ func admitRead(readSize func() int64, env map[string]string, args []string, stdo
 		if err != nil {
 			return exitRead, true, fmt.Errorf("find tl executable: %w", err)
 		}
-		// --local: the transcripts and the database tl reads are on this machine only.
+		// --local: the database and wait selection are on this machine only.
 		cmd := exec.Command(graft, append([]string{"exec", "--heavy", "--local", "--", executable}, args...)...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
-		cmd.Env = shadowEnv(env)
+		cmd.Env = append(os.Environ(), "TL_BACKEND=")
+		for key, value := range env {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {

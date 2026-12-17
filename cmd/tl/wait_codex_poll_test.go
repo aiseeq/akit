@@ -24,7 +24,7 @@ func TestWaitCodexPollOfAnotherSessionDoesNotEndCommand(t *testing.T) {
 		codexExecOutput(t, "10:02:01", "c1", "ok\n"),
 	}
 	path := writeWaitTranscript(t, e, "rollout-other-session.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "33000\n" || !strings.Contains(errOut, "3 wait event(s)") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, errOut)
 	}

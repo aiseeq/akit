@@ -75,7 +75,7 @@ func TestOutputMasksSecrets(t *testing.T) {
 		{"--all", "--role", "user", "--grep", "ключ"},
 		{"9f8e7d6c", "--raw", "шлюза"},
 	} {
-		code, out, errOut := runTL(t, e, args...)
+		code, out, errOut := runFixture(t, e, args...)
 		if strings.Contains(out, key) || strings.Contains(errOut, key) {
 			t.Errorf("tl %v: the key is in the output", args)
 			continue
@@ -120,7 +120,7 @@ func TestShowRefMasksWholeMultilineEvent(t *testing.T) {
 	if err := os.WriteFile(path, append(line, '\n'), 0o644); err != nil {
 		t.Fatal("write synthetic transcript")
 	}
-	code, out, errOut := runTL(t, e, sessionID+":1")
+	code, out, errOut := runFixture(t, e, sessionID+":1")
 	if code != 0 || errOut != "" {
 		t.Fatalf("showRef: code %d, stderr %q", code, errOut)
 	}
@@ -131,7 +131,7 @@ func TestShowRefMasksWholeMultilineEvent(t *testing.T) {
 		t.Errorf("showRef changed newline count: got %d, want %d", got, want)
 	}
 	for _, width := range []string{"40", "200"} {
-		code, out, errOut = runTL(t, e, "--width", width, sessionID+":1")
+		code, out, errOut = runFixture(t, e, "--width", width, sessionID+":1")
 		if code != 0 || errOut != "" {
 			t.Fatalf("showRef --width %s: code %d, stderr %q", width, code, errOut)
 		}
@@ -302,7 +302,7 @@ func TestTruncatedLineMasksKeyFirst(t *testing.T) {
 			{"9f8e7d6c", "--width", strconv.Itoa(width)},
 			{"9f8e7d6c:1", "--width", strconv.Itoa(width)},
 		} {
-			code, out, errOut := runTL(t, e, args...)
+			code, out, errOut := runFixture(t, e, args...)
 			if code != 0 {
 				t.Errorf("tl %v: code %d", args, code)
 				continue
@@ -349,7 +349,7 @@ func TestTruncatedLineMasksKeysPastShrunkWindow(t *testing.T) {
 			{"9f8e7d6c", "--width", strconv.Itoa(width)},
 			{"9f8e7d6c:1", "--width", strconv.Itoa(width)},
 		} {
-			code, out, errOut := runTL(t, e, args...)
+			code, out, errOut := runFixture(t, e, args...)
 			if code != 0 {
 				t.Errorf("tl %v: code %d", args, code)
 				continue

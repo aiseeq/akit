@@ -36,7 +36,7 @@ func (d *dbPath) worktime(sources []source, stdout, stderr io.Writer) (int, erro
 	}
 	for path, times := range activity {
 		a := activities[path]
-		a.events, a.loaded = times, true
+		a.events = times
 		activities[path] = a
 	}
 	windows := matchedParentWindows(activities, matched, d.opts.keyGap)
@@ -56,7 +56,7 @@ func (d *dbPath) worktimeSources(sources []source) ([]source, map[string]sourceA
 	activeSources := make([]source, 0, len(sources))
 	for _, src := range sources {
 		// The database can retain an ingested subagent after its transcript is
-		// deleted. The file-backed source scan cannot see that child either.
+		// deleted.
 		if parentTranscriptPath(src) != "" {
 			if _, err := os.Stat(src.Path); err != nil {
 				if os.IsNotExist(err) {
@@ -202,7 +202,6 @@ func (d *dbPath) worktimeRows(ids []uint64, byID map[uint64]source, keys bool) (
 	for _, id := range ids {
 		if src, ok := byID[id]; ok {
 			if err := d.checkDBOnlyFile(d.fileSnapshot(id), src.ID); err != nil {
-				addDBOnlyRefusal(d.e, err.Error())
 				return nil, err
 			}
 		}
@@ -273,10 +272,8 @@ func (d *dbPath) worktimeQuery(ids []uint64, keys bool) (chQuery, error) {
 	}
 	params := map[string]string{"files": chUints(ids), "roles": chStrings(names)}
 	cond := "file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)}"
-	if lines, ok := d.loadedEventLineParams(ids); ok {
-		params["ev_lines"] = chUints(lines)
-		cond += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
-	}
+	params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
+	cond += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
 	if keys {
 		keyCond, keyParams, err := worktimeCondition(d.opts.grep)
 		if err != nil {
@@ -330,7 +327,7 @@ func (d *dbPath) openQuestions(sources []source, stdout, stderr io.Writer) (int,
 		}
 	}
 	if len(ids) == 0 {
-		return reportOpenQuestions(nil, stdout, stderr), nil
+		return 0, nil
 	}
 	items, rawPairs, err := d.openQuestionRows(ids)
 	if err != nil {
@@ -355,10 +352,8 @@ type dbQuestionRowEvent struct {
 func (d *dbPath) openQuestionRows(ids []uint64) ([]dbQuestionRowEvent, []string, error) {
 	params := map[string]string{"files": chUints(ids), "roles": chStrings([]string{"user", "ask", "agent", "cmd", "out"})}
 	sql := "SELECT file_id, line, toUnixTimestamp64Milli(ts), role, who, text, images FROM events WHERE file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)} AND (role NOT IN ('cmd','out') OR who = 'AskUserQuestion')"
-	if lines, ok := d.loadedEventLineParams(ids); ok {
-		params["ev_lines"] = chUints(lines)
-		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
-	}
+	params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
+	sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
 	rows, err := d.query(chQuery{Name: "open-questions-events", SQL: sql + " ORDER BY file_id, line, seq", Params: params})
 	if err != nil {
 		return nil, nil, err

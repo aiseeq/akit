@@ -81,13 +81,13 @@ func shiftHome(t *testing.T, home string, from, to time.Time) {
 }
 
 // Against a live server (AKIT_CLICKHOUSE_TEST=1, as the tests of tlfeed, which fills the database here): the queries of
-// --wait and --wait-all run on the server over what the loader wrote and answer as the files do; rows of other
+// --wait and --wait-all run on the server over what the loader wrote and match the expected wait times; rows of other
 // generations change nothing. For --wait-all a call before the window that shares an id with one in it, or with such a
 // call, or a poll answered in it, is read from the records with it; a command line without records, as if loaded before
 // the table, that shares a call id of Claude or of Codex or a message with the records sends its transcript to its
 // lines, and one that does not leaves its transcript to the records. The corpus is moved to yesterday, so that the
 // loader keeps its rows within retention.
-func TestLiveDBWaitAsFiles(t *testing.T) {
+func TestLiveDBWait(t *testing.T) {
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
 		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
 	}
@@ -140,7 +140,11 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 	for name, path := range files {
 		names[shifted(path)] = name
 	}
-
+	var paths []string
+	for path := range names {
+		paths = append(paths, path)
+	}
+	ch := newFakeCH(t, paths, nil)
 	bin := filepath.Join(t.TempDir(), "tlfeed")
 	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
 		t.Fatalf("build tlfeed: %v\n%s", err, out)
@@ -172,13 +176,13 @@ func TestLiveDBWaitAsFiles(t *testing.T) {
 		var all []string
 		for _, args := range forms {
 			var trace bytes.Buffer
-			e.dbTrace, e.fallback = &trace, &fallbackState{}
-			want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+			e.dbTrace = &trace
+			want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...)
 			if got != want {
-				t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+				t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 			}
-			if e.fallback.reason != "" || e.fallback.lines != "" {
-				t.Errorf("%q: the server did not answer: %q %q", args, e.fallback.reason, e.fallback.lines)
+			if strings.Contains(trace.String(), "wait lines of all:") {
+				t.Errorf("%q: failed wait records: %s", args, trace.String())
 			}
 			var lines []string
 			for _, m := range read.FindAllStringSubmatch(trace.String(), -1) {

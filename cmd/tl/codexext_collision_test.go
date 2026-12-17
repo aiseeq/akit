@@ -60,16 +60,11 @@ func TestCodexExtReferenceCollisions(t *testing.T) {
 				}{"b1234567:1-4", "claude four", 2})
 			}
 			for _, tc := range cases {
-				e.backend = backendFiles
-				fc, fo, fe := runTL(t, e, tc.arg)
-				for _, backend := range []string{backendDBOnly, backendDB} {
-					e.backend = backend
-					before := len(ch.requests())
-					dc, dout, de := runTL(t, e, tc.arg)
-					queries := len(ch.requests()) - before
-					if fc != 0 || dc != fc || dout != fo || !strings.Contains(fo, tc.marker) || queries != tc.queries {
-						t.Errorf("%s %s: files=(%d,%q,%q), db=(%d,%q,%q), queries=%d want %d", backend, tc.arg, fc, fo, fe, dc, dout, de, queries, tc.queries)
-					}
+				before := len(ch.requests())
+				dc, dout, de := runTL(t, e, tc.arg)
+				queries := len(ch.requests()) - before
+				if dc != 0 || !strings.Contains(dout, tc.marker) || queries != tc.queries {
+					t.Errorf("%s: exit=%d stdout=%q stderr=%q queries=%d want %d", tc.arg, dc, dout, de, queries, tc.queries)
 				}
 			}
 		})

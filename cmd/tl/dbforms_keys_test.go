@@ -47,21 +47,17 @@ func keyCorpusPath(e env, codex bool) string {
 	return filepath.Join(e.home, ".claude", "projects", "-home-x-proj", keyClaude)
 }
 
-// sameKeyAnswer runs --worktime over the files and the database and wants one answer of both.
-func sameKeyAnswer(t *testing.T, e env, key string) (int, string) {
+func keyAnswer(t *testing.T, e env, key string) (int, string) {
 	t.Helper()
 	args := []string{"--all", "--codex", "--worktime", "--since", "2026-10-01", "--grep=" + key}
-	e.backend = backendFiles
-	fc, fo, _ := runTL(t, e, args...)
-	e.backend = backendDB
-	dc, do, de := runTL(t, e, args...)
-	if fc != dc || fo != do || strings.Contains(de, "reading files instead") {
-		t.Errorf("key %q: files=(%d,%q) database=(%d,%q) stderr=%q", key, fc, fo, dc, do, de)
+	code, out, errs := runTL(t, e, args...)
+	if errs != "" {
+		t.Errorf("key %q: %s", key, errs)
 	}
-	return fc, fo
+	return code, out
 }
 
-func TestWorktimeKeyFoundInBothPaths(t *testing.T) {
+func TestWorktimeKeyFound(t *testing.T) {
 	const tool = `{"type":"assistant",` + keyStamp + `,"message":{"id":"m","content":[{"type":"tool_use","id":"x","name":%q,"input":%s}]}}`
 	human := func(text string) string {
 		return `{"type":"user","origin":{"kind":"human"},` + keyStamp + `,"message":{"content":` + text + `}}`
@@ -99,7 +95,7 @@ func TestWorktimeKeyFoundInBothPaths(t *testing.T) {
 		{"case of a field name", `{"type":"user",` + keyStamp + `,"iscompactsummary":true,"message":{"content":"s"}}`, "context compacted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, out := sameKeyAnswer(t, keyCorpus(t, false, []string{tc.record}), tc.key); code != 0 || !strings.Contains(out, "total\t15m\n") {
+			if code, out := keyAnswer(t, keyCorpus(t, false, []string{tc.record}), tc.key); code != 0 || !strings.Contains(out, "total\t15m\n") {
 				t.Errorf("key %q is not found: %d %q", tc.key, code, out)
 			}
 		})
@@ -116,14 +112,14 @@ func TestWorktimeKeyFoundInBothPaths(t *testing.T) {
 		{"rounded number", `{` + keyStamp + `,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":49.6,"window_minutes":10080}}}}`, "limit 50%"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, out := sameKeyAnswer(t, keyCorpus(t, true, []string{tc.record}), tc.key); code != 0 || !strings.Contains(out, "total\t15m\n") {
+			if code, out := keyAnswer(t, keyCorpus(t, true, []string{tc.record}), tc.key); code != 0 || !strings.Contains(out, "total\t15m\n") {
 				t.Errorf("key %q is not found: %d %q", tc.key, code, out)
 			}
 		})
 	}
 }
 
-// Every form case folding matches a rune with passes the prefilters of both paths.
+// Every form case folding matches a rune with passes the prefilters for the index and bad lines.
 func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if !utf8.ValidRune(r) {
@@ -138,7 +134,7 @@ func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
 				}
 			}
 			if !hasFolded([]byte(string(f)), string(r)) {
-				t.Errorf("%U: the file prefilter loses its form %U", r, f)
+				t.Errorf("%U: the bad-line prefilter loses its form %U", r, f)
 			}
 			if f = unicode.SimpleFold(f); f == r {
 				break
@@ -325,8 +321,7 @@ func keyOf(r *rand.Rand, from []string) string {
 	return string(key)
 }
 
-// For random keys and events of every kind the key search of the files finds all that reading every line finds —
-// so no prefilter finds more — and the database answers the same.
+// Check the database predicate against Go regexp over decoded synthetic events.
 func TestWorktimeKeySearchProperty(t *testing.T) {
 	if testing.Short() {
 		t.Skip("property check runs in graft test-heavy")
@@ -348,11 +343,9 @@ func TestWorktimeKeySearchProperty(t *testing.T) {
 		}
 		writeWorkFile(t, path, lines)
 		var hays []string
-		events := map[int][]string{}
 		if _, err := transcript.Read(path, nil, func(ev transcript.Event) {
-			if isKeyEvent(ev.Role) {
+			if slices.Contains(worktimeKeyRoleList, ev.Role) {
 				hays = append(hays, ev.Who+" "+ev.Shown())
-				events[ev.Line] = append(events[ev.Line], ev.Who+" "+ev.Shown())
 			}
 		}); err != nil {
 			t.Fatal(err)
@@ -363,39 +356,20 @@ func TestWorktimeKeySearchProperty(t *testing.T) {
 			if err != nil {
 				t.Fatalf("key %q: %v", key, err)
 			}
-			literals, err := worktimePrefilter(worktimePattern(key))
-			if err != nil {
-				t.Fatal(err)
-			}
 			cond, params, err := worktimeCondition(key)
 			if err != nil {
 				t.Fatal(err)
 			}
-			keep := worktimeKeep(literals)
 			param := func(name string) string { return params[name] }
-			want := 0
-			for line, texts := range events {
-				for _, text := range texts {
-					match := re.MatchString(text)
-					if match {
-						want++
-						matches++
-					}
-					if match && keep != nil && !keep([]byte(lines[line-1]), transcript.ToolNames{}) {
-						t.Errorf("key %q (literals %q): the files lose %q of %s", key, literals, text, lines[line-1])
-					}
-					got := hayPrefilterHolds(t, cond, lowerUTF8(text), param) && re2Match(tsvUnescape(params["grep"]), text)
-					if got != match {
-						t.Errorf("key %q: the database answers %v for %q, the files %v (%s %v)", key, got, text, match, cond, params)
-					}
+			for _, text := range hays {
+				match := re.MatchString(text)
+				if match {
+					matches++
 				}
-			}
-			got, err := readKeyTimes(source{Path: path}, re, literals)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(got) != want {
-				t.Errorf("key %q (literals %q): %d events found, want %d", key, literals, len(got), want)
+				got := hayPrefilterHolds(t, cond, lowerUTF8(text), param) && re2Match(tsvUnescape(params["grep"]), text)
+				if got != match {
+					t.Errorf("key %q: database=%v for %q, regexp=%v (%s %v)", key, got, text, match, cond, params)
+				}
 			}
 		}
 		if t.Failed() {
@@ -407,8 +381,8 @@ func TestWorktimeKeySearchProperty(t *testing.T) {
 	}
 }
 
-// The whole answer — output and code — is one for both paths: each event is on its own day, so each match is a line.
-func TestWorktimeAnswersPropertyBothPaths(t *testing.T) {
+// Each record has its own day. Each matching day contributes a rounded quarter hour.
+func TestWorktimeAnswersProperty(t *testing.T) {
 	const seed = 20261026
 	found := 0
 	for n := range 300 {
@@ -419,17 +393,33 @@ func TestWorktimeAnswersPropertyBothPaths(t *testing.T) {
 			lines = append(lines, keyRecord(r, codex, time.Date(2026, 10, 12+i, 10, 0, 0, 0, time.UTC), func() string { return keyText(r) }))
 		}
 		e := keyCorpus(t, codex, lines)
+		var days []string
 		if _, err := transcript.Read(keyCorpusPath(e, codex), nil, func(ev transcript.Event) {
-			if isKeyEvent(ev.Role) {
+			if slices.Contains(worktimeKeyRoleList, ev.Role) {
 				hays = append(hays, ev.Who+" "+ev.Shown())
+				days = append(days, ev.Time.Local().Format(time.DateOnly))
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
 			key := keyOf(r, hays)
-			if code, _ := sameKeyAnswer(t, e, key); code == 0 {
+			re := regexp.MustCompile("(?i)" + worktimePattern(key))
+			var matched []string
+			for i, hay := range hays {
+				if re.MatchString(hay) {
+					matched = append(matched, days[i])
+				}
+			}
+			matched = slices.Compact(matched)
+			wantCode, want := exitNone, "tl: no sessions with matching key\n"
+			if len(matched) > 0 {
 				found++
+				wantCode = 0
+				want = strings.Join(matched, "\t15m\n") + "\t15m\ntotal\t" + jiraDuration(time.Duration(len(matched))*15*time.Minute) + "\n"
+			}
+			if code, out := keyAnswer(t, e, key); code != wantCode || out != want {
+				t.Errorf("key %q: got (%d,%q), want (%d,%q)", key, code, out, wantCode, want)
 			}
 		}
 		if t.Failed() {
@@ -454,35 +444,8 @@ func TestDBWorktimeWarnsOfMissingParentOnce(t *testing.T) {
 	srv := httptest.NewServer(newFakeCH(t, paths, nil))
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	for _, backend := range []string{backendFiles, backendDB} {
-		e.backend = backend
-		code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "ORPHAN-KEY")
-		if code != 0 || strings.Count(stderr, "is missing; subagent uses its own key window") != 1 || strings.Contains(stderr, "reading files instead") {
-			t.Errorf("%s: %d %q, stderr %q", backend, code, out, stderr)
-		}
-	}
-}
-
-// The raw prefilter looks for the longest run of letters, digits and _ of the key that the parser never writes itself.
-func TestWorktimePrefilterLiterals(t *testing.T) {
-	for _, tc := range []struct {
-		key  string
-		want []string
-	}{
-		{"AB-123456", []string{"123456"}},
-		{"123456-AB", []string{"123456"}},
-		{"TL_BACKEND", []string{"TL_BACKEND"}},
-		{"100%", []string{"100"}},
-		{`"status"`, []string{"status"}},
-		{"reset limit", []string{"reset"}},
-		{"foo.*barb", []string{"barb"}},
-		{"(one|three)", []string{"one", "three"}},
-		{"context compacted", nil},
-		{"→ <", nil},
-	} {
-		got, err := worktimePrefilter(worktimePattern(tc.key))
-		if err != nil || !slices.Equal(got, tc.want) {
-			t.Errorf("worktimePrefilter of %q = %q, %v, want %q", tc.key, got, err, tc.want)
-		}
+	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "ORPHAN-KEY")
+	if code != 0 || strings.Count(stderr, "is missing; subagent uses its own key window") != 1 {
+		t.Errorf("%d %q, stderr %q", code, out, stderr)
 	}
 }

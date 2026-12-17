@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -18,47 +17,6 @@ type openQuestion struct {
 	ref        string
 	callID     string
 	answeredAt time.Time
-}
-
-// reportOpenQuestions prints each main-session question and its first later user reply in file order.
-func reportOpenQuestions(sources []source, stdout, stderr io.Writer) int {
-	var questions []openQuestion
-	for _, src := range sources {
-		inSource, err := openQuestionsInSource(src, stderr)
-		if err != nil {
-			fmt.Fprintf(stderr, "tl: read %s: %v\n", src.Path, err)
-			return exitRead
-		}
-		questions = append(questions, inSource...)
-	}
-	sort.SliceStable(questions, func(i, j int) bool { return questions[i].at.Before(questions[j].at) })
-	for i := range questions {
-		q := &questions[i]
-		status := "открыт"
-		answerAt := ""
-		if !q.answeredAt.IsZero() {
-			status = "закрыт"
-			answerAt = " " + q.answeredAt.Local().Format("2006-01-02 15:04:05")
-		}
-		fmt.Fprintf(stdout, "%s %s%s %s %s\n", q.at.Local().Format("2006-01-02 15:04:05"), status, answerAt,
-			transcript.Short(q.text, 180), q.ref)
-	}
-	return 0
-}
-
-func openQuestionsInSource(src source, warnings io.Writer) ([]openQuestion, error) {
-	if src.ParentID != "" {
-		return nil, nil
-	}
-	var questions []openQuestion
-	blockedCalls := map[string]bool{}
-	_, err := transcript.ReadWithTools(src.Path, nil, func(ev transcript.Event) {
-		collectOpenQuestionEvent(src, ev, &questions, blockedCalls, warnings)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return filterBlockedQuestions(questions, blockedCalls), nil
 }
 
 func collectOpenQuestionEvent(src source, ev transcript.Event, questions *[]openQuestion, blockedCalls map[string]bool, warnings io.Writer) {

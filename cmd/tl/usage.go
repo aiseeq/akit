@@ -107,9 +107,6 @@ func reportUsage(res result, sources []source, opts options, e env, w io.Writer)
 	if len(per) == 0 {
 		fmt.Fprintf(w, "tl: no model replies with usage in %d transcript(s)%s; %s%s\n", res.files, windowNote(opts, e),
 			usageScope(sources, opts, e), res.problems())
-		if len(res.errs) > 0 {
-			return exitRead
-		}
 		return exitNone
 	}
 	ids := make([]string, 0, len(per))

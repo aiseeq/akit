@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -472,28 +471,29 @@ func (s *waitCH) waitCompletedSides(name string, f *chFile, last, first int, q u
 // Fully loaded rollouts have a coverage mark, so wait-completed reads no raw lines for them.
 var unsureRollouts []string
 
-// The records answer as the files do: no line is read but those of a rollout whose completions do not agree.
+// The records match the raw data: no line is read but those of a rollout whose completions do not agree.
 func TestDBWaitAnswersFromRecords(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, files)
 	ch.storeWaits(t)
 	for _, args := range waitForms {
 		ch.reset()
-		e.backend, e.fallback = backendDB, &fallbackState{}
-		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		var trace strings.Builder
+		e.dbTrace = &trace
+		if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+			t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 		}
 		for _, name := range ch.readNames(files) {
 			if !slices.Contains(unsureRollouts, name) {
 				t.Errorf("%q: the lines of %s were read", args, name)
 			}
 		}
-		if ch.count["wait-covered"] != 1 || e.fallback.lines != "" || e.fallback.reason != "" {
-			t.Errorf("%q: asked %v, reasons %q %q", args, ch.count, e.fallback.lines, e.fallback.reason)
+		if ch.count["wait-covered"] != 1 || strings.Contains(trace.String(), "wait lines of all:") {
+			t.Errorf("%q: asked %v, trace %s", args, ch.count, trace.String())
 		}
 	}
 	ch.reset()
-	waitAnswer(t, e, backendDB, waitForms[7]...)
+	waitAnswer(t, e, waitForms[7]...)
 	if read := ch.readNames(files); !slices.Equal(read, unsureRollouts) {
 		t.Errorf("read the lines of %v, want %v", read, unsureRollouts)
 	}
@@ -539,8 +539,8 @@ func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
 			args := waitForms[7]
 			var trace strings.Builder
 			e.dbTrace = &trace
-			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-				t.Fatalf("files: %s\ndb: %s\ntrace: %s", want, got, trace.String())
+			if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+				t.Fatalf("expected: %s\ndb: %s\ntrace: %s", want, got, trace.String())
 			}
 			wantRaw := []string(nil)
 			if name != "covered" {
@@ -605,8 +605,8 @@ func TestDBWaitCompletionRetentionModel(t *testing.T) {
 			args := waitForms[7]
 			var trace strings.Builder
 			e.dbTrace = &trace
-			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-				t.Fatalf("files: %s\ndb: %s\ntrace: %s", want, got, trace.String())
+			if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+				t.Fatalf("expected: %s\ndb: %s\ntrace: %s", want, got, trace.String())
 			}
 			gotRaw := slices.Contains(ch.readNames(files), "rollout-ran")
 			if gotRaw != tc.wantRaw {
@@ -681,8 +681,8 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 			slices.Sort(want)
 			for _, args := range [][]string{waitForms[0], waitForms[7]} {
 				ch.reset()
-				if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-					t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+				if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+					t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 				}
 				if read := ch.readNames(files); !slices.Equal(read, want) {
 					t.Errorf("%q: read the lines of %v, want %v", args, read, want)
@@ -693,7 +693,7 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 }
 
 // Without the table, or when it does not answer as asked, the call reads the lines of all its transcripts, and the
-// journal tells why.
+// trace tells why.
 func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 	e, files, keep := waitCorpus(t)
 	ch := waitServer(t, files)
@@ -751,13 +751,16 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 			}
 			return name == tc.query
 		})
-		want := waitAnswer(t, e, backendFiles, waitForms[0]...)
-		e.fallback = &fallbackState{}
-		if got := waitAnswer(t, e, backendDB, waitForms[0]...); got != want {
-			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		want := expectedWait(t, e, ch.files, waitForms[0]...)
+		var trace strings.Builder
+		e.dbTrace = &trace
+		if got := waitAnswer(t, e, waitForms[0]...); got != want {
+			t.Errorf("%s:\nexpected: %s\ndb: %s", tc.name, want, got)
 		}
-		if !strings.Contains(e.fallback.lines, tc.want) || len(e.fallback.lines) > 310 || e.fallback.reason != "" {
-			t.Errorf("%s: reason %q, of the fallback %q", tc.name, e.fallback.lines, e.fallback.reason)
+		_, why, _ := strings.Cut(trace.String(), "tl: db wait lines of all: ")
+		why, _, _ = strings.Cut(why, "\n")
+		if !strings.Contains(why, tc.want) || len(why) > 310 {
+			t.Errorf("%s: reason %q, want %q", tc.name, why, tc.want)
 		}
 		wantRead := keep
 		if readAll[tc.name] {
@@ -767,58 +770,20 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 			t.Errorf("%s: read %v\nwant %v", tc.name, read, wantRead)
 		}
 	}
-	// the reason of a call that ends with a fallback is told besides the reason of the fallback
+	// If raw lines also fail, return the database error without a partial answer.
 	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
 		if name == "wait-covered" || name == "raw" {
 			http.Error(w, "Code: 241. DB::Exception: synthetic", http.StatusInternalServerError)
 		}
 		return name == "wait-covered" || name == "raw"
 	})
-	e.backend, e.fallback = backendDB, &fallbackState{}
-	journal := filepath.Join(t.TempDir(), "journal.jsonl")
-	t.Setenv("TL_SHADOW_JOURNAL", journal)
-	if code, _, errs := runTL(t, e, waitForms[0]...); code != 0 || e.fallback.lines == "" || e.fallback.reason == "" {
-		t.Errorf("exit %d, %q, reasons %q and %q", code, errs, e.fallback.lines, e.fallback.reason)
-	}
-	for _, tc := range []struct {
-		state fallbackState
-		want  string
-		told  bool
-	}{
-		{fallbackState{}, "", false},
-		{fallbackState{lines: "no table"}, `{"primary":"db","lines":"no table","diff":-1,"files_s":0,"db_s":1.5,"files_code":0,"db_code":3}`, true},
-		{fallbackState{lines: "no table", reason: "cut"}, `{"primary":"db","fallback":"cut","lines":"no table","diff":-1,"files_s":1.5,"db_s":0,"files_code":3,"db_code":0}`, true},
-	} {
-		if err := os.WriteFile(journal, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if told := journalFallback(options{}, env{home: e.home, fallback: &tc.state}, 3, 1500*time.Millisecond, os.Stderr); told != tc.told {
-			t.Errorf("%+v: told %v", tc.state, told)
-		}
-		data, err := os.ReadFile(journal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(data) == 0 && tc.want == "" {
-			continue
-		}
-		var rec shadowRecord
-		if err := json.Unmarshal(data, &rec); err != nil {
-			t.Fatalf("%q: %v", data, err)
-		}
-		got := fmt.Sprintf(`{"primary":%q,`, rec.Primary)
-		if rec.Fallback != "" {
-			got += fmt.Sprintf(`"fallback":%q,`, rec.Fallback)
-		}
-		got += fmt.Sprintf(`"lines":%q,"diff":%d,"files_s":%v,"db_s":%v,"files_code":%d,"db_code":%d}`, rec.Lines, rec.Diff, rec.FilesS, rec.DBS, rec.FilesCode, rec.DBCode)
-		if got != tc.want {
-			t.Errorf("%+v: journal %s, want %s", tc.state, got, tc.want)
-		}
+	if reason := waitRefusal(t, e, waitForms[0]...); !strings.Contains(reason, "Code: 241") {
+		t.Errorf("raw query failure: %s", reason)
 	}
 }
 
 // Between the new tl and the restart of the loader that adds gen to wait_calls the server knows no such column: each
-// form reads the lines of all its transcripts at once, says nothing of it on stderr, and the journal keeps the reason.
+// form reads all the raw lines and explains the reason in the trace.
 func TestDBWaitBeforeTheLoaderAddsGen(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, files)
@@ -832,14 +797,15 @@ func TestDBWaitBeforeTheLoaderAddsGen(t *testing.T) {
 		return true
 	})
 	for _, args := range waitForms {
-		want := waitAnswer(t, e, backendFiles, args...)
+		want := expectedWait(t, e, ch.files, args...)
 		ch.reset()
-		e.fallback = &fallbackState{}
-		if got := waitAnswer(t, e, backendDB, args...); got != want {
-			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		var trace strings.Builder
+		e.dbTrace = &trace
+		if got := waitAnswer(t, e, args...); got != want {
+			t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 		}
-		if !strings.Contains(e.fallback.lines, "code 47") || e.fallback.reason != "" {
-			t.Errorf("%q: reason %q, of the fallback %q", args, e.fallback.lines, e.fallback.reason)
+		if !strings.Contains(trace.String(), "wait lines of all:") || !strings.Contains(trace.String(), "code 47") {
+			t.Errorf("raw read: %s", trace.String())
 		}
 		if ch.count["wait-covered"] != 1 || ch.count["wait-completed"]+ch.count["wait-records"] != 0 {
 			t.Errorf("%q: asked %v", args, ch.count)
@@ -861,7 +827,7 @@ func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
 		"completion": {"rollout-ran", func(rows []waitCallRow) []waitCallRow { return rows[:len(rows)-1] }},
 	} {
 		for _, args := range [][]string{waitForms[0], waitForms[7]} {
-			want := waitAnswer(t, e, backendFiles, args...)
+			want := expectedWait(t, e, ch.files, args...)
 			ch.storeWaits(t)
 			ch.reset()
 			ch.setAnswer(func(query string, n int, _ http.ResponseWriter, _ *http.Request) bool {
@@ -874,8 +840,8 @@ func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
 			})
 			var trace strings.Builder
 			e.dbTrace = &trace
-			if got := waitAnswer(t, e, backendDB, args...); got != want {
-				t.Errorf("%s, %q:\nfiles: %s\ndb: %s", name, args, want, got)
+			if got := waitAnswer(t, e, args...); got != want {
+				t.Errorf("%s, %q:\nexpected: %s\ndb: %s", name, args, want, got)
 			}
 			e.dbTrace = nil
 			read := append([]string{d.file}, unsureRollouts...)
@@ -907,7 +873,7 @@ func TestDBWaitChecksWhatTheRecordsAnswer(t *testing.T) {
 	}
 	ch.row = func(name string, _ int, f *chFile, r *waitFileRow) { changeGen(name, f.path == files["plain"], r) }
 	for _, args := range [][]string{waitForms[0], waitForms[7]} {
-		if reason := waitFallback(t, e, args...); !strings.Contains(reason, "was loaded anew during the read") {
+		if reason := waitRefusal(t, e, args...); !strings.Contains(reason, "was loaded anew during the read") {
 			t.Errorf("%q: reason %q", args, reason)
 		}
 		if read := ch.readNames(files); slices.Contains(read, "plain") || ch.count["wait-records"] == 0 {
@@ -942,8 +908,8 @@ func TestDBWaitReadsLinesOfARewrittenTranscript(t *testing.T) {
 		ch.reset()
 		var trace strings.Builder
 		e.dbTrace = &trace
-		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-			t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+		if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+			t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 		}
 		e.dbTrace = nil
 		// --wait over all transcripts leaves it out once its events tell it runs no such program
@@ -1018,10 +984,10 @@ func TestDBWaitAllTakesEarlyCalls(t *testing.T) {
 				ch.reset()
 				var trace strings.Builder
 				e.dbTrace = &trace
-				want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+				want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...)
 				e.dbTrace = nil
 				if got != want {
-					t.Errorf("%q:\nfiles: %s\ndb: %s", args, want, got)
+					t.Errorf("%q:\nexpected: %s\ndb: %s", args, want, got)
 				}
 				// --wait tracks only the window
 				all := slices.Contains(args, "--wait-all")
@@ -1074,8 +1040,8 @@ func TestDBWaitAllBeforeTheTable(t *testing.T) {
 			var trace strings.Builder
 			e.dbTrace = &trace
 			args := []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}
-			if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-				t.Errorf("files: %s\ndb: %s", want, got)
+			if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+				t.Errorf("expected: %s\ndb: %s", want, got)
 			}
 			if read := slices.Contains(ch.readNames(files), "early"); read != (tc.why != "") || !strings.Contains(trace.String(), tc.why) {
 				t.Errorf("read the lines of %v\n%s", ch.readNames(files), trace.String())
@@ -1112,13 +1078,16 @@ func TestDBWaitAllWithoutFirstRecordsReadsLines(t *testing.T) {
 			}
 			return name == "wait-recorded"
 		})
-		want := waitAnswer(t, e, backendFiles, args...)
-		e.fallback = &fallbackState{}
-		if got := waitAnswer(t, e, backendDB, args...); got != want {
-			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		want := expectedWait(t, e, ch.files, args...)
+		var trace strings.Builder
+		e.dbTrace = &trace
+		if got := waitAnswer(t, e, args...); got != want {
+			t.Errorf("%s:\nexpected: %s\ndb: %s", tc.name, want, got)
 		}
-		if !strings.Contains(e.fallback.lines, tc.want) || e.fallback.reason != "" {
-			t.Errorf("%s: reason %q, of the fallback %q", tc.name, e.fallback.lines, e.fallback.reason)
+		_, why, _ := strings.Cut(trace.String(), "tl: db wait lines of all: ")
+		why, _, _ = strings.Cut(why, "\n")
+		if !strings.Contains(why, tc.want) || len(why) > 310 {
+			t.Errorf("%s: reason %q, want %q", tc.name, why, tc.want)
 		}
 		if read := ch.readNames(files); !slices.Contains(read, "early") {
 			t.Errorf("%s: read %v", tc.name, read)
@@ -1145,9 +1114,9 @@ func TestDBWaitTimesPastTheMillisecond(t *testing.T) {
 	ch.storeWaits(t)
 	for _, args := range [][]string{{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, {"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}} {
 		ch.reset()
-		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+		want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...)
 		if got != want || len(ch.read) > 0 || !strings.Contains(want, "9000") && !strings.Contains(want, "3 wait event(s)") {
-			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
+			t.Errorf("%q: read %v\nexpected: %s\ndb: %s", args, ch.read, want, got)
 		}
 	}
 }
@@ -1163,7 +1132,7 @@ func TestDBWaitReadsRecordsOfTheSnapshot(t *testing.T) {
 			f.evLines -= 2
 		}
 	}
-	got := waitAnswer(t, e, backendDB, "00000011-0000", "--wait", waitProgram)
+	got := waitAnswer(t, e, "00000011-0000", "--wait", waitProgram)
 	if !strings.Contains(got, "2 wait event(s)") || len(ch.read) > 0 {
 		t.Errorf("read the lines of %v: %s", ch.read, got)
 	}
@@ -1201,8 +1170,8 @@ func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
 		if tc.since != "" {
 			args = append(args, "--since", tc.since)
 		}
-		if want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...); got != want {
-			t.Errorf("%s:\nfiles: %s\ndb: %s", tc.name, want, got)
+		if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+			t.Errorf("%s:\nexpected: %s\ndb: %s", tc.name, want, got)
 		}
 		if read := len(ch.read) > 0; read != tc.read {
 			t.Errorf("%s: read the lines of %v", tc.name, ch.read)
@@ -1214,7 +1183,7 @@ func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
 	for _, f := range ch.files {
 		f.first = time.Time{}
 	}
-	waitAnswer(t, e, backendDB, "00000011-0000", "--wait-all")
+	waitAnswer(t, e, "00000011-0000", "--wait-all")
 	if len(ch.read) == 0 {
 		t.Error("a transcript of unknown age was answered from the records")
 	}
@@ -1281,8 +1250,7 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 	} {
 		ch.reset()
 		heavyThreshold = tc.threshold
-		e.fallback = &fallbackState{}
-		got := waitAnswer(t, e, backendDB, tc.args...)
+		got := waitAnswer(t, e, tc.args...)
 		if queued := strings.HasPrefix(got, "exit 5\nqueued"); queued != tc.queued || (ch.count["wait-records"] > 0) != tc.records {
 			t.Errorf("%q at %d: asked %v, %s", tc.args, tc.threshold, ch.count, got)
 		}
@@ -1290,9 +1258,8 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 	// without the table the rollouts are searched
 	ch.waits = nil
 	heavyThreshold = rollouts
-	e.fallback = &fallbackState{}
-	if got := waitAnswer(t, e, backendDB, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") || e.fallback.lines != "" {
-		t.Errorf("without the table: %s, journal %q", got, e.fallback.lines)
+	if got := waitAnswer(t, e, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") {
+		t.Errorf("without the table: %s", got)
 	}
 	ch.storeWaits(t)
 	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
@@ -1301,7 +1268,7 @@ func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 		}
 		return name == "wait-records"
 	})
-	if got := waitAnswer(t, e, backendDB, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") {
+	if got := waitAnswer(t, e, waitForms[0]...); !strings.HasPrefix(got, "exit 5\nqueued") {
 		t.Errorf("after records that were refused: %s", got)
 	}
 }
@@ -1341,10 +1308,10 @@ func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 	unsetEnv(t, "GRAFT_THREADS")
 	old := heavyThreshold
 	t.Cleanup(func() { heavyThreshold = old })
-	want := waitAnswer(t, e, backendFiles, waitForms[7]...)
+	want := expectedWait(t, e, ch.files, waitForms[7]...)
 	ch.reset()
 	heavyThreshold = size
-	got := waitAnswer(t, e, backendDB, waitForms[7]...)
+	got := waitAnswer(t, e, waitForms[7]...)
 	if got != want || strings.HasPrefix(got, "exit 5\nqueued") || ch.count["wait-records"] == 0 || ch.count["raw"] == 0 {
 		t.Errorf("at %d of %d: asked %v, files %q, db %q", heavyThreshold, size, ch.count, want, got)
 	}
@@ -1357,7 +1324,7 @@ func TestDBWaitAsksRecordsInParts(t *testing.T) {
 	ch.storeWaits(t)
 	oldRows, oldBytes := waitBatchRows, waitBatchBytes
 	t.Cleanup(func() { waitBatchRows, waitBatchBytes = oldRows, oldBytes })
-	want := waitAnswer(t, e, backendFiles, waitForms[7]...)
+	want := expectedWait(t, e, ch.files, waitForms[7]...)
 	for _, tc := range []struct {
 		rows    int
 		bytes   int64
@@ -1366,8 +1333,8 @@ func TestDBWaitAsksRecordsInParts(t *testing.T) {
 	}{{6, 1 << 20, 1, 18}, {12, 1 << 20, 2, 11}, {1 << 20, 1, 1, 18}, {1 << 20, 100, 3, 11}, {1 << 20, 1 << 20, len(files), 1}} {
 		waitBatchRows, waitBatchBytes = tc.rows, tc.bytes
 		ch.reset()
-		if got := waitAnswer(t, e, backendDB, waitForms[7]...); got != want {
-			t.Errorf("%+v:\nfiles: %s\ndb: %s", tc, want, got)
+		if got := waitAnswer(t, e, waitForms[7]...); got != want {
+			t.Errorf("%+v:\nexpected: %s\ndb: %s", tc, want, got)
 		}
 		asked, most := []string{}, 0
 		for _, q := range ch.asked {
@@ -1387,7 +1354,7 @@ func TestDBWaitAsksRecordsInParts(t *testing.T) {
 }
 
 // A command that a completion without an end or of another time takes is not taken by the next one, as in the files.
-func TestDBWaitCompletionsAsFiles(t *testing.T) {
+func TestDBWaitCompletions(t *testing.T) {
 	e := fakeHome(t)
 	path := filepath.Join(e.home, ".local", "state", "worker", "t1", "codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-00000031-0000-7000-8000-000000000001.jsonl")
 	row := func(started, completed int64, command string) string {
@@ -1431,9 +1398,9 @@ func TestDBWaitCompletionsAsFiles(t *testing.T) {
 		{"--all", "--codex", "--since", "1970-01-01T00:00:00Z", "--wait-all"},
 		{"--all", "--codex", "--since", "2026-10-25T11:11:10Z", "--wait-all"}, // after the first completions
 	} {
-		want, got := waitAnswer(t, e, backendFiles, args...), waitAnswer(t, e, backendDB, args...)
+		want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...)
 		if got != want {
-			t.Errorf("%q: read %v\nfiles: %s\ndb: %s", args, ch.read, want, got)
+			t.Errorf("%q: read %v\nexpected: %s\ndb: %s", args, ch.read, want, got)
 		}
 	}
 }
@@ -1489,9 +1456,9 @@ func TestDBWaitAnswersAfterTheTrackers(t *testing.T) {
 		{[]string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, "\t" + waitProgram + "\trun\t3\t"},
 		{[]string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}, "tl: 3 wait event(s)"},
 	} {
-		want, got := waitAnswer(t, e, backendFiles, tc.args...), waitAnswer(t, e, backendDB, tc.args...)
+		want, got := expectedWait(t, e, ch.files, tc.args...), waitAnswer(t, e, tc.args...)
 		if got != want || !strings.Contains(want, tc.waits) || len(ch.read) > 0 || ch.count["wait-records"] == 0 {
-			t.Errorf("%q: read %v, asked %v\nfiles: %s\ndb: %s", tc.args, ch.read, ch.count, want, got)
+			t.Errorf("%q: read %v, asked %v\nexpected: %s\ndb: %s", tc.args, ch.read, ch.count, want, got)
 		}
 	}
 }

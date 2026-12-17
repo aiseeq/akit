@@ -389,12 +389,12 @@ all projects. Reads Claude Code transcripts, their subagents and codex rollouts.
 `id:line`; `tl id:line` prints that event in full. Exit 0 events found, 1 none, 2 usage or no such session, 3 too few events
 for `--q`, 4 read or write error.
 
-The default backend reads only the transcript database. Empty `TL_BACKEND`, `TL_BACKEND=db`, and
-`TL_BACKEND=db-only` have the same behavior: database failures and forms that need files are refused with a reason.
-A REF beyond loaded lines is read from disk only for a full UUID of an exactly live Claude session and its latest database transcript; all other unloaded lines are refused. Get the line number from `tl` output. Refusals are recorded
-in `$XDG_STATE_HOME/akit/tl-shadow.jsonl` (or the default state directory), even when `TL_SHADOW_RATE=0`;
-`refused` and `tail` are arrays in each journal entry.
-Set `TL_BACKEND=files` to use the file backend.
+`tl` queries the ClickHouse tables populated by `tlfeed`. It reports the freshness of each answer
+and refuses a request with a reason if the database is unavailable, stale or missing required data.
+For a live Claude session, a REF with its full UUID can also read lines beyond the loaded boundary
+of its latest transcript. Use the line numbers printed by `tl`.
+
+Version 2 removes `TL_BACKEND`. The old values `db` and `db-only` produce a warning. Other nonempty values fail with exit 2.
 
     tl backend --since 12:00               # the conversation of a live session since noon
     tl --all --role user,ask --grep wfor   # what the human said about wfor, last 7 days
@@ -412,8 +412,8 @@ prompts. `assistant` and `tool`, as jsonl names them, mean `agent` and `cmd`. `t
 all flags.
 
 The `--usage` summary names the transcripts it read. Runs that write no transcript, such as
-`claude -p --no-session-persistence`, are not counted, nor are codex rollouts: `--usage` does not
-read their token counts.
+`claude -p --no-session-persistence`, are not counted, and `--codex` and `--codex-ext` include
+token counts from Codex rollouts.
 
 `--open-questions SESSION` prints one row for each question sentence, with its time, `открыт` or
 `закрыт` status, the time of the first user reply for a closed question, an excerpt ending at `?`,
@@ -427,8 +427,7 @@ blank lines inside them; if a message ends with a code block, the prose paragrap
 paragraph. An empty list is successful (exit 0). This is a hint about the conversation, not a restriction
 on what to do next.
 
-Large transcript reads wait for machine capacity through graft's heavy queue; smaller ones run at once on two
-threads.
+Large `--wait` and `--wait-all` queries use graft's heavy queue. Smaller ones run immediately.
 
 All output, `--raw` included, has secret values masked as `[скрыто:KIND len=N #TAG]`: `N` is the
 hidden value's length in characters and `TAG` a keyed hash of it: equal values get the same `TAG`
@@ -442,8 +441,8 @@ such as long `pk_test_…` identifiers: `N` tells whether it may be the name you
 its output; calls without output, background Bash calls, and commands that also run unrelated programs
 are excluded. The default percentile is 50; `--q` accepts 1–99. Fewer matching events than the
 percentile needs (3 for `--q` 50 and below, 20 above) returns exit 3 with the count in stderr and no
-stdout. Read from files, completed calls are cached per transcript in `$XDG_CACHE_HOME/akit/tl-wait` (or the user cache
-directory when `XDG_CACHE_HOME` is unset); changing the transcript, the code that fills the entry (the `cmd/tl` sources and the module packages and versions it builds from) or the Go version invalidates its entry; reinstalling an unchanged `tl` keeps it. `graft build` computes the hash of that code and links it into `tl`; a `tl` built otherwise (plain `go build`, `go run`, `go install`) has none: it neither reads nor writes this cache or the one of replies, and `--wait` says so in stderr. When some transcripts were read without the cache, stderr says how many. From the database the wait records of the loader (`wait_calls`) are taken, one transcript at a time: where they do not hold the same commands, outputs and Codex completions as the stored events and lines, the stored lines are parsed instead.
+stdout. For each transcript, `tl` checks the loader’s wait records (`wait_calls`) against the stored
+events and lines. If the records lack commands, outputs or Codex completions, `tl` parses the stored lines.
 
 ## user-word
 

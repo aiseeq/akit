@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestCodexExtReferenceFormsMatchFiles(t *testing.T) {
+func TestCodexExtReferenceForms(t *testing.T) {
 	e := fakeHome(t)
 	const id = "a1234567-0000-4000-8000-000000000001"
 	path := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-"+id+".jsonl")
@@ -27,12 +27,9 @@ func TestCodexExtReferenceFormsMatchFiles(t *testing.T) {
 		{"id:" + id + ":3", 0},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
-			e.backend = backendFiles
-			fc, fo, fe := runTL(t, e, tc.arg)
-			e.backend = backendDBOnly
 			dc, dout, de := runTL(t, e, tc.arg)
-			if fc != tc.code || dc != fc || dout != fo || tc.code == 0 && !strings.Contains(fo, "external message") {
-				t.Errorf("files=(%d,%q,%q), db-only=(%d,%q,%q); want exit %d", fc, fo, fe, dc, dout, de, tc.code)
+			if dc != tc.code || dc == 0 && strings.Count(dout, "external message") != 1+strings.Count(tc.arg, ":3-4") || dc != 0 && dout != "" {
+				t.Errorf("exit=%d stdout=%q stderr=%q, want exit %d", dc, dout, de, tc.code)
 			}
 		})
 	}

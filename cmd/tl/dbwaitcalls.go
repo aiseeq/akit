@@ -604,7 +604,7 @@ func waitRecordOf(row []string) (id uint64, r waitrec.Record, err error) {
 }
 
 // waitFast is what wait_calls gives of the call and the transcripts it does not give. A table that does not answer gives
-// none, and the journal tells why.
+// none, and the trace tells why.
 func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)) (res result, rest []waitFile, queued bool) {
 	start := time.Now()
 	var whole []waitFile
@@ -652,11 +652,7 @@ func (d *dbPath) waitFast(files []waitFile, admit func(size int64) (queued bool)
 	return res, rest, queued
 }
 
-// waitRaw notes for the journal why the call reads the lines of all its transcripts.
 func (d *dbPath) waitRaw(err error) {
-	reason := transcript.Short(hideSafe(err.Error()), 300) // the server repeats the file ids of the query
-	d.waitTellRaw("all", reason)
-	if d.e.fallback != nil {
-		d.e.fallback.lines = reason
-	}
+	reason, _ := hide(err.Error())
+	d.waitTellRaw("all", transcript.Short(reason, 300))
 }

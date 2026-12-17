@@ -62,7 +62,7 @@ func TestWaitCodexCommandLastsUntilItsSessionEnds(t *testing.T) {
 	}
 	path := writeWaitTranscript(t, e, "rollout-session.jsonl", strings.Join(rows, "\n")+"\n")
 	for _, tc := range []struct{ q, out string }{{"50", "40000\n"}, {"1", "1000\n"}} {
-		code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", tc.q, path)
+		code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", tc.q, path)
 		if code != 0 || out != tc.out || !strings.Contains(errOut, "3 wait event(s)") {
 			t.Errorf("q=%s: code=%d out=%q stderr=%q", tc.q, code, out, errOut)
 		}
@@ -83,7 +83,7 @@ func TestWaitCodexUnfinishedSessionIsNotCounted(t *testing.T) {
 		codexExecRow("10:05:00", "u1", fmt.Sprintf(codexStart, "unfinished")),
 		codexExecOutput(t, "10:05:30", "u1", `{"wall_time_seconds":30.0,"session_id":71000,"output":""}`))
 	path := writeWaitTranscript(t, e, "rollout-unfinished.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "2000\n" || !strings.Contains(errOut, "3 wait event(s)") {
 		t.Errorf("code=%d out=%q stderr=%q", code, out, errOut)
 	}

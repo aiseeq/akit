@@ -26,7 +26,7 @@ func TestDBContextGrepSeesTextPastListingCut(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "context grep past width", "7a7a7a7a", "--grep", "needle", "-C", "1", "--max", "0")
+	checkDBOutput(t, e, 0, "context row", "needle after the listing cut", "7a7a7a7a", "--grep", "needle", "-C", "1", "--max", "0")
 }
 
 func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
@@ -43,17 +43,11 @@ func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Keep the file backend's --all scan limited to the two rows represented by this fake database.
-	for _, p := range paths {
-		if err := os.Remove(p); err != nil {
-			t.Fatal(err)
-		}
-	}
 	ch := newFakeCH(t, []string{matched, unmatched}, unloaded)
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "context neighbors only in matching files", "--all", "--grep", "needle", "-C", "1", "--max", "0")
+	checkDBOutput(t, e, 0, "matching neighbour", "unrelated", "--all", "--grep", "needle", "-C", "1", "--max", "0")
 
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
@@ -77,17 +71,15 @@ func TestDBAllReadsFromDatabaseWhenTranscriptsAreUnavailable(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	codeFiles, outFiles, _ := runTL(t, e, "--all", "--grep", "needle", "-C", "1", "--max", "0")
+	beforeCode, beforeOut, _ := runTL(t, e, "--all", "--grep", "needle", "-C", "1", "--max", "0")
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
 	}
-	e.backend = backendDB
 	codeDB, outDB, errDB := runTL(t, e, "--all", "--grep", "needle", "-C", "1", "--max", "0")
-	if codeFiles != codeDB || outFiles != outDB || strings.Contains(errDB, "reading files instead") {
-		t.Fatalf("database answer depends on removed transcripts: files=%d %q; db=%d %q; stderr=%s", codeFiles, outFiles, codeDB, outDB, errDB)
+	if beforeCode != 0 || beforeCode != codeDB || beforeOut != outDB {
+		t.Fatalf("database answer depends on removed transcripts: before=%d %q; after=%d %q; stderr=%s", beforeCode, beforeOut, codeDB, outDB, errDB)
 	}
 }
 
@@ -113,7 +105,7 @@ func TestDBSubagentsSkipsRemovedStoredPath(t *testing.T) {
 	if err := os.Remove(subPath); err != nil {
 		t.Fatal(err)
 	}
-	probeCompare(t, e, "subagents skips removed stored path", dbOtherSession[:8], "--subagents", "--max", "50")
+	checkDBOutput(t, e, 0, "second subagent", "задача субагенту", dbOtherSession[:8], "--subagents", "--max", "50")
 }
 
 func TestDBSubagentsSortedByPath(t *testing.T) {

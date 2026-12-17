@@ -29,7 +29,7 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		probeCompare(t, e, "sidechain", filepath.Base(path)[:8], "--open-questions")
+		checkDBOutput(t, e, 0, "Main question?", "Side question?", filepath.Base(path)[:8], "--open-questions")
 	})
 	t.Run("raw-corrupt", func(t *testing.T) {
 		e := fakeHome(t)
@@ -40,15 +40,12 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		fileCode, fileOut, _ := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		e.backend = backendDB
 		dbCode, dbOut, dbErr := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		if dbCode != fileCode || dbOut != fileOut || !strings.Contains(dbErr, "reading files instead") || strings.Contains(dbErr, "данные актуальны") {
-			t.Fatalf("broken raw did not fully fall back: files=(%d,%q), db=(%d,%q,%q)", fileCode, fileOut, dbCode, dbOut, dbErr)
+		if dbCode != exitUsage || dbOut != "" || !strings.Contains(dbErr, "database:") {
+			t.Fatalf("broken raw: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
 		}
 	})
-	t.Run("raw-request-failure-falls-back", func(t *testing.T) {
+	t.Run("raw-request-failure-refused", func(t *testing.T) {
 		e := fakeHome(t)
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000309.jsonl")
 		writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Raw query failure?"}]}}]}}`})
@@ -57,15 +54,12 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		fc, fo, _ := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		e.backend = backendDB
 		dc, dout, de := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		if dc != fc || dout != fo || !strings.Contains(de, "reading files instead") {
-			t.Fatalf("files=%d %q db=%d %q stderr=%q", fc, fo, dc, dout, de)
+		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
+			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
 		}
 	})
-	t.Run("raw-row-missing-falls-back", func(t *testing.T) {
+	t.Run("raw-row-missing-refused", func(t *testing.T) {
 		e := fakeHome(t)
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000311.jsonl")
 		writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Missing raw row?"}]}}]}}`})
@@ -78,15 +72,12 @@ func TestReviewerDBForms(t *testing.T) {
 		}))
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		fc, fo, _ := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		e.backend = backendDB
 		dc, dout, de := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-		if dc != fc || dout != fo || !strings.Contains(de, "reading files instead") {
-			t.Fatalf("files=%d %q db=%d %q stderr=%q", fc, fo, dc, dout, de)
+		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
+			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
 		}
 	})
-	t.Run("second-worktime-request-failure-falls-back", func(t *testing.T) {
+	t.Run("second-worktime-request-failure-refused", func(t *testing.T) {
 		e := fakeHome(t)
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000310.jsonl")
 		writeWorkFile(t, path, []string{workRecord(t, "user", e.now.Add(-time.Hour), "SECONDQUERY", ""), workRecord(t, "agent", e.now.Add(-time.Minute), "finished", "")})
@@ -108,12 +99,9 @@ func TestReviewerDBForms(t *testing.T) {
 		}))
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		fc, fo, _ := runTL(t, e, "--all", "--worktime", "--grep", "SECONDQUERY")
-		e.backend = backendDB
 		dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "SECONDQUERY")
-		if dc != fc || dout != fo || !strings.Contains(de, "reading files instead") {
-			t.Fatalf("files=%d %q db=%d %q stderr=%q queries=%d", fc, fo, dc, dout, de, count)
+		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
+			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
 		}
 	})
 	t.Run("image-real-storage", func(t *testing.T) {
@@ -138,12 +126,9 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		_, filesOut, _ := runTL(t, e, "--all", "--worktime", "--grep", "FOO")
-		e.backend = backendDB
 		_, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "FOO")
-		if filesOut != dbOut || strings.Contains(dbErr, "reading files instead") {
-			t.Fatalf("escaped JSON key should survive the file prefilter: files=%q db=%q stderr=%q", filesOut, dbOut, dbErr)
+		if !strings.Contains(dbOut, "total\t15m") {
+			t.Fatalf("escaped key: stdout=%q stderr=%q", dbOut, dbErr)
 		}
 	})
 
@@ -155,7 +140,7 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		probeCompare(t, e, "until first timestamp", "--all", "--worktime", "--grep", "WINDOWKEY", "--since", "2026-10-25T09:00:00Z", "--until", "2026-10-25T10:30:00Z")
+		checkDBOutput(t, e, 1, "no activity", "", "--all", "--worktime", "--grep", "WINDOWKEY", "--since", "2026-10-25T09:00:00Z", "--until", "2026-10-25T10:30:00Z")
 	})
 
 	t.Run("parent-outside-since", func(t *testing.T) {
@@ -172,7 +157,7 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		probeCompare(t, e, "parent before since", "--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z")
+		checkDBOutput(t, e, 1, "no activity", "", "--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z")
 	})
 
 	t.Run("dirty-parent-uses-file-snapshot", func(t *testing.T) {
@@ -189,7 +174,6 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendDBOnly
 		args := []string{"--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z"}
 		_, want, _ := runTL(t, e, args...)
 
@@ -228,12 +212,13 @@ func TestReviewerDBForms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &dbPath{c: c, ctx: context.Background()}
+		d := &dbPath{c: c, ctx: context.Background(), filesByID: make(map[uint64]*dbFile)}
 		ids := make([]uint64, 0, len(paths))
 		byID := map[uint64]source{}
 		for _, f := range ch.files {
 			ids = append(ids, f.id)
 			byID[f.id] = source{Path: f.path}
+			d.filesByID[f.id] = &dbFile{id: f.id, path: f.path, lines: f.lines, evLines: f.evLines}
 		}
 		got, err := d.worktimeRows(ids, byID, false)
 		if err != nil {
@@ -257,12 +242,9 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		_, filesOut, _ := runTL(t, e, "--all", "--worktime", "--grep", "EPOCHKEY")
-		e.backend = backendDB
 		_, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "EPOCHKEY")
-		if !strings.Contains(filesOut, "no activity in the selected time window") || !strings.Contains(dbOut, "no sessions with matching key") || filesOut == dbOut || strings.Contains(dbErr, "reading files instead") {
-			t.Fatalf("intentional real epoch difference: files=%q db=%q stderr=%q", filesOut, dbOut, dbErr)
+		if !strings.Contains(dbOut, "no sessions with matching key") {
+			t.Fatalf("epoch: stdout=%q stderr=%q", dbOut, dbErr)
 		}
 		got := map[string][]time.Time{}
 		err := appendWorktimeRow(got, map[uint64]source{1: {Path: path}}, []string{"1", "0"})
@@ -280,12 +262,9 @@ func TestReviewerDBForms(t *testing.T) {
 		srv := httptest.NewServer(ch)
 		defer srv.Close()
 		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		e.backend = backendFiles
-		fileCode, fileOut, _ := runTL(t, e, "--all", "--worktime", "--grep", "task")
-		e.backend = backendDB
 		dbCode, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "task")
-		if fileCode != dbCode || fileOut != dbOut || fileOut == "tl: no sessions with matching key\n" || strings.Contains(dbErr, "reading files instead") {
-			t.Fatalf("Unicode fold lost a key: files=(%d,%q), db=(%d,%q,%q)", fileCode, fileOut, dbCode, dbOut, dbErr)
+		if dbCode != 0 || !strings.Contains(dbOut, "total\t15m") {
+			t.Fatalf("Unicode fold: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
 		}
 	})
 }

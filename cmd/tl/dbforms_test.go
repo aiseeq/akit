@@ -33,8 +33,7 @@ func TestDBWorktimeLiteralPrefilterAndEpoch(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
-	probeCompare(t, e, "worktime percent and underscore literal", "--all", "--worktime", "--grep", "KEY_100%")
+	checkDBOutput(t, e, 0, "total\t15m", "", "--all", "--worktime", "--grep", "KEY_100%")
 	if !slices.Contains(ch.requests(), "worktime") {
 		t.Fatalf("worktime did not query event rows: %v", ch.requests())
 	}
@@ -89,7 +88,7 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 		}
 		if !strings.HasSuffix(cond, "match(concat(who, ' ', text), {grep:String})") ||
 			tsvUnescape(params["grep"]) != "(?-s)(?i)"+worktimePattern(tc.key) {
-			t.Errorf("%q: the key is not decided by the pattern of the file path: %s %v", tc.key, cond, params)
+			t.Errorf("%q: the key is not decided by the original pattern: %s %v", tc.key, cond, params)
 		}
 		if got := chArray(params["hay0_0"]); strings.Contains(cond, "hasAllTokens") != (tc.trigrams != nil) || tc.trigrams != nil && !slices.Equal(got, tc.trigrams) {
 			t.Errorf("%q: trigrams %q, want %q: %s", tc.key, got, tc.trigrams, cond)
@@ -113,9 +112,8 @@ func TestDBWorktimeDropsOnlyEpochKey(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "EPOCH-ONLY")
-	if code != exitNone || !strings.Contains(out, "no sessions with matching key") || strings.Contains(stderr, "reading files instead") {
+	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
 		t.Fatalf("epoch key was not discarded: code=%d output=%q stderr=%q", code, out, stderr)
 	}
 }
@@ -178,15 +176,12 @@ func TestDBOpenQuestionsReadsRawCandidatesAndAgentText(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
-	probeCompare(t, e, "open questions raw fields and agent text", filepath.Base(path)[:8], "--open-questions")
+	code, out, stderr := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
 	requests := ch.requests()
 	if !slices.Contains(requests, "open-questions-events") || !slices.Contains(requests, "open-questions-raw") {
 		t.Fatalf("open questions did not query events and candidate raw lines: %v", requests)
 	}
-	e.backend = backendDB
-	code, out, stderr := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
-	if code != 0 || strings.Contains(stderr, "reading files instead") || !strings.Contains(out, "Would you ship this?") || !strings.Contains(out, "Which option?") || !strings.Contains(out, "Unanswered question?") || strings.Contains(out, "Subagent only?") || strings.Contains(out, "Failed call?") || strings.Contains(out, "[image]") {
+	if code != 0 || stderr != "" || !strings.Contains(out, "Would you ship this?") || !strings.Contains(out, "Which option?") || !strings.Contains(out, "Unanswered question?") || strings.Contains(out, "Subagent only?") || strings.Contains(out, "Failed call?") || strings.Contains(out, "[image]") {
 		t.Fatalf("open question edge cases: code=%d agent=%t answered=%t unanswered=%t sidechain=%t failed=%t image=%t", code,
 			strings.Contains(out, "Would you ship this?"), strings.Contains(out, "Which option?"), strings.Contains(out, "Unanswered question?"),
 			strings.Contains(out, "Subagent only?"), strings.Contains(out, "Failed call?"), strings.Contains(out, "[image]"))
@@ -229,7 +224,7 @@ func TestDBOpenQuestionsCollectsAgentTextWithoutImageMarker(t *testing.T) {
 	}
 }
 
-func TestDBFormsRetentionFallsBackForOldWorktimeWindowAndQuestions(t *testing.T) {
+func TestDBFormsRetentionRefusesOldWorktimeWindowAndQuestions(t *testing.T) {
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	old := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
@@ -247,25 +242,21 @@ func TestDBFormsRetentionFallsBackForOldWorktimeWindowAndQuestions(t *testing.T)
 		{"--all", "--since", "2026-01-05", "--worktime", "--grep", "OLD-KEY"},
 		{filepath.Base(path)[:8], "--open-questions"},
 	} {
-		e.backend = backendFiles
-		_, filesOut, _ := runTL(t, e, args...)
-		e.backend = backendDB
 		code, dbOut, dbErr := runTL(t, e, args...)
-		e.backend = backendFiles
-		if dbOut != filesOut || code != 0 || !strings.Contains(dbErr, "reading files instead") || strings.Contains(dbErr, "данные актуальны") {
-			t.Fatalf("old retained window did not use files fallback for %q: code=%d files=%q db=%q stderr=%q", args, code, filesOut, dbOut, dbErr)
+		if code != exitUsage || dbOut != "" || !strings.Contains(dbErr, "predate retained events") {
+			t.Fatalf("retention %q: exit=%d stdout=%q stderr=%q", args, code, dbOut, dbErr)
 		}
 	}
 }
 
-func TestDBFormsQueryErrorsReadFiles(t *testing.T) {
+func TestDBFormsQueryErrorsRefused(t *testing.T) {
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	id := "90000000-0000-4000-8000-000000000107"
 	path := filepath.Join(dir, id+".jsonl")
 	writeWorkFile(t, path, []string{
 		workRecord(t, "user", e.now.Add(-time.Hour), "FALLBACK-KEY", ""),
-		workRecord(t, "agent", e.now.Add(-time.Hour+time.Minute), "Should we use the file fallback?", ""),
+		workRecord(t, "agent", e.now.Add(-time.Hour+time.Minute), "Should we retry the query?", ""),
 	})
 	for _, tc := range []struct {
 		name  string
@@ -281,12 +272,9 @@ func TestDBFormsQueryErrorsReadFiles(t *testing.T) {
 			srv := httptest.NewServer(ch)
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			e.backend = backendFiles
-			filesCode, filesOut, _ := runTL(t, e, tc.args...)
-			e.backend = backendDB
 			dbCode, dbOut, dbErr := runTL(t, e, tc.args...)
-			if dbCode != filesCode || dbOut != filesOut || !strings.Contains(dbErr, "reading files instead") {
-				t.Fatalf("query error did not fall back: files=(%d,%q), db=(%d,%q,%q)", filesCode, filesOut, dbCode, dbOut, dbErr)
+			if dbCode != exitUsage || dbOut != "" || !strings.Contains(dbErr, "synthetic query failure") {
+				t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
 			}
 		})
 	}
@@ -309,15 +297,9 @@ func TestDBWorktimeUsesStoredParentAfterParentLeavesDisk(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "PARENT-KEY")
 	if code != 0 || dbErr != "" || !strings.Contains(dbOut, "2026-11-10\t") {
 		t.Fatalf("stored parent was not used: code=%d output=%q stderr=%q", code, dbOut, dbErr)
-	}
-	e.backend = backendFiles
-	fileCode, fileOut, _ := runTL(t, e, "--all", "--worktime", "--grep", "PARENT-KEY")
-	if fileCode == code && fileOut == dbOut {
-		t.Fatalf("expected the documented missing-parent difference, both returned code=%d output=%q", code, dbOut)
 	}
 }
 
@@ -339,9 +321,6 @@ func TestDBWorktimeIncludesSubagentActivityInParentKeyWindow(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
-	probeCompare(t, e, "parent key window includes subagent activity", "--gap", "15m", "--key-gap", "30m", "--all", "--worktime", "--grep", "PARENT-KEY")
-	e.backend = backendDB
 	// the parent alone is a minute; the child started in its window works for 20
 	if _, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "PARENT-KEY"); !strings.Contains(out, "total\t30m\n") {
 		t.Fatalf("the activity of the keyless child is lost: %q", out)
@@ -365,14 +344,8 @@ func TestDBWorktimeSkipsRemovedSubagent(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDB
 	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-REMOVED")
-	if code != exitNone || !strings.Contains(out, "no sessions with matching key") || strings.Contains(stderr, "reading files instead") {
+	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
 		t.Fatalf("removed subagent affected database worktime: code=%d output=%q stderr=%q", code, out, stderr)
-	}
-	e.backend = backendFiles
-	fileCode, fileOut, _ := runTL(t, e, "--all", "--worktime", "--grep", "KEY-REMOVED")
-	if fileCode != code || fileOut != out {
-		t.Fatalf("removed subagent DB/files differ: db %d %q, files %d %q", code, out, fileCode, fileOut)
 	}
 }

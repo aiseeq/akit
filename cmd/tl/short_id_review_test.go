@@ -15,8 +15,10 @@ import (
 
 func reviewHome(t *testing.T) env {
 	t.Helper()
-	home := t.TempDir()
-	return env{home: home, now: time.Date(2026, 11, 14, 8, 0, 0, 0, time.Local)}
+	e := fakeHome(t)
+	mustDo(t, os.Remove(filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")))
+	e.now = time.Date(2026, 11, 14, 8, 0, 0, 0, time.Local)
+	return e
 }
 
 func writeReviewCodex(t *testing.T, e env, worker, id, text string, at time.Time) string {
@@ -37,7 +39,7 @@ func writeReviewClaude(t *testing.T, e env, project, filename string, rows ...st
 	return path
 }
 
-func TestDBAndFilesResolveClaudeBeforeExternalCodex(t *testing.T) {
+func TestDBResolvesClaudeBeforeExternalCodex(t *testing.T) {
 	e := reviewHome(t)
 	id := "abcdef12-0000-4000-8000-000000000001"
 	claude := writeReviewClaude(t, e, "synthetic", id, userRecord("2026-11-14T08:00:00.000Z", "Claude event"))
@@ -46,17 +48,13 @@ func TestDBAndFilesResolveClaudeBeforeExternalCodex(t *testing.T) {
 	codex := filepath.Join(codexRoot, "2026", "11", "14", "rollout-2026-11-14T08-00-00-"+id+".jsonl")
 	writeWorkFile(t, codex, []string{`{"timestamp":"2026-11-14T08:00:00Z","type":"session_meta","payload":{"id":"` + id + `"}}`})
 
-	filesPath, err := find(id[:8], e.home)
-	if err != nil {
-		t.Fatal(err)
-	}
 	db := &dbPath{e: e, files: map[string]*dbFile{claude: {path: claude, session: id}}}
 	dbPath, err := db.find(id[:8])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filesPath != claude || dbPath != claude {
-		t.Fatalf("files resolved %q and db resolved %q, want Claude path %q", filesPath, dbPath, claude)
+	if dbPath != claude {
+		t.Fatalf("resolved %q, want Claude path %q", dbPath, claude)
 	}
 }
 
@@ -91,7 +89,7 @@ func TestLinksResolveOutsideTheirListingSelection(t *testing.T) {
 				}
 				args = []string{"--all", "--codex", "--grep", "X", "--since", "7d"}
 			}
-			code, out, stderr := runTL(t, e, args...)
+			code, out, stderr := runFixture(t, e, args...)
 			if code != 0 || stderr != "" {
 				t.Fatalf("listing code %d, stderr %q, output:\n%s", code, stderr, out)
 			}
@@ -103,7 +101,7 @@ func TestLinksResolveOutsideTheirListingSelection(t *testing.T) {
 				if len(ref[0]) <= 8 {
 					t.Errorf("link id %q ignores the wider find scope", ref[0])
 				}
-				code, opened, stderr := runTL(t, e, ref[0]+":"+ref[1])
+				code, opened, stderr := runFixture(t, e, ref[0]+":"+ref[1])
 				if code != 0 || stderr != "" || !strings.Contains(opened, "selected marker") {
 					t.Errorf("link %q did not resolve to selected source %s: code %d, stderr %q, output %q", ref[0], firstPath, code, stderr, opened)
 				}
@@ -130,19 +128,19 @@ func TestSubagentReferencesDistinguishDuplicateAndPrimaryIDs(t *testing.T) {
 	rowB := `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:02Z","message":{"role":"user","content":"X second child marker"}}`
 	writeWorkFile(t, filepath.Join(childDirA, "agent-"+childID+".jsonl"), []string{rowA})
 	writeWorkFile(t, filepath.Join(childDirB, "agent-"+childID+".jsonl"), []string{rowB})
-	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("listing code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
 	refs := reviewEventRefs(out)
-	code, _, ambiguity := runTL(t, e, "a2222222")
+	code, _, ambiguity := runFixture(t, e, "a2222222")
 	if code != exitUsage || !strings.Contains(ambiguity, "matches 3 transcripts") || strings.Count(ambiguity, "subagents/agent-") != 2 {
 		t.Errorf("duplicate subagent candidates are not distinguishable: code %d, stderr %q", code, ambiguity)
 	}
 	for _, marker := range []string{"main marker", "first child marker", "second child marker"} {
 		found := false
 		for _, ref := range refs {
-			code, opened, stderr := runTL(t, e, ref[0]+":"+ref[1])
+			code, opened, stderr := runFixture(t, e, ref[0]+":"+ref[1])
 			if strings.Contains(out, marker) && strings.Contains(opened, marker) {
 				found = true
 				if code != 0 || stderr != "" {
@@ -182,7 +180,7 @@ func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T
 		id := fmt.Sprintf("deadcafe-%04x-4000-8000-%012x", i+1, i+1)
 		writeReviewClaude(t, e, "synthetic", id, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"synthetic"}}`)
 	}
-	code, _, stderr := runTL(t, e, "deadcafe")
+	code, _, stderr := runFixture(t, e, "deadcafe")
 	if code != exitUsage || !strings.Contains(stderr, "12") || !strings.Contains(stderr, "give more of the id") || !strings.Contains(stderr, "… ещё 2") {
 		t.Errorf("ambiguous error lacks count, capped list, or hint: code %d, stderr %q", code, stderr)
 	}
@@ -199,7 +197,7 @@ func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T
 	}
 	other := filepath.Join(e.home, ".claude", "projects", "synthetic", "ffff0000-0000-4000-8000-000000000002", "subagents", "agent-eeeeeeeeeeee000002.jsonl")
 	writeWorkFile(t, other, []string{`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"synthetic"}}`})
-	code, _, stderr = runTL(t, e, "eeeeeeee")
+	code, _, stderr = runFixture(t, e, "eeeeeeee")
 	if code != exitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "give more of the id") {
 		t.Errorf("metadata error hid ambiguity: code %d, stderr %q", code, stderr)
 	}
@@ -210,8 +208,7 @@ func TestEventReferenceWithBrokenCodexRootsStillReadsClaude(t *testing.T) {
 	path := writeReviewClaude(t, e, "synthetic", "abcdef12-0000-4000-8000-000000000001",
 		userRecord("2026-11-14T08:00:00Z", "synthetic Claude event"))
 	writeWorkFile(t, transcript.CodexRootsFile(e.home), []string{"relative/sessions"})
-	e.backend = backendFiles
-	code, out, stderr := runTL(t, e, path+":1")
+	code, out, stderr := runFixture(t, e, path+":1")
 	if code != 0 || !strings.Contains(out, "synthetic Claude event") || strings.Contains(stderr, "codex roots") {
 		t.Fatalf("Claude event with broken Codex roots = (%d, %q, %q)", code, out, stderr)
 	}
@@ -226,7 +223,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 			writeReviewClaude(t, e, "synthetic", parent, `{"type":"agent-name","agentName":"synthetic-parent"}`)
 			writeWorkFile(t, filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-abcdef123456000001.jsonl"), []string{row})
 		}
-		code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 		if code != 0 || stderr != "" {
 			t.Fatalf("usage code %d, stderr %q, output:\n%s", code, stderr, out)
 		}
@@ -250,7 +247,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 			writeReviewClaude(t, e, "synthetic", parent, `{"type":"agent-name","agentName":"synthetic-parent"}`)
 			writeWorkFile(t, filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-abcdef123456000001.jsonl"), []string{row})
 		}
-		code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 		if code != 0 || stderr != "" || !strings.Contains(out, "1 reply(ies)") {
 			t.Fatalf("copied reply without request id counted more than once: code %d, stderr %q, output:\n%s", code, stderr, out)
 		}
@@ -266,7 +263,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 			writeReviewClaude(t, e, "synthetic", parent, `{"type":"agent-name","agentName":"synthetic-parent"}`)
 			writeWorkFile(t, filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-abcdef123456000001.jsonl"), []string{row})
 		}
-		code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 		if code != 0 || stderr != "" || !strings.Contains(out, "2 session(s), 2 reply(ies)") {
 			t.Fatalf("different requests in copied agent files were merged: code %d, stderr %q, output:\n%s", code, stderr, out)
 		}
@@ -279,7 +276,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("message-%d", i), "claude-opus-5-5", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 			writeReviewClaude(t, e, "synthetic", id, row)
 		}
-		code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 		if code != 0 || stderr != "" {
 			t.Fatalf("usage code %d, stderr %q, output:\n%s", code, stderr, out)
 		}
@@ -301,7 +298,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("pct-message-%d", i), "claude-opus-5-5", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 			writeReviewClaude(t, e, "synthetic", id, row)
 		}
-		code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 		if code != 0 || stderr != "" {
 			t.Fatalf("usage code %d, stderr %q, output:\n%s", code, stderr, out)
 		}
@@ -317,7 +314,7 @@ func TestCodexFindMatchesPrefixOnlyAtSessionUUID(t *testing.T) {
 	target := "deadbeef-0001-7000-8000-000000000001"
 	writeReviewCodex(t, e, "target-worker", target, "X target marker", e.now)
 	writeReviewCodex(t, e, "embedded-worker", "11111111-deadbeef-7000-8000-000000000002", "X embedded marker", e.now.Add(time.Minute))
-	code, out, stderr := runTL(t, e, "deadbeef")
+	code, out, stderr := runFixture(t, e, "deadbeef")
 	if code != 0 || stderr != "" || !strings.Contains(out, "X target marker") || strings.Contains(out, "embedded marker") {
 		t.Fatalf("prefix matched away from UUID start: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -332,7 +329,7 @@ func TestBadLineDiagnosticUsesUniqueLinkID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--codex", "--since", "2026-11-13T00:00:00Z")
 	if code != exitNone || stderr != "" {
 		t.Fatalf("bad transcript code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -351,7 +348,7 @@ func TestSubagentIDsAndRolloutIDsShareOneCollisionDomain(t *testing.T) {
 	writeReviewClaude(t, e, "synthetic", parent)
 	childID := "88888888aaaa000001"
 	writeWorkFile(t, filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-"+childID+".jsonl"), []string{`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:01Z","message":{"role":"user","content":"X child marker"}}`})
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("listing code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -359,7 +356,7 @@ func TestSubagentIDsAndRolloutIDsShareOneCollisionDomain(t *testing.T) {
 		if len(ref[0]) <= 8 {
 			t.Errorf("cross-kind collision kept short id %q", ref[0])
 		}
-		code, opened, stderr := runTL(t, e, ref[0]+":"+ref[1])
+		code, opened, stderr := runFixture(t, e, ref[0]+":"+ref[1])
 		if code != 0 || stderr != "" || !strings.Contains(opened, "marker") {
 			t.Errorf("cross-kind reference %q failed: code %d, stderr %q, output %q", ref[0], code, stderr, opened)
 		}
@@ -367,7 +364,7 @@ func TestSubagentIDsAndRolloutIDsShareOneCollisionDomain(t *testing.T) {
 			t.Errorf("subagent link should use its filename ID prefix, got %q", ref[0])
 		}
 	}
-	code, _, stderr = runTL(t, e, "88888888")
+	code, _, stderr = runFixture(t, e, "88888888")
 	if code != exitUsage || !strings.Contains(stderr, childID) || strings.Contains(stderr, childID+".jsonl") {
 		t.Errorf("ambiguous candidates do not name the full agent ID: code %d, stderr %q", code, stderr)
 	}
@@ -379,7 +376,7 @@ func TestRolloutIDsDifferingOnlyAtFinalCharacterGetFullLength(t *testing.T) {
 	for i, id := range ids {
 		writeReviewCodex(t, e, fmt.Sprintf("worker-%d", i), id, "X marker", e.now.Add(time.Duration(i)*time.Minute))
 	}
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -403,7 +400,7 @@ func TestLinkIDAvoidsLiveSessionName(t *testing.T) {
 	writeWorkFile(t, filepath.Join(registry, fmt.Sprintf("%d.json", os.Getpid())), []string{
 		fmt.Sprintf(`{"pid":%d,"procStart":%q,"name":"12345678","sessionId":%q}`, os.Getpid(), stat.Start, otherID),
 	})
-	code, out, stderr := runTL(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--codex", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("listing code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -411,7 +408,7 @@ func TestLinkIDAvoidsLiveSessionName(t *testing.T) {
 	if len(refs) != 1 || refs[0][0] != rolloutID[:9] {
 		t.Fatalf("link collides with live session name: %v\n%s", refs, out)
 	}
-	code, opened, stderr := runTL(t, e, refs[0][0]+":"+refs[0][1])
+	code, opened, stderr := runFixture(t, e, refs[0][0]+":"+refs[0][1])
 	if code != 0 || stderr != "" || !strings.Contains(opened, "rollout marker") || strings.Contains(opened, "live marker") {
 		t.Fatalf("link opened wrong source: code %d, stderr %q, output:\n%s", code, stderr, opened)
 	}
@@ -426,7 +423,7 @@ func TestUsageKeepsIndependentRepliesWithMatchingIDs(t *testing.T) {
 		row = strings.ReplaceAll(row, "req-same-message", fmt.Sprintf("req-%d", i))
 		writeReviewClaude(t, e, "synthetic", id, row)
 	}
-	code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" {
 		t.Fatalf("usage code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -437,9 +434,9 @@ func TestUsageKeepsIndependentRepliesWithMatchingIDs(t *testing.T) {
 
 func TestExternalTranscriptReferenceUsesPath(t *testing.T) {
 	e := reviewHome(t)
-	path := filepath.Join(t.TempDir(), "cccc0000-0000-4000-8000-000000000001.jsonl")
+	path := filepath.Join(t.TempDir(), "synthetic-external.jsonl")
 	writeWorkFile(t, path, []string{`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X external marker"}}`})
-	code, out, stderr := runTL(t, e, path)
+	code, out, stderr := runFixture(t, e, path)
 	if code != 0 || stderr != "" {
 		t.Fatalf("path listing code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -447,7 +444,7 @@ func TestExternalTranscriptReferenceUsesPath(t *testing.T) {
 	if len(refs) != 1 || refs[0][0] != path {
 		t.Fatalf("external transcript link is not a path: %v\n%s", refs, out)
 	}
-	code, opened, stderr := runTL(t, e, refs[0][0]+":"+refs[0][1])
+	code, opened, stderr := runFixture(t, e, refs[0][0]+":"+refs[0][1])
 	if code != 0 || stderr != "" || !strings.Contains(opened, "external marker") {
 		t.Fatalf("external reference failed: code %d, stderr %q, output:\n%s", code, stderr, opened)
 	}
@@ -461,7 +458,7 @@ func TestUsageDeduplicationUsesMessageIDBeforeRequestID(t *testing.T) {
 	second = strings.ReplaceAll(second, "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 	second = strings.ReplaceAll(second, "req-same-message", "req-other")
 	writeReviewClaude(t, e, "synthetic", id, first, second)
-	code, out, stderr := runTL(t, e, "--usage", id)
+	code, out, stderr := runFixture(t, e, "--usage", id)
 	if code != 0 || stderr != "" || !strings.Contains(out, "1 session(s), 1 reply(ies)") {
 		t.Fatalf("reply parts with shared message ID were not deduplicated: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -475,7 +472,7 @@ func TestUsageKeepsRepliesWithoutIDsInDistinctSessions(t *testing.T) {
 		row = strings.ReplaceAll(row, `"requestId":"req-"`, `"requestId":""`)
 		writeReviewClaude(t, e, "synthetic", id, row)
 	}
-	code, out, stderr := runTL(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" || !strings.Contains(out, "2 session(s), 2 reply(ies)") {
 		t.Fatalf("id-less replies in distinct sessions were merged: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -493,7 +490,7 @@ func TestHeadersAppearOncePerSourceWithRepeatedHits(t *testing.T) {
 			fmt.Sprintf(`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:0%dZ","message":{"role":"user","content":"X first"}}`, i),
 			fmt.Sprintf(`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:1%dZ","message":{"role":"user","content":"X second"}}`, i))
 	}
-	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || stderr != "" || strings.Count(out, "== cdcd") != 2 {
 		t.Fatalf("want one header per source with multiple hits: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
@@ -514,23 +511,9 @@ func TestSubagentHeaderUsesUniqueParentIDOutsideSelection(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(e.home, ".claude", "projects", "synthetic", parentIDs[1]+".jsonl"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--project", "synthetic", "--since", "7d")
+	code, out, stderr := runFixture(t, e, "--all", "--grep", "X", "--project", "synthetic", "--since", "7d")
 	if code != 0 || stderr != "" || !strings.Contains(out, "sub of "+parentIDs[0][:13]) {
 		t.Fatalf("parent display id not unique outside selection: code %d, stderr %q, output:\n%s", code, stderr, out)
-	}
-}
-
-func TestSubagentSourceMetadataErrorIsReported(t *testing.T) {
-	e := reviewHome(t)
-	parent := "eeee1111-0000-4000-8000-000000000001"
-	path := filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-eeee2222.jsonl")
-	writeWorkFile(t, path, []string{`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X child"}}`})
-	if err := os.Mkdir(strings.TrimSuffix(path, ".jsonl")+".meta.json", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := runTL(t, e, "eeee2222:1")
-	if code != exitRead || !strings.Contains(stderr, "metadata") {
-		t.Fatalf("subagent source metadata error was ignored: code %d, stderr %q", code, stderr)
 	}
 }
 
@@ -539,11 +522,16 @@ func TestPartialSessionRegistryKeepsTranscriptsReadable(t *testing.T) {
 	id := "77773333-0000-4000-8000-000000000001"
 	path := writeReviewClaude(t, e, "synthetic", id, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X marker"}}`)
 	writeWorkFile(t, filepath.Join(e.home, ".claude", "sessions", "12345.json"), []string{"{"})
-	code, out, stderr := runTL(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
+	code, out, stderr := runFixture(t, e, "--all", "--grep", "X", "--since", "2026-11-13T00:00:00Z")
 	if code != 0 || !strings.Contains(out, "X marker") || !strings.Contains(out, "live session names partly read") {
 		t.Fatalf("search failed on a registry record being written: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}
-	code, out, stderr = runTL(t, e, path)
+	code, out, stderr = runFixture(t, e, path)
+	if code != exitUsage || out != "" || !strings.Contains(stderr, "read live session names") {
+		t.Fatalf("unreadable registry: code %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	nameLiveSession(t, e.home, "synthetic", id)
+	code, out, stderr = runFixture(t, e, path)
 	if code != 0 || !strings.Contains(out, "X marker") {
 		t.Fatalf("reading a transcript by path failed on a registry record being written: code %d, stderr %q, output:\n%s", code, stderr, out)
 	}

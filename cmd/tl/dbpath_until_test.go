@@ -41,7 +41,6 @@ func (m startMode) String() string {
 	return [...]string{"stored starts", "unfilled starts", "no start column"}[m]
 }
 
-// untilCase answers args through the files and through the database and returns the queries the database got.
 func untilCase(t *testing.T, e env, paths []string, args ...string) []string {
 	t.Helper()
 	return untilCaseIn(t, e, startsUnfilled, paths, args...)
@@ -54,12 +53,21 @@ func untilCaseIn(t *testing.T, e env, mode startMode, paths []string, args ...st
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendFiles
-	fc, fo, fe := runTL(t, e, args...)
-	e.backend = backendDB
-	dc, dout, de := runTL(t, e, args...)
-	if fc != dc || fo != dout || fe != de {
-		t.Fatalf("%s %q: files %d %q %q, database %d %q %q", mode, args, fc, fo, fe, dc, dout, de)
+	code, out, stderr := runTL(t, e, args...)
+	wantCode := 0
+	if slices.Contains(args, "--project") {
+		wantCode = exitNone
+	}
+	if code != wantCode || stderr != "" || strings.Contains(out, "LATE") || strings.Contains(out, "EARLY") || strings.Contains(out, "AFTER") || strings.Contains(out, "BEFORE") {
+		t.Fatalf("%s %q: exit %d, %q %q", mode, args, code, out, stderr)
+	}
+	if wantCode == exitNone && !strings.Contains(out, "no events in 1 transcript") {
+		t.Fatalf("window count: %q", out)
+	}
+	for _, file := range ch.files {
+		if strings.Contains(strings.Join(file.raw, ""), "INSIDE") && !strings.Contains(out, "INSIDE") {
+			t.Fatalf("missing event in window: %q", out)
+		}
 	}
 	if !slices.Contains(ch.requests(), "events") {
 		t.Fatalf("%s %q was not answered from the database: %v", mode, args, ch.requests())
@@ -126,10 +134,6 @@ func TestDBUntilStartedBeforeSince(t *testing.T) {
 	setMtime(t, p, untilFrom.Add(time.Hour))
 	main := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
 	setMtime(t, main, untilAt.Add(-time.Hour))
-	e.backend = backendFiles
-	if _, out, _ := runTL(t, e, untilArgs...); !strings.Contains(out, "INSIDE") {
-		t.Fatalf("a transcript started before --since left the window: %q", out)
-	}
 	for _, mode := range []startMode{startsStored, startsUnfilled, startsNoColumn} {
 		if q := startQueries(untilCaseIn(t, e, mode, []string{main, p}, untilArgs...)); len(q) > 0 {
 			t.Fatalf("%s: read the start of a transcript modified before --until from raw: %v", mode, q)
@@ -151,10 +155,6 @@ func TestDBUntilMtimeInTheLastSecond(t *testing.T) {
 	setMtime(t, late, untilAt.Add(400*time.Millisecond))
 	main := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
 	args := append(slices.Clone(untilArgs), "--project", "-home-x-other")
-	e.backend = backendFiles
-	if _, out, _ := runTL(t, e, args...); !strings.Contains(out, "no events in 1 transcript") {
-		t.Fatalf("the files do not count the transcript: %q", out)
-	}
 	for _, mode := range []startMode{startsStored, startsUnfilled, startsNoColumn} {
 		untilCaseIn(t, e, mode, []string{main, p, late}, args...)
 	}

@@ -23,14 +23,11 @@ import (
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
-// --wait and --wait-all through the database parse the stored lines of each transcript with the reader of the file
-// path, so both paths see the same events.
-
 const (
 	// dbWaitStreams bounds the transcripts read from the server at once: it takes few queries at a time, and other
 	// callers need them too.
 	dbWaitStreams = 4
-	// dbWaitAttempts is how often a busy server is asked before the call reads files.
+	// dbWaitAttempts is how often a busy server is asked before the call fails.
 	dbWaitAttempts = 5
 )
 
@@ -53,7 +50,7 @@ type waitFile struct {
 	src  source
 	row  transcriptdb.File
 	gen  uint64
-	part string // why the row does not hold the whole transcript, "" when it does; then its lines are read as Open gives them
+	part string // why the row does not hold the whole transcript, "" when it does
 	// first is the time of the earliest event, zero when none has a time.
 	first time.Time
 	// from is the line from which all its commands and outputs are read besides those from waitFrom, 0 when only
@@ -61,8 +58,7 @@ type waitFile struct {
 	from uint64
 }
 
-// runWaitDB answers --wait and --wait-all; queued — the answer came from tl run under the machine queue. An error
-// means no answer was printed and the caller reads the files.
+// runWaitDB answers --wait and --wait-all; queued — the answer came from tl run under the machine queue.
 func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, stderr io.Writer) (code int, queued bool, err error) {
 	f, err := newFilter(opts)
 	if err != nil {
@@ -114,19 +110,17 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 	if err := d.waitUnchanged(files); err != nil {
 		return 0, false, err
 	}
-	if d.e.backend == backendDBOnly {
-		for i := range files {
-			if err := d.warnDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
-				return 0, false, err
-			}
+	for i := range files {
+		if err := d.warnDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
+			return 0, false, err
 		}
 	}
-	return reportWaitOutput(res, sources, opts, stdout, stderr), false, nil
+	return reportWaitOutput(res, opts, stdout, stderr), false, nil
 }
 
 // waitAdmit is admitRead of size bytes; an error of the queue is the answer of the call.
 func (d *dbPath) waitAdmit(size int64, env map[string]string, stdout, stderr io.Writer) (code int, queued bool) {
-	code, queued, err := admitRead(func() int64 { return size }, env, d.opts.originalArgs, stdout, stderr)
+	code, queued, err := admitRead(size, env, d.opts.originalArgs, stdout, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 	}
@@ -156,9 +150,6 @@ func (d *dbPath) waitAdmitRead(files, selected []waitFile, scanned int64, stdout
 // validateWaitDirty checks the dirty snapshots of db-only: before the heavy queue those with no loaded lines, which
 // are refused at once; after it the rest, which answer up to their loaded lines.
 func (d *dbPath) validateWaitDirty(files []waitFile, beforeQueue bool) error {
-	if d.e.backend != backendDBOnly {
-		return nil
-	}
 	for i := range files {
 		row := files[i].row
 		if row.Dirty == 0 || row.DirtyWithoutLines() != beforeQueue {
@@ -191,7 +182,7 @@ func waitScanSize(files []waitFile) int64 {
 	return waitReadSize(rollouts)
 }
 
-// waitSources are the transcripts the file path would choose: with --all, those on disk modified in the window.
+// waitSources are the indexed transcripts. With --all their modification times must be in the window.
 func (d *dbPath) waitSources() ([]source, error) {
 	var sources []source
 	load := func() error {
@@ -212,7 +203,7 @@ func (d *dbPath) waitSources() ([]source, error) {
 	if since.IsZero() {
 		since = d.e.now.Add(-sinceDefault)
 	}
-	// The stored mtime is rounded down; the one on disk decides, as it does for the files.
+	// The stored mtime is rounded down; the one on disk decides.
 	given := d.opts.since
 	d.opts.since = since.Add(-time.Second)
 	err := load()
@@ -240,8 +231,7 @@ func (d *dbPath) waitSources() ([]source, error) {
 	return kept, nil
 }
 
-// waitSnapshot takes the files rows the call reads by. A transcript the database holds in part is read as Open gives
-// it, the part on disk from disk: a piece being sent, or a last line the writer has not ended, does not hold up the call.
+// waitSnapshot takes the files rows whose loaded boundaries apply to this query.
 func (d *dbPath) waitSnapshot(sources []source) ([]waitFile, error) {
 	files := make([]waitFile, len(sources))
 	ids := make([]uint64, len(sources))
@@ -462,10 +452,8 @@ func (d *dbPath) waitCommands(files []waitFile) (map[uint64][]string, error) {
 	ids, eventLines := waitIDsAndEventLines(files)
 	params := map[string]string{"files": chUints(ids), "tools": chStrings(transcriptwaits.CommandTools()), "since": chTime(d.opts.since)}
 	sql := "SELECT DISTINCT file_id, text FROM events WHERE role = 'cmd' AND file_id IN {files:Array(UInt64)} AND who IN {tools:Array(String)} AND ts >= {since:DateTime64(3, 'UTC')}"
-	if d.e.backend == backendDBOnly {
-		params["event_lines"] = chUints(eventLines)
-		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {event_lines:Array(UInt64)}, toUInt64(0))"
-	}
+	params["event_lines"] = chUints(eventLines)
+	sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {event_lines:Array(UInt64)}, toUInt64(0))"
 	if !d.opts.until.IsZero() {
 		params["until"] = chTime(d.opts.until)
 		sql += " AND ts <= {until:DateTime64(3, 'UTC')}"
@@ -478,14 +466,10 @@ func (d *dbPath) waitCommands(files []waitFile) (map[uint64][]string, error) {
 func (d *dbPath) waitCompletions(files []waitFile) (map[uint64][]string, error) {
 	ids, lines := waitIDsAndLines(files)
 	params := map[string]string{"files": chUints(ids)}
-	if d.e.backend == backendDBOnly {
-		params["lines"] = chUints(lines)
-	}
+	params["lines"] = chUints(lines)
 	sql := `SELECT DISTINCT file_id, if(position(raw, '"CommandExecution"') > 0, JSONExtractString(raw, 'payload', 'item', 'command', -1), '') ` +
 		`FROM raw WHERE file_id IN {files:Array(UInt64)}`
-	if d.e.backend == backendDBOnly {
-		sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
-	}
+	sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {lines:Array(UInt64)}, toUInt64(0))"
 	sql += ` AND (position(raw, '"CommandExecution"') > 0 OR match(raw, '\\\\u00[4-7][0-9a-fA-F]'))`
 	q := chQuery{Name: "wait-completions", SQL: sql, Params: params, Settings: rawSettings}
 	return d.waitTexts(q)
@@ -767,8 +751,7 @@ func (d *dbPath) waitRead(files []waitFile) (result, error) {
 	return res, nil
 }
 
-// waitEvents are the wait events of a transcript from its stored lines; none when it begins after --until, as the
-// file path does not read such a transcript.
+// waitEvents parses the stored lines of a transcript starting no later than --until.
 func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent, error) {
 	var events []cachedWaitEvent
 	err := whileBusy(ctx, func() error {
@@ -793,17 +776,10 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 	return events, err
 }
 
-// openWaitTranscript chooses the stored raw for db-only even when a dirty row says that a later batch may not be
-// complete. The stored line boundary is authoritative; disk is used only by the ordinary db backend.
+// Dirty rows can be read up to the validated boundary. A clean row missing raw lines is incomplete.
 func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadCloser, error) {
-	if d.e.backend == backendDBOnly && f.row.Dirty != 0 {
-		return d.c.OpenLoaded(ctx, f.row)
-	}
-	if f.part != "" && d.e.backend == backendDBOnly && f.row.NeedsDiskRead() {
+	if f.row.Dirty == 0 && f.part != "" && f.row.NeedsDiskRead() {
 		return nil, fmt.Errorf("transcript is loaded in part (%s)", f.part)
-	}
-	if f.part != "" {
-		return d.c.Open(ctx, f.row)
 	}
 	return d.c.OpenLoaded(ctx, f.row)
 }

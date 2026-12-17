@@ -54,8 +54,7 @@ func writeSearchCaseSession(t *testing.T, e env) []string {
 	return []string{main, sub}
 }
 
-// searchCase is a form the database path must print as the files do, and what the files print for it: what it
-// finds, and what is near it in text, role, kind or time and must not be found.
+// searchCase specifies required and forbidden results for one query.
 type searchCase struct {
 	args      []string
 	want, not []string
@@ -82,11 +81,8 @@ var searchCases = []searchCase{
 	},
 }
 
-// The search cases print on the database what they print on the files, next to the corpus of TestDBPrintsAsFiles:
-// a regular expression of alternatives, .* and Cyrillic in a window of user replies with and without subagents,
-// and the usage of the day before now. The files find what each case must find and nothing it must not, so that
-// the same answer of the database is not two empty or two wrong ones.
-func TestDBSearchCasesPrintAsFiles(t *testing.T) {
+// Exercise the search cases with both storage layouts.
+func TestDBSearchCases(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	paths = append(paths, writeSearchCaseSession(t, e)...)
 	ch := newFakeCH(t, paths, map[string]int{})
@@ -97,16 +93,19 @@ func TestDBSearchCasesPrintAsFiles(t *testing.T) {
 	for _, c := range searchCases {
 		forms = append(forms, c.args)
 	}
-	printsAsFiles(t, e, ch, forms, func(args []string, out string) {
+	checkListingForms(t, e, ch, forms, func(args []string, code int, out string) {
+		if code != 0 {
+			t.Errorf("%q: unexpected exit %d", args, code)
+		}
 		c := searchCases[slices.IndexFunc(searchCases, func(c searchCase) bool { return slices.Equal(c.args, args) })]
 		for _, w := range c.want {
 			if !strings.Contains(out, w) {
-				t.Errorf("files %q: no %q in\n%s", c.args, w, out)
+				t.Errorf("%q: no %q in\n%s", c.args, w, out)
 			}
 		}
 		for _, n := range c.not {
 			if strings.Contains(out, n) {
-				t.Errorf("files %q: %q found in\n%s", c.args, n, out)
+				t.Errorf("%q: %q found in\n%s", c.args, n, out)
 			}
 		}
 	})

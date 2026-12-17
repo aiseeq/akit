@@ -17,7 +17,7 @@ func TestWaitClaudeOutputMentioningSessionEndsAtOutput(t *testing.T) {
 			fmt.Sprintf(`{"type":"user","timestamp":"2026-10-25T10:0%d:0%dZ","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t%d","content":%q}]}}`, i, i+1, i, text))
 	}
 	path := writeWaitTranscript(t, e, "claude-session-word.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "2000\n" || !strings.Contains(errOut, "4 wait event(s)") {
 		t.Errorf("code=%d out=%q stderr=%q", code, out, errOut)
 	}
@@ -42,7 +42,7 @@ func TestWaitCodexReusedSessionIDDoesNotEndAbandonedCommand(t *testing.T) {
 			codexExecOutput(t, fmt.Sprintf("10:1%d:02", i), fmt.Sprintf("c%d", i), "ok\n"))
 	}
 	path := writeWaitTranscript(t, e, "rollout-reused-session.jsonl", strings.Join(rows, "\n")+"\n")
-	code, out, errOut := runTL(t, e, "--wait", "tk done", "--q", "50", path)
+	code, out, errOut := runFixture(t, e, "--wait", "tk done", "--q", "50", path)
 	if code != 0 || out != "2000\n" || !strings.Contains(errOut, "3 wait event(s)") {
 		t.Errorf("code=%d out=%q stderr=%q", code, out, errOut)
 	}

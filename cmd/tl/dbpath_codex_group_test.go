@@ -16,7 +16,6 @@ func TestDBCodexReferenceGroups(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDBOnly
 	for _, tc := range []struct {
 		ref   string
 		lines []int
@@ -66,7 +65,6 @@ func TestDBCodexReferenceLongPrefixStaysAmbiguous(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	e.backend = backendDBOnly
 	for _, ref := range []string{"0199aaaa-0000:3-4", "id:0199aaaa-0000:3-4"} {
 		if code, out, _ := runTL(t, e, ref); code != 2 || out != "" {
 			t.Errorf("%s: code %d, stdout %q; want an ambiguous id: code 2, no events", ref, code, out)
@@ -113,7 +111,6 @@ func TestDBCodexReferenceGroupMatchesLines(t *testing.T) {
 			srv := httptest.NewServer(ch)
 			defer srv.Close()
 			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			e.backend = backendDBOnly
 			var wantOut, wantErr strings.Builder
 			wantCode := 0
 			for _, id := range tc.ids {

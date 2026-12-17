@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -40,9 +39,6 @@ func TestDirtyMainMatrix(t *testing.T) {
 	defer srv.Close()
 	dbOnlyEnvironment(t, e, srv.URL)
 	t.Setenv("TL_DB_TRACE", "")
-	t.Setenv("TL_SHADOW_RATE", "0")
-	journal := filepath.Join(t.TempDir(), "journal")
-	t.Setenv("TL_SHADOW_JOURNAL", journal)
 	nameLiveSession(t, e.home, "matrix-session", dbOtherSession)
 	const codex = "0199aaaa-0000-7000-8000-000000000001"
 	const missing = "00000099-0000"
@@ -71,7 +67,6 @@ func TestDirtyMainMatrix(t *testing.T) {
 		Out      string   `json:"out"`
 		Err      string   `json:"err"`
 		Warnings []string `json:"warnings,omitempty"`
-		Refused  []string `json:"refused,omitempty"`
 	}
 	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	norm := func(s string) string {
@@ -122,9 +117,6 @@ func TestDirtyMainMatrix(t *testing.T) {
 				} else {
 					args = append(args, "--max", "1")
 				}
-				if err := os.Remove(journal); err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
-				}
 				var out, stderr bytes.Buffer
 				code := start(args, e.now, &out, &stderr)
 				errText := norm(stderr.String())
@@ -148,24 +140,8 @@ func TestDirtyMainMatrix(t *testing.T) {
 					}
 					errText = strings.Join(lines, "\n")
 				}
-				var refused []string
-				if data, err := os.ReadFile(journal); err == nil {
-					for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
-						var rec struct {
-							Refused []string `json:"refused"`
-						}
-						if err := json.Unmarshal(line, &rec); err != nil {
-							t.Fatal(err)
-						}
-						for _, reason := range rec.Refused {
-							refused = append(refused, norm(reason))
-						}
-					}
-				} else if !os.IsNotExist(err) {
-					t.Fatal(err)
-				}
 				key := fmt.Sprintf("%s/%s/%02d", form.name, mode, state)
-				got := result{code, digest(norm(out.String())), digest(errText), warnings, refused}
+				got := result{code, digest(norm(out.String())), digest(errText), warnings}
 				gotAll[key] = got
 				groupKey := form.name + "/" + mode
 				encoded, _ := json.Marshal(got)

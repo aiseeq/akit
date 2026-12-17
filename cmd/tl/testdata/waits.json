@@ -1,0 +1,18 @@
+{
+  "--all --codex --codex-ext --since 2026-10-25T09:00:00Z --wait toolprog": "exit 0\n23000\ntl: 42 wait event(s)\n",
+  "--all --codex --since 2026-10-25T09:00:00Z --wait toolprog --q 95": "exit 0\n51000\ntl: 39 wait event(s)\n",
+  "--all --codex --since 2026-10-25T09:00:00Z --until 2026-10-25T11:00:00Z --wait toolprog run": "exit 0\n33000\ntl: 18 wait event(s)\n",
+  "--all --codex --since 2026-10-25T10:02:00Z --until 2026-10-25T10:12:00Z --wait toolprog": "exit 0\n19000\ntl: 22 wait event(s)\n",
+  "--all --since 2026-10-25T09:00:00Z --wait toolprog": "exit 0\n16000\ntl: 27 wait event(s)\n",
+  "--all --codex --wait toolprog": "exit 0\n20000\ntl: 42 wait event(s)\n",
+  "--all --codex --since 2026-10-25T09:00:00Z --wait noprog": "exit 3\ntl: 0 wait event(s); --q 50 needs at least 3\n",
+  "--all --codex --codex-ext --since 2026-10-25T09:00:00Z --wait-all": "exit 0\n2026-10-25\tgo\t*\t1\t4000\t4000\t4000\n2026-10-25\tgo\ttest\t1\t4000\t4000\t4000\n2026-10-25\totherprog\t*\t9\t126000\t33000\t33000\n2026-10-25\totherprog\trun\t6\t108000\t33000\t33000\n2026-10-25\totherprog\ttoolprog\t3\t18000\t7000\t7000\n2026-10-25\ttoolprog\t*\t42\t1059000\t50000\t52000\n2026-10-25\ttoolprog\tq\t18\t261000\t23000\t23000\n2026-10-25\ttoolprog\trun\t24\t798000\t51000\t52000\n",
+  "--all --since 2026-10-25T09:00:00Z --until 2026-10-25T11:00:00Z --wait-all": "exit 0\n2026-10-25\tgo\t*\t1\t4000\t4000\t4000\n2026-10-25\tgo\ttest\t1\t4000\t4000\t4000\n2026-10-25\totherprog\t*\t6\t30000\t7000\t7000\n2026-10-25\totherprog\trun\t3\t12000\t5000\t5000\n2026-10-25\totherprog\ttoolprog\t3\t18000\t7000\t7000\n2026-10-25\ttoolprog\t*\t24\t423000\t51000\t52000\n2026-10-25\ttoolprog\tq\t18\t261000\t23000\t23000\n2026-10-25\ttoolprog\trun\t6\t162000\t52000\t52000\n",
+  "--all --no-subagents --since 2026-10-25T09:00:00Z --wait-all": "exit 0\n2026-10-25\tgo\t*\t1\t4000\t4000\t4000\n2026-10-25\tgo\ttest\t1\t4000\t4000\t4000\n2026-10-25\totherprog\t*\t6\t30000\t7000\t7000\n2026-10-25\totherprog\trun\t3\t12000\t5000\t5000\n2026-10-25\totherprog\ttoolprog\t3\t18000\t7000\t7000\n2026-10-25\ttoolprog\t*\t24\t393000\t41000\t42000\n2026-10-25\ttoolprog\tq\t18\t261000\t23000\t23000\n2026-10-25\ttoolprog\trun\t6\t132000\t42000\t42000\n",
+  "--all --codex --since 2026-10-25T10:02:00Z --until 2026-10-25T10:12:00Z --wait-all": "exit 0\n2026-10-25\totherprog\t*\t7\t118000\t33000\t33000\n2026-10-25\totherprog\trun\t5\t105000\t33000\t33000\n2026-10-25\totherprog\ttoolprog\t2\t13000\t7000\t7000\n2026-10-25\ttoolprog\t*\t26\t589000\t35000\t36000\n2026-10-25\ttoolprog\tq\t12\t180000\t23000\t23000\n2026-10-25\ttoolprog\trun\t14\t409000\t36000\t36000\n",
+  "--all --codex --wait-all": "exit 0\n2026-10-25\tgo\t*\t1\t4000\t4000\t4000\n2026-10-25\tgo\ttest\t1\t4000\t4000\t4000\n2026-10-25\totherprog\t*\t9\t126000\t33000\t33000\n2026-10-25\totherprog\trun\t6\t108000\t33000\t33000\n2026-10-25\totherprog\ttoolprog\t3\t18000\t7000\t7000\n2026-10-25\ttoolprog\t*\t42\t963000\t50000\t52000\n2026-10-25\ttoolprog\tq\t18\t261000\t23000\t23000\n2026-10-25\ttoolprog\trun\t24\t702000\t51000\t52000\n",
+  "--all --codex --since 2026-10-25T11:59:00Z --wait-all": "exit 0\n",
+  "00000011-0000 --wait toolprog": "exit 0\n3000\ntl: 3 wait event(s)\n",
+  "00000041-0000 --until 2026-10-25T11:00:00Z --wait toolprog": "exit 0\n41000\ntl: 3 wait event(s)\n",
+  "00000011-0000 --subagents --wait-all": "exit 0\n2026-10-25\ttoolprog\t*\t6\t162000\t52000\t52000\n2026-10-25\ttoolprog\trun\t6\t162000\t52000\t52000\n"
+}

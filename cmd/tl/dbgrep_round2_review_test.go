@@ -29,5 +29,5 @@ func TestProbeNoSubagentsDB(t *testing.T) {
 	srv := httptest.NewServer(ch)
 	defer srv.Close()
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	probeCompare(t, e, "no subagents", "--all", "--no-subagents", "--role", "all", "--max", "0")
+	checkDBOutput(t, e, 0, "1a2b3c4d:", " sub of ", "--all", "--no-subagents", "--role", "all", "--max", "0")
 }

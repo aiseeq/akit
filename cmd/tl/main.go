@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +25,6 @@ import (
 	"github.com/aiseeq/akit/clihelp"
 	"github.com/aiseeq/akit/timearg"
 	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/replycache"
 	"github.com/aiseeq/akit/transcriptdb"
 )
 
@@ -57,14 +55,12 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
                 masked like all output (see Masking)
   -C N          with --grep: N events around each hit
-  --all         all transcripts in ~/.claude/projects, including subagents
+  --all         all indexed Claude Code transcripts, including subagents
   --no-subagents with --all: omit subagent transcripts
   --subagents   with SESSION: include that session's subagents
   --codex       with --all: also codex rollouts of worker fighters
-  --codex-ext   with --all: also codex rollouts outside worker, under the
-                session folders of ~/.config/akit/codex-roots (one per line,
-                globs and ~/ allowed; without the file ~/.codex/sessions);
-                their links are paths
+  --codex-ext   with --all: also indexed codex rollouts outside worker
+                (links use transcript paths)
   --project S   with --all: project folders containing S; codex checks the
                 transcript path and working directory (worker task directory if
                 the session has no cwd)
@@ -103,15 +99,14 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
   --key-gap D   maximum time after a key match to keep a key chunk open (default 15m)
   --wait PROG [SUB]  nearest-rank percentile of program wait time in milliseconds
                 (default --q 50; example: --all --since 24h --wait 'tk done' --q 95)
-                Read from files, completed calls are cached in $XDG_CACHE_HOME/akit/tl-wait
-                (or the user cache directory); from the database the wait records of the loader are taken;
-                a transcript they do not cover has its stored lines parsed anew
+                Uses the loader's wait records and parses stored lines for
+                transcripts with incomplete records.
   --wait-all    TSV per start day, program and subcommand; wrapper-only commands use their first program;
                 jq FILE and grep -r are programs, not wrappers; a command of several programs is left out;
                 subcommand * is the row over all calls of the program that day
   --q N         percentile for --wait, from 1 to 99 (default 50); needs at least
                 3 events for --q 50 and below, 20 above
-  Large reads wait for machine capacity through graft's heavy queue.
+  Large --wait and --wait-all queries use the graft heavy queue.
 
 Roles: user — typed by the human; ask — the human's answer in a question
 dialog; peer — a message from another session; agent — the agent's text;
@@ -130,16 +125,11 @@ same TAG elsewhere shows where the same text recurs. Without the key the
 markers are [скрыто:KIND] and stderr says why.
 Database: tl answers --all, --grep, --raw, --usage, --wait, --wait-all, SESSION and REF from
 the ClickHouse tables of the transcript loader (TL_CLICKHOUSE_URL, default
-http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Files missing
-from the database are not visible. A REF beyond loaded lines is read from disk only for a full UUID of an exactly
-live Claude session and its latest database transcript; all other unloaded lines are refused. Get the line number
-from tl output. Every database answer reports its freshness time in local time.
-If the database is missing, stale, unhealthy, for another home, or fails, tl refuses with a reason instead of
-reading files. The same refusal applies to forms that need transcript files. Empty TL_BACKEND, db, and db-only
-all select this database only behavior. TL_BACKEND=files selects the file path. Refusals are appended to
-TL_SHADOW_JOURNAL (default $XDG_STATE_HOME/akit/tl-shadow.jsonl), independent of TL_SHADOW_RATE;
-args are masked, refused is an array of distinct reasons, and tail is an array of disk-read details. TL_SHADOW_RATE controls optional
-shadow repeats only when using the file backend. TL_DB_TRACE=1 prints the time of each query.
+http://127.0.0.1:18123; TL_CLICKHOUSE_DB, default tr; read-only). Each answer reports the loader's freshness time.
+If the database is unavailable, stale, unhealthy, or belongs to another home, tl refuses with a reason.
+For a live Claude session, a REF with its full UUID can also read lines beyond the loaded boundary
+of its latest transcript. Use the line numbers printed by tl. TL_DB_TRACE=1 prints query timings.
+TL_BACKEND was removed in v2. Values db and db-only warn, other nonempty values fail with exit 2.
 Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
 4 read or write error.
 `
@@ -184,49 +174,34 @@ type options struct {
 	version       bool
 	args          []string
 	originalArgs  []string
-	waitCache     *waitCache
-	replyCache    *replycache.Cache
 }
 
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
-var shadowValueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "-C", "--project", "--wait", "--q", "--max", "--width"}
+var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "-C", "--project", "--wait", "--q", "--max", "--width"}
 
 var machineHelp = func() clihelp.Help {
-	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), shadowValueFlags...)
-	help := clihelp.NewRoot("tl", flags, shadowValueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
+	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), valueFlags...)
+	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
 
 func main() {
-	if shadowLaunchAllowed() {
-		if spec := os.Getenv("TL_SHADOW_LAUNCH"); spec != "" {
-			if err := runShadowLauncher(spec, os.Getenv("TL_SHADOW_LOG"), os.Getenv("TL_SHADOW_PRIMARY")); err != nil {
-				fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
-				os.Exit(exitUsage)
-			}
-			os.Exit(0)
-		}
-		if spec := os.Getenv(shadowChildEnv); spec != "" {
-			if err := runShadowChild(spec); err != nil {
-				fmt.Fprintf(os.Stderr, "%s tl: shadow: %v\n", time.Now().Format(time.RFC3339), err)
-				os.Exit(exitUsage)
-			}
-			os.Exit(0)
-		}
-	}
 	os.Exit(start(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
-}
-
-func shadowLaunchAllowed() bool {
-	return backendFromEnv(io.Discard) != backendDBOnly
 }
 
 // start parses the arguments and runs tl. What it prints itself is masked like the output of run: an
 // error quotes the argument, and a pasted key may be one.
 func start(args []string, now time.Time, stdout, stderr io.Writer) int {
-	begin := time.Now()
+	switch os.Getenv("TL_BACKEND") {
+	case "":
+	case "db", "db-only":
+		fmt.Fprintln(stderr, "tl: TL_BACKEND is ignored since v2; tl reads only the database")
+	default:
+		fmt.Fprintln(stderr, "tl: TL_BACKEND=files was removed in v2; tl reads only the database")
+		return exitUsage
+	}
 	opts, err := parseArgs(args, now)
 	if errors.Is(err, errHelp) {
 		printMasked(stdout, usage)
@@ -251,67 +226,8 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 	if err := useMaskKey(maskKeyPath(home)); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: %v\n", err))
 	}
-	fallbackChild, err := parseBoolEnv("TL_FALLBACK_CHILD")
-	if err != nil {
-		printMasked(stderr, fmt.Sprintf("tl: TL_FALLBACK_CHILD: %v\n", err))
-		return exitUsage
-	}
-	backend := backendFromEnv(stderr)
-	if backend == backendDBOnly {
-		fallbackChild = false
-	} else if fallbackChild {
-		backend = backendFiles
-	}
-	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now,
-		backend: backend, warn: stderr, fallbackChild: fallbackChild, refusals: &[]string{}, tails: &[]dbOnlyTail{}}
-	if os.Getenv("TL_DB_TRACE") != "" {
-		e.dbTrace = stderr
-	}
-	prepareShadow(opts, &e, stderr)
-	code := run(opts, e, stdout, stderr)
-	if e.backend == backendDBOnly && (len(*e.refusals) > 0 || len(*e.tails) > 0) {
-		journalDBOnly(opts.originalArgs, e, code, stderr)
-	}
-	shadowAfter(e.collect, opts, e, code, time.Since(begin), stderr)
-	return code
-}
-
-// Empty and unset boolean settings are false; a non-empty value must be a standard boolean.
-func parseBoolEnv(name string) (bool, error) {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return false, nil
-	}
-	return strconv.ParseBool(raw)
-}
-
-func prepareShadow(opts options, e *env, stderr io.Writer) {
-	if !e.fallbackChild {
-		if pick, err := pickShadow(opts, e.backend); err != nil {
-			printMasked(stderr, fmt.Sprintf("tl: %v; no shadow\n", err))
-		} else if pick {
-			e.collect = &answer{}
-			e.shadowPicked = true
-		}
-	}
-	if e.backend == backendDB && dbForm(opts) && !e.fallbackChild {
-		e.fallback = &fallbackState{}
-	}
-}
-
-// backendFromEnv reads TL_BACKEND. Only tl supports db-only.
-func backendFromEnv(stderr io.Writer) string {
-	switch os.Getenv("TL_BACKEND") {
-	case "", string(transcriptdb.DB), backendDBOnly:
-		return backendDBOnly
-	case backendFiles:
-		return backendFiles
-	}
-	src, err := transcriptdb.SourceFromEnv()
-	if err != nil {
-		printMasked(stderr, fmt.Sprintf("tl: %v; reading files\n", err))
-	}
-	return string(src)
+	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now}
+	return run(opts, e, stdout, stderr)
 }
 
 // printMasked prints like fmt.Fprint, with secret values masked.
@@ -322,34 +238,12 @@ func printMasked(w io.Writer, text string) {
 
 // env — то, что tl берёт из окружения; в тестах подменяется.
 type env struct {
-	home          string
-	configHome    string
-	sessionID     string
-	now           time.Time
-	backend       string    // TL_BACKEND: files, db or db-only
-	dbThrough     time.Time // freshness boundary from tlfeed state.json
-	collect       *answer   // set when the shadow repeats this call: what the answer found
-	shadowPicked  bool
-	fallback      *fallbackState
-	fallbackChild bool
-	dbTrace       io.Writer     // TL_DB_TRACE: the time of each database query
-	warn          io.Writer     // the stderr of the call, unbuffered: a fallback to the files is told before they are read
-	refusals      *[]string     // distinct reasons to journal once the call has finished
-	tails         *[]dbOnlyTail // distinct live-tail reads to journal once the call has finished
-}
-
-type dbOnlyTail struct {
-	id      string
-	path    string
-	evLines int
-	lines   []int
-}
-
-type fallbackState struct {
-	reason  string
-	lines   string // why a wait call read the stored lines instead of the wait records
-	started time.Time
-	filesS  float64
+	home       string
+	configHome string
+	sessionID  string
+	now        time.Time
+	dbThrough  time.Time // freshness boundary from tlfeed state.json
+	dbTrace    io.Writer
 }
 
 func parseArgs(args []string, now time.Time) (options, error) {
@@ -653,7 +547,9 @@ func setRoles(opts *options, list string) error {
 // lines is masked as one event; the one-line listing is masked one line at a time.
 func run(opts options, e env, stdout, stderr io.Writer) int {
 	var out, errs bytes.Buffer
-	e.warn = stderr
+	if e.dbTrace == nil && os.Getenv("TL_DB_TRACE") != "" {
+		e.dbTrace = &errs
+	}
 	code := runOutput(opts, e, &out, &errs)
 	if err := errors.Join(writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
 		fmt.Fprintf(stderr, "tl: write output: %v\n", err)
@@ -738,23 +634,7 @@ func writeMaskedLines(w io.Writer, text string) error {
 	return nil
 }
 
-var newReplyCache = replycache.New
-
-func replyCacheFor(opts options, now time.Time) *replycache.Cache {
-	if !opts.all || opts.usage || opts.waitProg != "" || opts.waitAll || opts.raw != "" || len(opts.roles) == 0 {
-		return nil
-	}
-	for role := range opts.roles {
-		if role != transcript.User && role != transcript.Ask {
-			return nil
-		}
-	}
-	cache := newReplyCache()
-	cache.Cleanup(now)
-	return cache
-}
-
-func runOutput(opts options, e env, stdout, stderr io.Writer) int {
+func runOutput(opts options, e env, stdout, stderr *bytes.Buffer) int {
 	if opts.version {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
@@ -771,16 +651,22 @@ func runOutput(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tl: --open-questions needs a SESSION, not an event reference")
 		return exitUsage
 	}
-	if code, done := answerThroughDB(opts, e, refs, stdout, stderr); done {
-		return code
+	if opts.usage && opts.context > 0 {
+		return refuse(opts, stderr, "--usage with -C is unsupported")
 	}
-	if len(refs) > 0 {
-		code := reportRefs(refs, opts, e, stdout, stderr)
-		finishFallback(e.fallback)
-		return code
+	if opts.all && len(refs) > 0 {
+		return refuse(opts, stderr, "REF combined with --all is unsupported")
 	}
-	code := runOutputSessions(opts, e, stdout, stderr)
-	finishFallback(e.fallback)
+	if path := missingExplicitPath(opts.args, e.home); path != "" {
+		return refuse(opts, stderr, fmt.Sprintf("explicit transcript path %s does not exist on disk", path))
+	}
+	code, err := runOutputDB(opts, e, refs, stdout, stderr)
+	if err != nil {
+		// A failed query must not leak partial answers or trace output.
+		stdout.Reset()
+		stderr.Reset()
+		return refuse(opts, stderr, "database: "+err.Error())
+	}
 	return code
 }
 
@@ -792,89 +678,14 @@ func allWithSessionError(opts options) error {
 	return nil
 }
 
-// answerThroughDB answers a database form through the database; done is false when the caller reads the files. Under
-// db-only a form the database cannot answer is refused here instead.
-func answerThroughDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool) {
-	if !e.usesDB() || !dbForm(opts) || opts.all && len(refs) > 0 {
-		if e.backend != backendDBOnly {
-			return 0, false
-		}
-		if !dbForm(opts) {
-			return refuseFiles(opts, e, stderr, "--usage with -C is only implemented for the file backend"), true
-		}
-		return refuseFiles(opts, e, stderr, "REF combined with --all uses the file backend"), true
-	}
-	code, ok, err := runOutputDB(opts, e, refs, stdout, stderr)
-	if !ok && e.backend == backendDBOnly {
-		reason := "the database did not answer"
-		if err != nil {
-			reason = err.Error()
-		}
-		return refuseFiles(opts, e, stderr, reason), true
-	}
-	if err != nil && !e.fallbackChild {
-		warn := stderr
-		if e.warn != nil {
-			warn = e.warn
-		}
-		printMasked(warn, fmt.Sprintf("tl: %v\n", err))
-	}
-	if ok {
-		return code, true
-	}
-	if e.fallback != nil && e.fallback.reason != "" {
-		e.fallback.started = time.Now()
-	}
-	return 0, false
-}
-
-func (e env) usesDB() bool {
-	return e.backend == backendDB || e.backend == backendDBOnly
-}
-
-func refuseFiles(opts options, e env, stderr io.Writer, reason string) int {
-	if e.refusals == nil || len(*e.refusals) == 0 {
-		addDBOnlyRefusal(e, reason)
-	}
+func refuse(opts options, stderr io.Writer, reason string) int {
 	form := strings.Join(opts.originalArgs, " ")
 	if form == "" {
 		form = "current SESSION"
 	}
 	// run masks this stream as a whole, keys in the form and the reason included
-	fmt.Fprintf(stderr, "tl: TL_BACKEND=db-only: %q needs transcript files: %s\n", form, strings.Join(strings.Fields(reason), " "))
+	fmt.Fprintf(stderr, "tl: %q needs transcript files: %s\n", form, strings.Join(strings.Fields(reason), " "))
 	return exitUsage
-}
-
-func addDBOnlyRefusal(e env, reason string) {
-	if e.backend != backendDBOnly || e.refusals == nil {
-		return
-	}
-	reason = strings.Join(strings.Fields(reason), " ")
-	if slices.Contains(*e.refusals, reason) {
-		return
-	}
-	*e.refusals = append(*e.refusals, reason)
-}
-
-func addDBOnlyTail(e env, tail dbOnlyTail) {
-	if e.tails == nil {
-		return
-	}
-	for i := range *e.tails {
-		old := &(*e.tails)[i]
-		if old.id != tail.id || old.path != tail.path || old.evLines != tail.evLines {
-			continue
-		}
-		for _, line := range tail.lines {
-			if !slices.Contains(old.lines, line) {
-				old.lines = append(old.lines, line)
-			}
-		}
-		slices.Sort(old.lines)
-		return
-	}
-	slices.Sort(tail.lines)
-	*e.tails = append(*e.tails, tail)
 }
 
 // argRefs parts the arguments into REFs and checks them; a nonzero code is the exit of a call refused here.
@@ -884,10 +695,7 @@ func argRefs(args []string, e env, stderr io.Writer) ([]eventRef, int) {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return nil, exitUsage
 	}
-	if e.usesDB() {
-		return refs, checkDBArgs(args, refs, e, stderr)
-	}
-	return refs, 0
+	return refs, checkDBArgs(args, refs, e, stderr)
 }
 
 // checkDBArgs refuses at once, without reading files, the arguments the database cannot know: not a session id, a live
@@ -898,25 +706,16 @@ func checkDBArgs(args []string, refs []eventRef, e env, stderr io.Writer) int {
 	if len(refs) == 0 {
 		invalid, err := invalidDBSessionArg(args, home)
 		if err != nil { // the only failure is reading the registry of live sessions
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, err.Error())
-			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return exitRead
 		}
 		if invalid {
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, "unknown SESSION")
-			}
 			fmt.Fprintln(stderr, "tl: unknown SESSION; use a session id, live session name, path, or REF (id:line, id:a-b, id:a..b, id:a,b,c)")
 			return exitUsage
 		}
 	}
 	for _, ref := range refs {
 		if err := unknownDBRefID(ref, home); err != nil {
-			if e.backend == backendDBOnly {
-				addDBOnlyRefusal(e, err.Error())
-			}
 			fmt.Fprintf(stderr, "tl: %v\n", err)
 			return failureCode(err)
 		}
@@ -966,73 +765,31 @@ func looksLikeSessionID(id string) bool {
 	return true
 }
 
-func finishFallback(fallback *fallbackState) {
-	if fallback != nil && !fallback.started.IsZero() {
-		fallback.filesS = time.Since(fallback.started).Seconds()
-	}
-}
-
-// runOutputDB answers through the database. A false result leaves the fallback or refusal to the caller.
-func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, bool, error) {
-	if path := missingExplicitPath(opts.args, e.home); path != "" {
-		if e.backend == backendDBOnly {
-			return 0, false, fmt.Errorf("explicit transcript path %s does not exist on disk", path)
-		}
-		return 0, false, nil
-	}
+func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	state, err := transcriptdb.CheckHealth(e.home)
-	if e.backend != backendDBOnly && transcriptdb.NoLoader(context.Background(), err) {
-		return 0, false, nil
-	}
 	if err != nil {
-		return 0, false, dbFallbackError(e, err)
+		return 0, err
 	}
 	e.dbThrough = state.DBThrough
 	c, err := newCHClientFromEnv()
-	if err == nil {
-		var out, errs bytes.Buffer
-		if e.backend == backendDBOnly && e.dbTrace != nil {
-			e.dbTrace = &errs
+	if err != nil {
+		return 0, err
+	}
+	var code int
+	if waitForm(opts) && len(refs) == 0 {
+		var queued bool
+		code, queued, err = runWaitDB(context.Background(), c, opts, e, stdout, stderr)
+		if queued {
+			return code, err // the queued call reports its own freshness
 		}
-		var code int
-		queued := false // a call run under the machine queue told its own freshness
-		if waitForm(opts) && len(refs) == 0 {
-			code, queued, err = runWaitDB(context.Background(), c, opts, e, &out, &errs)
-			if queued && e.fallback != nil {
-				e.fallback.lines = "" // that tl journals its own
-			}
-		} else {
-			code, err = runDB(context.Background(), c, opts, e, refs, &out, &errs)
-		}
-		if err == nil {
-			if !queued {
-				errs.WriteString(transcriptdb.FreshnessLine("tl", e.dbThrough, time.Now()))
-			}
-			_, outErr := io.Copy(stdout, &out)
-			_, errErr := io.Copy(stderr, &errs)
-			if err := errors.Join(outErr, errErr); err != nil {
-				return exitRead, true, fmt.Errorf("write output: %w", err)
-			}
-			return code, true, nil
-		}
+	} else {
+		code, err = runDB(context.Background(), c, opts, e, refs, stdout, stderr)
 	}
-	if e.collect != nil {
-		*e.collect = answer{}
+	if err != nil {
+		return 0, err
 	}
-	if e.backend != backendDBOnly && errors.Is(err, errNonRegularTranscript) {
-		return 0, false, nil
-	}
-	return 0, false, dbFallbackError(e, err)
-}
-
-func dbFallbackError(e env, err error) error {
-	if e.backend == backendDBOnly {
-		return fmt.Errorf("database: %w", err)
-	}
-	if e.fallback != nil {
-		e.fallback.reason = hideSafe(err.Error())
-	}
-	return fmt.Errorf("database: %w; reading files instead", err)
+	fmt.Fprint(stderr, transcriptdb.FreshnessLine("tl", e.dbThrough, time.Now()))
+	return code, nil
 }
 
 func missingExplicitPath(args []string, home string) string {
@@ -1051,88 +808,7 @@ func missingExplicitPath(args []string, home string) string {
 	return ""
 }
 
-type dbState = transcriptdb.State
-
-func reportRefs(refs []eventRef, opts options, e env, stdout, stderr io.Writer) int {
-	// REF — событие целиком; режет его только явный --width, не ширина списка по умолчанию.
-	width := 0
-	if opts.widthSet {
-		width = opts.width
-	}
-	code := 0
-	if e.collect != nil {
-		e.collect.filled = true
-	}
-	for _, ref := range refs {
-		if result := showRef(ref.id, ref.line, width, e, stdout, stderr); result > code {
-			code = result
-		}
-	}
-	return code
-}
-
-func runOutputSessions(opts options, e env, stdout, stderr io.Writer) int {
-	code := runSelectedSessions(opts, e, stdout, stderr)
-	if (code == exitNone || code == exitFew) && opts.all {
-		patterns, err := allPatterns(opts, e.home)
-		if err == nil {
-			err = unreadFolder(patterns)
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-			return exitRead
-		}
-	}
-	return code
-}
-
-func runSelectedSessions(opts options, e env, stdout, stderr io.Writer) int {
-	sources, err := resolve(opts, e)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return failureCode(err)
-	}
-	if opts.waitProg != "" || opts.waitAll {
-		opts.waitCache = newWaitCache(stderr)
-		opts.waitCache.cleanup(e.now)
-	}
-	opts.replyCache = replyCacheFor(opts, e.now)
-	f, err := newFilter(opts)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitUsage
-	}
-	code, done, err := admission(sources, opts.originalArgs, stdout, stderr, opts.waitCache, opts.replyCache, len(f.needles) > 0)
-	if done {
-		if err != nil {
-			fmt.Fprintf(stderr, "tl: %v\n", err)
-		}
-		return code
-	}
-	if opts.worktime {
-		return reportWorktime(sources, opts, e, stdout, stderr)
-	}
-	if opts.openQuestions {
-		return reportOpenQuestions(sources, stdout, stderr)
-	}
-	res, err := scan(sources, opts, e.home)
-	if err != nil {
-		fmt.Fprintf(stderr, "tl: %v\n", err)
-		return exitRead
-	}
-	if opts.waitProg != "" || opts.waitAll {
-		return reportWaitOutput(res, sources, opts, stdout, stderr)
-	}
-	if e.collect != nil {
-		e.collect.res, e.collect.filled = &res, true
-	}
-	if opts.usage {
-		return reportUsage(res, sources, opts, e, stdout)
-	}
-	return report(res, opts, e, stdout)
-}
-
-func reportWaitOutput(res result, sources []source, opts options, stdout, stderr io.Writer) int {
+func reportWaitOutput(res result, opts options, stdout, stderr io.Writer) int {
 	var excluded int
 	for _, sample := range res.waitRows {
 		if sample.Excluded {
@@ -1142,24 +818,8 @@ func reportWaitOutput(res result, sources []source, opts options, stdout, stderr
 	if excluded > 0 {
 		fmt.Fprintf(stderr, "tl: skipped %d wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n", excluded)
 	}
-	if opts.waitCache != nil && len(res.errs) == 0 {
-		if n := opts.waitCache.misses.Load(); n > 0 {
-			// Причина промаха — запись под этот код ещё не писалась или транскрипт после неё дописан.
-			fmt.Fprintf(stderr, "tl: wait cache: %d of %d transcript(s) read without cache (no usable entry: first read under this tl code, a changed transcript, or a missing or damaged entry)\n", n, len(sources))
-		}
-	}
-	var code int
 	if opts.waitAll {
-		code = reportWaitAll(res, stdout)
-	} else {
-		code = reportWait(res, opts, stdout, stderr)
+		return reportWaitAll(res, stdout)
 	}
-	if len(res.errs) == 0 {
-		return code
-	}
-	fmt.Fprintln(stderr, res.errs[0])
-	if code == exitFew || opts.waitAll && waitSampleCount(res.waitRows) < minWaitEvents(opts.q) {
-		return exitRead
-	}
-	return code
+	return reportWait(res, opts, stdout, stderr)
 }

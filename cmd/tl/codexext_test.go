@@ -21,7 +21,7 @@ func extRolloutRows(cwd, text string) []string {
 }
 
 // A rollout under a Codex root outside worker is in no form of tl without --codex-ext, --codex included; with it
-// the listing shows it and --usage counts it. The files and the database answer alike.
+// the listing shows it and --usage counts it.
 func TestCodexExtOnlyWithFlag(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ext := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199bbbb-0000-7000-8000-000000000001.jsonl")
@@ -32,15 +32,9 @@ func TestCodexExtOnlyWithFlag(t *testing.T) {
 	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	run := func(args ...string) string {
 		t.Helper()
-		e.backend = backendFiles
-		codeF, outF, errF := runTL(t, e, args...)
-		e.backend = backendDB
-		codeD, outD, errD := runTL(t, e, args...)
-		if strings.Contains(errD, "instead") {
-			t.Errorf("%q: the database path fell back: %s", args, errD)
-		}
-		if codeF != codeD || outF != outD {
-			t.Errorf("%q: files exit %d, db exit %d\nfiles:\n%s%s\ndb:\n%s%s", args, codeF, codeD, outF, errF, outD, errD)
+		code, outF, errs := runTL(t, e, args...)
+		if code >= exitUsage {
+			t.Fatalf("%q: exit=%d stderr=%q", args, code, errs)
 		}
 		return outF
 	}
@@ -61,11 +55,8 @@ func TestCodexExtOnlyWithFlag(t *testing.T) {
 		t.Errorf("--codex-ext --project does not match the rollout's cwd:\n%s", out)
 	}
 	// a session id names worker rollouts and Claude sessions only; a rollout outside worker is named by its path
-	for _, backend := range []string{backendFiles, backendDB} {
-		e.backend = backend
-		if code, out, _ := runTL(t, e, "0199bbbb", "--role", "all"); code == 0 || strings.Contains(out, "внешний запуск") {
-			t.Errorf("%s: a session id finds the rollout outside worker: exit %d\n%s", backend, code, out)
-		}
+	if code, out, _ := runTL(t, e, "0199bbbb", "--role", "all"); code == 0 || strings.Contains(out, "внешний запуск") {
+		t.Errorf("a session id finds the rollout outside worker: exit %d\n%s", code, out)
 	}
 	if out := run(ext, "--role", "all"); !strings.Contains(out, "внешний запуск") {
 		t.Errorf("the path of the rollout outside worker does not read it:\n%s", out)
