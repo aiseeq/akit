@@ -1,7 +1,7 @@
 // tlfeed — loads transcripts into ClickHouse as they are written: every complete line of every file tl --all
 // --codex --codex-ext reads goes to raw as it is (a file is rebuilt from it byte for byte), its events as tl parses them to
-// events, and how far each file is loaded to files. It runs until stopped: every --tick (1s) it loads the new complete
-// lines; a line still being written waits. A server that is down is waited for. --once loads what there is and
+// events, and how far each file is loaded to files. Every --tick (1s) it collects new complete lines and sends
+// them in batches within --batch-delay (5s). A server that is down is waited for. --once loads what there is and
 // exits; --verify and --check compare the tables with the files.
 //
 // Exit codes: 0 — done or stopped; 1 — a check found a difference or a one-off command failed; 2 — a usage or
@@ -25,7 +25,7 @@ import (
 const usage = `tlfeed — load transcripts into ClickHouse as they are written.
 
 Usage:
-  tlfeed [flags]                 follow: every --tick load the new complete lines (until SIGTERM)
+  tlfeed [flags]                 follow: collect new complete lines every --tick, flush on SIGTERM or SIGINT
   tlfeed --once [flags]          load everything there is, then exit
   tlfeed --materialize [flags]   build the text index of the events after a first load (--once)
   tlfeed --verify N [flags]      rebuild N random files from raw, compare sha256 with the files, and their
@@ -68,9 +68,10 @@ Flags:
   --home DIR       where the transcripts are (default $HOME)
   --state FILE     state file for a supervisor, rewritten every --beat; '' — none
                    (default $XDG_STATE_HOME/akit/tlfeed/state.json, ~/.local/state when unset)
-  --tick D         pass period (default 1s): a line is in the base within about a second; a pass with new
-                   lines is a few inserts (files twice, raw, events, wait_calls, and the views fill replies and
-                   usage) whatever the number of lines
+  --tick D         pass period (default 1s)
+  --batch-delay D  follow: buffer small inserts for up to D from the first pass with changes (default 5s,
+                   0 sends every pass). Send at the end of a pass with 1000 or more buffered raw lines.
+                   Scanning and server time are extra. The initial load and --once send immediately.
   --idle D         a file that has not grown this long releases its parser (default 1h)
   --sweep D        every known file and every folder inotify does not watch is looked at once per D,
                    changed or not (default 5m); inotify watches the Claude projects and the codex
@@ -131,6 +132,7 @@ func parse(args []string) (options, error) {
 	fs.BoolVar(&o.fillLog, "fill-log", false, "")
 	fs.IntVar(&o.fillRate, "fill-rate", 50, "")
 	fs.DurationVar(&o.cfg.tick, "tick", time.Second, "")
+	fs.DurationVar(&o.cfg.batchDelay, "batch-delay", 5*time.Second, "")
 	fs.DurationVar(&o.cfg.idle, "idle", time.Hour, "")
 	fs.DurationVar(&o.cfg.sweep, "sweep", 5*time.Minute, "")
 	fs.DurationVar(&o.cfg.rescan, "rescan", time.Hour, "")
@@ -152,6 +154,8 @@ func parse(args []string) (options, error) {
 		return o, fmt.Errorf("no --home and no home folder: %w", homeErr)
 	case o.cfg.tick <= 0 || o.cfg.idle <= 0 || o.cfg.sweep <= 0 || o.cfg.rescan <= 0:
 		return o, fmt.Errorf("--tick, --idle, --sweep and --rescan must be above 0")
+	case o.cfg.batchDelay < 0:
+		return o, fmt.Errorf("--batch-delay must be non-negative")
 	case o.beat <= 0 || o.beat > time.Minute:
 		return o, fmt.Errorf("--beat must be above 0 and at most 60s")
 	case o.verify < 0:

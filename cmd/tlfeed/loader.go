@@ -33,6 +33,7 @@ type config struct {
 	tick, idle      time.Duration // pass period; a file that has not grown this long releases its parser
 	rescan, sweep   time.Duration // full listing period; every known file and folder is looked at once per sweep
 	batch           int           // raw bytes per insert
+	batchDelay      time.Duration // maximum time to hold a small batch between follow passes
 	inotify         bool
 	lock            string        // folder of the lock files; "" — no lock (tests)
 	logEvery        time.Duration // least time between two reconciles of usage_log (usagelog.go)
@@ -1059,6 +1060,7 @@ var maxTouched = 2000
 
 // batch — the rows of one insert per table, with the files they came from.
 type batch struct {
+	deadline, through         time.Time // send by deadline; through is the last pass boundary covered by these rows
 	raw, events, waits        bytes.Buffer
 	rawRows, evRows, waitRows int
 	rawBytes                  int64
@@ -1312,12 +1314,29 @@ func (l *loader) report() {
 	l.st.set(lag, n)
 }
 
-// visitAll visits paths in order; a stop request ends it between files.
+// visitAll sends the initial load immediately, both in follow mode and with --once.
 func (l *loader) visitAll(paths []string) error {
+	if err := l.visitPaths(paths); err != nil {
+		return err
+	}
+	started := time.Now()
+	err := l.settle()
+	l.firstSettle += time.Since(started)
+	return err
+}
+
+// visitPaths leaves the final batch open for more paths or another pass.
+func (l *loader) visitPaths(paths []string) error {
 	sort.Strings(paths)
 	for _, p := range paths {
 		select {
 		case <-l.stop:
+			// Between files the batch is safe to send. A stop during an insert instead
+			// returns directly from retry, leaving recovery to the next start.
+			if err := l.flush(); err != nil {
+				return err
+			}
+			l.report()
 			return errStopped
 		default:
 		}
@@ -1336,8 +1355,5 @@ func (l *loader) visitAll(paths []string) error {
 			}
 		}
 	}
-	started := time.Now()
-	err := l.settle()
-	l.firstSettle += time.Since(started)
-	return err
+	return nil
 }

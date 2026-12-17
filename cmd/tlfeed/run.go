@@ -169,13 +169,31 @@ func (l *loader) follow() error {
 	}
 	l.report()
 	l.completePass(passStart)
+	return l.followChanges()
+}
+
+func (l *loader) followChanges() error {
 	next := l.now().Add(l.cfg.rescan)
 	t := time.NewTicker(l.cfg.tick)
 	defer t.Stop()
 	for {
+		// The last pass may have been the only one with new lines. Don't round
+		// the deadline up to another tick, which may itself exceed the delay.
+		var due <-chan time.Time
+		if !l.batch.deadline.IsZero() {
+			due = time.After(l.batch.deadline.Sub(l.now()))
+		}
 		select {
 		case <-l.stop:
+			if len(l.batch.touched) > 0 {
+				return l.settlePass(l.batch.through)
+			}
 			return nil
+		case <-due:
+			if err := l.settlePass(l.batch.through); err != nil {
+				return err
+			}
+			continue
 		case <-t.C:
 		}
 		full := false
@@ -195,6 +213,12 @@ const recentDirs = 15 * time.Minute
 // rest (the sweep) and, when full, the whole listing; then it releases the parsers of files that went quiet.
 func (l *loader) pass(full bool) error {
 	now := l.now()
+	// A size limit or rewind may flush midway. Keep the original deadline
+	// for the tail so repeated partial flushes cannot starve db_through.
+	deadline := l.batch.deadline
+	if deadline.IsZero() {
+		deadline = now.Add(l.cfg.batchDelay)
+	}
 	want := map[string]bool{}
 	events, lost := l.dirs.w.drain()
 	for _, e := range events {
@@ -209,7 +233,7 @@ func (l *loader) pass(full bool) error {
 	}
 	l.sweepSlice(want, now)
 	complete := l.listPass(full, lost, want)
-	if err := l.visitAll(slices.Sorted(maps.Keys(want))); err != nil {
+	if err := l.visitPaths(slices.Sorted(maps.Keys(want))); err != nil {
 		return err
 	}
 	if err := l.refreshSubMetadata(); err != nil {
@@ -220,7 +244,6 @@ func (l *loader) pass(full bool) error {
 			f.follow, f.parsed = nil, 0
 		}
 	}
-	l.report()
 	// The boundary is taken before a synchronous drain: writes that happened before it are already
 	// in the kernel queue and are visited before the boundary is recorded.
 	boundary := l.now()
@@ -237,14 +260,48 @@ func (l *loader) pass(full bool) error {
 		}
 	}
 	if len(queued) > 0 {
-		if err := l.visitAll(slices.Sorted(maps.Keys(queuedPaths))); err != nil {
+		if err := l.visitPaths(slices.Sorted(maps.Keys(queuedPaths))); err != nil {
 			return err
 		}
 	}
-	if complete && !l.needsFullList {
-		l.completePass(boundary)
+	if !complete || l.needsFullList {
+		boundary = time.Time{}
+	}
+	if l.holdBatch(deadline, boundary) {
+		return nil
+	}
+	if err := l.settlePass(boundary); err != nil {
+		return err
 	}
 	return l.adoptWaits(adoptBudget)
+}
+
+const batchLines = 1000
+
+// holdBatch defers a small tail across passes. The byte and file limits
+// still apply inside a pass. Drain before adoption so it always compares
+// against committed lines.
+func (l *loader) holdBatch(deadline, boundary time.Time) bool {
+	b := &l.batch
+	if len(b.touched) == 0 || b.rawRows >= batchLines || len(l.adopt) > 0 || !l.now().Before(deadline) {
+		return false
+	}
+	b.deadline, b.through = deadline, boundary
+	l.report()
+	return true
+}
+
+// settlePass publishes only a completed scan's pre-drain boundary, never the
+// time of the flush. Metadata and event-only changes can have zero byte lag.
+func (l *loader) settlePass(boundary time.Time) error {
+	if err := l.settle(); err != nil {
+		return err
+	}
+	l.report()
+	if !boundary.IsZero() {
+		l.completePass(boundary)
+	}
+	return nil
 }
 
 func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
