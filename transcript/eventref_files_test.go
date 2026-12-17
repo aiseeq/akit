@@ -589,7 +589,9 @@ func TestIndexedLivePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(a)
-	if _, err := indexedLivePath(projects, id, nil); !errors.Is(err, ErrLiveSessionNotInCandidates) {
-		t.Errorf("missing indexed file: %v", err)
+	for _, group := range [][]Source{nil, {{Path: path("gone")}}} {
+		if _, err := indexedLivePath(projects, id, [][]Source{group}); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrLiveSessionNotInCandidates) {
+			t.Errorf("missing live path with candidates %v: %v", group, err)
+		}
 	}
 }

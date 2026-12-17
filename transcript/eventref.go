@@ -20,7 +20,7 @@ import (
 
 var eventReference = newLazyRegexp(`^(.+):([1-9][0-9]{0,8})$`)
 
-// ErrLiveSessionNotInCandidates means a live session is missing from an authoritative candidate set.
+// ErrLiveSessionNotInCandidates means a resolved live transcript path is outside the authoritative candidate set.
 var ErrLiveSessionNotInCandidates = errors.New("live session transcript is not in the candidate set")
 
 // ErrNonRegularTranscript means an event reference names a non-regular filesystem entry.
@@ -761,7 +761,9 @@ func indexedLivePath(projects, id string, candidates [][]Source) (string, error)
 		}
 	}
 	if path == "" {
-		return "", ErrLiveSessionNotInCandidates
+		// No visible path is a lookup failure for this REF. A resolved path
+		// missing from the candidate set is handled by findLiveEventSource.
+		return "", fmt.Errorf("transcript %s is missing or not loaded in the database: %w", id, os.ErrNotExist)
 	}
 	return path, nil
 }
