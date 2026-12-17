@@ -304,8 +304,11 @@ func waitCoverageMatches(covered map[string][3]string, f *file) bool {
 // restoreMetadata fills what a files row loaded before a column lacks and the file still gives: the description and
 // the agent of a subagent, the cwd and the account of a rollout. True — the row is to be written again.
 func (l *loader) restoreMetadata(f *file, row []string) bool {
-	changed := false
 	sub := strings.Contains(f.src.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator))
+	if !metadataOwner(f, sub) {
+		return false
+	}
+	changed := false
 	if sub && (f.src.Description == "" || f.src.Agent.Type == "") {
 		l.rememberSubMeta(f)
 		if src, err := l.readSource(f.src.Path); err == nil {
@@ -331,6 +334,17 @@ func (l *loader) restoreMetadata(f *file, row []string) bool {
 		}
 	}
 	return changed
+}
+
+// Do not restore metadata from a different file now occupying the path.
+func metadataOwner(f *file, sub bool) bool {
+	needsDisk := sub && (f.src.Description == "" || f.src.Agent.Type == "") || transcriptdb.IsCodexKind(f.kind) && f.account == ""
+	if needsDisk {
+		if st, err := os.Stat(f.src.Path); err == nil && differentInode(f.inode, transcript.Inode(st)) {
+			return false
+		}
+	}
+	return true
 }
 
 // rememberSubMeta stores the sidecar's current identity, including its absence, so unchanged metadata is not read again.
@@ -388,6 +402,16 @@ func (l *loader) add(f *file) {
 		l.ids[f.id] = true
 	}
 	if !f.gone {
+		if previous := l.files[f.src.Path]; previous != nil {
+			// Several historical files can have occupied this path. Pick the current inode,
+			// independently of the order of rows returned by the database.
+			if st, err := os.Stat(f.src.Path); err == nil && differentInode(previous.inode, transcript.Inode(st)) && !differentInode(f.inode, transcript.Inode(st)) {
+				previous.gone = true
+			} else {
+				f.gone = true
+				return
+			}
+		}
 		l.files[f.src.Path] = f
 		l.dirs.addFileDir(f.src.Path, f.mtime)
 	}
@@ -528,6 +552,10 @@ func (l *loader) vanished(path string) {
 // lookup — the file followed at path: known there, renamed to it, or new.
 func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 	f := l.files[path]
+	if f != nil && differentInode(f.inode, transcript.Inode(st)) {
+		l.vanished(path)
+		f = nil
+	}
 	if f == nil {
 		meta := &file{src: transcript.Source{Path: path}}
 		if filepath.Base(filepath.Dir(path)) == "subagents" {
@@ -564,6 +592,11 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		l.files[path] = f
 	}
 	return f, nil
+}
+
+// Zero means that the platform or an old row does not provide an inode.
+func differentInode(old, current uint64) bool {
+	return old != 0 && current != 0 && old != current
 }
 
 // refreshSubMetadata checks sidecars independently of transcript changes: meta.json may be written later.
@@ -617,6 +650,9 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 	path := src.Path
 	for _, f := range l.all {
 		if f.ingested == 0 || size < f.ingested {
+			continue
+		}
+		if differentInode(f.inode, ino) {
 			continue
 		}
 		if f.src.Path == path {

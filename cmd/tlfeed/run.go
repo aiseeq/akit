@@ -50,7 +50,9 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 	f.kind, f.project = kindOf(home, f.src)
 	f.cwd = r[c("cwd")]
 	if transcriptdb.IsCodexKind(f.kind) && f.cwd == "" {
-		f.cwd, f.metadataErr = transcript.CodexProjectCWD(f.src.Path)
+		if st, err := os.Stat(f.src.Path); err != nil || !differentInode(f.inode, transcript.Inode(st)) {
+			f.cwd, f.metadataErr = transcript.CodexProjectCWD(f.src.Path)
+		}
 	}
 	f.setCodexExtProject()
 	f.complete = f.ingested
