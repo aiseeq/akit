@@ -1669,12 +1669,21 @@ func TestLockOneLoaderPerDatabase(t *testing.T) {
 			if code := run(slices.Concat(base, seconds[0], []string{"--check"}), &out, &errOut); strings.Contains(errOut.String(), "another loader") {
 				t.Fatalf("--check took the lock: exit %d, %q", code, errOut.String())
 			}
+			// The command above sees an empty home; the recheck of a file it finds unloaded must not take the lock
+			// either. The checker is called directly so that its wait before the recheck costs nothing.
 			write(t, claudePath(otherHome), sample(t, "claude.jsonl"))
+			c := &checker{srv: h.srv, db: "tq", home: otherHome, out: io.Discard, sleep: func(time.Duration) {}}
+			if _, err := c.check(); err != nil && strings.Contains(err.Error(), "another loader") {
+				t.Fatalf("the recheck of --check took the lock: %v", err)
+			}
 			first.lockFile.Close()
 			out.Reset()
 			errOut.Reset()
 			if code := run(slices.Concat(base, seconds[0], []string{"--once"}), &out, &errOut); code != 0 {
 				t.Fatalf("--once after the lock is free: exit %d, %q", code, errOut.String())
+			}
+			if len(h.fake.inserts) == 0 {
+				t.Fatal("--once after the lock is free wrote nothing")
 			}
 		})
 	}
