@@ -52,7 +52,7 @@ func TestCodexExtReferenceCollisions(t *testing.T) {
 				}{"id:" + externalID + ":3", "external marker", 2}, struct {
 					arg, marker string
 					queries     int
-				}{externalID + ":3-4", "external marker", 3})
+				}{externalID + ":3-4", "external marker", 2})
 			} else {
 				cases = append(cases, struct {
 					arg, marker string

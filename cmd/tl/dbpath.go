@@ -1853,7 +1853,7 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 		return src, nil, err
 	}
 	file := d.fileAt(src.Path)
-	if file == nil || file.id == 0 || transcriptdb.IsCodexKind(file.kind) {
+	if file == nil || file.id == 0 {
 		return src, nil, transcript.ErrEventQuery
 	}
 	limit := file.lines
@@ -1882,6 +1882,10 @@ func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source,
 	if err := d.checkDBOnlyFile(file, src.ID); err != nil {
 		addDBOnlyRefusal(d.e, err.Error())
 		return src, nil, err
+	}
+	if transcriptdb.IsCodexKind(file.kind) {
+		byLine, err := transcript.CodexEventsAtLinesFromDB(d.ctx, d.c, file.id, lines, uint32(file.lines), d.e.backend == backendDBOnly)
+		return src, byLine, err
 	}
 	byLine, err := transcript.EventsAtLinesFromDB(d.ctx, d.c, file.id, lines)
 	return src, byLine, err
@@ -1920,7 +1924,7 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 		// regular files first; an external rollout by the UUID in its name only when none matches
 		var ambiguous bool
 		match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
-			return f.kind != transcriptdb.KindCodexExt && strings.HasPrefix(f.session, id)
+			return f.kind != transcriptdb.KindCodexExt && (strings.HasPrefix(f.session, id) || workerRolloutNamed(f, id))
 		})
 		if match == nil && !ambiguous {
 			match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
@@ -1937,6 +1941,12 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 	}
 	src, _, _, err := d.findEvents(name)
 	return src, err
+}
+
+// workerRolloutNamed reports a worker rollout whose full UUID is id: its session holds only the short form, so a
+// full UUID would otherwise miss the file and every line of a range would be read on its own.
+func workerRolloutNamed(f *dbFile, id string) bool {
+	return f.kind == "codex" && transcript.FindSessionID(filepath.Base(f.path)) == id
 }
 
 // uniqueRefFile is the one loaded file that matches; ambiguous when more than one does.

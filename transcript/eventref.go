@@ -325,6 +325,28 @@ func rawEventsFromDBWithReadHook(ctx context.Context, client EventDBReader, file
 }
 
 func rawEventsFromDBReadHookLimit(ctx context.Context, client EventDBReader, fileID uint64, line int, totalLines uint32, partialRead func(), bounded bool) ([]Event, error) {
+	byLine, err := rawEventsAtLinesFromDB(ctx, client, fileID, []int{line}, totalLines, partialRead, bounded)
+	return byLine[line], err
+}
+
+// CodexEventsAtLinesFromDB parses a rollout once, retaining the context preceding each requested line.
+func CodexEventsAtLinesFromDB(ctx context.Context, client EventDBReader, fileID uint64, lines []int, totalLines uint32, bounded bool) (map[int][]Event, error) {
+	return rawEventsAtLinesFromDB(ctx, client, fileID, lines, totalLines, nil, bounded)
+}
+
+func rawEventsAtLinesFromDB(ctx context.Context, client EventDBReader, fileID uint64, lines []int, totalLines uint32, partialRead func(), bounded bool) (map[int][]Event, error) {
+	requested := make(map[int]bool, len(lines))
+	line := 0
+	for _, n := range lines {
+		if n < 1 {
+			return nil, fmt.Errorf("raw: invalid line %d", n)
+		}
+		requested[n] = true
+		line = max(line, n)
+	}
+	if line == 0 {
+		return map[int][]Event{}, nil
+	}
 	pr, pw := io.Pipe()
 	writerDone := make(chan rawRowsResult, 1)
 	var targetFound bool
@@ -340,10 +362,12 @@ func rawEventsFromDBReadHookLimit(ctx context.Context, client EventDBReader, fil
 	go func() {
 		writerDone <- writeRawRows(ctx, client, pw, fileID, line, totalLines, bounded)
 	}()
-	var events []Event
+	byLine := make(map[int][]Event, len(requested))
 	_, readErr := ReadReader("database raw", reader, nil, func(ev Event) {
+		if requested[ev.Line] {
+			byLine[ev.Line] = append(byLine[ev.Line], ev)
+		}
 		if ev.Line == line {
-			events = append(events, ev)
 			targetFound = true
 		}
 	})
@@ -359,7 +383,12 @@ func rawEventsFromDBReadHookLimit(ctx context.Context, client EventDBReader, fil
 		}
 	default:
 	}
-	return rawEventResult(events, readErr, result, line, totalLines, reader.line, fileID)
+	for n := range requested {
+		if _, err := rawEventResult(byLine[n], readErr, result, n, totalLines, reader.line, fileID); err != nil {
+			return nil, err
+		}
+	}
+	return byLine, nil
 }
 
 type rawRowsResult struct {
