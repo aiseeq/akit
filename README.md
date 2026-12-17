@@ -395,7 +395,7 @@ For a live Claude session, a REF with its full UUID can also read lines beyond t
 of its latest transcript. Use the line numbers printed by `tl`.
 
 Version 2 removes `TL_BACKEND`. The old values `db` and `db-only` produce a warning. Other nonempty values fail with exit 2.
-Live names select the newest available indexed copy, even when a newer unindexed copy exists.
+Live names select the newest available indexed copy, even when a newer unindexed copy exists. A live transcript on disk that is not loaded counts as missing: other references in the same query still answer, and the query exits 2.
 `--subagents` skips deleted children while the parent file exists. If the parent and all indexed children are gone, it shows stored children even when new unindexed children exist.
 
     tl backend --since 12:00               # the conversation of a live session since noon
