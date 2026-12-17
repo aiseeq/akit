@@ -13,6 +13,9 @@ import (
 )
 
 func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
+	if testing.Short() {
+		t.Skip("browser checks run in graft test-heavy")
+	}
 	cases := []struct {
 		name string
 		page string

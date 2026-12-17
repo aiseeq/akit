@@ -1643,7 +1643,6 @@ func TestLockOneLoaderPerDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			otherHome := t.TempDir()
-			write(t, claudePath(otherHome), sample(t, "claude.jsonl"))
 			base := []string{"--url", h.srv.base, "--db", "tq"}
 			seconds := [][]string{
 				{"--home", otherHome, "--state", filepath.Join(t.TempDir(), "b", "state.json")},
@@ -1670,6 +1669,7 @@ func TestLockOneLoaderPerDatabase(t *testing.T) {
 			if code := run(slices.Concat(base, seconds[0], []string{"--check"}), &out, &errOut); strings.Contains(errOut.String(), "another loader") {
 				t.Fatalf("--check took the lock: exit %d, %q", code, errOut.String())
 			}
+			write(t, claudePath(otherHome), sample(t, "claude.jsonl"))
 			first.lockFile.Close()
 			out.Reset()
 			errOut.Reset()

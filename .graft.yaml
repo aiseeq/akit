@@ -24,10 +24,18 @@ tasks:
     tests: go
     heavy: true
     remote: true
+    deps: [test-font-states]
     run:
-      - go test -timeout 0 -p {threads} -json ./cmd/page-shot
+      - go test -timeout 0 -p {threads} -skip '^TestPageShotChecksFontsInEveryCapturedState$' -json ./cmd/page-shot
       - go test -timeout 0 -p {threads} -run '^(TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
       - go test -timeout 0 -p {threads} -run '^TestStopChildGroupCancelRaceStress$' -json ./proc
+  test-font-states:
+    desc: проверить шрифты во всех состояниях страницы в браузере
+    tests: go
+    heavy: true
+    remote: true
+    run:
+      - go test -timeout 0 -p {threads} -run '^TestPageShotChecksFontsInEveryCapturedState$' -json ./cmd/page-shot
   build:
     desc: собрать утилиты в bin/
     heavy: true
