@@ -41,13 +41,14 @@ type config struct {
 
 // loader keeps the files in the tables in step with the files on disk.
 type loader struct {
-	cfg   config
-	srv   *server
-	stop  <-chan struct{}
-	log   io.Writer
-	now   func() time.Time
-	files map[string]*file // by path
-	all   []*file          // every file known, gone ones too: ids, renames, the sweep
+	cfg     config
+	srv     *server
+	stop    <-chan struct{}
+	log     io.Writer
+	now     func() time.Time
+	files   map[string]*file // by path
+	vacated map[string]*file // last file removed from a path, until it moves or the path is reused
+	all     []*file          // every file known, gone ones too: ids, renames, the sweep
 	// parsers — the files that got a parser; one that has let it go stays until the next pass looks
 	parsers       map[*file]bool
 	ids           map[uint64]bool
@@ -55,6 +56,7 @@ type loader struct {
 	lockFile      *os.File // the lock of the database, held for the life of the process
 	st            *status
 	batch         batch
+	flushPass     bool // survives batch resets within a pass
 	buf           []byte
 	ver           uint64
 	sweep         int
@@ -101,6 +103,7 @@ func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st 
 	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st,
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
+	l.vacated = make(map[string]*file)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
 	return l
 }
@@ -479,6 +482,11 @@ func (l *loader) visit(path string) error {
 		l.vanished(path)
 		return nil
 	}
+	if previous := l.vacated[path]; previous != nil && l.files[path] == nil {
+		if err := l.finishPrevious(previous); err != nil {
+			return err
+		}
+	}
 	started = time.Now()
 	f, err := l.lookup(path, st)
 	l.firstLookup += time.Since(started)
@@ -521,9 +529,28 @@ func (l *loader) fileErr(path string, err error) {
 // vanished — the path is no longer a file: its parser goes, the file waits to come back or to be found renamed.
 func (l *loader) vanished(path string) {
 	if f := l.files[path]; f != nil {
+		l.flushPass = true
+		if f.id != 0 {
+			l.vacated[path] = f
+		}
 		f.gone, f.follow, f.parsed, f.complete = true, nil, 0, f.ack.ingested
 		delete(l.files, path)
 	}
+}
+
+// A replacement can arrive in the second drain of the same pass. Finish
+// the previous file first, including any pending usage_log update that
+// would otherwise write its clean row again after the replacement.
+func (l *loader) finishPrevious(f *file) error {
+	if f.ulLines < f.evLines || f.ulSweep {
+		l.batch.log = []*file{f}
+	}
+	if err := l.flush(); err != nil {
+		return err
+	}
+	// Readers compare versions of files at the same path in milliseconds.
+	l.ver += uint64(time.Millisecond)
+	return nil
 }
 
 // lookup — the file followed at path: known there, renamed to it, or new.
@@ -652,6 +679,11 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 				return nil, err
 			}
 		}
+		l.flushPass = true
+		if l.vacated[f.src.Path] == f {
+			delete(l.vacated, f.src.Path)
+		}
+		delete(l.vacated, path)
 		oldKind := f.kind
 		if err := l.describe(f, src); err != nil {
 			l.logf("%v", err)
@@ -733,6 +765,8 @@ func (l *loader) truncate(f *file, why string, clearUsage bool) error {
 // because replies removed from the transcript can no longer be matched after TTL removes their events. Every statement
 // holds only while the file keeps this generation.
 func (l *loader) purge(f *file, why string, clearUsage bool) error {
+	// Rebuilt rows must be visible again by the end of this pass.
+	l.flushPass = true
 	l.logf("%s: %s: rows of id %d past line %d (events past %d) deleted", f.src.Path, why, f.id, f.lines, f.evLines)
 	db, gen := l.cfg.db, l.genIs(f)
 	usageCutoff := l.now().UTC().Truncate(time.Second)
@@ -980,6 +1014,11 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	f.parsed = at + int64(len(data))
 	f.takeMeta(f.follow.Meta())
 	if f.id == 0 {
+		// A replacement may have been empty when it was first seen.
+		if l.vacated[f.src.Path] != nil {
+			l.flushPass = true
+			delete(l.vacated, f.src.Path)
+		}
 		// the first event with a time in the lines seen so far; none yet (a file cut before its first event) — mtime
 		start := f.mtime
 		for i := range evs {

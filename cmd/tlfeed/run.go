@@ -212,6 +212,7 @@ const recentDirs = 15 * time.Minute
 // pass looks at what may have changed: watched and recently changed folders, files with a parser, a slice of the
 // rest (the sweep) and, when full, the whole listing; then it releases the parsers of files that went quiet.
 func (l *loader) pass(full bool) error {
+	l.flushPass = false
 	now := l.now()
 	// A size limit or rewind may flush midway. Keep the original deadline
 	// for the tail so repeated partial flushes cannot starve db_through.
@@ -283,7 +284,7 @@ const batchLines = 1000
 // against committed lines.
 func (l *loader) holdBatch(deadline, boundary time.Time) bool {
 	b := &l.batch
-	if len(b.touched) == 0 || b.rawRows >= batchLines || len(l.adopt) > 0 || !l.now().Before(deadline) {
+	if l.flushPass || len(b.touched) == 0 || b.rawRows >= batchLines || len(l.adopt) > 0 || !l.now().Before(deadline) {
 		return false
 	}
 	b.deadline, b.through = deadline, boundary

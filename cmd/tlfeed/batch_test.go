@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -98,20 +100,187 @@ func TestBatchLineLimit(t *testing.T) {
 	h.same(l, path)
 }
 
-func TestBatchRewindAtDeadline(t *testing.T) {
-	h := newHarness(t)
-	l, path, now := pendingRollout(t, h, nil)
-	gen := l.files[path].gen
-	data := waitRollout(waitBase.Add(time.Hour))
-	write(t, path, data[:cutAtLine(data, 4)])
-	*now = now.Add(time.Nanosecond)
-	h.pass(l)
-	if l.files[path].gen == gen || !l.st.dbThrough.Equal(*now) {
-		t.Fatalf("after rewind: generation %d, through %v", l.files[path].gen, l.st.dbThrough)
+func TestBatchReload(t *testing.T) {
+	for _, mode := range []string{"rewind", "events"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			path := rolloutPath(h.home)
+			data := waitRollout(waitBase)
+			write(t, path, data)
+			l := h.loader(nil)
+			l.cfg.batchDelay = 5 * time.Second
+			now := time.Now()
+			l.now = func() time.Time { return now }
+			l.completePass(now.Add(-time.Second))
+			f := l.files[path]
+			gen := f.gen
+			if len(h.fake.events(f.id)) == 0 || len(h.fake.waitRows(f.id)) == 0 {
+				t.Fatal("missing initial events or waits")
+			}
+			if mode == "rewind" {
+				appendTo(t, path, []byte("{}\n"))
+				h.pass(l)
+				now = now.Add(l.cfg.batchDelay / 2)
+				if !now.Before(l.batch.deadline) {
+					t.Fatal("expected a pending batch")
+				}
+				write(t, path, data[:cutAtLine(data, 4)])
+			} else {
+				appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"question","images":[]}}`+"\n"))
+			}
+			h.pass(l)
+			if len(h.fake.events(f.id)) == 0 || len(h.fake.waitRows(f.id)) == 0 {
+				t.Error("committed events or waits disappeared after reload")
+			}
+			if f.gen == gen || !l.st.dbThrough.Equal(now) {
+				t.Errorf("generation %d -> %d, through %v, want %v", gen, f.gen, l.st.dbThrough, now)
+			}
+			h.same(l, path)
+			h.sameWaits(l, path)
+			h.sameGen(l, path)
+			appendTo(t, path, []byte("{}\n"))
+			h.pass(l)
+			if l.batch.rawRows != 1 {
+				t.Fatal("ordinary append after reload should start a new batch")
+			}
+		})
 	}
-	h.same(l, path)
-	h.sameWaits(l, path)
-	h.sameGen(l, path)
+}
+
+func TestBatchReusePath(t *testing.T) {
+	for _, mode := range []string{"next pass", "during drain", "empty first"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			path := claudePath(h.home)
+			write(t, path, waitClaude(waitBase.Add(time.Hour)))
+			l := h.loader(nil)
+			l.cfg.batchDelay, l.cfg.logEvery = 5*time.Second, logEvery
+			now := time.Now()
+			l.now = func() time.Time { return now }
+			old := l.files[path]
+			appendTo(t, path, []byte("{}\n"))
+			h.pass(l)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+			replace := func() { write(t, path, waitClaude(waitBase)) }
+			if mode == "during drain" {
+				l.dirs.w = &passWatcher{events: []watchEvent{{dir: filepath.Dir(path), name: filepath.Base(path)}}, during: replace}
+				h.pass(l)
+			} else {
+				h.pass(l)
+				if l.files[path] != nil || old.ack.lines != 4 {
+					t.Errorf("removed file still followed or pending: ack=%d", old.ack.lines)
+				}
+				now = now.Add(time.Second)
+				if mode == "empty first" {
+					write(t, path, nil)
+					if err := l.pass(true); err != nil {
+						t.Fatal(err)
+					}
+					now = now.Add(time.Second)
+				}
+				replace()
+				if err := l.pass(true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := l.files[path]
+			if current == nil || current.id == old.id {
+				t.Fatal("expected a new file id")
+			}
+			if !l.st.dbThrough.Equal(now) || len(l.batch.touched) != 0 {
+				t.Errorf("replacement still pending: touched=%d through=%v", len(l.batch.touched), l.st.dbThrough)
+			}
+			// Readers compare versions in milliseconds. Check immediately,
+			// after the original deadline and after usage_log reconciliation.
+			for _, step := range []time.Duration{0, 5 * time.Second, logEvery} {
+				if step != 0 {
+					now = now.Add(step)
+					h.pass(l)
+				}
+				prior, latest := h.fileRow(old.id), h.fileRow(current.id)
+				for _, row := range [][]string{prior, latest} {
+					if row[fileCol["path"]] != path || row[fileCol["dirty"]] != "0" {
+						t.Fatalf("unexpected files row: %v", row)
+					}
+				}
+				if ver(latest)/1e6 <= ver(prior)/1e6 {
+					t.Errorf("ambiguous path: previous ver=%d current ver=%d", ver(prior), ver(latest))
+				}
+			}
+			h.same(l, path)
+			h.sameWaits(l, path)
+		})
+	}
+}
+
+func TestBatchRename(t *testing.T) {
+	h := newHarness(t)
+	l, path, _ := pendingRollout(t, h, nil)
+	id := l.files[path].id
+	moved := filepath.Join(filepath.Dir(path), "rollout-00.jsonl")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	if h.same(l, moved).id != id || h.fake.latestFiles()[0][fileCol["path"]] != moved {
+		t.Fatal("rename did not move the original file")
+	}
+	h.sameWaits(l, moved)
+}
+
+func TestBatchMoveAfterRemoval(t *testing.T) {
+	h := newHarness(t)
+	path := rolloutPath(h.home)
+	write(t, path, waitRollout(waitBase))
+	l := h.loader(nil)
+	l.cfg.batchDelay = time.Hour
+	parked := filepath.Join(h.home, "parked")
+	if err := os.Rename(path, parked); err != nil {
+		t.Fatal(err)
+	}
+	h.pass(l)
+	moved := filepath.Join(filepath.Dir(path), "rollout-00.jsonl")
+	if err := os.Rename(parked, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, moved, []byte("{}\n"))
+	h.pass(l)
+	write(t, path, waitRollout(waitBase.Add(time.Hour)))
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	if l.batch.rawRows != 11 {
+		t.Fatal("a moved file still reserved its old path")
+	}
+}
+
+func TestBatchReuseFailure(t *testing.T) {
+	h := newHarness(t)
+	stop := make(chan struct{})
+	path := claudePath(h.home)
+	write(t, path, waitClaude(waitBase))
+	l := h.loader(stop)
+	l.cfg.batchDelay, l.cfg.logEvery = time.Hour, time.Hour
+	appendTo(t, path, []byte("{}\n"))
+	h.pass(l)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	h.pass(l)
+	write(t, path, waitClaude(waitBase.Add(time.Hour)))
+	h.fake.set(func(f *fakeCH) { f.fail["usage_log"] = 1 })
+	close(stop) // stop retrying after the first failed request
+	if err := l.visit(path); err != errStopped || l.files[path] != nil {
+		t.Fatalf("replacement after failed reconcile: err=%v file=%v", err, l.files[path])
+	}
 }
 
 func TestBatchRecovery(t *testing.T) {
@@ -144,26 +313,87 @@ func TestBatchRecovery(t *testing.T) {
 	}
 }
 
-func TestBatchThrough(t *testing.T) {
-	h := newHarness(t)
-	stop := make(chan struct{})
-	l, path, now := pendingRollout(t, h, stop)
-	old := now.Add(-6*time.Second + time.Nanosecond)
-	if !l.st.dbThrough.Equal(old) || l.st.lag == 0 {
-		t.Fatalf("buffered: through %v, lag %d", l.st.dbThrough, l.st.lag)
+func TestBatchStop(t *testing.T) {
+	for _, mode := range []string{"between files", "between passes"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			stop := make(chan struct{})
+			path := rolloutPath(h.home)
+			write(t, path, nil)
+			l := h.loader(stop)
+			l.cfg.batchDelay, l.cfg.tick = time.Hour, time.Hour
+			now := time.Now()
+			l.now = func() time.Time { return now }
+			appendTo(t, path, waitRollout(waitBase))
+			h.pass(l)
+			boundary := now
+			now = now.Add(time.Second)
+			close(stop)
+			if mode == "between files" {
+				if err := l.pass(false); err != errStopped {
+					t.Fatalf("stop during pass: %v", err)
+				}
+				if !l.st.dbThrough.IsZero() {
+					t.Fatal("published an incomplete pass")
+				}
+			} else {
+				if err := l.followChanges(); err != nil {
+					t.Fatal(err)
+				}
+				if !l.st.dbThrough.Equal(boundary) {
+					t.Fatalf("on stop through %v, want %v", l.st.dbThrough, boundary)
+				}
+			}
+			h.same(l, path)
+			h.sameWaits(l, path)
+		})
 	}
+}
+
+func TestBatchThrough(t *testing.T) {
+	t.Run("lines", func(t *testing.T) {
+		h := newHarness(t)
+		stop := make(chan struct{})
+		l, path, now := pendingRollout(t, h, stop)
+		old := now.Add(-6*time.Second + time.Nanosecond)
+		if !l.st.dbThrough.Equal(old) || l.st.lag == 0 {
+			t.Fatalf("buffered: through %v, lag %d", l.st.dbThrough, l.st.lag)
+		}
+		checkBatchAck(t, h, l, path, stop, now, 2)
+	})
+	t.Run("metadata", func(t *testing.T) {
+		h := newHarness(t)
+		stop := make(chan struct{})
+		path := claudePath(h.home)
+		write(t, path, waitClaude(waitBase))
+		l := h.loader(stop)
+		l.cfg.batchDelay = 5 * time.Second
+		now := time.Now()
+		l.now = func() time.Time { return now }
+		appendTo(t, path, []byte("{"))
+		h.pass(l)
+		if len(l.batch.touched) != 1 || l.st.lag != 0 || !l.st.dbThrough.IsZero() {
+			t.Fatalf("metadata pending: touched %d, lag %d, through %v", len(l.batch.touched), l.st.lag, l.st.dbThrough)
+		}
+		checkBatchAck(t, h, l, path, stop, &now, 1)
+	})
+}
+
+func checkBatchAck(t *testing.T, h *harness, l *loader, path string, stop chan struct{}, now *time.Time, cleanInsert int) {
+	t.Helper()
+	old := l.st.dbThrough
 	// No tick before the deadline. Pause the final files insert, after all
 	// the data is on the server but before the commit is acknowledged.
 	l.cfg.tick = time.Hour
 	boundary := *now
-	*now = now.Add(time.Second)
+	*now = l.batch.deadline.Add(time.Second)
 	arrived, release := make(chan struct{}), make(chan struct{})
 	files := 0
 	h.fake.set(func(f *fakeCH) {
 		f.onQuery = func(q string) bool {
 			if m := insertRe.FindStringSubmatch(q); m != nil && m[1] == "files" {
 				files++
-				if files == 2 {
+				if files == cleanInsert {
 					close(arrived)
 					<-release
 					return true
@@ -194,17 +424,4 @@ func TestBatchThrough(t *testing.T) {
 		t.Fatalf("before ack %v, after %v (want %v), lag %d", got, l.st.dbThrough, boundary, l.st.lag)
 	}
 	h.same(l, path)
-}
-
-func TestBatchMetadataThrough(t *testing.T) {
-	h := newHarness(t)
-	path := claudePath(h.home)
-	write(t, path, waitClaude(waitBase))
-	l := h.loader(nil)
-	l.cfg.batchDelay = time.Hour
-	appendTo(t, path, []byte("{"))
-	h.pass(l)
-	if len(l.batch.touched) != 1 || l.st.lag != 0 || !l.st.dbThrough.IsZero() {
-		t.Fatalf("metadata pending: touched %d, lag %d, through %v", len(l.batch.touched), l.st.lag, l.st.dbThrough)
-	}
 }
