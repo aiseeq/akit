@@ -1848,11 +1848,10 @@ func firstError(first, next error) error {
 
 // groupEvents reads the lines of several refs to one transcript in a single query; an error sends each ref to showRef.
 func (d *dbPath) groupEvents(refs []eventRef, indexes []int) (transcript.Source, map[int][]transcript.Event, error) {
-	src, err := d.refSource(refs[indexes[0]], refName(refs[indexes[0]], d.e.home))
+	src, file, err := d.groupSource(refs[indexes[0]])
 	if err != nil {
 		return src, nil, err
 	}
-	file := d.fileAt(src.Path)
 	if file == nil || file.id == 0 {
 		return src, nil, transcript.ErrEventQuery
 	}
@@ -1924,7 +1923,7 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 		// regular files first; an external rollout by the UUID in its name only when none matches
 		var ambiguous bool
 		match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
-			return f.kind != transcriptdb.KindCodexExt && (strings.HasPrefix(f.session, id) || workerRolloutNamed(f, id))
+			return f.kind != transcriptdb.KindCodexExt && strings.HasPrefix(f.session, id)
 		})
 		if match == nil && !ambiguous {
 			match, ambiguous = d.uniqueRefFile(func(f *dbFile) bool {
@@ -1943,10 +1942,39 @@ func (d *dbPath) refSource(ref eventRef, name string) (transcript.Source, error)
 	return src, err
 }
 
-// workerRolloutNamed reports a worker rollout whose full UUID is id: its session holds only the short form, so a
-// full UUID would otherwise miss the file and every line of a range would be read on its own.
-func workerRolloutNamed(f *dbFile, id string) bool {
-	return f.kind == "codex" && transcript.FindSessionID(filepath.Base(f.path)) == id
+// groupSource is the transcript a group of refs is read from. A Codex rollout is the one the single-line lookup
+// picks, which matches it also by its file name: refSource sees only the session prefix, and a group answers from
+// the file each of its lines would come from. Any other kind keeps refSource.
+func (d *dbPath) groupSource(ref eventRef) (transcript.Source, *dbFile, error) {
+	src, err := d.refSource(ref, refName(ref, d.e.home))
+	file := d.fileAt(src.Path)
+	if err == nil && file != nil && !transcriptdb.IsCodexKind(file.kind) {
+		return src, file, nil
+	}
+	roots, files := d.eventLookupInput()
+	resolved, _, lookupErr := transcript.ResolveEventInFiles(d.lineRef(ref), roots, files, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
+	if lookupErr == nil {
+		if picked := d.fileAt(resolved.Path); picked != nil && transcriptdb.IsCodexKind(picked.kind) {
+			return resolved, picked, nil
+		}
+	}
+	if err == nil {
+		err = transcript.ErrEventQuery
+	}
+	return src, nil, err
+}
+
+// eventLookupInput is the roots and the loaded files findEvents resolves a reference against.
+func (d *dbPath) eventLookupInput() (transcript.EventRoots, []transcriptdb.File) {
+	roots := transcript.EventRootsForHome(d.e.home)
+	roots.DatabaseSemantics = true
+	roots.RequireLiveCandidate = true
+	files := make([]transcriptdb.File, 0, len(d.files))
+	for _, path := range slices.Sorted(maps.Keys(d.files)) {
+		f := d.files[path]
+		files = append(files, newTranscriptDBFile(f.id, path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size))
+	}
+	return roots, files
 }
 
 // uniqueRefFile is the one loaded file that matches; ambiguous when more than one does.
@@ -2009,15 +2037,19 @@ func (d *dbPath) dbOnlyRefEvents(ref eventRef, src transcript.Source, err error)
 	return src, nil, err
 }
 
-func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
-	fullRef := fmt.Sprintf("%s:%d", ref.id, ref.line)
-	if !strings.HasPrefix(ref.id, idPrefix) {
-		if looksLikeSessionID(ref.id) {
-			fullRef = fmt.Sprintf("%s%s:%d", idPrefix, ref.id, ref.line)
-		} else {
-			fullRef = fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
-		}
+// lineRef spells one line of ref the way the single-line lookup reads it.
+func (d *dbPath) lineRef(ref eventRef) string {
+	if strings.HasPrefix(ref.id, idPrefix) {
+		return fmt.Sprintf("%s:%d", ref.id, ref.line)
 	}
+	if looksLikeSessionID(ref.id) {
+		return fmt.Sprintf("%s%s:%d", idPrefix, ref.id, ref.line)
+	}
+	return fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
+}
+
+func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
+	fullRef := d.lineRef(ref)
 	src, _, events, err := d.findEvents(fullRef)
 	if !(d.e.backend == backendDBOnly && errors.Is(err, transcript.ErrEventQuery)) {
 		if dirtyErr := d.checkDBOnlyRefFile(src); dirtyErr != nil {
@@ -2270,13 +2302,7 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 			// Codex event refs need context from the file reader (for example, exec/tool-call roles).
 		}
 	}
-	roots := transcript.EventRootsForHome(d.e.home)
-	roots.DatabaseSemantics = true
-	roots.RequireLiveCandidate = true
-	files := make([]transcriptdb.File, 0, len(d.files))
-	for path, f := range d.files {
-		files = append(files, newTranscriptDBFile(f.id, path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size))
-	}
+	roots, files := d.eventLookupInput()
 	src, line, events, err := transcript.FindEventsInFiles(d.ctx, ref, roots, files, d.c, transcript.EventLookupOptions{DatabaseOnly: d.e.backend == backendDBOnly})
 	if errors.Is(err, transcript.ErrLiveSessionNotInCandidates) {
 		err = fmt.Errorf("%w: %q", errLiveSessionNotLoaded, ref)

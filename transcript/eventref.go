@@ -112,6 +112,30 @@ func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files 
 	if files == nil && client == nil && !options.DatabaseOnly {
 		return FindEvents(ref, roots)
 	}
+	source, line, roots, candidates, err := resolveEventInFiles(ref, roots, files, options)
+	if err != nil {
+		return Source{}, 0, nil, err
+	}
+	if line == 0 {
+		return source, 0, nil, nil
+	}
+	if events, found, err := findEventDBEvents(ctx, ref, roots, files, client, candidates, source, line); found || err != nil {
+		return source, line, events, err
+	}
+	_, _, events, err := FindEvents(ref, roots, candidates...)
+	if err != nil {
+		return Source{}, 0, nil, err
+	}
+	return source, line, events, nil
+}
+
+// ResolveEventInFiles is the transcript FindEventsInFiles would read ref from, and the line, without reading it.
+func ResolveEventInFiles(ref string, roots EventRoots, files []transcriptdb.File, options EventLookupOptions) (Source, int, error) {
+	source, line, _, _, err := resolveEventInFiles(ref, roots, files, options)
+	return source, line, err
+}
+
+func resolveEventInFiles(ref string, roots EventRoots, files []transcriptdb.File, options EventLookupOptions) (Source, int, EventRoots, [][]Source, error) {
 	if options.DatabaseOnly {
 		roots.databaseOnly = true
 		roots.DatabaseSemantics = true
@@ -132,29 +156,19 @@ func FindEventsInFiles(ctx context.Context, ref string, roots EventRoots, files 
 	}
 	if options.RequirePathOnDisk && eventRefNamesPath(ref) {
 		if err := requireEventPathOnDisk(eventRefPath(ref), roots.Home); err != nil {
-			return Source{}, 0, nil, err
+			return Source{}, 0, roots, nil, err
 		}
 	}
 	source, line, resolveErr := ResolveEventRef(ref, roots, candidates...)
 	if resolveErr != nil {
-		return Source{}, 0, nil, resolveErr
+		return Source{}, 0, roots, nil, resolveErr
 	}
 	if options.RequirePathOnDisk {
 		if err := requireEventPathOnDisk(source.Path, roots.Home); err != nil {
-			return Source{}, 0, nil, err
+			return Source{}, 0, roots, nil, err
 		}
 	}
-	if line == 0 {
-		return source, 0, nil, nil
-	}
-	if events, found, err := findEventDBEvents(ctx, ref, roots, files, client, candidates, source, line); found || err != nil {
-		return source, line, events, err
-	}
-	_, _, events, err := FindEvents(ref, roots, candidates...)
-	if err != nil {
-		return Source{}, 0, nil, err
-	}
-	return source, line, events, nil
+	return source, line, roots, candidates, nil
 }
 
 func requireEventPathOnDisk(name, home string) error {
