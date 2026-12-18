@@ -613,32 +613,43 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 	case err = <-done:
 	case sig := <-sigc:
 		var signalErr error
-		if sig != os.Interrupt {
-			forwarded, ok := sig.(syscall.Signal)
-			if !ok {
-				signalErr = fmt.Errorf("unsupported signal %v", sig)
-			} else {
-				signalErr = proc.SignalChild(cmd.Process.Pid, forwarded)
-			}
+		if sig != os.Interrupt { // the terminal has sent Ctrl-C to the whole process group
+			signalErr = relaySignal(cmd.Process.Pid, sig)
 		}
 		timer := time.NewTimer(24 * time.Hour)
-		select {
-		case err = <-done:
-			timer.Stop()
-		case <-timer.C:
-			if _, stopErr := proc.StopChild(cmd.Process.Pid, 0, nil); stopErr != nil {
-				signalErr = errors.Join(signalErr, fmt.Errorf("kill graft tree after timeout: %w", stopErr))
+		defer timer.Stop()
+		for waiting := true; waiting; {
+			select {
+			case err = <-done:
+				waiting = false
+			case next := <-sigc:
+				signalErr = errors.Join(signalErr, relaySignal(cmd.Process.Pid, next))
+			case <-timer.C:
+				if _, stopErr := proc.StopChild(cmd.Process.Pid, 0, nil); stopErr != nil {
+					signalErr = errors.Join(signalErr, fmt.Errorf("kill graft tree after timeout: %w", stopErr))
+				}
 			}
-			err = <-done
 		}
 		text := fmt.Sprintf("error: interrupted (%v)", sig)
-		if signalErr != nil && !errors.Is(signalErr, os.ErrProcessDone) {
+		if signalErr != nil {
 			text += ": child signal: " + signalErr.Error()
 		}
 		return verdictOf(text, signalStatus(sig), false)
 	}
 	_ = err
 	return classify(events, stderr.String(), cmd.ProcessState.ExitCode())
+}
+
+// relaySignal sends sig to the child; a child that has already ended is not an error.
+func relaySignal(pid int, sig os.Signal) error {
+	number, ok := sig.(syscall.Signal)
+	if !ok {
+		return fmt.Errorf("unsupported signal %v", sig)
+	}
+	if err := proc.SignalChild(pid, number); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }
 
 func withoutAdmitted(env []string) []string {

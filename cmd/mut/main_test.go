@@ -450,6 +450,32 @@ func TestSignalWaitsForGraftButNotItsDetachedChild(t *testing.T) {
 	noLeftovers(t, helperTmp)
 }
 
+// The terminal gives Ctrl-C to the child too, so the first interrupt is not relayed; a signal after it must be.
+func TestSignalAfterInterruptReachesGraft(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	fakeGraft := filepath.Join(dir, "graft")
+	script := "#!/bin/sh\ntrap 'exit 143' TERM\necho ready > '" + ready + "'\nfor i in $(seq 100); do sleep 0.1; done\n"
+	if err := os.WriteFile(fakeGraft, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	signals := make(chan os.Signal, 2)
+	result := make(chan verdict, 1)
+	go func() { result <- runTests([]string{fakeGraft}, []string{"./..."}, signals) }()
+	waitForMarker(t, ready)
+	signals <- os.Interrupt
+	signals <- syscall.SIGTERM
+	select {
+	case got := <-result:
+		if got.code != 130 || !strings.Contains(got.text, "interrupted") {
+			t.Fatalf("verdict %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the second signal did not stop graft")
+		<-result // the fake graft ends by itself
+	}
+}
+
 // noLeftovers fails when a process that ran with TMPDIR=dir left anything there.
 func noLeftovers(t *testing.T, dir string) {
 	t.Helper()
