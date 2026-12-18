@@ -62,6 +62,81 @@ type usage struct {
 	Geo   string `json:"inference_geo"`
 }
 
+// Record is the Claude Code record shape used by consumers that need the original JSON values.
+type Record struct {
+	Type             string           `json:"type"`
+	Subtype          string           `json:"subtype"`
+	Timestamp        string           `json:"timestamp"`
+	IsCompactSummary bool             `json:"isCompactSummary"`
+	IsMeta           bool             `json:"isMeta"`
+	Origin           RecordOrigin     `json:"origin"`
+	Message          RecordMessage    `json:"message"`
+	Attachment       RecordAttachment `json:"attachment"`
+	ToolUseResult    json.RawMessage  `json:"toolUseResult"`
+	IsError          bool             `json:"is_error"`
+}
+
+// RecordOrigin is the origin field of a Claude Code record.
+type RecordOrigin struct {
+	Kind string `json:"kind"`
+}
+
+// RecordMessage contains the role and original content of a Claude Code message.
+type RecordMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+// RecordAttachment contains the fields used by queued Claude Code records.
+type RecordAttachment struct {
+	Type        string          `json:"type"`
+	CommandMode string          `json:"commandMode"`
+	Origin      RecordOrigin    `json:"origin"`
+	Prompt      json.RawMessage `json:"prompt"`
+}
+
+// Block is one content block from a Claude Code message, attachment, or tool result.
+type Block struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	ToolUseID string          `json:"tool_use_id"`
+	Name      string          `json:"name"`
+	Path      string          `json:"path"`
+	FilePath  string          `json:"file_path"`
+	Filename  string          `json:"filename"`
+	Input     json.RawMessage `json:"input"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+// ParseRecord decodes the Claude Code fields exposed by Record. Other fields are ignored.
+func ParseRecord(raw []byte) (Record, error) {
+	var rec Record
+	if err := decodeJSON(raw, &rec); err != nil {
+		return Record{}, fmt.Errorf("transcript: record: %w", err)
+	}
+	return rec, nil
+}
+
+// ParseBlocks decodes a JSON array of content blocks. Missing and non-array values return no blocks.
+func ParseBlocks(raw json.RawMessage) ([]Block, error) { return parseBlocks[Block](raw) }
+
+func parseBlocks[T any](raw json.RawMessage) ([]T, error) {
+	if text := bytes.TrimLeft(raw, " \t\r\n"); len(text) == 0 || text[0] != '[' {
+		return nil, nil
+	}
+	var blocks []T
+	if err := decodeJSON(raw, &blocks); err != nil {
+		return nil, fmt.Errorf("transcript: content blocks: %w", err)
+	}
+	return blocks, nil
+}
+
+// decodeJSON is the one place where records and their blocks are decoded, for the public types and for events. The
+// types differ: Record does not read message.usage, events do not read is_error of a record and path of a block.
+func decodeJSON(raw []byte, dst any) error { return json.Unmarshal(raw, dst) }
+
 // ParseUsage reads the usage object of a Claude Code reply (message.usage) as Reply.Usage has it; null — nil.
 func ParseUsage(raw []byte) (*price.Usage, error) {
 	var u *usage
@@ -135,7 +210,7 @@ func parseLine(raw []byte, claude *claudeParser, codex *codexParser) ([]Event, e
 
 func parseLineKind(raw []byte, claude *claudeParser, codex *codexParser) ([]Event, bool, error) {
 	var rec record
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	if err := decodeJSON(raw, &rec); err != nil {
 		return nil, false, fmt.Errorf("not a JSON record: %w", err)
 	}
 	return parseRecordKind(&rec, raw, claude, codex)
@@ -503,9 +578,9 @@ func toolInput(name string, raw json.RawMessage) string {
 }
 
 func parts(raw json.RawMessage) []part {
-	var ps []part
-	if json.Unmarshal(raw, &ps) != nil {
-		return nil
+	ps, err := parseBlocks[part](raw)
+	if err != nil {
+		return nil //nolint:silent-error-handling // a message with broken blocks gives no events
 	}
 	return ps
 }

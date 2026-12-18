@@ -11,6 +11,154 @@ import (
 	"unicode"
 )
 
+func TestParseRecord(t *testing.T) {
+	raw := []byte(`{"type":"user","subtype":"s","timestamp":"not-a-date","isCompactSummary":true,"isMeta":true,"origin":{"kind":"human"},"message":{"role":"user","content":[{"type":"text","text":"hello"}],"usage":42},"attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":[{"type":"text","text":"queued"}]},"toolUseResult":{"stdout":"ok"},"is_error":true}`)
+	rec, err := ParseRecord(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Type != "user" || rec.Subtype != "s" || rec.Timestamp != "not-a-date" || !rec.IsCompactSummary || !rec.IsMeta || rec.Origin.Kind != "human" || rec.Message.Role != "user" || string(rec.Message.Content) != `[{"type":"text","text":"hello"}]` || rec.Attachment.Type != "queued_command" || rec.Attachment.CommandMode != "prompt" || rec.Attachment.Origin.Kind != "human" || string(rec.Attachment.Prompt) != `[{"type":"text","text":"queued"}]` || string(rec.ToolUseResult) != `{"stdout":"ok"}` || !rec.IsError {
+		t.Fatalf("record: %+v", rec)
+	}
+	for _, raw := range []string{`{"type":"user"}`, `{"timestamp":null}`, `{"message":{"usage":42}}`} {
+		if _, err := ParseRecord([]byte(raw)); err != nil {
+			t.Errorf("ParseRecord(%s): %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`no-json`, `{"timestamp":"cut`, `{"timestamp":42}`, `{"message":{"role":42}}`, `{"origin":{"kind":42}}`, `{"attachment":{"type":42}}`, `{"attachment":{"commandMode":42}}`, `{"is_error":42}`} {
+		if _, err := ParseRecord([]byte(raw)); err == nil {
+			t.Errorf("ParseRecord(%s) succeeded unexpectedly", raw)
+		}
+	}
+}
+
+func TestParseBlocks(t *testing.T) {
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(`"text"`), json.RawMessage(`{}`), json.RawMessage(`null`)} {
+		got, err := ParseBlocks(raw)
+		if err != nil || len(got) != 0 {
+			t.Errorf("ParseBlocks(%s) = %v, %v", raw, got, err)
+		}
+	}
+	content := json.RawMessage(`[{"type":"tool_use","text":"t","id":"i","tool_use_id":"u","name":"n","path":"p","file_path":"f","filename":"fn","input":{"x":1},"content":[1],"is_error":true}]`)
+	blocks, err := ParseBlocks(content)
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("blocks: %v, %v", blocks, err)
+	}
+	b := blocks[0]
+	if b.Type != "tool_use" || b.Text != "t" || b.ID != "i" || b.ToolUseID != "u" || b.Name != "n" || b.Path != "p" || b.FilePath != "f" || b.Filename != "fn" || string(b.Input) != `{"x":1}` || string(b.Content) != `[1]` || !b.IsError {
+		t.Fatalf("block: %+v", b)
+	}
+	if _, err := ParseBlocks(json.RawMessage(`[{"text":42}]`)); err == nil {
+		t.Error("invalid block type succeeded unexpectedly")
+	}
+	if _, err := ParseBlocks(json.RawMessage(`[{"path":42}]`)); err == nil {
+		t.Error("invalid path type succeeded unexpectedly")
+	}
+	rec, err := ParseRecord([]byte(`{"attachment":{"prompt":[{"text":"prompt"}]},"message":{"content":[{"type":"tool_result","content":[{"text":"result"}]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := ParseBlocks(rec.Attachment.Prompt)
+	if err != nil || len(prompt) != 1 || prompt[0].Text != "prompt" {
+		t.Errorf("prompt blocks: %v, %v", prompt, err)
+	}
+	message, err := ParseBlocks(rec.Message.Content)
+	if err != nil || len(message) != 1 {
+		t.Fatalf("message blocks: %v, %v", message, err)
+	}
+	result, err := ParseBlocks(message[0].Content)
+	if err != nil || len(result) != 1 || result[0].Text != "result" {
+		t.Errorf("tool result blocks: %v, %v", result, err)
+	}
+}
+
+type plainRecord struct {
+	Type             string `json:"type"`
+	Subtype          string `json:"subtype"`
+	IsCompactSummary bool   `json:"isCompactSummary"`
+	IsMeta           bool   `json:"isMeta"`
+	Timestamp        string `json:"timestamp"`
+	Message          struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+	Origin struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+	Attachment struct {
+		Type        string `json:"type"`
+		CommandMode string `json:"commandMode"`
+		Origin      struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+		Prompt json.RawMessage `json:"prompt"`
+	} `json:"attachment"`
+	ToolUseResult json.RawMessage `json:"toolUseResult"`
+	IsError       bool            `json:"is_error"`
+}
+
+type plainBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	ToolUseID string          `json:"tool_use_id"`
+	Name      string          `json:"name"`
+	Path      string          `json:"path"`
+	FilePath  string          `json:"file_path"`
+	Filename  string          `json:"filename"`
+	Input     json.RawMessage `json:"input"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+func benchmarkRecordWithBlocks() []byte {
+	return []byte(`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("x", 1<<20) + `"}]}}`)
+}
+
+func BenchmarkDecodeRecordWithBlocks(b *testing.B) {
+	raw := benchmarkRecordWithBlocks()
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	b.Run("akit", func(b *testing.B) {
+		b.ResetTimer()
+		for range b.N {
+			rec, err := ParseRecord(raw)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := ParseBlocks(rec.Message.Content); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("event-types-two-unmarshal", func(b *testing.B) {
+		b.ResetTimer()
+		for range b.N {
+			var rec record
+			if err := json.Unmarshal(raw, &rec); err != nil {
+				b.Fatal(err)
+			}
+			var blocks []part
+			if err := json.Unmarshal(rec.Message.Content, &blocks); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("plain-two-unmarshal", func(b *testing.B) {
+		b.ResetTimer()
+		for range b.N {
+			var rec plainRecord
+			if err := json.Unmarshal(raw, &rec); err != nil {
+				b.Fatal(err)
+			}
+			var blocks []plainBlock
+			if err := json.Unmarshal(rec.Message.Content, &blocks); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func TestPayloadAllCases(t *testing.T) {
 	for _, r := range "payloadidtype" {
 		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
@@ -384,7 +532,34 @@ func TestParser(t *testing.T) {
 		t.Fatalf("события:\n%s\nждали:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if _, err := p.Parse([]byte(`{"type":"user","timest`)); err == nil {
-		t.Error("недописанная строка без ошибки")
+		t.Error("truncated JSON succeeded unexpectedly")
+	}
+	for _, raw := range []string{
+		`{"type":"user","message":{"role":"user","content":"text"}}`,
+		`{"type":"user","timestamp":"bad","message":{"role":"user","content":"text"}}`,
+	} {
+		if _, err := p.Parse([]byte(raw)); err == nil {
+			t.Errorf("Parse(%s) succeeded without a valid timestamp", raw)
+		}
+	}
+}
+
+// Parser preserves the record field types independently of the public decoder.
+func TestParserRecordFieldValidation(t *testing.T) {
+	p := NewParser()
+	for _, raw := range []string{
+		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"usage":42}}`,
+	} {
+		if _, err := p.Parse([]byte(raw)); err == nil {
+			t.Errorf("Parse(%s) succeeded unexpectedly", raw)
+		}
+	}
+	if _, err := p.Parse([]byte(`{"type":"progress","is_error":42}`)); err != nil {
+		t.Errorf("top-level is_error: %v", err)
+	}
+	evs, err := p.Parse([]byte(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok","path":42}]}}`))
+	if err != nil || len(evs) != 1 || evs[0].Role != Out || evs[0].Text != "ok" {
+		t.Errorf("block path should remain ignored: events=%+v err=%v", evs, err)
 	}
 }
 
