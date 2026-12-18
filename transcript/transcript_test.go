@@ -26,7 +26,7 @@ func TestParseRecord(t *testing.T) {
 			t.Errorf("ParseRecord(%s): %v", raw, err)
 		}
 	}
-	for _, raw := range []string{`no-json`, `{"timestamp":"cut`, `{"timestamp":42}`, `{"message":{"role":42}}`, `{"origin":{"kind":42}}`, `{"attachment":{"type":42}}`, `{"attachment":{"commandMode":42}}`, `{"is_error":42}`} {
+	for _, raw := range []string{`no-json`, `{"timestamp":"cut`, `{"timestamp":42}`, `{"type":"user","timestamp":42}`, `{"message":{"role":42}}`, `{"origin":{"kind":42}}`, `{"attachment":{"type":42}}`, `{"attachment":{"commandMode":42}}`, `{"is_error":42}`} {
 		if rec, err := ParseRecord([]byte(raw)); err == nil || !reflect.DeepEqual(rec, Record{}) {
 			t.Errorf("ParseRecord(%s) = %+v, %v, want an empty record and an error", raw, rec, err)
 		}
