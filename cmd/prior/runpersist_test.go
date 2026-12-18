@@ -112,11 +112,9 @@ func TestRunCacheRepairsDamagedFiles(t *testing.T) {
 				t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
 				root := t.TempDir()
 				write(t, filepath.Join(root, "a.md"), "needle here\n")
-				// One damaged record must be repaired even when one edit would be deferred.
-				if name == runIndexName {
-					for i := range 64 {
-						write(t, filepath.Join(root, fmt.Sprintf("b%d.md", i)), "filler\n")
-					}
+				// With this many reports one edit is deferred, so only the repair flag saves the damaged record.
+				for i := range 64 {
+					write(t, filepath.Join(root, fmt.Sprintf("b%d.md", i)), "filler\n")
 				}
 				const want = "a.md: needle here\n"
 				if got := renderRunReports(t, root, "needle"); got != want {
