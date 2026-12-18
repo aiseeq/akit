@@ -3,6 +3,7 @@ package transcript
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ type payload struct {
 	Content   json.RawMessage `json:"content"`
 	Input     json.RawMessage `json:"input"`
 	Arguments json.RawMessage `json:"arguments"`
+	Action    json.RawMessage `json:"action"` // local_shell_call
 	CallID    string          `json:"call_id"`
 	Output    json.RawMessage `json:"output"`
 	// session_meta и turn_context
@@ -236,6 +238,9 @@ func (p *codexParser) events(rec *record) []Event {
 	return p.responseItem(pl, ev)
 }
 
+// localShell names the tool of a local_shell_call.
+const localShell = "local_shell"
+
 // responseItem — сообщения беседы (если файл не пишет их событиями), вызовы и их вывод.
 func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []Event) []Event {
 	switch pl.Type {
@@ -275,7 +280,12 @@ func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []
 		p.tools[pl.CallID] = pl.Name
 		args := str(pl.Arguments)
 		return call(ev(Cmd, pl.Name, argsCommand(args)), pl.CallID, argsJSON(args, pl.Arguments))
-	case "custom_tool_call_output", "function_call_output":
+	case "local_shell_call":
+		// The record has no tool name. Codex pairs the output by id when the call has no call_id.
+		id := cmp.Or(pl.CallID, pl.ID)
+		p.tools[id] = localShell
+		return call(ev(Cmd, localShell, argsCommand(string(pl.Action))), id, pl.Action)
+	case "custom_tool_call_output", "function_call_output", "local_shell_call_output":
 		text, failed := outputText(pl.Output)
 		// Вывод есть и пустой: exec с пустым выводом после шапки «Script completed» — тоже вывод вызова.
 		out := call([]Event{{Role: Out, Who: p.tools[pl.CallID], Text: text}}, pl.CallID, pl.Output)

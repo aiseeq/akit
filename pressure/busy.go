@@ -157,6 +157,14 @@ func (v Verdict) WithoutQuiet(l Limits) Verdict {
 	return Rule(m, l, v.Skipped)
 }
 
+// WithoutCPU judges the same measurements by limits l without the checks of runnable tasks and of the load average.
+// The other measures and quiet mode stay, as do Load and Skipped: a half limit in Load is not lifted.
+func (v Verdict) WithoutCPU(l Limits) Verdict {
+	free := Rule(v.Load, l, append(slices.Clone(v.Skipped), ErrNoRunnable, ErrNoLoadAvg))
+	free.Skipped = v.Skipped
+	return free
+}
+
 // quietClock — срок тихого режима местным временем: часы, а не сегодня — и день.
 func quietClock(until, now time.Time) string {
 	until, now = until.Local(), now.Local()

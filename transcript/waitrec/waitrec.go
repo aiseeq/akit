@@ -111,7 +111,7 @@ func command(ev transcript.Event) (string, bool) {
 			return ev.Text, input.RunInBackground
 		}
 	}
-	if ev.Who != "exec" && ev.Who != "exec_command" && ev.Who != "shell" {
+	if ev.Who != "exec" && ev.Who != "exec_command" && ev.Who != "shell" && ev.Who != "local_shell" {
 		return "", false
 	}
 	if ev.Text != "" {

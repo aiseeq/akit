@@ -710,3 +710,35 @@ func TestCodexRepeatAfterSkipIsNotACall(t *testing.T) {
 		t.Fatalf("line:repeat after skip %v, want %s", got, want)
 	}
 }
+
+// A local_shell_call gives its command and is the tool of its output; several commands of one custom_tool_call are
+// several events of one call with one output.
+func TestReadCodexCalls(t *testing.T) {
+	item := func(payload string) string {
+		return `{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":` + payload + `}`
+	}
+	evs, _ := events(t,
+		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"s1"}}`,
+		item(`{"type":"local_shell_call","call_id":"a","id":"x","status":"completed","action":{"type":"exec","command":["bash","-lc","go test"],"timeout_ms":1000}}`),
+		item(`{"type":"function_call_output","call_id":"a","output":"ok"}`),
+		item(`{"type":"local_shell_call","id":"b","status":"completed","action":{"type":"exec","command":["ls"]}}`),
+		item(`{"type":"local_shell_call_output","call_id":"b","output":"f"}`),
+		item(`{"type":"custom_tool_call","name":"exec","call_id":"c","input":"await exec_command({cmd:\"one\"}); await exec_command({cmd:\"two\"})"}`),
+		item(`{"type":"custom_tool_call_output","call_id":"c","output":"1 2"}`),
+	)
+	got := make([]string, 0, len(evs))
+	for _, e := range evs {
+		got = append(got, fmt.Sprintf("%s %s %s %q", e.Role, e.Who, e.CallID, e.Text))
+	}
+	want := []string{
+		`cmd local_shell a "bash -lc go test"`, `out local_shell a "ok"`,
+		`cmd local_shell b "ls"`, `out local_shell b "f"`,
+		`cmd exec c "one"`, `cmd exec c "two"`, `out exec c "1 2"`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(string(evs[0].Raw), `"timeout_ms":1000`) {
+		t.Errorf("raw call: %s", evs[0].Raw)
+	}
+}
