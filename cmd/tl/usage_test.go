@@ -129,6 +129,11 @@ func TestUsageWeek100(t *testing.T) {
 	if mixed.pctWeek100["anthropic"] != 2 || mixed.pctWeek100["openai"] != 1 || mixed.week100Replies["anthropic"] != 1 || mixed.week100Replies["openai"] != 1 {
 		t.Fatalf("mixed providers should calculate each reply using its provider rate: %+v", mixed)
 	}
+	var ollama tally
+	ollama.addWeek100("deepseek-example", 5, true, map[string]usageRate{"ollama": {apiWeek: 500, planMonth: 100}})
+	if ollama.pctWeek100["ollama"] != 1 || ollama.noWeek100 != 0 {
+		t.Fatalf("a model served by ollama counts toward its subscription: %+v", ollama)
+	}
 	var unknown tally
 	unknown.addWeek100("mystery-model", 10, true, rates)
 	if unknown.noWeek100 != 1 {
