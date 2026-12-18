@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -489,12 +490,12 @@ func TestBlobRefusedGoesAlone(t *testing.T) {
 
 // cutBlobs sends the loader to a server that cuts every connection; it returns how many inserts it has got. Each takes
 // blobTimeout of the loader's clock.
-func cutBlobs(t *testing.T, l *loader, now *time.Time) *int {
+func cutBlobs(t *testing.T, l *loader, now *time.Time) *atomic.Int64 {
 	t.Helper()
-	tries := 0
+	var tries atomic.Int64 // the clock is counted from it: the server runs beside the test
+	l.now = func() time.Time { return now.Add(time.Duration(tries.Load()) * blobTimeout) }
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		tries++
-		*now = now.Add(blobTimeout)
+		tries.Add(1)
 		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(srv.Close)
@@ -515,8 +516,8 @@ func TestBlobsOnceServerAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	tries := cutBlobs(t, l, &now)
-	if err := l.sendAllBlobs(); err == nil || *tries != 1 {
-		t.Fatalf("%d tries, error %v", *tries, err)
+	if err := l.sendAllBlobs(); err == nil || tries.Load() != 1 {
+		t.Fatalf("%d tries, error %v", tries.Load(), err)
 	}
 }
 
@@ -536,13 +537,13 @@ func TestBlobsHoldPassesOnce(t *testing.T) {
 	}
 	base := l.srv.base
 	tries := cutBlobs(t, l, &now)
-	for begin := now; now.Sub(begin) < time.Hour; now = now.Add(5 * time.Second) {
+	for begin := l.now(); l.now().Sub(begin) < time.Hour; now = now.Add(5 * time.Second) {
 		if err := l.sendBlobs(blobPass); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if limit := int(time.Hour/blobRetry) + 1; *tries < 2 || *tries > limit {
-		t.Fatalf("%d inserts of a minute in an hour, want 2 to %d", *tries, limit)
+	if n, limit := tries.Load(), int64(time.Hour/blobRetry)+1; n < 2 || n > limit {
+		t.Fatalf("%d inserts of a minute in an hour, want 2 to %d", n, limit)
 	}
 	l.srv.base = base
 	h.fake.set(func(f *fakeCH) { f.poison = filepath.Join(dir, "00.txt") })
