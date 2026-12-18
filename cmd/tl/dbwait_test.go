@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcript"
@@ -361,6 +363,23 @@ func waitCorpus(t *testing.T) (e env, files map[string]string, keep []string) {
 
 func waitServer(t *testing.T, files map[string]string) *waitCH {
 	t.Helper()
+	ch := newWaitCH(t, files)
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	return ch
+}
+
+// waitServerInMemory is waitServer for a synctest bubble: the clock of the bubble stands still while a socket is read.
+func waitServerInMemory(t *testing.T, files map[string]string) *waitCH {
+	t.Helper()
+	ch := newWaitCH(t, files)
+	serveInMemory(t, ch)
+	return ch
+}
+
+func newWaitCH(t *testing.T, files map[string]string) *waitCH {
+	t.Helper()
 	dbWaitPause = time.Millisecond
 	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
 	paths := make([]string, 0, len(files))
@@ -368,11 +387,64 @@ func waitServer(t *testing.T, files map[string]string) *waitCH {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	ch := &waitCH{fakeCH: newFakeCH(t, paths, nil), count: map[string]int{}, at: map[string][]time.Time{}}
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	return ch
+	return &waitCH{fakeCH: newFakeCH(t, paths, nil), count: map[string]int{}, at: map[string][]time.Time{}}
+}
+
+// memoryListener hands the server ends of net.Pipe connections to http.Server.
+type memoryListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *memoryListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *memoryListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *memoryListener) Addr() net.Addr { return &net.UnixAddr{Name: "memory", Net: "memory"} }
+
+func (l *memoryListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// serveInMemory answers the database calls of the test with h over net.Pipe, which a synctest bubble can wait for.
+func serveInMemory(t *testing.T, h http.Handler) {
+	t.Helper()
+	l := &memoryListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	srv := &http.Server{Handler: h}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	transport := &http.Transport{DialContext: l.dial, MaxIdleConnsPerHost: 16}
+	chTransport = transport
+	t.Cleanup(func() {
+		chTransport = nil
+		transport.CloseIdleConnections()
+		if err := srv.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			t.Error(err)
+		}
+	})
+	t.Setenv("TL_CLICKHOUSE_URL", "http://memory")
 }
 
 // setAnswer sets answer while the handler of a call that gave up may still run.
@@ -380,6 +452,13 @@ func (s *waitCH) setAnswer(answer func(name string, n int, w http.ResponseWriter
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answer = answer
+}
+
+// times is how often the query was asked, read while the handler of a call that gave up may still run.
+func (s *waitCH) times(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count[name]
 }
 
 // reset forgets what was asked.
@@ -1326,70 +1405,74 @@ func TestDBWaitReadErrorsRefuse(t *testing.T) {
 
 // A server that stops sending lines does not hold the call.
 func TestDBWaitStalledServerRefuses(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
-	dbWaitStall = 200 * time.Millisecond
-	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	for name, sent := range map[string]int{"headers": 0, "a line": 1} {
-		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
-			if name != "raw" {
-				return false
-			}
-			if sent > 0 {
-				var out bytes.Buffer
-				for _, f := range ch.files {
-					if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
-						ch.rawLines(&out, f, "1")
-					}
+	synctest.Test(t, func(t *testing.T) {
+		e, files, _ := waitCorpus(t)
+		ch := waitServerInMemory(t, files)
+		dbWaitStall = 200 * time.Millisecond
+		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		for name, sent := range map[string]int{"headers": 0, "a line": 1} {
+			ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
+				if name != "raw" {
+					return false
 				}
-				_, _ = w.Write(out.Bytes())
-				w.(http.Flusher).Flush()
+				if sent > 0 {
+					var out bytes.Buffer
+					for _, f := range ch.files {
+						if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
+							ch.rawLines(&out, f, "1")
+						}
+					}
+					_, _ = w.Write(out.Bytes())
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-release:
+				case <-time.After(20 * time.Second):
+				}
+				return true
+			})
+			start := time.Now()
+			if reason := waitRefusal(t, e, "00000011-0000", "--wait", waitProgram); !strings.Contains(reason, errWaitStalled.Error()) {
+				t.Errorf("after %s: reason %q", name, reason)
 			}
-			select {
-			case <-release:
-			case <-time.After(20 * time.Second):
+			if took := time.Since(start); took != dbWaitStall {
+				t.Errorf("after %s: held %s, want %s", name, took, dbWaitStall)
 			}
-			return true
-		})
-		start := time.Now()
-		if reason := waitRefusal(t, e, "00000011-0000", "--wait", waitProgram); !strings.Contains(reason, errWaitStalled.Error()) {
-			t.Errorf("after %s: reason %q", name, reason)
 		}
-		if took := time.Since(start); took > 10*time.Second {
-			t.Errorf("after %s: held %s", name, took)
-		}
-	}
+	})
 }
 
 // A slow read that keeps coming is not cut off.
 func TestDBWaitSlowReadIsNotStalled(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
-	dbWaitStall = 400 * time.Millisecond
-	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
-	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
-		if name != "raw" {
-			return false
-		}
-		var out bytes.Buffer
-		for _, f := range ch.files {
-			if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
-				ch.rawLines(&out, f, r.URL.Query().Get("param_lines"))
+	synctest.Test(t, func(t *testing.T) {
+		e, files, _ := waitCorpus(t)
+		ch := waitServerInMemory(t, files)
+		dbWaitStall = 400 * time.Millisecond
+		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
+			if name != "raw" {
+				return false
 			}
+			var out bytes.Buffer
+			for _, f := range ch.files {
+				if strconv.FormatUint(f.id, 10) == r.URL.Query().Get("param_file_id") {
+					ch.rawLines(&out, f, r.URL.Query().Get("param_lines"))
+				}
+			}
+			for part := range slices.Chunk(out.Bytes(), out.Len()/5+1) {
+				time.Sleep(150 * time.Millisecond)
+				_, _ = w.Write(part)
+				w.(http.Flusher).Flush()
+			}
+			return true
+		})
+		args := []string{"00000011-0000", "--wait", waitProgram}
+		if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
+			t.Errorf("expected: %s\ndb: %s", want, got)
 		}
-		for part := range slices.Chunk(out.Bytes(), out.Len()/5+1) {
-			time.Sleep(150 * time.Millisecond)
-			_, _ = w.Write(part)
-			w.(http.Flusher).Flush()
-		}
-		return true
 	})
-	args := []string{"00000011-0000", "--wait", waitProgram}
-	if want, got := expectedWait(t, e, ch.files, args...), waitAnswer(t, e, args...); got != want {
-		t.Errorf("expected: %s\ndb: %s", want, got)
-	}
 }
 
 // A changed stored line changes the answer.
@@ -1712,89 +1795,95 @@ func (w *slowWriter) Write(p []byte) (int, error) {
 
 // The work of the call between its queries does not count against the time of a query.
 func TestDBWaitTimesQueriesOnly(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
-	dbWaitQuery = time.Second
-	t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
-	want := expectedWait(t, e, ch.files, waitForms[0]...)
-	for _, after := range []string{"tl: db wait-files ", "tl: db wait-commands ", "wait read"} {
-		trace := &slowWriter{mark: after, pause: dbWaitQuery + dbWaitQuery/4}
-		e.dbTrace = trace
-		if got := waitAnswer(t, e, waitForms[0]...); got != want || trace.slept == 0 {
-			t.Errorf("%d pauses after %s:\nexpected: %s\ndb: %s", trace.slept, after, want, got)
+	synctest.Test(t, func(t *testing.T) {
+		e, files, _ := waitCorpus(t)
+		ch := waitServerInMemory(t, files)
+		dbWaitQuery = time.Second
+		t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
+		want := expectedWait(t, e, ch.files, waitForms[0]...)
+		for _, after := range []string{"tl: db wait-files ", "tl: db wait-commands ", "wait read"} {
+			trace := &slowWriter{mark: after, pause: dbWaitQuery + dbWaitQuery/4}
+			e.dbTrace = trace
+			if got := waitAnswer(t, e, waitForms[0]...); got != want || trace.slept == 0 {
+				t.Errorf("%d pauses after %s:\nexpected: %s\ndb: %s", trace.slept, after, want, got)
+			}
 		}
-	}
+	})
 }
 
 // A query that does not end sends the call to the files, and is not asked again.
 func TestDBWaitQueryThatHangs(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
-	dbWaitQuery = 300 * time.Millisecond
-	t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
-	for _, query := range []string{"files", "wait-files", "wait-commands", "wait-completions", "wait-check"} {
-		ch.reset()
-		ch.setAnswer(func(name string, _ int, _ http.ResponseWriter, r *http.Request) bool {
-			if name != query {
-				return false
+	synctest.Test(t, func(t *testing.T) {
+		e, files, _ := waitCorpus(t)
+		ch := waitServerInMemory(t, files)
+		dbWaitQuery = 300 * time.Millisecond
+		t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
+		for _, query := range []string{"files", "wait-files", "wait-commands", "wait-completions", "wait-check"} {
+			ch.reset()
+			ch.setAnswer(func(name string, _ int, _ http.ResponseWriter, r *http.Request) bool {
+				if name != query {
+					return false
+				}
+				// the server sees the client leave once the body is read
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(20 * time.Second):
+				}
+				return true
+			})
+			start := time.Now()
+			if reason := waitRefusal(t, e, waitForms[0]...); !strings.Contains(reason, "deadline exceeded") || time.Since(start) != dbWaitQuery {
+				t.Errorf("%s: held %s, want %s, reason %q", query, time.Since(start), dbWaitQuery, reason)
 			}
-			// the server sees the client leave once the body is read
-			if _, err := io.Copy(io.Discard, r.Body); err != nil {
-				t.Error(err)
+			if n := ch.times(query); n != 1 {
+				t.Errorf("%s: asked %d times", query, n)
 			}
-			select {
-			case <-r.Context().Done():
-			case <-time.After(20 * time.Second):
-			}
-			return true
-		})
-		start := time.Now()
-		if reason := waitRefusal(t, e, waitForms[0]...); !strings.Contains(reason, "deadline exceeded") || time.Since(start) > 10*time.Second {
-			t.Errorf("%s: %s, reason %q", query, time.Since(start), reason)
 		}
-		if ch.count[query] != 1 {
-			t.Errorf("%s: asked %d times", query, ch.count[query])
-		}
-	}
+	})
 }
 
 // Each next attempt comes later than the last: repeating does not load a busy server more.
 func TestDBWaitPausesBetweenAttempts(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
-	dbWaitPause = 20 * time.Millisecond
-	busy := func(query string) {
-		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
-			if name != query {
-				return false
-			}
-			w.Header().Set("X-ClickHouse-Exception-Code", "202")
-			http.Error(w, "Code: 202. DB::Exception: synthetic", http.StatusInternalServerError)
-			return true
-		})
-	}
-	for _, tc := range []struct {
-		name, query string
-		args        []string
-		set         func()
-	}{
-		{"busy files", "files", waitForms[0], func() { busy("files") }},
-		{"busy commands", "wait-commands", waitForms[0], func() { busy("wait-commands") }},
-		{"busy lines", "raw", []string{"00000011-0000", "--wait", waitProgram}, func() { busy("raw") }},
-	} {
-		ch.reset()
-		tc.set()
-		waitRefusal(t, e, tc.args...)
-		at := ch.at[tc.query]
-		if len(at) != dbWaitAttempts {
-			t.Errorf("%s: %d attempts", tc.name, len(at))
+	synctest.Test(t, func(t *testing.T) {
+		e, files, _ := waitCorpus(t)
+		ch := waitServerInMemory(t, files)
+		dbWaitPause = 20 * time.Millisecond
+		busy := func(query string) {
+			ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
+				if name != query {
+					return false
+				}
+				w.Header().Set("X-ClickHouse-Exception-Code", "202")
+				http.Error(w, "Code: 202. DB::Exception: synthetic", http.StatusInternalServerError)
+				return true
+			})
 		}
-		for i := 1; i < len(at); i++ {
-			if gap, want := at[i].Sub(at[i-1]), time.Duration(i)*dbWaitPause; gap < want {
-				t.Errorf("%s: attempt %d after %s, want %s", tc.name, i+1, gap, want)
+		for _, tc := range []struct {
+			name, query string
+			args        []string
+			set         func()
+		}{
+			{"busy files", "files", waitForms[0], func() { busy("files") }},
+			{"busy commands", "wait-commands", waitForms[0], func() { busy("wait-commands") }},
+			{"busy lines", "raw", []string{"00000011-0000", "--wait", waitProgram}, func() { busy("raw") }},
+		} {
+			ch.reset()
+			tc.set()
+			waitRefusal(t, e, tc.args...)
+			at := ch.at[tc.query]
+			if len(at) != dbWaitAttempts {
+				t.Errorf("%s: %d attempts", tc.name, len(at))
+			}
+			for i := 1; i < len(at); i++ {
+				if gap, want := at[i].Sub(at[i-1]), time.Duration(i)*dbWaitPause; gap != want {
+					t.Errorf("%s: attempt %d after %s, want %s", tc.name, i+1, gap, want)
+				}
 			}
 		}
-	}
+	})
 }
 
 func TestWaitPauseEndsWithTheCall(t *testing.T) {

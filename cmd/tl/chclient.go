@@ -1,6 +1,10 @@
 package main
 
-import "github.com/aiseeq/akit/v2/transcriptdb"
+import (
+	"net/http"
+
+	"github.com/aiseeq/akit/v2/transcriptdb"
+)
 
 // Compatibility names keep tl's call sites and tests stable; the implementation lives in transcriptdb.
 type chClient = transcriptdb.Client
@@ -17,8 +21,15 @@ func tlNamed(c *chClient, err error) (*chClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.WithTool("tl"), nil
+	c = c.WithTool("tl")
+	if chTransport != nil {
+		c = c.WithTransport(chTransport)
+	}
+	return c, nil
 }
+
+// chTransport replaces the network of the database client in tests; nil is the network.
+var chTransport http.RoundTripper
 
 var (
 	chString    = transcriptdb.String

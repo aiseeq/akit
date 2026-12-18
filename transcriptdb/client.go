@@ -74,6 +74,13 @@ func New(base, db string) (*Client, error) {
 	return &Client{base: strings.TrimRight(base, "/") + "/", db: db, tool: defaultTool, hc: &http.Client{Transport: tr}}, nil
 }
 
+// WithTransport returns a client that sends its requests through rt: a test serves them without a network.
+func (c *Client) WithTransport(rt http.RoundTripper) *Client {
+	other := *c
+	other.hc = &http.Client{Transport: rt}
+	return &other
+}
+
 // Ping asks the server's /ping; nil — it answered OK.
 func (c *Client) Ping(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"ping", nil)

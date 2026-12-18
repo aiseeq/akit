@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1240,22 +1241,24 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 
 // TestRawSummaryGivesUpBeforeTheCall: a count that hangs drops the note at half of the time the call has left.
 func TestRawSummaryGivesUpBeforeTheCall(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer srv.Close()
-	defer close(release)
-	c, err := newCHClient(srv.URL, "tr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	d := &dbPath{c: c, ctx: ctx, opts: options{raw: "x"}, rawLines: &transcriptdb.Table{Name: "raw_lines"}}
-	done, stop := d.startRawSummary([]stored{{file: &dbFile{id: 1, evLines: 1, kind: "claude"}}})
-	defer stop()
-	if got := <-done; got.err == nil || ctx.Err() != nil {
-		t.Fatalf("summary = %+v, the call: %v", got, ctx.Err())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		serveInMemory(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		t.Cleanup(func() { close(release) })
+		c, err := newCHClientFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		d := &dbPath{c: c, ctx: ctx, opts: options{raw: "x"}, rawLines: &transcriptdb.Table{Name: "raw_lines"}}
+		start := time.Now()
+		done, stop := d.startRawSummary([]stored{{file: &dbFile{id: 1, evLines: 1, kind: "claude"}}})
+		defer stop()
+		if got := <-done; got.err == nil || ctx.Err() != nil || time.Since(start) != time.Second {
+			t.Fatalf("summary = %+v after %s, the call: %v", got, time.Since(start), ctx.Err())
+		}
+	})
 }
 
 func TestRawSummaryWithoutFilters(t *testing.T) {
