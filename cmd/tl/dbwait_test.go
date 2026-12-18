@@ -2021,12 +2021,12 @@ func TestHeadLinesKeepsTheFirstLines(t *testing.T) {
 	}
 }
 
-// A call of any other tool has no command, so the events of CommandTools are all the commands there are.
+// A call of CommandTools has a command and a call of any other tool has none, so their events are all the commands there are.
 func TestToolsWithCommandsAreCommandTools(t *testing.T) {
 	for _, who := range []string{"Bash", "exec", "exec_command", "shell", "shell_command", "local_shell", "Read", "Write", "write_stdin", "mcp__x__exec", "bash"} {
 		r := waitrec.FromEvent(transcript.Event{Role: transcript.Cmd, Who: who, Text: "run it", Raw: json.RawMessage(`{"command":"run it"}`)})
-		if r.Command != "" && !slices.Contains(transcriptwaits.CommandTools(), who) {
-			t.Errorf("%s has a command", who)
+		if got, want := r.Command != "", slices.Contains(transcriptwaits.CommandTools(), who); got != want {
+			t.Errorf("%s has a command: %v, want %v", who, got, want)
 		}
 	}
 	if got := transcriptwaits.CommandTools(); !slices.Equal(got, []string{"Bash", "exec", "exec_command", "local_shell", "shell", "shell_command"}) {
