@@ -104,22 +104,14 @@ func unescape(s string) string {
 // row writes fields as one TabSeparated row; strings are escaped, numbers and times are written as they are.
 type row struct{ b *bytes.Buffer }
 
-func (r row) sep()                { r.b.WriteByte('\t') }
-func (r row) end()                { r.b.WriteByte('\n') }
-func (r row) str(s string)        { escapeString(r.b, s); r.sep() }
-func (r row) num(n uint64)        { r.b.WriteString(strconv.FormatUint(n, 10)); r.sep() }
-func (r row) signed(n int64)      { r.b.WriteString(strconv.FormatInt(max(n, 0), 10)); r.sep() }
-func (r row) flag(v bool)         { r.b.WriteString(strconv.FormatBool(v)); r.sep() }
-func (r row) last(s string)       { escapeString(r.b, s); r.end() }
-func (r row) ms(t time.Time)      { r.b.WriteString(msTime(t)); r.sep() }
-func (r row) seconds(t time.Time) { r.b.WriteString(secTime(t)); r.sep() }
-
-func secTime(t time.Time) string {
-	if t.IsZero() || t.Before(time.Unix(0, 0)) {
-		return "1970-01-01 00:00:00"
-	}
-	return t.UTC().Format(time.DateTime)
-}
+func (r row) sep()           { r.b.WriteByte('\t') }
+func (r row) end()           { r.b.WriteByte('\n') }
+func (r row) str(s string)   { escapeString(r.b, s); r.sep() }
+func (r row) num(n uint64)   { r.b.WriteString(strconv.FormatUint(n, 10)); r.sep() }
+func (r row) signed(n int64) { r.b.WriteString(strconv.FormatInt(max(n, 0), 10)); r.sep() }
+func (r row) flag(v bool)    { r.b.WriteString(strconv.FormatBool(v)); r.sep() }
+func (r row) last(s string)  { escapeString(r.b, s); r.end() }
+func (r row) ms(t time.Time) { r.b.WriteString(msTime(t)); r.sep() }
 
 // lastYear — the last one DateTime64 holds; a year of five digits would make the server refuse the whole insert.
 const lastYear = 2299

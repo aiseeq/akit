@@ -683,7 +683,7 @@ func (s *suspiciousAssignScan) readTargets(args []string) {
 		arg := args[i]
 		if arg == "--" {
 			found = s.markReadTargets(args, i+1) || found
-			return
+			break
 		}
 		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
 			consumed, targetFound := s.readOptionTarget(args, i, arg)
@@ -1063,9 +1063,7 @@ func redirectVariable(redir *syntax.Redirect) (string, bool) {
 func (s *suspiciousAssignScan) result() (map[string]bool, bool) {
 	for name := range s.integerVars {
 		s.names[name] = true
-		for _, value := range s.valueSpans[name] {
-			s.mathSpans = append(s.mathSpans, value)
-		}
+		s.mathSpans = append(s.mathSpans, s.valueSpans[name]...)
 	}
 	s.collectArithmeticNames()
 	for _, assign := range s.assigns {

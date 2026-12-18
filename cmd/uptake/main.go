@@ -289,7 +289,6 @@ func transcriptSearchCall(c shellcmd.Call, args, lowCmd string, u *run) bool {
 
 // directEditCall — единое определение прямой правки для привычек и способов.
 func directEditCall(c shellcmd.Call) bool {
-	low := strings.ToLower(c.Raw)
 	switch c.Name {
 	case "sed":
 		return sedInPlace(c.Args)
@@ -309,7 +308,7 @@ func directEditCall(c shellcmd.Call) bool {
 			}
 		}
 	}
-	low = strings.ToLower(strings.Join(scripts, "\n"))
+	low := strings.ToLower(strings.Join(scripts, "\n"))
 	return strings.Contains(low, ".replace(") && (strings.Contains(low, "write_text") || strings.Contains(low, ".write(") || strings.Contains(low, "writefilesync("))
 }
 
@@ -1661,9 +1660,7 @@ func (u *run) writeExamples() (result error) {
 		u.waitSamples[i].reason = u.sampleReason(u.waitSamples[i])
 		u.examples = append(u.examples, u.waitSamples[i])
 	}
-	for _, c := range u.subCases {
-		u.examples = append(u.examples, c)
-	}
+	u.examples = append(u.examples, u.subCases...)
 	u.examples = append(u.examples, u.failureSamples...)
 	for _, tool := range u.utilityNames {
 		samples := u.refusalSamples[tool]

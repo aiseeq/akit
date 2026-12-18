@@ -107,7 +107,7 @@ func runReviewCase(t *testing.T, number int, tc reviewCase) {
 	until := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	path := filepath.Join(home, ".local", "state", "worker", "sample", "codex", "sessions", "2026", "10", "31", "rollout-synthetic.jsonl")
 	args, _ := json.Marshal(map[string]string{"cmd": tc.command})
-	body := tc.output
+	var body string
 	if tc.code != "-" {
 		body = "Process exited with code " + tc.code + "\nOutput:\n" + tc.output
 	} else {

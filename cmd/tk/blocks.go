@@ -182,7 +182,7 @@ func hasTaskStore(project string) (bool, error) {
 }
 
 func resolveBlockTarget(o options, raw string) (blockTarget, error) {
-	project, dir, id, ref, err := resolveBlockLocation(o, raw)
+	project, dir, id, _, err := resolveBlockLocation(o, raw)
 	if err != nil {
 		return blockTarget{}, err
 	}
@@ -194,7 +194,7 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 		}
 		return blockTarget{}, err
 	}
-	ref, err = ticketRef(currentProject(o), project, t.slug)
+	ref, err := ticketRef(currentProject(o), project, t.slug)
 	if err != nil {
 		return blockTarget{}, err
 	}

@@ -3096,8 +3096,7 @@ func keepBriefQuoteRecord(raw []byte, filters briefQuoteFilters, cachedDay []byt
 		}
 		dayBytes = stamp[:len(time.DateOnly)]
 	}
-	day := string(dayBytes)
-	dayFilters := filters.byRawDay[day]
+	dayFilters := filters.byRawDay[string(dayBytes)]
 	if dayFilters == nil {
 		return false
 	}

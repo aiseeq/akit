@@ -1,6 +1,7 @@
 package shellcmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -677,5 +678,28 @@ func TestAssignVisibleAt(t *testing.T) {
 		if got := tc.a.VisibleAt(tc.off); got != tc.want {
 			t.Errorf("%+v.VisibleAt(%d) = %v, want %v", tc.a, tc.off, got, tc.want)
 		}
+	}
+}
+
+func TestAssignsReadWithoutNamesWritesReply(t *testing.T) {
+	for _, cmd := range []string{
+		"REPLY=good; read <<< bad; echo $REPLY",
+		"REPLY=good; read -- <<< bad; echo $REPLY",
+		"REPLY=good; read -r -- <<< bad; echo $REPLY",
+	} {
+		got, err := Assigns(cmd)
+		if err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		if !slices.ContainsFunc(got, func(a Assign) bool { return a.Name == "REPLY" && a.Unknown }) {
+			t.Errorf("%s: REPLY is taken for known: %+v", cmd, got)
+		}
+	}
+	got, err := Assigns("REPLY=good; read -- other <<< bad; echo $REPLY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(got, func(a Assign) bool { return a.Name == "REPLY" && a.Unknown }) {
+		t.Errorf("read with a name does not write REPLY: %+v", got)
 	}
 }

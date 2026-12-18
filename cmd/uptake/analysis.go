@@ -326,9 +326,7 @@ func (u *run) filesForSub(cmd string) ([]string, error) {
 		if len(c.Args) > 2 {
 			out = append(out, c.Args[2:]...)
 		}
-		for _, m := range ticketPathRE.FindAllString(cmd, -1) {
-			out = append(out, m)
-		}
+		out = append(out, ticketPathRE.FindAllString(cmd, -1)...)
 	}
 	if err != nil {
 		return u.unique(out), fmt.Errorf("find sub call: %w", err)

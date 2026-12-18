@@ -2293,7 +2293,7 @@ func liveDB(t *testing.T) *chClient {
 // The length the server counts for a long text is the length of transcript.Short.
 func TestLiveFlatLen(t *testing.T) {
 	c := liveDB(t)
-	for _, text := range []string{" a  b\n\nc ", " x　y ", "слово\t\tслово\n", "", "\n\n", "a​b"} {
+	for _, text := range []string{" a  b\n\nc ", " x　y ", "слово\t\tслово\n", "", "\n\n", "a\u200bb"} {
 		rows, err := c.SelectTSV(t.Context(), chQuery{Name: "test-flatlen", SQL: "SELECT " + flatLenSQL + " FROM (SELECT {t:String} AS text)",
 			Params: map[string]string{"t": chString(text), "ws": chString(spaceClass + "+"), "trim": chString("^" + spaceClass + "+|" + spaceClass + "+$")}})
 		if err != nil {

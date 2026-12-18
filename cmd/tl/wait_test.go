@@ -679,7 +679,7 @@ func TestWaitCodexUsesCompletedCommand(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		rows = append(rows,
 			fmt.Sprintf(`{"timestamp":"2026-10-25T10:00:%02dZ","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c%d","name":"exec","input":%q}}`, i, i, `exec_command({cmd:"sub -F - <<'EOF'\n"+spec+"\nEOF\nbash tests/run.sh"})`),
-			fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":1792922402000,"completed_at_ms":1792922405000,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","sub -F - <<'EOF'\nvalue\nEOF\nbash tests/run.sh"],"exit_code":0,"aggregated_output":"ok"}}}`),
+			`{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":1792922402000,"completed_at_ms":1792922405000,"item":{"type":"CommandExecution","command":["/bin/bash","-lc","sub -F - <<'EOF'\nvalue\nEOF\nbash tests/run.sh"],"exit_code":0,"aggregated_output":"ok"}}}`,
 			fmt.Sprintf(`{"timestamp":"2026-10-25T10:00:%02dZ","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c%d","output":"ok"}}`, i+5, i),
 		)
 	}

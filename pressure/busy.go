@@ -216,12 +216,11 @@ func diskBusy(m Load, maxIOFull float64, skipped []error) bool {
 // effectiveLimits — пороги правила с умолчаниями на месте нулевых: диск, процессор (число потоков машины),
 // память.
 func effectiveLimits(m Load, l Limits) (maxIOFull, runnable, memSome float64) {
-	maxIOFull, runnable = l.MaxIOFull, l.Runnable
+	maxIOFull = l.MaxIOFull
 	if maxIOFull <= 0 {
 		maxIOFull = DefaultLimits.MaxIOFull
 	}
-	runnable = l.RunnableLimit(m)
-	return maxIOFull, runnable, l.MemSomeLimit()
+	return maxIOFull, l.RunnableLimit(m), l.MemSomeLimit()
 }
 
 // RunnableLimit — порог CPU после умолчаний и активного режима половины порога.

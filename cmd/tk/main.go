@@ -5891,10 +5891,7 @@ func resolveWaitProject(name string) (string, bool, error) {
 }
 
 func validWaitProjectName(name string) bool {
-	if len(name) > 255 {
-		return false
-	}
-	return true
+	return len(name) <= 255
 }
 
 func isJournal(t task) bool {

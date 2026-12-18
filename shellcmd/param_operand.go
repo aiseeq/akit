@@ -379,14 +379,17 @@ var errOperandNotClosed = errors.New("process substitution in a parameter operan
 func parsedProcSubstEnd(parts []syntax.WordPart, from, open, paren int, src string) (int, int, error) {
 	text := procSubstText(src, open, paren, int(parts[len(parts)-1].End().Offset()))
 	close := -1
-	err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Words(strings.NewReader(text), func(word *syntax.Word) bool {
-		if len(word.Parts) > 0 {
+	var err error
+	for word, wordErr := range syntax.NewParser(syntax.Variant(syntax.LangBash)).WordsSeq(strings.NewReader(text)) {
+		if wordErr != nil {
+			err = wordErr
+		} else if len(word.Parts) > 0 {
 			if proc, ok := word.Parts[0].(*syntax.ProcSubst); ok {
 				close = paren - 1 + int(proc.End().Offset())
 			}
 		}
-		return false
-	})
+		break
+	}
 	if close < 0 && syntax.IsIncomplete(err) {
 		return 0, 0, errOperandNotClosed
 	}

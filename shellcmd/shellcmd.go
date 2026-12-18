@@ -1578,7 +1578,7 @@ func recoverUnclosedHeredocs(src string, keepComments bool) (file *syntax.File, 
 		if !ok {
 			return nil, full, err
 		}
-		if trailing := len(full) - len(strings.TrimRight(full, `\\`)); trailing%2 == 1 {
+		if trailing := len(full) - len(strings.TrimRight(full, `\`)); trailing%2 == 1 {
 			full += "\n"
 		}
 		full += "\n" + delim + "\n"
@@ -5366,7 +5366,6 @@ func (w *callWalker) callWrites(call *syntax.CallExpr, args []string, literals [
 			return nil, true
 		}
 		args = append(slices.Clone(words), args[1:]...)
-		literals = append(slices.Repeat([]bool{true}, len(words)), literals[1:]...)
 	}
 	name, rest := unwrapBuiltinCommand(commandName(args[0]), args)
 	if name == "eval" {
@@ -7489,12 +7488,11 @@ func sshConfigDisablesStdin(option string) bool {
 		return false
 	}
 	key, value, hasValue := strings.Cut(fields[0], "=")
-	if hasValue {
-		fields = append([]string{key, value}, fields[1:]...)
-	} else if len(fields) > 1 {
-		key, value = fields[0], fields[1]
-	} else {
-		return false
+	if !hasValue {
+		if len(fields) < 2 {
+			return false
+		}
+		value = fields[1]
 	}
 	key, value = strings.ToLower(key), strings.ToLower(value)
 	switch key {
