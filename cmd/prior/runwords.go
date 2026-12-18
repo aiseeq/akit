@@ -282,7 +282,7 @@ func (b *runWordBatch) flush(w io.Writer) error {
 func (index runWords) refresh(entries, missing []runIndexEntry, content []byte) {
 	if index.hits == nil || len(index.hits) > 2*len(entries) || len(entries) > 0 && len(missing) == len(entries) {
 		logCacheError(runWords{}.update(entries, content))
-	} else if len(missing) != 0 {
+	} else if index.torn || len(missing) != 0 {
 		logCacheError(index.update(missing, content))
 	}
 }
@@ -327,10 +327,8 @@ func (index runWords) update(entries []runIndexEntry, content []byte) (err error
 		batch.add(e.ContentHash, body)
 		index.hits[e.ContentHash] = false
 	}
-	if err = batch.flush(f); err != nil {
-		return err
-	}
-	return f.Sync()
+	// Readers discard an incomplete or corrupt batch and refresh its hashes.
+	return batch.flush(f)
 }
 
 // A selected report may have changed since the index lookup. If its match

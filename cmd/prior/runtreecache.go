@@ -248,7 +248,7 @@ func saveRunTreeSnapshot(root string, files []string, dirs []runTreeDir) {
 	}
 	data := buf.Bytes()
 	binary.LittleEndian.PutUint32(data, crc32.ChecksumIEEE(data[4:]))
-	logCacheError(saveCacheBytes(runTreeCachePath(root), data))
+	logCacheError(replaceCacheBytes(runTreeCachePath(root), data, false))
 }
 
 func runTreeDirFromInfo(path string, info os.FileInfo) runTreeDir {

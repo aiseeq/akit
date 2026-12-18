@@ -105,6 +105,10 @@ func (entry runIndexEntry) validBloom() bool {
 	return len(entry.Bloom) == runIndexBloomBytes && crc32.ChecksumIEEE(entry.Bloom) == entry.CRC
 }
 
+func validRunRecord(record []byte) bool {
+	return crc32.ChecksumIEEE(record[:runIndexHeaderBytes-4]) == binary.LittleEndian.Uint32(record[runIndexHeaderBytes-4:])
+}
+
 func (index runIndexManifest) metadata(path string) (runIndexEntry, bool) {
 	if index.Files != nil {
 		if entry, ok := index.Files[runIndexKey(path)]; ok {
@@ -124,7 +128,7 @@ func (index runIndexManifest) metadata(path string) (runIndexEntry, bool) {
 		return runIndexEntry{}, false
 	}
 	metadata := record[runIndexKeyBytes : runIndexKeyBytes+runIndexMetadataBytes]
-	if crc32.ChecksumIEEE(record[:runIndexHeaderBytes-4]) != binary.LittleEndian.Uint32(record[runIndexHeaderBytes-4:]) {
+	if !validRunRecord(record) {
 		return runIndexEntry{}, false
 	}
 	bloom := index.blooms[i*runIndexBloomBytes : (i+1)*runIndexBloomBytes]
@@ -328,7 +332,13 @@ func canWritePriorCache() bool {
 	return true
 }
 
-func saveCacheBytes(path string, data []byte) (err error) {
+func saveCacheBytes(path string, data []byte) error {
+	return replaceCacheBytes(path, data, true)
+}
+
+// Only caches that verify their data before use can recover from a lost
+// write after rename. Keep the sync for formats without that protection.
+func replaceCacheBytes(path string, data []byte, syncData bool) (err error) {
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
 		return fmt.Errorf("каталог кэша не создался: %w", err)
 	}
@@ -349,7 +359,7 @@ func saveCacheBytes(path string, data []byte) (err error) {
 			}
 		}
 	}()
-	if _, err = tmp.Write(data); err == nil {
+	if _, err = tmp.Write(data); err == nil && syncData {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {
@@ -540,7 +550,7 @@ func saveRunIndex(index runIndexManifest) error {
 	for _, key := range keys {
 		data = append(data, index.Files[key].Bloom...)
 	}
-	return saveCacheBytes(path, data)
+	return replaceCacheBytes(path, data, false)
 }
 
 func compactRunContents(entries []runIndexEntry, old runIndexManifest) error {
@@ -563,7 +573,7 @@ func compactRunContents(entries []runIndexEntry, old runIndexManifest) error {
 		_, _ = content.Write(compressed)
 		entry.Compressed = nil
 	}
-	if err := saveCacheBytes(cachePath(runContentName), content.Bytes()); err != nil {
+	if err := replaceCacheBytes(cachePath(runContentName), content.Bytes(), false); err != nil {
 		return fmt.Errorf("уплотнённый кэш содержимого отчётов не сохранился: %w", err)
 	}
 	return nil
@@ -663,6 +673,50 @@ func searchRunFiles(q query, files []string, dir string) []runFileResult {
 	return matchRunFilesCachedLocked(q, files, dir)
 }
 
+// Express both costs in source bytes. With four workers, rebuilding reports
+// took about 180 us per file plus 38 ns per byte. Serializing and replacing
+// a 21k-record index without fsync took 15.5 us per record.
+const (
+	runFixedBytes = 4700
+	runSaveBytes  = 410
+)
+
+// Until the next snapshot, every changed report is read from its source on
+// each search. Only those reports have freshly compressed data. Do not append
+// it without publishing the corresponding offsets in a new index.
+func (index runIndexManifest) shouldSave(entries []runIndexEntry) bool {
+	var live, changed, input int64
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Bloom != nil {
+			live++
+		}
+		if len(entry.Compressed) != 0 {
+			changed++
+			input += entry.Size
+		}
+	}
+	// Only current paths are searched. Reclaim stale records when they
+	// outnumber live ones, as in the content and word caches.
+	if int64(index.count()) > 2*live {
+		return true
+	}
+	if changed == 0 {
+		return false
+	}
+	if input+changed*runFixedBytes >= live*runSaveBytes {
+		return true
+	}
+	// A corrupt key can look like a new path. Before deferring a small
+	// update, check the compact headers without touching the Bloom pages.
+	for record := range slices.Chunk(index.records, runIndexHeaderBytes) {
+		if !validRunRecord(record) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchRunFilesCachedLocked(q query, files []string, dir string) []runFileResult {
 	index, indexErr := loadRunIndex()
 	if len(index.indexMap) > 0 {
@@ -675,12 +729,9 @@ func matchRunFilesCachedLocked(q query, files []string, dir string) []runFileRes
 		defer syscall.Munmap(index.content)
 	}
 	logCacheError(indexErr)
-	indexChanged := atomic.Bool{}
-	if indexErr != nil || index.count() != len(files) {
-		indexChanged.Store(true)
-	}
-	results, nextEntries := index.searchRuns(q, files, dir, &indexChanged)
-	if indexChanged.Load() {
+	var repair atomic.Bool
+	results, nextEntries := index.searchRuns(q, files, dir, &repair)
+	if indexErr != nil || repair.Load() || index.shouldSave(nextEntries) {
 		next := runIndexManifest{Version: runCacheVersion, Files: make(map[string]runIndexEntry, len(files))}
 		var appendErr error
 		if shouldCompactRunContents(nextEntries, index) {
@@ -700,15 +751,11 @@ func matchRunFilesCachedLocked(q query, files []string, dir string) []runFileRes
 			logCacheError(saveErr)
 		}
 	}
-	if indexErr == nil || indexChanged.Load() {
-		if err := ensureOldLayoutCacheCleanup(); err != nil {
-			logCacheError(err)
-		}
-	}
+	logCacheError(ensureOldLayoutCacheCleanup())
 	return results
 }
 
-func (index runIndexManifest) searchRuns(q query, files []string, dir string, indexChanged *atomic.Bool) ([]runFileResult, []runIndexEntry) {
+func (index runIndexManifest) searchRuns(q query, files []string, dir string, repair *atomic.Bool) ([]runFileResult, []runIndexEntry) {
 	results := make([]runFileResult, len(files))
 	nextEntries := make([]runIndexEntry, len(files))
 	contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
@@ -725,7 +772,7 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 		}
 	}
 	read := func(i int) {
-		line, entry, hasEntry, err := matchRunFileCached(q, files[i], index, indexChanged, contentReads)
+		line, entry, hasEntry, err := matchRunFileCached(q, files[i], index, repair, contentReads)
 		results[i] = runFileResult{line: line, err: err}
 		if hasEntry {
 			nextEntries[i] = entry
@@ -734,27 +781,25 @@ func (index runIndexManifest) searchRuns(q query, files []string, dir string, in
 		}
 	}
 	check := func(i int) {
-		known := false
 		if words.hits != nil {
 			entry, ok, err := index.current(files[i])
 			if err != nil {
 				results[i].err = err
 				return
 			}
-			var hit bool
-			hit, known = words.hits[entry.ContentHash]
-			known = ok && known
-			if known && (!hit || exactWords) {
+			hit, known := words.hits[entry.ContentHash]
+			if ok && known && (!hit || exactWords) {
 				nextEntries[i] = entry
 				results[i].deferred = hit
 				return
 			}
 		}
 		read(i)
-		// A phrase candidate the word index already knows is verified by reading, not added again.
-		if !known && words.hits != nil && nextEntries[i].Bloom != nil && nextEntries[i].Size <= runWordBatchBytes {
+		// The dictionary may already know the new hash of a deferred edit.
+		entry := nextEntries[i]
+		if _, known := words.hits[entry.ContentHash]; !known && words.hits != nil && entry.Bloom != nil && entry.Size <= runWordBatchBytes {
 			missingMu.Lock()
-			missing = append(missing, nextEntries[i])
+			missing = append(missing, entry)
 			missingMu.Unlock()
 		}
 	}
@@ -1001,17 +1046,20 @@ func (index runIndexManifest) current(path string) (runIndexEntry, bool, error) 
 	return entry, ok && runIndexMetadataMatchesStat(entry, &stat) && syscall.Access(path, accessRead) == nil, nil
 }
 
-func matchRunFileCached(q query, path string, index runIndexManifest, changed *atomic.Bool, contentReads *runContentReads) (string, runIndexEntry, bool, error) {
+func matchRunFileCached(q query, path string, index runIndexManifest, repair *atomic.Bool, contentReads *runContentReads) (string, runIndexEntry, bool, error) {
 	// A warm index is validated with stat metadata before opening the report. This lets a Bloom rejection
 	// avoid both open and content reads while still noticing ordinary edits, replacements, and removals.
-	if entry, ok, err := index.current(path); err != nil {
+	entry, current, err := index.current(path)
+	if err != nil {
 		return "", runIndexEntry{}, false, err
-	} else if ok && entry.validBloom() {
-		line, valid := matchWarmRunIndex(q, path, entry, index, contentReads)
-		if valid {
-			return line, entry, true, nil
+	}
+	if current {
+		if entry.validBloom() {
+			if line, valid := matchWarmRunIndex(q, path, entry, index, contentReads); valid {
+				return line, entry, true, nil
+			}
 		}
-		changed.Store(true)
+		repair.Store(true)
 	}
 	fd, err := openRunSource(path)
 	if err != nil {
@@ -1026,15 +1074,19 @@ func matchRunFileCached(q query, path string, index runIndexManifest, changed *a
 	if source.stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return matchIrregularRunFile(q, file)
 	}
+	// Never carry a failed Bloom or gzip reference into the replacement index.
+	if current {
+		return readRunSource(q, source)
+	}
 	if entry, ok := index.lookup(path); ok && runIndexMetadataMatches(entry, source) &&
 		!runFilterMayMatchBloom(q.runs, entry.Bloom) {
 		// The opened descriptor and its stat validate the index; no second stat is needed to reject this report.
 		return "", entry, true, nil
 	}
-	if line, entry, hit := cachedRunFileHit(q, path, index, changed, source, contentReads); hit {
+	if line, entry, hit := cachedRunFileHit(q, path, index, source, contentReads); hit {
 		return line, entry, true, nil
 	}
-	return readRunSource(q, source, changed)
+	return readRunSource(q, source)
 }
 
 func matchWarmRunIndex(q query, path string, entry runIndexEntry, index runIndexManifest, contentReads *runContentReads) (string, bool) {
@@ -1098,10 +1150,9 @@ func matchIrregularRunFile(q query, source io.Reader) (string, runIndexEntry, bo
 	return firstMatchDataFiltered(q, data, q.runs), runIndexEntry{}, false, nil
 }
 
-func cachedRunFileHit(q query, path string, index runIndexManifest, changed *atomic.Bool, source *runSource, contentReads *runContentReads) (string, runIndexEntry, bool) {
+func cachedRunFileHit(q query, path string, index runIndexManifest, source *runSource, contentReads *runContentReads) (string, runIndexEntry, bool) {
 	entry, ok := index.lookup(path)
 	if !ok || !runIndexMetadataMatches(entry, source) {
-		changed.Store(true)
 		return "", runIndexEntry{}, false
 	}
 	line := ""
@@ -1143,8 +1194,7 @@ func readRunSourceMatch(q query, source *runSource) (string, error) {
 	return firstMatchDataFiltered(q, data, q.runs), nil
 }
 
-func readRunSource(q query, source *runSource, changed *atomic.Bool) (string, runIndexEntry, bool, error) {
-	changed.Store(true)
+func readRunSource(q query, source *runSource) (string, runIndexEntry, bool, error) {
 	buf := runBuffers.get()
 	defer runBuffers.put(buf)
 	data, err := source.readAll((*buf)[:0], -1)
