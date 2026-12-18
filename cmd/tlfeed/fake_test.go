@@ -19,11 +19,13 @@ import (
 // fakeCH answers the statements the loader sends, as ClickHouse would for these tables: inserts are kept by table,
 // a repeated insert_deduplication_token is dropped, DELETE removes the rows of a file. It records every insert.
 type fakeCH struct {
-	mu      sync.Mutex
-	rows    map[string][][]string // table → rows as inserted
-	tokens  map[string]map[string]bool
-	inserts []sent
-	deletes []string
+	poison      string // a path whose insert into blobs is always refused
+	blobInserts []int  // body bytes of every insert into blobs
+	mu          sync.Mutex
+	rows        map[string][][]string // table → rows as inserted
+	tokens      map[string]map[string]bool
+	inserts     []sent
+	deletes     []string
 	// fail: the next inserts into these tables are refused before they are applied (the server is down);
 	// lose: the next inserts are applied but the answer is an error (the answer was lost)
 	fail, lose map[string]int
@@ -101,7 +103,7 @@ var (
 	pairRe        = regexp.MustCompile(`\((\d+),(\d+)\)`)
 	filesSelRe    = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
 	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines, parser_ver FROM \w+\.wait_complete_files FINAL`)
-	blobsSelRe    = regexp.MustCompile(`^SELECT path, argMax\(size, ver\), argMax\(toUnixTimestamp64Milli\(mtime\), ver\) FROM \w+\.blobs GROUP BY path`)
+	blobsSelRe    = regexp.MustCompile(`^SELECT path, argMax\(size, ver\), argMax\(toUnixTimestamp64Milli\(mtime\), ver\), max\(ver\) FROM \w+\.blobs GROUP BY path`)
 	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
@@ -197,6 +199,11 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var err error
 			if rows, err = blobRowsOf(body); err != nil {
 				http.Error(w, "fake: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			f.blobInserts = append(f.blobInserts, len(body))
+			if f.poison != "" && slices.ContainsFunc(rows, func(row []string) bool { return row[0] == f.poison }) {
+				http.Error(w, "Code: 999. poison", http.StatusInternalServerError)
 				return
 			}
 		}
@@ -411,7 +418,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case blobsSelRe.MatchString(q):
 		for path, row := range f.latestBlobs() {
-			fmt.Fprintln(w, escapeRow([]string{path, row[2], row[3]}))
+			fmt.Fprintln(w, escapeRow([]string{path, row[2], row[3], row[5]}))
 		}
 	case coverageSelRe.MatchString(q):
 		best := map[string][]string{}

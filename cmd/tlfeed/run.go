@@ -299,8 +299,7 @@ func (l *loader) held(want map[string]bool) []string {
 		want[p] = true
 		extra = append(extra, filepath.Dir(p))
 		if f.kind == "claude" {
-			session := strings.TrimSuffix(p, ".jsonl")
-			extra = append(extra, session, filepath.Join(session, "subagents"), filepath.Join(session, "tool-results"))
+			extra = append(extra, strings.TrimSuffix(p, ".jsonl"), filepath.Join(strings.TrimSuffix(p, ".jsonl"), "subagents"))
 		}
 	}
 	sort.Strings(extra)

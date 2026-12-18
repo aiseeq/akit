@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,11 +83,14 @@ func restoreMain(args []string, e env, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(exitUsage, err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	r := &restorer{c: c, ctx: ctx, e: e, to: o.to}
 	if err := r.find(o.id); err != nil {
-		return fail(exitUsage, err)
+		if transcriptdb.IsSourceError(err) {
+			return fail(exitRead, err)
+		}
+		return fail(failureCode(err), err)
 	}
 	if o.list {
 		err = r.list(stdout)
@@ -133,20 +138,14 @@ func (r *restorer) find(id string) error {
 	if err != nil {
 		return err
 	}
-	newest := map[string]*transcriptdb.File{}
-	for i := range rows {
-		f := &rows[i]
-		if old, ok := newest[f.Path]; !ok || f.LoadedMS >= old.LoadedMS {
-			newest[f.Path] = f
-		}
-	}
+	newest := newestByPath(rows)
 	found, ok := newest[path]
 	if !ok {
 		return fmt.Errorf("the database has no transcript %s", path)
 	}
 	for p, f := range newest {
 		if f.NeedsDiskRead() {
-			return fmt.Errorf("transcript %s is loaded in part: %d of %d bytes", p, f.Ingested, f.Size)
+			return readError{fmt.Errorf("transcript %s is loaded in part: %d of %d bytes", p, f.Ingested, f.Size)}
 		}
 		file := restoreFile{path: p, open: func() (io.ReadCloser, error) { return r.c.OpenRaw(r.ctx, *f) }}
 		if p == path {
@@ -173,6 +172,18 @@ func (r *restorer) find(id string) error {
 	}
 	sort.Slice(r.files, func(i, j int) bool { return r.files[i].path < r.files[j].path })
 	return nil
+}
+
+// newestByPath keeps the row loaded last of every path.
+func newestByPath(rows []transcriptdb.File) map[string]*transcriptdb.File {
+	newest := map[string]*transcriptdb.File{}
+	for i := range rows {
+		f := &rows[i]
+		if old, ok := newest[f.Path]; !ok || f.LoadedMS >= old.LoadedMS {
+			newest[f.Path] = f
+		}
+	}
+	return newest
 }
 
 // copyFile writes the content of a file to w and gives its size and sum.
@@ -225,7 +236,22 @@ type staged struct {
 
 // restore writes all files aside first, then puts them in place, the transcript last: while it is missing the session
 // is not restored. Nothing that exists is written over: link fails on a name that is taken.
-func (r *restorer) restore(w io.Writer) error {
+func (r *restorer) restore(w io.Writer) (err error) {
+	var made folders
+	defer func() {
+		if err != nil {
+			made.remove()
+		}
+	}()
+	root := cmp.Or(r.to, r.e.home)
+	if err := made.add(root); err != nil {
+		return err
+	}
+	unlock, err := lockFolder(r.ctx, root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	main := r.dest(r.main.path)
 	if _, err := os.Lstat(main); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
@@ -233,8 +259,8 @@ func (r *restorer) restore(w io.Writer) error {
 		}
 		return fmt.Errorf("%s is there already; nothing is written", main)
 	}
-	if err := os.MkdirAll(filepath.Dir(main), 0o700); err != nil {
-		return fmt.Errorf("folder of the transcript: %w", err)
+	if err := made.add(filepath.Dir(main)); err != nil {
+		return err
 	}
 	// beside the transcript: link works within one file system
 	aside, err := os.MkdirTemp(filepath.Dir(main), ".tl-restore-")
@@ -258,7 +284,7 @@ func (r *restorer) restore(w io.Writer) error {
 	if err := r.ctx.Err(); err != nil {
 		return fmt.Errorf("stopped, nothing is written: %w", err)
 	}
-	if err := place(set); err != nil {
+	if err := place(set, &made); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "restored %d files, %d bytes: %s\n", len(set), total, main)
@@ -297,34 +323,113 @@ func sameContent(path, sum string) (bool, error) {
 	return true, nil
 }
 
-// place links the files to their names; on an error it takes back those it has linked. The files get the time of now,
-// those already there too: Claude Code deletes the old ones when it starts.
-func place(set []staged) (err error) {
+// folders remembers the folders made on the way, to take them back.
+type folders struct{ made []string }
+
+// add makes dir and the folders above it that are missing.
+func (f *folders) add(dir string) error {
+	var missing []string
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) || p == filepath.Dir(p) {
+			break
+		}
+		missing = append(missing, p)
+	}
+	slices.Reverse(missing)
+	f.made = append(f.made, missing...)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make folder: %w", err)
+	}
+	return nil
+}
+
+// remove takes back the folders that are empty: one with a file of somebody else stays.
+func (f *folders) remove() {
+	for _, p := range slices.Backward(f.made) {
+		_ = os.Remove(p) //nolint:ignored-error // a folder that is not empty is not ours to remove
+	}
+}
+
+// lockFolder keeps a second restore below the same folder waiting: it would take the files the first one has placed
+// for files that were there before, and the first may still take them back.
+func lockFolder(ctx context.Context, dir string) (unlock func(), err error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("lock: %w", err)
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", dir, err)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, fmt.Errorf("stopped waiting for another restore, nothing is written: %w", ctx.Err())
+		case <-time.After(lockPoll):
+		}
+	}
+}
+
+// lockPoll — how often a restore that waits for another looks at the lock.
+const lockPoll = 50 * time.Millisecond
+
+// place links the files to their names; on an error it takes back those it has linked. The files that were there
+// get the time of now, as the new ones have: Claude Code deletes the old ones when it starts.
+func place(set []staged, made *folders) (err error) {
 	var linked []staged
 	defer func() {
-		if err == nil {
-			return
-		}
-		for _, s := range linked {
-			if rerr := os.Remove(s.dest); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("take back: %w", rerr))
-			}
+		if err != nil {
+			err = errors.Join(err, takeBack(linked))
 		}
 	}()
+	for _, s := range set {
+		if s.there {
+			continue
+		}
+		if err := made.add(filepath.Dir(s.dest)); err != nil {
+			return err
+		}
+		if err := os.Link(s.tmp, s.dest); err != nil {
+			return fmt.Errorf("put in place: %w", err)
+		}
+		linked = append(linked, s)
+	}
 	now := time.Now()
 	for _, s := range set {
 		if !s.there {
-			if err := os.MkdirAll(filepath.Dir(s.dest), 0o700); err != nil {
-				return fmt.Errorf("folder: %w", err)
-			}
-			if err := os.Link(s.tmp, s.dest); err != nil {
-				return fmt.Errorf("put in place: %w", err)
-			}
-			linked = append(linked, s)
+			continue
 		}
 		if err := os.Chtimes(s.dest, now, now); err != nil {
 			return fmt.Errorf("time of the file: %w", err)
 		}
 	}
 	return nil
+}
+
+// takeBack removes the files linked, but not what somebody else has put under their names since.
+func takeBack(linked []staged) error {
+	var errs []error
+	for _, s := range linked {
+		ours, err := os.Lstat(s.tmp)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("take back: %w", err))
+			continue
+		}
+		there, err := os.Lstat(s.dest)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !os.SameFile(ours, there) {
+			continue
+		}
+		if err == nil {
+			err = os.Remove(s.dest)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("take back: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }

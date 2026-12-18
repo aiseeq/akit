@@ -85,8 +85,10 @@ Flags:
   -h, --help       this help
 
 State file fields: heartbeat, db_through (start of the last successful pass with lag_bytes zero),
-home (transcript root), blobs_left and blob_error (files stored whole: waiting, and the last failure), last_row_at (when a line was last inserted), lag_bytes (complete lines not
-yet confirmed by the server), files, error (last error or empty), pid.
+home (transcript root), last_row_at (when a line was last inserted), lag_bytes (complete lines not yet
+confirmed by the server), files, error (last error or empty), pid, blobs_left (tool results and subagent
+metadata that wait to be looked at or stored; null until they are listed after a start), blob_error (those
+the last try did not store, or empty; each is tried again in 5 minutes).
 `
 
 var dbName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

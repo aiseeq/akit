@@ -21,12 +21,12 @@ import (
 )
 
 // The files Claude Code keeps beside its transcripts and deletes with them: large tool results and the metadata of
-// subagents. They are stored whole (table blobs), so that tl restore brings back a session as it was.
+// subagents. They are stored whole (table blobs) for tl restore. Other files of a session folder, such as its title, are
+// not stored.
 const (
 	blobBatch = 16 << 20  // file bytes of one insert; a larger file goes alone
 	blobPass  = 64 << 20  // file bytes read in one pass: transcripts wait no longer than that
 	blobMax   = 256 << 20 // a larger file is not loaded: insert memory on the server
-	blobRows  = 1000      // files of one insert
 	// blobRetry — a file that cannot be read or stored is tried again after it; the others go on
 	blobRetry   = 5 * time.Minute
 	blobTimeout = time.Minute // of one insert: passes over transcripts wait for it
@@ -44,8 +44,9 @@ func blobPatterns(home string) []string {
 type blobSeen struct{ size, mtimeMS int64 }
 
 type blobFailure struct {
-	text string
-	at   time.Time
+	text  string
+	at    time.Time // of the try; zero — try again at once
+	alone bool      // an insert with other files was refused: it goes in one of its own, not to hold them
 }
 
 // blobs — the state of the files stored whole.
@@ -53,15 +54,18 @@ type blobs struct {
 	known  map[string]blobSeen
 	queue  map[string]bool // to look at
 	failed map[string]blobFailure
+	moves  int // files stored or failed so far: --once ends when a round moves none
+	read   func(path string, stored blobSeen, known bool) ([]byte, blobSeen, error)
 }
 
 func newBlobs() blobs {
-	return blobs{known: map[string]blobSeen{}, queue: map[string]bool{}, failed: map[string]blobFailure{}}
+	return blobs{known: map[string]blobSeen{}, queue: map[string]bool{}, failed: map[string]blobFailure{}, read: readBlob}
 }
 
 func (b *blobs) done(path string) {
 	delete(b.queue, path)
 	delete(b.failed, path)
+	b.moves++
 }
 
 // problem — the first failure by path and how many there are; empty when none.
@@ -78,22 +82,24 @@ func (l *loader) loadKnownBlobs() error {
 	var rows [][]string
 	if err := l.retry("read blobs", func() error {
 		data, err := l.srv.query(context.Background(), fmt.Sprintf(
-			"SELECT path, argMax(size, ver), argMax(toUnixTimestamp64Milli(mtime), ver) FROM %s.blobs GROUP BY path FORMAT TabSeparated", l.cfg.db), time.Minute)
+			"SELECT path, argMax(size, ver), argMax(toUnixTimestamp64Milli(mtime), ver), max(ver) FROM %s.blobs GROUP BY path FORMAT TabSeparated", l.cfg.db), time.Minute)
 		rows = tsvRows(data)
 		return err
 	}); err != nil {
 		return err
 	}
 	for _, r := range rows {
-		if len(r) != 3 {
+		if len(r) != 4 {
 			return fmt.Errorf("blobs row with %d fields", len(r))
 		}
 		p := &fields{row: r}
 		seen := blobSeen{size: int64(p.uint(1)), mtimeMS: int64(p.uint(2))}
+		ver := p.uint(3)
 		if p.err != nil {
 			return fmt.Errorf("blobs row: %w", p.err)
 		}
 		l.blobs.known[r[0]] = seen
+		l.ver = max(l.ver, ver) // a clock set back must not make the next version older
 	}
 	return nil
 }
@@ -109,6 +115,7 @@ func (l *loader) listBlobs() error {
 			l.blobs.queue[p] = true
 		}
 	}
+	l.st.setBlobs(len(l.blobs.queue), l.blobs.problem())
 	return nil
 }
 
@@ -133,19 +140,25 @@ func readBlob(path string, stored blobSeen, known bool) (data []byte, seen blobS
 		return nil, seen, fmt.Errorf("read: %w", err)
 	}
 	defer f.Close()
-	data = make([]byte, 0, st.Size()+1)
-	buf := bytes.NewBuffer(data)
-	if _, err := io.Copy(buf, io.LimitReader(f, st.Size()+1)); err != nil {
-		return nil, seen, fmt.Errorf("read: %w", err)
+	data, err = readWhole(f, st)
+	return data, seen, err
+}
+
+// readWhole reads a file that is still the one of st when it ends.
+func readWhole(f *os.File, st fs.FileInfo) ([]byte, error) {
+	data := make([]byte, st.Size()+1) // a byte more: to see that the file has grown
+	n, err := io.ReadFull(f, data)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("read: %w", err)
 	}
 	after, err := f.Stat()
 	if err != nil {
-		return nil, seen, fmt.Errorf("stat: %w", err)
+		return nil, fmt.Errorf("stat: %w", err)
 	}
-	if int64(buf.Len()) != st.Size() || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) || !os.SameFile(st, after) {
-		return nil, seen, errBlobMoved
+	if int64(n) != st.Size() || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) || !os.SameFile(st, after) {
+		return nil, errBlobMoved
 	}
-	return buf.Bytes(), seen, nil
+	return data[:n], nil
 }
 
 // sendBlobs stores the queued files, at most budget bytes of them. A failure does not stop the loading of
@@ -162,11 +175,12 @@ func (l *loader) sendBlobs(budget int64) error {
 		if budget <= 0 {
 			break
 		}
-		if fail, ok := l.blobs.failed[path]; ok && l.now().Sub(fail.at) < blobRetry {
+		fail := l.blobs.failed[path]
+		if !fail.at.IsZero() && l.now().Sub(fail.at) < blobRetry {
 			continue
 		}
 		stored, known := l.blobs.known[path]
-		data, seen, err := readBlob(path, stored, known)
+		data, seen, err := l.blobs.read(path, stored, known)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			l.blobs.done(path)
@@ -174,17 +188,20 @@ func (l *loader) sendBlobs(budget int64) error {
 		case errors.Is(err, errBlobMoved):
 			continue
 		case err != nil:
-			l.blobFailed(err, path)
+			l.blobFailed(err, blobFailure{at: l.now()}, path)
 			continue
 		case data == nil:
 			l.blobs.done(path)
 			continue
 		}
 		budget -= int64(len(data))
-		if len(b.paths) > 0 && (b.body.Len()+len(data) > blobBatch || len(b.paths) == blobRows) && !l.storeBlobs(&b) {
+		if len(b.paths) > 0 && (fail.alone || b.body.Len()+len(data) > blobBatch) && !l.storeBlobs(&b) {
 			return nil // the server refuses or is away: the next pass goes on with the other files
 		}
 		b.add(path, data, seen, l.nextVer())
+		if fail.alone && !l.storeBlobs(&b) {
+			return nil
+		}
 	}
 	if len(b.paths) > 0 && !l.storeBlobs(&b) {
 		return nil // the files wait in the queue, the failure is in the state
@@ -192,32 +209,34 @@ func (l *loader) sendBlobs(budget int64) error {
 	return nil
 }
 
-// sendAllBlobs stores the whole queue, for --once: a file that fails or grows is left to the next run.
+// sendAllBlobs stores the whole queue, for --once. A file that grows is left to the next run; one that fails is an
+// error after the others are stored.
 func (l *loader) sendAllBlobs() error {
-	for before := math.MaxInt; len(l.blobs.queue) < before; {
-		before = len(l.blobs.queue)
+	for before := -1; l.blobs.moves != before; {
+		before = l.blobs.moves
 		if err := l.sendBlobs(math.MaxInt64); err != nil {
 			return err
 		}
 	}
+	if text := l.blobs.problem(); text != "" {
+		return fmt.Errorf("tool results and subagent metadata: %s", text)
+	}
 	if n := len(l.blobs.queue); n > 0 {
-		l.logf("%d tool results and subagent metadata files are not stored", n)
+		l.logf("%d tool results and subagent metadata files changed while read and are not stored", n)
 	}
 	return nil
 }
 
 // blobFailed keeps the files for another try and logs an error not seen on the first of them before.
-func (l *loader) blobFailed(err error, paths ...string) {
-	text := err.Error()
-	for _, p := range paths {
-		if l.blobs.failed[p].text != text {
-			l.logf("%v (again in %s)", err, blobRetry)
-			break
-		}
+func (l *loader) blobFailed(err error, fail blobFailure, paths ...string) {
+	fail.text = err.Error()
+	if l.blobs.failed[paths[0]].text != fail.text {
+		l.logf("%v (again in %s)", err, blobRetry)
 	}
 	for _, p := range paths {
-		l.blobs.failed[p] = blobFailure{text: text, at: l.now()}
+		l.blobs.failed[p] = fail
 	}
+	l.blobs.moves++
 }
 
 // blobInsert — the rows of one insert in RowBinary.
@@ -253,7 +272,12 @@ func (l *loader) storeBlobs(b *blobInsert) bool {
 	err := l.srv.post(context.Background(), q, bytes.NewReader(b.body.Bytes()),
 		url.Values{"query_id": {l.queryID()}, "async_insert": {"0"}, "wait_end_of_query": {"1"}}, nil, blobTimeout)
 	if err != nil {
-		l.blobFailed(fmt.Errorf("insert blobs: %w", err), b.paths...)
+		fail := blobFailure{at: l.now(), alone: true}
+		var refused *chError
+		if len(b.paths) > 1 && errors.As(err, &refused) {
+			fail.at = time.Time{}
+		}
+		l.blobFailed(fmt.Errorf("insert blobs: %w", err), fail, b.paths...)
 	} else {
 		for i, p := range b.paths {
 			l.blobs.known[p] = b.seen[i]

@@ -116,8 +116,9 @@ refused and nothing changes. The files get the current time, or Claude Code woul
   --to DIR      the same tree below DIR, paths from the home folder
   --list        write nothing; print path, size and sha256 of every file as the database holds it
                 (TSV, the transcript first). It also names files deleted from disk before the rest
-A transcript loaded in part is refused. The loader need not run. Exit: 0 done, 2 usage or no such
-session, 4 refused or a read or write error.
+A transcript loaded in part is refused. The loader need not run, but it must have stored the files: look at
+blobs_left in its state file. Other files of a session folder, such as its title, are not stored.
+Exit: 0 done, 2 usage or no such session, 4 refused, no answer of the database, a read or write error.
 
 Roles: user — typed by the human; ask — the human's answer in a question
 dialog; peer — a message from another session; agent — the agent's text;

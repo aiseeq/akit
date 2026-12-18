@@ -23,6 +23,9 @@ func TestBlobs(t *testing.T) {
 			if got := r.URL.Query().Get("param_prefix"); got != `/s/tab\there/` {
 				t.Errorf("prefix %q", got)
 			}
+			if !strings.Contains(string(q), "argMax(size, ver), argMax(sha256, ver)") {
+				t.Errorf("not the newest version: %s", q)
+			}
 			io.WriteString(w, "/s/tab\\there/x.txt\t6\t"+want+"\n")
 		case "unknown:blob":
 			if r.URL.Query().Get("param_sum") != want || !strings.HasSuffix(string(q), "FORMAT RawBLOB") {

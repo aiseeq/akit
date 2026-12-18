@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"math/rand/v2"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // heldSet is a restorer over files given as content, the first path the transcript.
@@ -149,12 +153,19 @@ func TestRestoreRefuses(t *testing.T) {
 			r.files[2].open = func() (io.ReadCloser, error) { return nil, cut }
 		}, "cut"},
 		{"a name taken meanwhile", func(t *testing.T, r *restorer, paths []string) {
-			open := r.main.open // the transcript is read last, after the others were compared
+			putOld(t, paths[2], "{\"a\":1}") // in place already: keeps its time
+			open := r.main.open              // the transcript is read last, after the others were compared
 			r.main.open = func() (io.ReadCloser, error) {
 				putFile(t, paths[4], "mine")
 				return open()
 			}
 		}, "put in place"},
+		{"stopped before the files are placed", func(_ *testing.T, r *restorer, _ []string) {
+			ctx, stop := context.WithCancel(r.ctx)
+			r.ctx = ctx
+			open := r.main.open
+			r.main.open = func() (io.ReadCloser, error) { stop(); return open() }
+		}, "stopped, nothing is written"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, root, paths, content := restoreCase(t)
@@ -166,7 +177,10 @@ func TestRestoreRefuses(t *testing.T) {
 				t.Fatalf("error %v, want %q", err, c.want)
 			}
 			if c.name == "a name taken meanwhile" {
-				before = []string{paths[4] + "=mine"}
+				before = slices.Sorted(slices.Values(append(before, filepath.Dir(paths[4])+"/", paths[4]+"=mine")))
+				if st, err := os.Stat(paths[2]); err != nil || time.Since(st.ModTime()) < time.Hour {
+					t.Errorf("a refusal changed the time of a file in place: %v, error %v", st.ModTime(), err)
+				}
 			}
 			if after := treeNames(t, root); !slices.Equal(before, after) {
 				t.Fatalf("files before %q, after %q", before, after)
@@ -175,13 +189,26 @@ func TestRestoreRefuses(t *testing.T) {
 	}
 }
 
-// treeNames is the files below dir as "path=content", a link as its target.
+func putOld(t *testing.T, path, data string) {
+	t.Helper()
+	putFile(t, path, data)
+	old := time.Now().AddDate(0, 0, -20)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// treeNames is what is below dir: a file as "path=content", a link as its target, a folder as "path/".
 func treeNames(t *testing.T, dir string) []string {
 	t.Helper()
 	var out []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			out = append(out, p+"/")
+			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			target, err := os.Readlink(p)
@@ -195,6 +222,7 @@ func treeNames(t *testing.T, dir string) []string {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -282,6 +310,8 @@ func TestLiveRestore(t *testing.T) {
 		return strings.Join(out, "\n")
 	}
 	feed()
+	putFile(t, filepath.Join(session, "tool-results", "b1.txt"), "the second version\n")
+	feed()
 	before := held()
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", db)
@@ -326,4 +356,103 @@ func TestLiveRestore(t *testing.T) {
 		t.Fatalf("the tables before:\n%s\nafter the files came back:\n%s", before, after)
 	}
 	tl(exitUsage, "90000000-0000-4000-8000-000000000778")
+}
+
+// A second restore of the session waits for the first: it must not take the files placed by then for its own.
+func TestRestoreWaitsForAnother(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	first, second := heldSet(t, e, "", paths, content), heldSet(t, e, "", paths, content)
+	reading, goOn := make(chan struct{}), make(chan struct{})
+	open := first.main.open
+	first.main.open = func() (io.ReadCloser, error) {
+		close(reading)
+		<-goOn
+		return open()
+	}
+	done := make(chan error, 2)
+	go func() { done <- first.restore(io.Discard) }()
+	<-reading
+
+	short, cancel := context.WithTimeout(t.Context(), 3*lockPoll)
+	defer cancel()
+	stopped := heldSet(t, e, "", paths, content)
+	stopped.ctx = short
+	if err := stopped.restore(io.Discard); err == nil || !strings.Contains(err.Error(), "another restore") {
+		t.Fatalf("a restore beside another ended with %v", err)
+	}
+	opened := make(chan struct{}, 1)
+	second.files[0].open = func() (io.ReadCloser, error) {
+		opened <- struct{}{}
+		return nil, errors.New("read while another restore runs")
+	}
+	go func() { done <- second.restore(io.Discard) }()
+	close(goOn)
+	var failed []string
+	for range 2 {
+		if err := <-done; err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) != 1 || !strings.Contains(failed[0], "is there already") || len(opened) != 0 {
+		t.Fatalf("errors %q", failed)
+	}
+	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("files %q, want %q", got, content)
+	}
+}
+
+// What somebody else has put under the name of a placed file since is not taken back.
+func TestTakeBackLeavesForeign(t *testing.T) {
+	dir := t.TempDir()
+	var linked []staged
+	for _, name := range []string{"ours", "foreign", "gone"} {
+		s := staged{dest: filepath.Join(dir, name), tmp: filepath.Join(dir, name+".tmp")}
+		putFile(t, s.tmp, "x")
+		if err := os.Link(s.tmp, s.dest); err != nil {
+			t.Fatal(err)
+		}
+		linked = append(linked, s)
+	}
+	for _, s := range linked[1:] {
+		if err := os.Remove(s.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putFile(t, linked[1].dest, "x")
+	if err := takeBack(linked); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"foreign", "foreign.tmp", "gone.tmp", "ours.tmp"}
+	var got []string
+	for p := range tree(t, dir) {
+		got = append(got, filepath.Base(p))
+	}
+	if slices.Sort(got); !slices.Equal(got, want) {
+		t.Fatalf("left %q, want %q", got, want)
+	}
+}
+
+func TestNewestByPath(t *testing.T) {
+	rows := []transcriptdb.File{{Path: "a", ID: 1, LoadedMS: 5}, {Path: "a", ID: 2, LoadedMS: 9}, {Path: "a", ID: 3, LoadedMS: 7}, {Path: "b", ID: 4}}
+	got := newestByPath(rows)
+	if len(got) != 2 || got["a"].ID != 2 || got["b"].ID != 4 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A database that does not answer is not a session that does not exist: a caller that cleans up tells them apart.
+func TestRestoreExitCodes(t *testing.T) {
+	e := fakeHome(t)
+	const id = "90000000-0000-4000-8000-000000000778"
+	srv := httptest.NewServer(newFakeCH(t, nil, nil))
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	var errs bytes.Buffer
+	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitUsage {
+		t.Errorf("no such session: code %d, want %d: %s", code, exitUsage, errs.String())
+	}
+	srv.Close()
+	errs.Reset()
+	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead {
+		t.Errorf("no database: code %d, want %d: %s", code, exitRead, errs.String())
+	}
 }

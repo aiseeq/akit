@@ -19,7 +19,7 @@ type stateFile struct {
 	Files     int    `json:"files"`       // files followed
 	Error     string `json:"error"`       // the last error, empty when the last attempt succeeded
 	WaitError string `json:"wait_error"`  // the last refusal of an insert into wait_complete_files, empty when it goes in
-	BlobsLeft int    `json:"blobs_left"`  // files stored whole that wait to be looked at or stored
+	BlobsLeft *int   `json:"blobs_left"`  // files stored whole that wait to be looked at or stored; null until they are listed
 	BlobError string `json:"blob_error"`  // files stored whole that the last try did not store, empty when none
 	PID       int    `json:"pid"`
 }
@@ -36,7 +36,7 @@ type status struct {
 	files     int
 	err       string
 	waitErr   string
-	blobsLeft int
+	blobsLeft *int
 	blobErr   string
 	dbThrough time.Time
 	home      string
@@ -82,7 +82,7 @@ func (s *status) setWaitError(text string) bool {
 // setBlobs records the queue of the files stored whole and their failure.
 func (s *status) setBlobs(left int, text string) {
 	s.mu.Lock()
-	s.blobsLeft, s.blobErr = left, text
+	s.blobsLeft, s.blobErr = &left, text
 	s.mu.Unlock()
 }
 

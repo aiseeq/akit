@@ -75,6 +75,16 @@ func (h *harness) blobRows() int {
 	return len(h.fake.rows["blobs"])
 }
 
+// left is blobs_left of the state, -1 for null.
+func (h *harness) left(l *loader) int {
+	l.st.mu.Lock()
+	defer l.st.mu.Unlock()
+	if l.st.blobsLeft == nil {
+		return -1
+	}
+	return *l.st.blobsLeft
+}
+
 func sessionDir(home string) string { return strings.TrimSuffix(claudePath(home), ".jsonl") }
 
 // Tool results and the metadata of subagents are stored byte for byte; nothing else of the session folder is.
@@ -111,8 +121,8 @@ func TestBlobsStored(t *testing.T) {
 		t.Fatalf("%d rows, want %d", n, len(want))
 	}
 	h.same(l, claudePath(h.home))
-	if l.st.blobsLeft != 0 || l.st.blobErr != "" {
-		t.Fatalf("state: %d left, error %q", l.st.blobsLeft, l.st.blobErr)
+	if h.left(l) != 0 || l.st.blobErr != "" {
+		t.Fatalf("state: %d left, error %q", h.left(l), l.st.blobErr)
 	}
 	h.pass(l)
 	h.pass(h.loader(nil)) // after a restart
@@ -161,8 +171,8 @@ func TestBlobFailureDoesNotHoldTranscripts(t *testing.T) {
 	l.now = func() time.Time { return now }
 	h.fake.set(func(f *fakeCH) { f.fail["blobs"] = 1 })
 	h.pass(l)
-	if l.st.blobErr == "" || l.st.blobsLeft != 1 || l.st.err != "" {
-		t.Fatalf("state: %d left, blob error %q, error %q", l.st.blobsLeft, l.st.blobErr, l.st.err)
+	if l.st.blobErr == "" || h.left(l) != 1 || l.st.err != "" {
+		t.Fatalf("state: %d left, blob error %q, error %q", h.left(l), l.st.blobErr, l.st.err)
 	}
 	appendTo(t, claudePath(h.home), data[len(data)/2:])
 	other := filepath.Join(sessionDir(h.home), "tool-results", "b4.txt")
@@ -177,8 +187,8 @@ func TestBlobFailureDoesNotHoldTranscripts(t *testing.T) {
 	now = now.Add(time.Second)
 	h.pass(l)
 	h.stored(path, []byte("kept"))
-	if l.st.blobErr != "" || l.st.blobsLeft != 0 {
-		t.Fatalf("state after the retry: %d left, error %q", l.st.blobsLeft, l.st.blobErr)
+	if l.st.blobErr != "" || h.left(l) != 0 {
+		t.Fatalf("state after the retry: %d left, error %q", h.left(l), l.st.blobErr)
 	}
 }
 
@@ -195,8 +205,8 @@ func TestBlobTooLarge(t *testing.T) {
 	l := h.loader(nil)
 	h.pass(l)
 	h.stored(small, []byte("small"))
-	if !strings.Contains(l.st.blobErr, large) || l.st.blobsLeft != 1 {
-		t.Fatalf("state: %d left, error %q", l.st.blobsLeft, l.st.blobErr)
+	if !strings.Contains(l.st.blobErr, large) || h.left(l) != 1 {
+		t.Fatalf("state: %d left, error %q", h.left(l), l.st.blobErr)
 	}
 }
 
@@ -219,10 +229,19 @@ func TestBlobBudget(t *testing.T) {
 	}
 }
 
-// inotify finds a tool result in a folder made after the start without a listing.
+// inotify finds a tool result without a listing, in a folder made after the start and in one that was there.
 func TestBlobSeenByInotify(t *testing.T) {
+	for _, there := range []bool{false, true} {
+		t.Run(fmt.Sprintf("folder there %t", there), func(t *testing.T) { blobSeenByInotify(t, there) })
+	}
+}
+
+func blobSeenByInotify(t *testing.T, there bool) {
 	h := newHarness(t)
 	write(t, claudePath(h.home), sample(t, "claude.jsonl"))
+	if there {
+		write(t, filepath.Join(sessionDir(h.home), "tool-results", "old.txt"), []byte("old"))
+	}
 	l, paths := h.started(nil)
 	w, err := newWatcher(l.logf)
 	if err != nil {
@@ -243,4 +262,182 @@ func TestBlobSeenByInotify(t *testing.T) {
 	write(t, path, []byte("changed in place"))
 	h.pass(l)
 	h.stored(path, []byte("changed in place"))
+}
+
+// blobs_left is null until the files are listed and counts them from then on: a zero means all are stored.
+func TestBlobsLeftBeforeFirstPass(t *testing.T) {
+	h := newHarness(t)
+	write(t, filepath.Join(sessionDir(h.home), "tool-results", "1.txt"), []byte("1"))
+	l, _ := h.started(nil)
+	if n := h.left(l); n != 1 {
+		t.Fatalf("%d left after the listing, want 1", n)
+	}
+	if n := h.left(newLoader(l.cfg, h.srv, nil, &h.log, newStatus(""))); n != -1 {
+		t.Fatalf("%d left before the listing, want null", n)
+	}
+}
+
+// One file the server always refuses does not hold the others, neither in passes nor with --once.
+func TestBlobPoison(t *testing.T) {
+	for _, once := range []bool{false, true} {
+		h := newHarness(t)
+		dir := filepath.Join(sessionDir(h.home), "tool-results")
+		for i := range 20 {
+			write(t, filepath.Join(dir, fmt.Sprintf("%02d.txt", i)), []byte("x"))
+		}
+		bad := filepath.Join(dir, "07.txt")
+		h.fake.set(func(f *fakeCH) { f.poison = bad })
+		l := h.loader(nil)
+		if once {
+			if err := l.listBlobs(); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.sendAllBlobs(); err == nil || !strings.Contains(err.Error(), "1 files not stored") {
+				t.Fatalf("error of --once: %v", err)
+			}
+		} else {
+			for range 3 {
+				h.pass(l)
+			}
+		}
+		if n := h.blobRows(); n != 19 || h.left(l) != 1 || l.st.blobErr == "" {
+			t.Fatalf("once %t: %d rows, %d left, error %q", once, n, h.left(l), l.st.blobErr)
+		}
+	}
+}
+
+// While the server does not answer, files are not sent one by one: the whole insert waits for its time.
+func TestBlobServerAway(t *testing.T) {
+	h := newHarness(t)
+	for i := range 3 {
+		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), []byte("x"))
+	}
+	l := h.loader(nil)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	base := l.srv.base
+	l.srv.base = "http://127.0.0.1:1/"
+	if err := l.sendBlobs(blobPass); err != nil {
+		t.Fatal(err)
+	}
+	l.srv.base = base
+	if err := l.sendBlobs(blobPass); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.blobRows(); n != 0 || h.left(l) != 3 {
+		t.Fatalf("%d rows, %d left before the time of the retry", n, h.left(l))
+	}
+	now = now.Add(blobRetry)
+	if err := l.sendBlobs(blobPass); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.blobRows(); n != 3 || h.left(l) != 0 {
+		t.Fatalf("%d rows, %d left after the retry", n, h.left(l))
+	}
+}
+
+// An insert holds no more than blobBatch of files.
+func TestBlobBatch(t *testing.T) {
+	h := newHarness(t)
+	for i := range 5 {
+		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), make([]byte, blobBatch/2-1000))
+	}
+	l := h.loader(nil)
+	h.pass(l)
+	if len(h.fake.blobInserts) != 3 || slices.Max(h.fake.blobInserts) > blobBatch {
+		t.Fatalf("inserts of %v bytes, want 3 of at most %d", h.fake.blobInserts, blobBatch)
+	}
+}
+
+// Content of the same length is stored again when the time of the file moved.
+func TestBlobSameLength(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
+	write(t, path, []byte("one"))
+	l := h.loader(nil)
+	h.pass(l)
+	write(t, path, []byte("two"))
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	h.stored(path, []byte("two"))
+}
+
+// A version stored after the clock was set back and the loader restarted is the newest all the same.
+func TestBlobClockBack(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
+	write(t, path, []byte("first"))
+	ahead := time.Now().Add(24 * time.Hour)
+	l := h.loader(nil)
+	l.now = func() time.Time { return ahead }
+	h.pass(l)
+	write(t, path, []byte("second one"))
+	h.pass(h.loader(nil))
+	h.stored(path, []byte("second one"))
+}
+
+// What is read while the file changes is not stored; the file stays in the queue.
+func TestBlobChangesWhileRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	for name, change := range map[string]func() error{
+		"grown": func() error { return os.WriteFile(path, []byte("first, longer"), 0o600) },
+		"cut":   func() error { return os.Truncate(path, 2) },
+		"rewritten": func() error {
+			return errors.Join(os.WriteFile(path, []byte("other"), 0o600), os.Chtimes(path, time.Now(), time.Now().Add(time.Second)))
+		},
+		"replaced": func() error {
+			return errors.Join(os.Rename(path, path+".old"), os.WriteFile(path, []byte("first"), 0o600))
+		},
+	} {
+		write(t, path, []byte("first"))
+		st, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, err := readWhole(f, st); !errors.Is(err, errBlobMoved) {
+			t.Errorf("%s: read %q, error %v", name, data, err)
+		}
+		f.Close()
+	}
+
+	h := newHarness(t)
+	moving := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
+	write(t, moving, []byte("whole"))
+	l := h.loader(nil)
+	l.blobs.read = func(string, blobSeen, bool) ([]byte, blobSeen, error) { return nil, blobSeen{}, errBlobMoved }
+	h.pass(l)
+	if h.left(l) != 1 || l.st.blobErr != "" || h.blobRows() != 0 {
+		t.Fatalf("%d left, error %q, %d rows", h.left(l), l.st.blobErr, h.blobRows())
+	}
+	l.blobs.read = readBlob
+	h.pass(l)
+	h.stored(moving, []byte("whole"))
+}
+
+// --once stores the files too.
+func TestBlobsOnce(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
+	write(t, path, []byte("once"))
+	l := newLoader(config{home: h.home, db: "tq", once: true, batch: 32 << 20}, h.srv, make(chan struct{}), &h.log, newStatus(""))
+	l.dirs.w = noWatch{}
+	if err := l.once(); err != nil {
+		t.Fatal(err)
+	}
+	h.stored(path, []byte("once"))
 }
