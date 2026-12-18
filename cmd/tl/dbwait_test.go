@@ -1030,11 +1030,11 @@ func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
 
 func TestDBWaitAnswers(t *testing.T) {
 	e, files, _ := waitCorpus(t)
+	local := time.Local
+	time.Local = time.FixedZone("CET", 3600) // before the server starts: its goroutines read the zone with the clock
+	t.Cleanup(func() { time.Local = local })
 	ch := waitServer(t, files)
 	answers := map[string]bool{}
-	local := time.Local
-	time.Local = time.FixedZone("CET", 3600)
-	t.Cleanup(func() { time.Local = local })
 	data, err := os.ReadFile("testdata/waits.json")
 	if err != nil {
 		t.Fatal(err)
