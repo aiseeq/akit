@@ -482,7 +482,7 @@ func (rd *reader) line(raw []byte) {
 	if len(rd.pending) > 0 {
 		if MayHideType(raw) {
 			rd.flushCalls()
-		} else if bytes.Contains(raw, []byte(`"tool_result"`)) && decodeJSON(raw, &rec) == nil {
+		} else if bytes.Contains(raw, []byte(`"tool_result"`)) && decodeRecord(raw, &rec) == nil {
 			rd.resolveCalls(&rec)
 			parsed = true
 		}
@@ -493,9 +493,7 @@ func (rd *reader) line(raw []byte) {
 	if parsed {
 		events, codex, err = parseRecordKind(&rec, raw, rd.claude, rd.codex)
 	} else if rd.commandFn != nil {
-		if err = decodeJSON(raw, &rec); err != nil {
-			err = fmt.Errorf("not a JSON record: %w", err)
-		} else {
+		if err = decodeRecord(raw, &rec); err == nil {
 			events, codex, err = parseRecordKind(&rec, raw, rd.claude, rd.codex)
 		}
 	} else {
@@ -526,7 +524,7 @@ func (rd *reader) rememberCodex(raw []byte) {
 		return
 	}
 	var rec record
-	if decodeJSON(raw, &rec) != nil || rec.Payload == nil {
+	if decodeRecord(raw, &rec) != nil || rec.Payload == nil {
 		return
 	}
 	rd.codex.parse(&rec)
@@ -878,7 +876,7 @@ func (rd *reader) rememberTools(raw []byte) {
 		return
 	}
 	var rec record
-	if decodeJSON(raw, &rec) != nil || rec.Payload != nil {
+	if decodeRecord(raw, &rec) != nil || rec.Payload != nil {
 		return
 	}
 	rd.claude.parse(&rec, raw)

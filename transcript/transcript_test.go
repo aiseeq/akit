@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode"
@@ -26,8 +27,8 @@ func TestParseRecord(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{`no-json`, `{"timestamp":"cut`, `{"timestamp":42}`, `{"message":{"role":42}}`, `{"origin":{"kind":42}}`, `{"attachment":{"type":42}}`, `{"attachment":{"commandMode":42}}`, `{"is_error":42}`} {
-		if _, err := ParseRecord([]byte(raw)); err == nil {
-			t.Errorf("ParseRecord(%s) succeeded unexpectedly", raw)
+		if rec, err := ParseRecord([]byte(raw)); err == nil || !reflect.DeepEqual(rec, Record{}) {
+			t.Errorf("ParseRecord(%s) = %+v, %v, want an empty record and an error", raw, rec, err)
 		}
 	}
 }
@@ -47,6 +48,9 @@ func TestParseBlocks(t *testing.T) {
 	b := blocks[0]
 	if b.Type != "tool_use" || b.Text != "t" || b.ID != "i" || b.ToolUseID != "u" || b.Name != "n" || b.Path != "p" || b.FilePath != "f" || b.Filename != "fn" || string(b.Input) != `{"x":1}` || string(b.Content) != `[1]` || !b.IsError {
 		t.Fatalf("block: %+v", b)
+	}
+	if got, err := ParseBlocks(json.RawMessage(" \t\r\n[{\"text\":\"a\"}]")); err != nil || len(got) != 1 || got[0].Text != "a" {
+		t.Errorf("blocks after white space: %v, %v", got, err)
 	}
 	if _, err := ParseBlocks(json.RawMessage(`[{"text":42}]`)); err == nil {
 		t.Error("invalid block type succeeded unexpectedly")
@@ -557,7 +561,11 @@ func TestParserRecordFieldValidation(t *testing.T) {
 	if _, err := p.Parse([]byte(`{"type":"progress","is_error":42}`)); err != nil {
 		t.Errorf("top-level is_error: %v", err)
 	}
-	evs, err := p.Parse([]byte(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok","path":42}]}}`))
+	evs, err := p.Parse([]byte(`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"},{"type":"text","text":42}]}}`))
+	if err != nil || len(evs) != 0 {
+		t.Errorf("a message with a broken block: events=%+v err=%v, want neither", evs, err)
+	}
+	evs, err = p.Parse([]byte(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok","path":42}]}}`))
 	if err != nil || len(evs) != 1 || evs[0].Role != Out || evs[0].Text != "ok" {
 		t.Errorf("block path should remain ignored: events=%+v err=%v", evs, err)
 	}

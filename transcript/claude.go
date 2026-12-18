@@ -113,8 +113,8 @@ type Block struct {
 // ParseRecord decodes the Claude Code fields exposed by Record. Other fields are ignored.
 func ParseRecord(raw []byte) (Record, error) {
 	var rec Record
-	if err := decodeJSON(raw, &rec); err != nil {
-		return Record{}, fmt.Errorf("transcript: record: %w", err)
+	if err := decodeRecord(raw, &rec); err != nil {
+		return Record{}, fmt.Errorf("transcript: %w", err)
 	}
 	return rec, nil
 }
@@ -127,15 +127,20 @@ func parseBlocks[T any](raw json.RawMessage) ([]T, error) {
 		return nil, nil
 	}
 	var blocks []T
-	if err := decodeJSON(raw, &blocks); err != nil {
+	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return nil, fmt.Errorf("transcript: content blocks: %w", err)
 	}
 	return blocks, nil
 }
 
-// decodeJSON is the one place where records and their blocks are decoded, for the public types and for events. The
-// types differ: Record does not read message.usage, events do not read is_error of a record and path of a block.
-func decodeJSON(raw []byte, dst any) error { return json.Unmarshal(raw, dst) }
+// decodeRecord decodes a line into a Record or into the record of events. The two differ: Record does not read
+// message.usage, events do not read is_error.
+func decodeRecord[T Record | record](raw []byte, rec *T) error {
+	if err := json.Unmarshal(raw, rec); err != nil {
+		return fmt.Errorf("not a JSON record: %w", err)
+	}
+	return nil
+}
 
 // ParseUsage reads the usage object of a Claude Code reply (message.usage) as Reply.Usage has it; null — nil.
 func ParseUsage(raw []byte) (*price.Usage, error) {
@@ -210,8 +215,8 @@ func parseLine(raw []byte, claude *claudeParser, codex *codexParser) ([]Event, e
 
 func parseLineKind(raw []byte, claude *claudeParser, codex *codexParser) ([]Event, bool, error) {
 	var rec record
-	if err := decodeJSON(raw, &rec); err != nil {
-		return nil, false, fmt.Errorf("not a JSON record: %w", err)
+	if err := decodeRecord(raw, &rec); err != nil {
+		return nil, false, err
 	}
 	return parseRecordKind(&rec, raw, claude, codex)
 }
