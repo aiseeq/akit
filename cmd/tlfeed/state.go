@@ -19,6 +19,8 @@ type stateFile struct {
 	Files     int    `json:"files"`       // files followed
 	Error     string `json:"error"`       // the last error, empty when the last attempt succeeded
 	WaitError string `json:"wait_error"`  // the last refusal of an insert into wait_complete_files, empty when it goes in
+	BlobsLeft int    `json:"blobs_left"`  // files stored whole that wait to be looked at or stored
+	BlobError string `json:"blob_error"`  // files stored whole that the last try did not store, empty when none
 	PID       int    `json:"pid"`
 }
 
@@ -34,6 +36,8 @@ type status struct {
 	files     int
 	err       string
 	waitErr   string
+	blobsLeft int
+	blobErr   string
 	dbThrough time.Time
 	home      string
 }
@@ -73,6 +77,13 @@ func (s *status) setWaitError(text string) bool {
 	changed := s.waitErr != text
 	s.waitErr = text
 	return changed
+}
+
+// setBlobs records the queue of the files stored whole and their failure.
+func (s *status) setBlobs(left int, text string) {
+	s.mu.Lock()
+	s.blobsLeft, s.blobErr = left, text
+	s.mu.Unlock()
 }
 
 func (s *status) forHome(home string) {
@@ -118,7 +129,8 @@ func (s *status) write(now time.Time) error {
 		return nil
 	}
 	s.mu.Lock()
-	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, WaitError: s.waitErr, PID: s.pid}
+	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, WaitError: s.waitErr,
+		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, PID: s.pid}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)
 	if err != nil {

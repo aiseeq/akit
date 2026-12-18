@@ -34,6 +34,7 @@ Usage:
   tl [SESSION...] [flags]     events of sessions (default: this session)
   tl --all [flags]            all Claude Code transcripts (default --since 7d)
   tl REF [REF...]              events in full; REF is id:line, id:a-b, id:a..b or id:a,b,c
+  tl restore SESSION [--to DIR | --list]  write a transcript back from the database
   tl --version                 print the build version
   tl --help-json               print machine-readable help
 
@@ -107,6 +108,16 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
   --q N         percentile for --wait, from 1 to 99 (default 50); needs at least
                 3 events for --q 50 and below, 20 above
   Large --wait and --wait-all queries use the graft heavy queue.
+
+restore writes a transcript the database holds to where it was, byte for byte, for --resume: a session with
+its tool-results, its subagents and their metadata, a subagent with its metadata, a codex rollout alone.
+Nothing is written over: a transcript in place, or another file of the set with other content, is
+refused and nothing changes. The files get the current time, or Claude Code would delete them as old.
+  --to DIR      the same tree below DIR, paths from the home folder
+  --list        write nothing; print path, size and sha256 of every file as the database holds it
+                (TSV, the transcript first). It also names files deleted from disk before the rest
+A transcript loaded in part is refused. The loader need not run. Exit: 0 done, 2 usage or no such
+session, 4 refused or a read or write error.
 
 Roles: user — typed by the human; ask — the human's answer in a question
 dialog; peer — a message from another session; agent — the agent's text;
@@ -184,6 +195,8 @@ var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), valueFlags...)
 	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
+	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
+		ValueFlags: []string{"--to"}, Rest: "args", Desc: "write a session, a subagent or a codex rollout back from the database; --list prints what it holds", NoDashdash: true})
 	return help
 }()
 
@@ -202,7 +215,12 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tl: TL_BACKEND=files was removed in v2; tl reads only the database")
 		return exitUsage
 	}
-	opts, err := parseArgs(args, now)
+	restore := len(args) > 0 && args[0] == "restore"
+	var opts options
+	var err error
+	if !restore { // restore has flags of its own
+		opts, err = parseArgs(args, now)
+	}
 	if errors.Is(err, errHelp) {
 		printMasked(stdout, usage)
 		return 0
@@ -227,6 +245,9 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		printMasked(stderr, fmt.Sprintf("tl: %v\n", err))
 	}
 	e := env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME"), sessionID: os.Getenv("CLAUDE_CODE_SESSION_ID"), now: now}
+	if restore {
+		return restoreMain(args[1:], e, stdout, stderr)
+	}
 	return run(opts, e, stdout, stderr)
 }
 

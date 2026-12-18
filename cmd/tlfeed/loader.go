@@ -54,6 +54,7 @@ type loader struct {
 	lockFile      *os.File // the lock of the database, held for the life of the process
 	st            *status
 	batch         batch
+	blobs         blobs // files stored whole (blobs.go)
 	buf           []byte
 	ver           uint64
 	sweep         int
@@ -97,7 +98,7 @@ type cwdResult struct {
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
-	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st,
+	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
@@ -393,7 +394,8 @@ func (l *loader) add(f *file) {
 	}
 }
 
-// listAll — every transcript tl --all --codex --codex-ext reads, with their folders.
+// listAll — every transcript tl --all --codex --codex-ext reads, with their folders; the files stored whole are
+// queued.
 func (l *loader) listAll() ([]string, error) {
 	srcs, err := transcript.AllSources(l.cfg.home, time.Time{}, "", true, true)
 	if err != nil {
@@ -401,6 +403,9 @@ func (l *loader) listAll() ([]string, error) {
 	}
 	ext, err := transcript.CodexRootSources(l.dirs.codexRoots, time.Time{}, time.Time{}, "")
 	if err != nil {
+		return nil, err
+	}
+	if err := l.listBlobs(); err != nil {
 		return nil, err
 	}
 	srcs = append(srcs, ext...)
@@ -1312,7 +1317,7 @@ func (l *loader) report() {
 	l.st.set(lag, n)
 }
 
-// visitAll visits paths in order; a stop request ends it between files.
+// visitAll visits paths in order and queues those of files stored whole; a stop request ends it between files.
 func (l *loader) visitAll(paths []string) error {
 	sort.Strings(paths)
 	for _, p := range paths {
@@ -1320,6 +1325,10 @@ func (l *loader) visitAll(paths []string) error {
 		case <-l.stop:
 			return errStopped
 		default:
+		}
+		if l.dirs.isBlob(p) {
+			l.blobs.queue[p] = true
+			continue
 		}
 		if err := l.visit(p); err != nil {
 			return err

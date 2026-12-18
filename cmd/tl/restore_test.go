@@ -1,0 +1,329 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// heldSet is a restorer over files given as content, the first path the transcript.
+func heldSet(t *testing.T, e env, to string, paths []string, content map[string]string) *restorer {
+	t.Helper()
+	file := func(p string) restoreFile {
+		return restoreFile{path: p, open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content[p])), nil }}
+	}
+	r := &restorer{ctx: t.Context(), e: e, to: to, main: file(paths[0])}
+	for _, p := range paths[1:] {
+		r.files = append(r.files, file(p))
+	}
+	return r
+}
+
+// tree is every file below dir with its content.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		out[p] = string(data)
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func putFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restoreCase(t *testing.T) (e env, root string, paths []string, content map[string]string) {
+	t.Helper()
+	e = env{home: t.TempDir(), now: time.Now()}
+	root = filepath.Join(e.home, ".claude", "projects")
+	session := filepath.Join(root, "-p", "50000000-0000-4000-8000-000000000001")
+	content = map[string]string{
+		session + ".jsonl": "{}\n{}\n",
+		filepath.Join(session, "subagents", "agent-a.jsonl"):      "{}\n",
+		filepath.Join(session, "subagents", "agent-a.meta.json"):  "{\"a\":1}",
+		filepath.Join(session, "tool-results", "b1.txt"):          "one\x00\xff",
+		filepath.Join(session, "tool-results", "zz-the-last.txt"): "",
+	}
+	paths = slices.Sorted(maps.Keys(content))
+	i := slices.Index(paths, session+".jsonl")
+	paths = append([]string{paths[i]}, slices.Delete(slices.Clone(paths), i, i+1)...)
+	return e, root, paths, content
+}
+
+func TestRestoreWritesAll(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	var out bytes.Buffer
+	// a tool result is in place already, old: it stays and gets the time of now
+	old := time.Now().AddDate(0, 0, -20)
+	putFile(t, paths[3], content[paths[3]])
+	if err := os.Chtimes(paths[3], old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := heldSet(t, e, "", paths, content).restore(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("restored %q, want %q", got, content)
+	}
+	for _, p := range paths {
+		if st, err := os.Stat(p); err != nil || time.Since(st.ModTime()) > time.Minute {
+			t.Errorf("%s: time %v, error %v", p, st.ModTime(), err)
+		}
+	}
+	if want := "restored 5 files, 21 bytes: " + paths[0] + "\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
+	}
+}
+
+func TestRestoreToFolder(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	for _, p := range paths {
+		putFile(t, p, "live "+content[p]) // the files in place do not matter
+	}
+	before, to := tree(t, root), t.TempDir()
+	if err := heldSet(t, e, to, paths, content).restore(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for p, data := range content {
+		rel, err := filepath.Rel(e.home, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[filepath.Join(to, rel)] = data
+	}
+	if got := tree(t, to); !maps.Equal(got, want) {
+		t.Fatalf("restored %q, want %q", got, want)
+	}
+	if !maps.Equal(tree(t, root), before) {
+		t.Fatal("the files in place changed")
+	}
+}
+
+// What is on disk stays as it was, and nothing is added beside it.
+func TestRestoreRefuses(t *testing.T) {
+	cut := errors.New("cut")
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, r *restorer, paths []string)
+		want  string
+	}{
+		{"transcript in place", func(t *testing.T, _ *restorer, paths []string) { putFile(t, paths[0], "{}\n{}\n") }, "is there already"},
+		{"transcript is a dead link", func(t *testing.T, _ *restorer, paths []string) {
+			if err := os.MkdirAll(filepath.Dir(paths[0]), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/nowhere/x", paths[0]); err != nil {
+				t.Fatal(err)
+			}
+		}, "is there already"},
+		{"other content", func(t *testing.T, _ *restorer, paths []string) { putFile(t, paths[4], "mine") }, "with other content"},
+		{"a file does not read", func(_ *testing.T, r *restorer, _ []string) {
+			r.files[2].open = func() (io.ReadCloser, error) { return nil, cut }
+		}, "cut"},
+		{"a name taken meanwhile", func(t *testing.T, r *restorer, paths []string) {
+			open := r.main.open // the transcript is read last, after the others were compared
+			r.main.open = func() (io.ReadCloser, error) {
+				putFile(t, paths[4], "mine")
+				return open()
+			}
+		}, "put in place"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, root, paths, content := restoreCase(t)
+			r := heldSet(t, e, "", paths, content)
+			c.setup(t, r, paths)
+			before := treeNames(t, root)
+			err := r.restore(io.Discard)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error %v, want %q", err, c.want)
+			}
+			if c.name == "a name taken meanwhile" {
+				before = []string{paths[4] + "=mine"}
+			}
+			if after := treeNames(t, root); !slices.Equal(before, after) {
+				t.Fatalf("files before %q, after %q", before, after)
+			}
+		})
+	}
+}
+
+// treeNames is the files below dir as "path=content", a link as its target.
+func treeNames(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			out = append(out, p+"->"+target)
+			return err
+		}
+		data, err := os.ReadFile(p)
+		out = append(out, p+"="+string(data))
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestRestoreArgs(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		want restoreOptions
+		err  string
+	}{
+		{"abc", restoreOptions{id: "abc"}, ""},
+		{"--to d abc", restoreOptions{id: "abc", to: "d"}, ""},
+		{"abc --to=d", restoreOptions{id: "abc", to: "d"}, ""},
+		{"abc --list", restoreOptions{id: "abc", list: true}, ""},
+		{"", restoreOptions{}, "needs a SESSION"},
+		{"--list", restoreOptions{}, "needs a SESSION"},
+		{"abc def", restoreOptions{}, "one SESSION"},
+		{"abc --to", restoreOptions{}, "needs a folder"},
+		{"abc --to=", restoreOptions{}, "needs a folder"},
+		{"abc --list --to d", restoreOptions{}, "writes nothing"},
+		{"abc --force", restoreOptions{}, "unknown flag --force"},
+	} {
+		got, err := parseRestoreArgs(strings.Fields(c.args))
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%q: error %v, want %q", c.args, err, c.err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%q: %+v %v, want %+v", c.args, got, err, c.want)
+		}
+	}
+}
+
+// The whole way against a live server: the loader stores a session, a subagent and a rollout; they go from disk and
+// come back byte for byte; the loader then knows them again and loads no line twice.
+func TestLiveRestore(t *testing.T) {
+	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
+		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
+	}
+	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	e := fakeHome(t)
+	const id = "90000000-0000-4000-8000-000000000777"
+	session := filepath.Join(e.home, ".claude", "projects", "-home-x-restore", id)
+	rollout := filepath.Join(e.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
+		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
+	at := time.Now().UTC().Add(-time.Hour)
+	sub := filepath.Join(session, "subagents", "agent-a1b2c3d4e5f60718.jsonl")
+	writeWorkFile(t, session+".jsonl", []string{workRecord(t, "user", at, "FIRST", ""), workRecord(t, "user", at.Add(time.Minute), "SECOND", "")})
+	writeWorkFile(t, sub, []string{workRecord(t, "user", at, "BRIEF", "")})
+	putFile(t, strings.TrimSuffix(sub, ".jsonl")+".meta.json", `{"agentType":"general-purpose","description":"d"}`)
+	large := make([]byte, 20<<20)
+	src := rand.NewChaCha8([32]byte{1})
+	if _, err := src.Read(large); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(session, "tool-results", "large.txt"), string(large))
+	putFile(t, filepath.Join(session, "tool-results", "b1.txt"), "a\tb\\n\x00\xff\n")
+	putFile(t, filepath.Join(session, "tool-results", "empty.txt"), "")
+	putFile(t, rollout, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"01a172ac-0000-7000-8000-000000000001","cwd":"/x"}}`+"\n")
+
+	bin := filepath.Join(t.TempDir(), "tlfeed")
+	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
+		t.Fatalf("build tlfeed: %v\n%s", err, out)
+	}
+	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
+	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
+	run := t.TempDir()
+	feed := func() {
+		t.Helper()
+		cmd := exec.Command(bin, "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")
+		cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+run, "XDG_STATE_HOME="+run)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("tlfeed: %v\n%s", err, out)
+		}
+	}
+	held := func() string {
+		t.Helper()
+		var out []string
+		for _, q := range []string{"SELECT groupArray((file_id, path, lines, ingested)) FROM (SELECT * FROM " + db + ".files FINAL ORDER BY path)",
+			"SELECT count(), uniqExact(file_id, line) FROM " + db + ".raw", "SELECT count() FROM " + db + ".events",
+			"SELECT count() FROM " + db + ".usage_log", "SELECT count() FROM " + db + ".blobs FINAL"} {
+			out = append(out, liveQuery(t, base, q))
+		}
+		return strings.Join(out, "\n")
+	}
+	feed()
+	before := held()
+	t.Setenv("TL_CLICKHOUSE_URL", base)
+	t.Setenv("TL_CLICKHOUSE_DB", db)
+	tl := func(want int, args ...string) string {
+		t.Helper()
+		var out, errs bytes.Buffer
+		if code := restoreMain(args, e, &out, &errs); code != want {
+			t.Fatalf("tl restore %q: code %d, want %d: %s", args, code, want, errs.String())
+		}
+		return out.String() + errs.String()
+	}
+	root := filepath.Join(e.home, ".claude", "projects", "-home-x-restore")
+	files, fighter := tree(t, root), tree(t, filepath.Dir(rollout))
+	if msg := tl(exitRead, id); !strings.Contains(msg, "is there already") {
+		t.Fatalf("over a live transcript: %s", msg)
+	}
+	list := strings.Split(strings.TrimSpace(tl(0, id, "--list")), "\n")
+	if len(list) != len(files) || !strings.HasPrefix(list[0], session+".jsonl\t") {
+		t.Fatalf("list of %d files: %q", len(files), list)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rollout); err != nil {
+		t.Fatal(err)
+	}
+	feed() // the loader sees them gone
+	tl(0, sub)
+	if got := tree(t, root); len(got) != 2 || got[sub] != files[sub] {
+		t.Fatalf("a subagent alone: %d files", len(got))
+	}
+	tl(0, id[:8])
+	if got := tree(t, root); !maps.Equal(got, files) {
+		t.Fatalf("restored %q, want %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(files)))
+	}
+	tl(0, "01a172ac-0000-7000-8000-000000000001")
+	if got := tree(t, filepath.Dir(rollout)); !maps.Equal(got, fighter) {
+		t.Fatal("the rollout came back different")
+	}
+	feed()
+	if after := held(); after != before {
+		t.Fatalf("the tables before:\n%s\nafter the files came back:\n%s", before, after)
+	}
+	tl(exitUsage, "90000000-0000-4000-8000-000000000778")
+}

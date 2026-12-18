@@ -49,7 +49,8 @@ Sources are the files tl --all --codex --codex-ext reads: Claude Code transcript
 the rollouts of worker codex sessions under --home (kind codex), and the rollouts under the Codex
 session folders listed in --home/.config/akit/codex-roots (kind codex-ext; one folder per line, globs
 and ~/ allowed, # comments; without the file ~/.codex/sessions). The
-file is read at start: a change takes a restart. The project of codex-ext is its cwd named as a
+file is read at start: a change takes a restart. Beside the transcripts the loader stores whole the files
+tl restore needs: <session>/tool-results/* and <session>/subagents/*.meta.json, up to 256 MiB each. The project of codex-ext is its cwd named as a
 Claude Code project folder.
 
 One loader per database: follow, --once and --materialize hold a lock (flock) on
@@ -84,7 +85,7 @@ Flags:
   -h, --help       this help
 
 State file fields: heartbeat, db_through (start of the last successful pass with lag_bytes zero),
-home (transcript root), last_row_at (when a line was last inserted), lag_bytes (complete lines not
+home (transcript root), blobs_left and blob_error (files stored whole: waiting, and the last failure), last_row_at (when a line was last inserted), lag_bytes (complete lines not
 yet confirmed by the server), files, error (last error or empty), pid.
 `
 

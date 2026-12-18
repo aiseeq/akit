@@ -368,6 +368,20 @@ ORDER BY seq
 TTL at + INTERVAL 100 DAY DELETE
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 10000;
 
+-- Files kept beside the transcripts (blobs.go), whole: tl restore writes them back. Another content at the same path is
+-- another row; the one with the largest ver is the file as last seen. Rows of files gone from disk stay.
+CREATE TABLE IF NOT EXISTS {db}.blobs
+(
+    path String,
+    sha256 String,                        -- of data, in hex
+    size UInt64,
+    mtime DateTime64(3, 'UTC'),
+    data String CODEC(ZSTD(3)),
+    ver UInt64
+)
+ENGINE = ReplacingMergeTree(ver)
+ORDER BY (path, sha256);
+
 CREATE OR REPLACE VIEW {db}.usage_hourly AS
 SELECT toStartOfHour(ts) AS hour, file_id, session, cwd, model, fast, geo, account, prompt_id,
     sum(d_in) AS d_in, sum(d_out) AS d_out, sum(d_cr) AS d_cr, sum(d_cw) AS d_cw, sum(d_cw5m) AS d_cw5m, sum(d_cw1h) AS d_cw1h

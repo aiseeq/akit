@@ -10,7 +10,9 @@ import (
 )
 
 func TestMachineHelp(t *testing.T) {
-	clihelp.CheckSource(t, ".", machineHelp, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
+	root, restore := machineHelp, machineHelp // each command has its own flags and parser
+	root.Commands, restore.Commands = root.Commands[:1], root.Commands[1:]
+	clihelp.CheckSource(t, ".", root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
 	if machineHelp.Commands[0].Rest != "args" || !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe positional session or reference arguments")
 	}
@@ -22,12 +24,24 @@ func TestMachineHelp(t *testing.T) {
 	}
 	values := map[string]string{"--role": "user", "--since": "1h", "--until": "1h", "--gap": "1m", "--key-gap": "1m", "--grep": "x", "--raw": "x", "-C": "0", "--project": "x", "--wait": "go", "--q": "50", "--max": "1", "--width": "1"}
 	companions := map[string][]string{"--gap": {"--all", "--worktime", "--grep", "x"}, "--key-gap": {"--all", "--worktime", "--grep", "x"}, "--q": {"--wait", "go"}}
-	clihelp.CheckFlags(t, machineHelp, func(f string) []string { return tlFlagArgs(f, values, companions) }, func(f string) []string { return tlMissingArgs(f, companions) }, func(a []string) error {
+	clihelp.CheckFlags(t, root, func(f string) []string { return tlFlagArgs(f, values, companions) }, func(f string) []string { return tlMissingArgs(f, companions) }, func(a []string) error {
 		_, e := parseArgs(a, time.Now())
 		if errors.Is(e, errHelp) || errors.Is(e, errHelpJSON) {
 			return nil
 		}
 		return e
+	})
+	clihelp.CheckSource(t, ".", restore, []string{"parseRestoreArgs"}, map[string]string{"-": "prefix used to identify flags"})
+	clihelp.CheckFlags(t, restore, func(f string) []string {
+		if f == "--to" {
+			return []string{"id", f, "dir"}
+		}
+		return []string{"id", f}
+	}, func(f string) []string { return []string{"id", f} }, func(a []string) error {
+		if _, err := parseRestoreArgs(a); !errors.Is(err, errHelp) {
+			return err
+		}
+		return nil
 	})
 	clihelp.CheckHelpJSON(t, "tl", main)
 }

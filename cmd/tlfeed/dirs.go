@@ -31,6 +31,7 @@ type dirs struct {
 	// codexRoots — the Codex session folders outside worker (transcript.CodexRoots), globs; codexBases — the
 	// folder of each before its first glob character, polled and watched as a root
 	codexRoots, codexBases []string
+	blobs                  []string // blobPatterns: files stored whole
 	w                      watcher
 	logf                   func(string, ...any)
 	now                    func() time.Time
@@ -157,7 +158,8 @@ func newDirs(home string, logf func(string, ...any)) *dirs {
 			d.codexBases = append(d.codexBases, base)
 		}
 	}
-	for _, p := range patterns {
+	d.blobs = blobPatterns(home)
+	for _, p := range slices.Concat(patterns, d.blobs) {
 		d.pats = append(d.pats, strings.Split(p, string(filepath.Separator)))
 	}
 	d.claude = filepath.Join(home, ".claude", "projects")
@@ -166,7 +168,7 @@ func newDirs(home string, logf func(string, ...any)) *dirs {
 	return d
 }
 
-// match: full — path is a transcript name; prefix — a folder on the way to one.
+// match: full — path is a transcript name or a file stored whole; prefix — a folder on the way to one.
 func (d *dirs) match(path string) (full, prefix bool) {
 	segs := strings.Split(path, string(filepath.Separator))
 	for _, p := range d.pats {
@@ -256,7 +258,7 @@ func (d *dirs) glob(pat string) []string {
 
 // watchClaude watches the folders of the Claude project tree that exist now.
 func (d *dirs) watchClaude() {
-	for _, pat := range []string{"*", filepath.Join("*", "*"), filepath.Join("*", "*", "subagents")} {
+	for _, pat := range []string{"*", filepath.Join("*", "*"), filepath.Join("*", "*", "subagents"), filepath.Join("*", "*", "tool-results")} {
 		for _, p := range d.glob(pat) {
 			if _, ok := d.known[p]; ok {
 				continue

@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/aiseeq/akit/v2/transcriptdb"
+)
+
+type restoreOptions struct {
+	id, to string
+	list   bool
+}
+
+func parseRestoreArgs(args []string) (restoreOptions, error) {
+	var o restoreOptions
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := strings.Cut(args[i], "=")
+		switch {
+		case name == "-h" || name == "--help":
+			return o, errHelp
+		case args[i] == "--list":
+			o.list = true
+		case name == "--to":
+			if !hasVal {
+				if i++; i == len(args) {
+					return o, errors.New("--to needs a folder")
+				}
+				val = args[i]
+			}
+			if val == "" {
+				return o, errors.New("--to needs a folder")
+			}
+			o.to = val
+		case strings.HasPrefix(args[i], "-"):
+			return o, fmt.Errorf("unknown flag %s of restore", name)
+		case o.id != "":
+			return o, errors.New("restore takes one SESSION")
+		default:
+			o.id = args[i]
+		}
+	}
+	if o.id == "" {
+		return o, errors.New("restore needs a SESSION")
+	}
+	if o.list && o.to != "" {
+		return o, errors.New("--list writes nothing: no --to with it")
+	}
+	return o, nil
+}
+
+// restoreMain runs tl restore. Its output is paths and sums, so it is not masked; an error may quote the argument,
+// so it is.
+func restoreMain(args []string, e env, stdout, stderr io.Writer) int {
+	fail := func(code int, err error) int {
+		printMasked(stderr, fmt.Sprintf("tl: restore: %v\n", err))
+		return code
+	}
+	o, err := parseRestoreArgs(args)
+	if errors.Is(err, errHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		return fail(exitUsage, err)
+	}
+	c, err := newCHClientFromEnv()
+	if err != nil {
+		return fail(exitUsage, err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	r := &restorer{c: c, ctx: ctx, e: e, to: o.to}
+	if err := r.find(o.id); err != nil {
+		return fail(exitUsage, err)
+	}
+	if o.list {
+		err = r.list(stdout)
+	} else {
+		err = r.restore(stdout)
+	}
+	if err != nil {
+		return fail(exitRead, err)
+	}
+	return 0
+}
+
+// restorer writes a transcript and the files that belong to it from the database to where they were. The database is
+// asked whatever the state of the loader: what it holds does not change when the loader is down.
+type restorer struct {
+	c     *chClient
+	ctx   context.Context
+	e     env
+	to    string
+	main  restoreFile
+	files []restoreFile // the others, by path
+}
+
+type restoreFile struct {
+	path string // where it was
+	open func() (io.ReadCloser, error)
+}
+
+// find collects the files of the transcript id names: of a session also its tool results and its subagents, with
+// their metadata; of a subagent its metadata.
+func (r *restorer) find(id string) error {
+	ctx, cancel := context.WithTimeout(r.ctx, dbQueryTimeout)
+	defer cancel()
+	d := &dbPath{c: r.c, ctx: ctx, opts: options{args: []string{id}}, e: r.e}
+	if err := d.loadFiles(); err != nil {
+		return err
+	}
+	path, err := d.find(id)
+	if err != nil {
+		return err
+	}
+	dir := strings.TrimSuffix(path, ".jsonl") + string(filepath.Separator)
+	rows, err := r.c.Files(ctx, "path = {path:String} OR startsWith(path, {dir:String})",
+		map[string]string{"path": chString(path), "dir": chString(dir)})
+	if err != nil {
+		return err
+	}
+	newest := map[string]*transcriptdb.File{}
+	for i := range rows {
+		f := &rows[i]
+		if old, ok := newest[f.Path]; !ok || f.LoadedMS >= old.LoadedMS {
+			newest[f.Path] = f
+		}
+	}
+	found, ok := newest[path]
+	if !ok {
+		return fmt.Errorf("the database has no transcript %s", path)
+	}
+	for p, f := range newest {
+		if f.NeedsDiskRead() {
+			return fmt.Errorf("transcript %s is loaded in part: %d of %d bytes", p, f.Ingested, f.Size)
+		}
+		file := restoreFile{path: p, open: func() (io.ReadCloser, error) { return r.c.OpenRaw(r.ctx, *f) }}
+		if p == path {
+			r.main = file
+		} else {
+			r.files = append(r.files, file)
+		}
+	}
+	var prefix string
+	switch found.Kind {
+	case "claude":
+		prefix = dir
+	case "sub":
+		prefix = strings.TrimSuffix(path, ".jsonl") + ".meta.json"
+	default:
+		return nil
+	}
+	blobs, err := r.c.Blobs(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	for _, b := range blobs {
+		r.files = append(r.files, restoreFile{path: b.Path, open: func() (io.ReadCloser, error) { return r.c.OpenBlob(r.ctx, b) }})
+	}
+	sort.Slice(r.files, func(i, j int) bool { return r.files[i].path < r.files[j].path })
+	return nil
+}
+
+// copyFile writes the content of a file to w and gives its size and sum.
+func copyFile(f restoreFile, w io.Writer) (int64, string, error) {
+	src, err := f.open()
+	if err != nil {
+		return 0, "", err
+	}
+	defer src.Close()
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, sum), src)
+	if err != nil {
+		return 0, "", fmt.Errorf("%s: %w", f.path, err)
+	}
+	return n, hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// list prints path, size and sha256 of every file, the transcript first. The sums are of the bytes the database gives
+// now. All of them are read before the first is printed: a cut list is not printed.
+func (r *restorer) list(w io.Writer) error {
+	var out strings.Builder
+	for _, f := range append([]restoreFile{r.main}, r.files...) {
+		n, sum, err := copyFile(f, io.Discard)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&out, "%s\t%d\t%s\n", tsvEscape(f.path), n, sum)
+	}
+	if _, err := io.WriteString(w, out.String()); err != nil {
+		return fmt.Errorf("write the list: %w", err)
+	}
+	return nil
+}
+
+// dest — where a file goes: where it was, or with --to the same path below that folder, from home.
+func (r *restorer) dest(path string) string {
+	if r.to == "" {
+		return path
+	}
+	if rel, err := filepath.Rel(r.e.home, path); err == nil && filepath.IsLocal(rel) {
+		path = rel
+	}
+	return filepath.Join(r.to, path)
+}
+
+type staged struct {
+	dest, tmp string
+	there     bool // the same content is at dest already
+}
+
+// restore writes all files aside first, then puts them in place, the transcript last: while it is missing the session
+// is not restored. Nothing that exists is written over: link fails on a name that is taken.
+func (r *restorer) restore(w io.Writer) error {
+	main := r.dest(r.main.path)
+	if _, err := os.Lstat(main); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return fmt.Errorf("look at the transcript: %w", err)
+		}
+		return fmt.Errorf("%s is there already; nothing is written", main)
+	}
+	if err := os.MkdirAll(filepath.Dir(main), 0o700); err != nil {
+		return fmt.Errorf("folder of the transcript: %w", err)
+	}
+	// beside the transcript: link works within one file system
+	aside, err := os.MkdirTemp(filepath.Dir(main), ".tl-restore-")
+	if err != nil {
+		return fmt.Errorf("folder for the files aside: %w", err)
+	}
+	defer os.RemoveAll(aside)
+	var set []staged
+	var total int64
+	for i, f := range append(append([]restoreFile{}, r.files...), r.main) {
+		s := staged{dest: r.dest(f.path), tmp: filepath.Join(aside, strconv.Itoa(i))}
+		n, sum, err := writeAside(f, s.tmp)
+		if err != nil {
+			return err
+		}
+		if s.there, err = sameContent(s.dest, sum); err != nil {
+			return err
+		}
+		set, total = append(set, s), total+n
+	}
+	if err := r.ctx.Err(); err != nil {
+		return fmt.Errorf("stopped, nothing is written: %w", err)
+	}
+	if err := place(set); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "restored %d files, %d bytes: %s\n", len(set), total, main)
+	return nil
+}
+
+func writeAside(f restoreFile, tmp string) (int64, string, error) {
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, "", fmt.Errorf("write aside: %w", err)
+	}
+	n, sum, err := copyFile(f, out)
+	if cerr := out.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("write aside: %w", cerr)
+	}
+	return n, sum, err
+}
+
+// sameContent reports whether path is a file with the content of sum; another file there is an error.
+func sameContent(path, sum string) (bool, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("compare with the file in place: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, fmt.Errorf("compare with the file in place: %w", err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != sum {
+		return false, fmt.Errorf("%s is there already with other content; nothing is written", path)
+	}
+	return true, nil
+}
+
+// place links the files to their names; on an error it takes back those it has linked. The files get the time of now,
+// those already there too: Claude Code deletes the old ones when it starts.
+func place(set []staged) (err error) {
+	var linked []staged
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, s := range linked {
+			if rerr := os.Remove(s.dest); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("take back: %w", rerr))
+			}
+		}
+	}()
+	now := time.Now()
+	for _, s := range set {
+		if !s.there {
+			if err := os.MkdirAll(filepath.Dir(s.dest), 0o700); err != nil {
+				return fmt.Errorf("folder: %w", err)
+			}
+			if err := os.Link(s.tmp, s.dest); err != nil {
+				return fmt.Errorf("put in place: %w", err)
+			}
+			linked = append(linked, s)
+		}
+		if err := os.Chtimes(s.dest, now, now); err != nil {
+			return fmt.Errorf("time of the file: %w", err)
+		}
+	}
+	return nil
+}

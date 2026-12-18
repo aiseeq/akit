@@ -101,6 +101,7 @@ var (
 	pairRe        = regexp.MustCompile(`\((\d+),(\d+)\)`)
 	filesSelRe    = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
 	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines, parser_ver FROM \w+\.wait_complete_files FINAL`)
+	blobsSelRe    = regexp.MustCompile(`^SELECT path, argMax\(size, ver\), argMax\(toUnixTimestamp64Milli\(mtime\), ver\) FROM \w+\.blobs GROUP BY path`)
 	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
@@ -192,6 +193,13 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			settings[k] = r.URL.Query().Get(k)
 		}
 		rows := tsvRows(body)
+		if table == "blobs" {
+			var err error
+			if rows, err = blobRowsOf(body); err != nil {
+				http.Error(w, "fake: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		if m := inputRe.FindStringSubmatch(q); m != nil {
 			columns := strings.Count(m[1], ",") + 1
 			for i, row := range rows {
@@ -400,6 +408,10 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case filesSelRe.MatchString(q):
 		for _, row := range f.latestFiles() {
 			fmt.Fprintln(w, escapeRow(row))
+		}
+	case blobsSelRe.MatchString(q):
+		for path, row := range f.latestBlobs() {
+			fmt.Fprintln(w, escapeRow([]string{path, row[2], row[3]}))
 		}
 	case coverageSelRe.MatchString(q):
 		best := map[string][]string{}

@@ -72,6 +72,9 @@ func (l *loader) start() ([]string, error) {
 	if err := l.loadKnown(); err != nil {
 		return nil, err
 	}
+	if err := l.loadKnownBlobs(); err != nil {
+		return nil, err
+	}
 	l.firstKnown += time.Since(started)
 	started = time.Now()
 	if err := l.findAdopt(); err != nil {
@@ -142,6 +145,9 @@ func (l *loader) once() error {
 		adoptStarted := time.Now()
 		err = l.adoptWaits(0)
 		adoptTime = time.Since(adoptStarted)
+	}
+	if err == nil {
+		err = l.sendAllBlobs()
 	}
 	total := time.Since(totalStarted)
 	feed := max(l.firstLoad-l.firstInsertFeed, 0)
@@ -244,7 +250,10 @@ func (l *loader) pass(full bool) error {
 	if complete && !l.needsFullList {
 		l.completePass(boundary)
 	}
-	return l.adoptWaits(adoptBudget)
+	if err := l.adoptWaits(adoptBudget); err != nil {
+		return err
+	}
+	return l.sendBlobs(blobPass)
 }
 
 func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
@@ -290,7 +299,8 @@ func (l *loader) held(want map[string]bool) []string {
 		want[p] = true
 		extra = append(extra, filepath.Dir(p))
 		if f.kind == "claude" {
-			extra = append(extra, strings.TrimSuffix(p, ".jsonl"), filepath.Join(strings.TrimSuffix(p, ".jsonl"), "subagents"))
+			session := strings.TrimSuffix(p, ".jsonl")
+			extra = append(extra, session, filepath.Join(session, "subagents"), filepath.Join(session, "tool-results"))
 		}
 	}
 	sort.Strings(extra)
