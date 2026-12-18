@@ -419,6 +419,16 @@ The `--usage` summary names the transcripts it read. Runs that write no transcri
 `claude -p --no-session-persistence`, are not counted, and `--codex` and `--codex-ext` include
 token counts from Codex rollouts.
 
+`tl restore SESSION` writes a transcript that is gone from disk back from the database, byte for byte, so that the
+session can be resumed: a session with its tool results, subagents and their metadata, a subagent, or a codex
+rollout. It writes nothing over a transcript in place or a file with other content. `--to DIR` writes the tree below
+DIR, `--list` only prints path, size and sha256. Exit 0 done, 2 usage or no such session, 4 refused, no answer of the
+database, a read or write error. `tlfeed` stores the tool results and the metadata beside the transcripts, up to
+256 MiB a file; `blobs_left` in its state file counts those still to be stored.
+
+    tl restore 1a2b3c4d --list             # what the database holds of it
+    tl restore 1a2b3c4d                    # back to where it was
+
 `--open-questions SESSION` prints one row for each question sentence, with its time, `открыт` or
 `закрыт` status, the time of the first user reply for a closed question, an excerpt ending at `?`,
 and a link to the event. Questions are sentences with `?` in the last prose paragraph of a main-session
