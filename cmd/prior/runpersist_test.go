@@ -192,7 +192,11 @@ func TestRunCacheRepairsDamagedFiles(t *testing.T) {
 				case "truncate":
 					data = data[:len(data)-1]
 				case "flip":
-					data[16] ^= 1
+					at := 16
+					if name == runContentName {
+						at = len(data) - 20 // inside the record of a.md, the only one the search reads
+					}
+					data[at] ^= 1
 				}
 				if err := os.WriteFile(path, data, 0600); err != nil {
 					t.Fatal(err)
