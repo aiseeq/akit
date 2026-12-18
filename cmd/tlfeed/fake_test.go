@@ -21,6 +21,7 @@ import (
 type fakeCH struct {
 	poisoned    []int  // files of every insert refused for poison
 	poison      string // a path whose insert into blobs is always refused
+	silent      string // a path whose insert into blobs gets no answer
 	blobInserts []int  // body bytes of every insert into blobs
 	mu          sync.Mutex
 	rows        map[string][][]string // table → rows as inserted
@@ -203,6 +204,9 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			f.blobInserts = append(f.blobInserts, len(body))
+			if f.silent != "" && slices.ContainsFunc(rows, func(row []string) bool { return row[0] == f.silent }) {
+				panic(http.ErrAbortHandler)
+			}
 			if f.poison != "" && slices.ContainsFunc(rows, func(row []string) bool { return row[0] == f.poison }) {
 				f.poisoned = append(f.poisoned, len(rows))
 				http.Error(w, "Code: 999. poison", http.StatusInternalServerError)

@@ -521,6 +521,60 @@ func TestBlobsOnceServerAway(t *testing.T) {
 	}
 }
 
+// A file the server never answers on goes alone after the first time: those beside it are stored.
+func TestBlobSilentGoesAlone(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(sessionDir(h.home), "tool-results")
+	for i := range 5 {
+		write(t, filepath.Join(dir, fmt.Sprintf("%d.txt", i)), []byte("x"))
+	}
+	h.fake.set(func(f *fakeCH) { f.silent = filepath.Join(dir, "2.txt") })
+	l := h.loader(nil)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if err := l.sendBlobs(blobPass); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(blobRetry)
+	}
+	if n := h.blobRows(); n != 4 || h.left(l) != 1 {
+		t.Fatalf("%d rows, %d left", n, h.left(l))
+	}
+}
+
+// --once leaves a refused file to the next run, however long this one takes.
+func TestBlobsOnceRefusedOnce(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(sessionDir(h.home), "tool-results")
+	for i := range 3 {
+		write(t, filepath.Join(dir, fmt.Sprintf("%d.txt", i)), []byte("x"))
+	}
+	h.fake.set(func(f *fakeCH) { f.poison = filepath.Join(dir, "1.txt") })
+	l := h.loader(nil)
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	now, calls := time.Now(), 0
+	l.now = func() time.Time { // a slow run; it stands in the end, for a loader that tries again to end too
+		if calls++; calls < 50 {
+			now = now.Add(blobRetry)
+		}
+		return now
+	}
+	if err := l.sendAllBlobs(); err == nil {
+		t.Fatal("no error for the refused file")
+	}
+	var refused []int
+	h.fake.set(func(f *fakeCH) { refused = slices.Clone(f.poisoned) })
+	if n := h.blobRows(); n != 2 || !slices.Equal(refused, []int{3, 1}) {
+		t.Fatalf("%d rows, files in the refused inserts: %v, want all and then the one", n, refused)
+	}
+}
+
 // A server that does not answer holds the transcripts for one insert in blobRetry, whatever the number of files; a
 // file it never takes does not hold the others once it answers.
 func TestBlobsHoldPassesOnce(t *testing.T) {
