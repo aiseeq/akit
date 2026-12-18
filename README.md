@@ -43,7 +43,7 @@ passed to `bash -c` or through a shell heredoc. It returns each program name, ar
 raw command text, and wrappers that led to the call.
 
 ```go
-import "github.com/aiseeq/akit/shellcmd"
+import "github.com/aiseeq/akit/v2/shellcmd"
 
 calls, err := shellcmd.Calls(`timeout 5 bash -c 'rg pattern file'`)
 ```

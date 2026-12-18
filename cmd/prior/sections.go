@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // Потолки раздела механизмов: строк на раздел и совпавших строк на карточку.

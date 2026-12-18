@@ -80,7 +80,7 @@
 package secretmask
 
 import (
-	"github.com/aiseeq/akit/internal/lazyregexp"
+	"github.com/aiseeq/akit/v2/internal/lazyregexp"
 	"regexp"
 	"sort"
 	"strconv"

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
 var waitBase = time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)

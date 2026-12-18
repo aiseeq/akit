@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/aiseeq/akit/internal/dbtest"
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 // testCacheEnv marks a cache directory made by TestMain, so that a child test process (help checks re-run the

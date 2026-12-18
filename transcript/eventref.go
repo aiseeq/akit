@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 var eventReference = newLazyRegexp(`^(.+):([1-9][0-9]{0,8})$`)

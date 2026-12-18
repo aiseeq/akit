@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/taskstate"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 const parseCacheVersion = 6

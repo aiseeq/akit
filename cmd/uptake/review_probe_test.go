@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 type reviewCase struct {

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // shownProblems — how many problem lines a check prints before it only counts them.

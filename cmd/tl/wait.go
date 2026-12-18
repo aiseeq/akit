@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	transcriptwaits "github.com/aiseeq/akit/v2/transcript/waits"
 )
 
 var waitWrappers = map[string]bool{

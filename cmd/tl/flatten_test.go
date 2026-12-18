@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // flattenCases are texts of words, spaces of every kind unicode.IsSpace knows, line breaks at the ends and

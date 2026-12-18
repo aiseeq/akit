@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/rates"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/rates"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
 // tally — расход ответов модели: токены и цена по API.

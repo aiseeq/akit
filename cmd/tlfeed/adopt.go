@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
 // adoptBudget — how long one pass compares wait_calls rows of other generations with raw: files are taken while it

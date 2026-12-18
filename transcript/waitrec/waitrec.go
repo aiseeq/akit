@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
+	"github.com/aiseeq/akit/v2/transcript"
+	transcriptwaits "github.com/aiseeq/akit/v2/transcript/waits"
 )
 
 // Version identifies the interpretation of transcript records in this package.

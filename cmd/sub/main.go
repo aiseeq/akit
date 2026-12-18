@@ -12,8 +12,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/edit"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 const usage = `sub — exact-text replace with an expected match count; all or nothing.

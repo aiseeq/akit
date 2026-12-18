@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func TestDBFilePredicateCarriesProjectCWDAndLiveSession(t *testing.T) {

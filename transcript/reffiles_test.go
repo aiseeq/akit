@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // refDB is a database that answers every query with rows and keeps the parameters of the queries.

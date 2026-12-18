@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aiseeq/akit/secretmask"
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // maskKeyLen — длина ключа меток, который tl создаёт сам.

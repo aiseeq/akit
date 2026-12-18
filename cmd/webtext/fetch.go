@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/buildversion"
+	"github.com/aiseeq/akit/v2/buildversion"
 )
 
 const (

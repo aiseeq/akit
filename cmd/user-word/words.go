@@ -21,8 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // line — реплика пользователя или текст ответа агента.

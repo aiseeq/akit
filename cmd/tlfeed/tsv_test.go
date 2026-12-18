@@ -7,8 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func TestEventRowKeepsClaudePriceFields(t *testing.T) {

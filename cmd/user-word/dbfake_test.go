@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // fakeEvent and fakeFile are the rows the loader would write for a synthetic transcript: text as Shown(), the

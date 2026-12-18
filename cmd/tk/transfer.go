@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aiseeq/akit/taskstate"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 type transferRecord struct {

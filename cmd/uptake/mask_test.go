@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/secretmask"
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/secretmask"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // The tables quote commands and their output from transcripts, so a secret typed

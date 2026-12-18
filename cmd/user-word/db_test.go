@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // healthyLoader — state.json свежего загрузчика для home.

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func snapshotResumeAt(t *testing.T, s *events, cut int) []Wait {

@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
 // waitCounts — what verifyWaits found over the files it was given.

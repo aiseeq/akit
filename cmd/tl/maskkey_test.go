@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aiseeq/akit/secretmask"
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // The key is created once, private, and read back the same; a short key file is

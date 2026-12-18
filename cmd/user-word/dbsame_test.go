@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestBriefDatabaseStatesStatsOncePerTranscript(t *testing.T) {

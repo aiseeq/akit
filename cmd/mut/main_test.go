@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // mutBinary is the test binary itself: with mutAsMain set it runs mut's main

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // tailBytes — how many of the last ingested bytes identify a file: a file cut back and grown past its old size

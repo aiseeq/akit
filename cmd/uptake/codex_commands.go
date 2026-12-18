@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // commandResult — завершение одной команды codex (event_msg item_completed, item CommandExecution): её код

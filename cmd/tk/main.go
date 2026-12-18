@@ -26,11 +26,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/queuegate"
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/taskstate"
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/queuegate"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/timearg"
 	"mvdan.cc/sh/v3/syntax"
 )
 

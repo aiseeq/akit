@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/aiseeq/akit/queuegate"
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/queuegate"
+	"github.com/aiseeq/akit/v2/timearg"
 	"io"
 	"maps"
 	"os"
@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 func TestMain(m *testing.M) {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/aiseeq/akit/frozen"
-	sessions "github.com/aiseeq/akit/session"
+	"github.com/aiseeq/akit/v2/frozen"
+	sessions "github.com/aiseeq/akit/v2/session"
 )
 
 // frozenRefusal says why work of the project is not given to who, or "" when it

@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // internalSuffixes — имена, которых нет в публичном DNS: адрес такого хоста в архив не уходит.

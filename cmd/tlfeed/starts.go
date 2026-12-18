@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // fillChunk bounds the files of one pass of fillStarts: one files insert and one query of raw at most.

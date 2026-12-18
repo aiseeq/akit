@@ -22,11 +22,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/secretmask"
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/timearg"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waits"
+	"github.com/aiseeq/akit/v2/secretmask"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/timearg"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waits"
 )
 
 const (

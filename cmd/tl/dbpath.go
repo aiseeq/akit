@@ -19,11 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // dbQueryTimeout bounds one database call.

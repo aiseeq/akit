@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waits"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waits"
 )
 
 func TestUptakeDailyServiceDoesNotExpireWhileQueued(t *testing.T) {
@@ -513,7 +513,7 @@ func TestRunAnalysisHelpers(t *testing.T) {
 func TestUptakeReviewRegressions(t *testing.T) {
 	t.Run("akit panic frame", func(t *testing.T) {
 		u := newRun(time.Now().Add(-time.Hour), time.Now(), 1, t.TempDir(), t.TempDir())
-		stack := "panic: unexpected\n\tgithub.com/aiseeq/akit/cmd/sub/run.go:12 +0x1"
+		stack := "panic: unexpected\n\tgithub.com/aiseeq/akit/v2/cmd/sub/run.go:12 +0x1"
 		if got := u.toolFault("sub", stack, 2, "sub", 0); got != "crash" {
 			t.Fatalf("toolFault = %q, want crash", got)
 		}

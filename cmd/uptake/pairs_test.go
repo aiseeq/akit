@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/shellcmd"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func pairAt(way, goal string, minute int) pairCall {

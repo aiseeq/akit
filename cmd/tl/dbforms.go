@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // worktime reads the times of the key events and of the activity of the matched files from events. The key is

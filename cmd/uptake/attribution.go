@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -1136,7 +1136,7 @@ func utilityFaultArgs(u *run, tool, output string, code int, wrapperExit bool, a
 		return ""
 	}
 	_, toolFaultLines, usageMarkers := u.toolOutputFlags(tool, output)
-	framesAkit := strings.Contains(output, "github.com/aiseeq/akit/") && strings.Contains(output, ".go:")
+	framesAkit := strings.Contains(output, "github.com/aiseeq/akit/v2/") && strings.Contains(output, ".go:")
 	trimmed := strings.TrimSpace(output)
 	startsPanic := strings.HasPrefix(trimmed, "panic:") || strings.HasPrefix(trimmed, "fatal error:")
 	if toolFaultLines > 0 || startsPanic && framesAkit {

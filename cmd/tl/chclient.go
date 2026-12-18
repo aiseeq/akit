@@ -1,6 +1,6 @@
 package main
 
-import "github.com/aiseeq/akit/transcriptdb"
+import "github.com/aiseeq/akit/v2/transcriptdb"
 
 // Compatibility names keep tl's call sites and tests stable; the implementation lives in transcriptdb.
 type chClient = transcriptdb.Client

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/timearg"
 )
 
 // Wait refuses inputs without a parseable deadline, including impossible dates.

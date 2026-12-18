@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/akit/clihelp"
+	"github.com/aiseeq/akit/v2/clihelp"
 )
 
 func TestMachineHelp(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 type openQuestion struct {

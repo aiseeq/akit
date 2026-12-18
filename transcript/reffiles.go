@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // refMinID is the shortest session id a reference may give.

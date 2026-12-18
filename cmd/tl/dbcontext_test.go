@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func TestContextIndexesUsesFilteredFileOrderAndMergesWindows(t *testing.T) {

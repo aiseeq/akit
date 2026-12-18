@@ -20,7 +20,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/aiseeq/akit/clihelp"
+	"github.com/aiseeq/akit/v2/clihelp"
 )
 
 const usage = `prior — было ли это уже и что у нас уже есть: решения, инструкции, механизмы, артефакты, память, пробы, бэклог,

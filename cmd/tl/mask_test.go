@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/secretmask"
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // keepMask gives back, when the test ends, the mask the test started with: start sets the mask for the

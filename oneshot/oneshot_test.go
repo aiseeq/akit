@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/price"
+	"github.com/aiseeq/akit/v2/price"
 )
 
 // fakeCLI кладёт в PATH скрипт name: он пишет аргументы, окружение и stdin в файлы папки, копирует туда файлы из

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
 // The loader keeps the wait records of the lines in wait_calls, so a call need not parse the lines anew. It is

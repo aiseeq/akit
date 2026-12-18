@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestFreshnessLineUsesFullDateAcrossMidnight(t *testing.T) {

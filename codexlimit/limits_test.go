@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 const fullAnswer = `{"id":2,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":95,"windowDurationMins":10080,"resetsAt":1794148763},"planType":"synthetic-plan"},"accountId":"synthetic-account","rateLimitResetCredits":{"availableCount":1,"credits":[{"status":"available","title":"synthetic credit"},{"n":2}]}}}`

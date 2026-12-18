@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aiseeq/akit/queuegate"
+	"github.com/aiseeq/akit/v2/queuegate"
 )
 
 // fields is the number of tab-separated fields: path, who, date, why.

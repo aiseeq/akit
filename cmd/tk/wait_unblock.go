@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/aiseeq/akit/taskstate"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 // A ticket that loses a blocker gets a record of a kind no note has: the link itself

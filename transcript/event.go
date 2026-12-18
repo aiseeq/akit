@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/price"
+	"github.com/aiseeq/akit/v2/price"
 )
 
 // Role — чьё событие.

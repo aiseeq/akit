@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // WeekMins is the length of a weekly rate limit window in minutes.

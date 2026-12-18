@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/taskstate"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 const blockedPrefix = "Заблокирован: "

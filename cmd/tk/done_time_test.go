@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/akit/queuegate"
+	"github.com/aiseeq/akit/v2/queuegate"
 )
 
 func TestTicketLookupDoesNotParseUnrelatedPlans(t *testing.T) {

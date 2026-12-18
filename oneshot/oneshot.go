@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/price"
+	"github.com/aiseeq/akit/v2/price"
 )
 
 // Request — что и какой модели отдать.

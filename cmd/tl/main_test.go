@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/timearg"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/timearg"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 type dbState = transcriptdb.State

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestReadReaderFixtures(t *testing.T) {

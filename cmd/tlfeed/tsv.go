@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // escape writes s as one TabSeparated field: the bytes that end a field or a row, and the escape itself, are escaped;

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/price"
+	"github.com/aiseeq/akit/v2/price"
 )
 
 // record — запись транскрипта: поля Claude Code и codex вместе, по полю payload видно, чья.

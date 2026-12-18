@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // dirs — the folders where transcripts appear. A folder's mtime changes when an entry is created, removed or

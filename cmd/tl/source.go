@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 type source = transcript.Source

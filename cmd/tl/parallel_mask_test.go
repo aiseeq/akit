@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // parallelTexts are synthetic texts with and without secrets, short and past the cut, with line breaks.

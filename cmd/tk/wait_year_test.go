@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/timearg"
 )
 
 // A new wait written as «DD.MM» is stored with the nearest future year.

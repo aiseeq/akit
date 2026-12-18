@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/pressure"
 )
 
 func proc(t *testing.T, running string) string {

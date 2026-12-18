@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // priorDB — база транскриптов (по умолчанию; TL_BACKEND=files — без неё). Список реплик и при ней остаётся журналом: в нём реплики из

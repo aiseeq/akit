@@ -25,10 +25,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	transcriptwaits "github.com/aiseeq/akit/v2/transcript/waits"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // waitCH is fakeCH with the queries of the wait forms: the files rows with sizes and generations, the commands, the

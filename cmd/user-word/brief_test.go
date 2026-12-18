@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // user-word --brief: сценарии, где проверка брифа могла бы выдать не то слово пользователя, на синтетике.

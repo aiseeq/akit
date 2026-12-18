@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/timearg"
 )
 
 // An old line without a year keeps the UTC written after its clock.

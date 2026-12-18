@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func workRecord(t *testing.T, kind string, at time.Time, text, origin string) string {

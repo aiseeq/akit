@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcript/waitrec"
-	transcriptwaits "github.com/aiseeq/akit/transcript/waits"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/waitrec"
+	transcriptwaits "github.com/aiseeq/akit/v2/transcript/waits"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 const (

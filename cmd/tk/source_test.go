@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"github.com/aiseeq/akit/queuegate"
+	"github.com/aiseeq/akit/v2/queuegate"
 	"os"
 	"os/exec"
 	"path/filepath"

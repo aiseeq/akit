@@ -11,7 +11,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // transcriptFile — байты транскрипта, одни и те же из двух мест: файл на диске или строки raw с хвостом файла за

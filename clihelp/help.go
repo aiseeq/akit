@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/aiseeq/akit/buildversion"
+	"github.com/aiseeq/akit/v2/buildversion"
 )
 
 // Command describes one command's accepted flags and positional arguments.

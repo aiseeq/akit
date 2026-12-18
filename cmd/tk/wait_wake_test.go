@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/taskstate"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 func mustWaitReferences(t *testing.T, value string) []string {

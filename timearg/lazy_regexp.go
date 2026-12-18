@@ -1,6 +1,6 @@
 package timearg
 
-import "github.com/aiseeq/akit/internal/lazyregexp"
+import "github.com/aiseeq/akit/v2/internal/lazyregexp"
 
 type lazyRegexp = lazyregexp.Regexp
 

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestFindEventsInFiles(t *testing.T) {

@@ -1,4 +1,4 @@
-module github.com/aiseeq/akit
+module github.com/aiseeq/akit/v2
 
 go 1.26.0
 

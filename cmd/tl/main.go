@@ -21,11 +21,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/buildversion"
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/timearg"
-	"github.com/aiseeq/akit/transcript"
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/buildversion"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/timearg"
+	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 const usage = `tl — session transcripts, briefly: a time/role window or a search.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/aiseeq/akit/queuegate"
+	"github.com/aiseeq/akit/v2/queuegate"
 )
 
 // takeView answers what tk next would give the master of a project. It reads the

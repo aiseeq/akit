@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/pressure"
-	"github.com/aiseeq/akit/session"
-	"github.com/aiseeq/akit/taskstate"
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/pressure"
+	"github.com/aiseeq/akit/v2/session"
+	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/timearg"
 )
 
 const usage = `busy — is the machine busy by the shared rule (akit/pressure), in one line.

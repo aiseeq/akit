@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // A page that keeps its theme in localStorage picks it on the first visit. Each

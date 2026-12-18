@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // The exit code comes from the header of a tool output, not from the text a

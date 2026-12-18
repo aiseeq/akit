@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/queuegate"
+	"github.com/aiseeq/akit/v2/queuegate"
 )
 
 func TestCloseBlockingRelations(t *testing.T) {

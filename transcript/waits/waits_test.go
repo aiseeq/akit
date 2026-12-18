@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aiseeq/akit/price"
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func TestRunning(t *testing.T) {

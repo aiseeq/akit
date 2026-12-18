@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // runInTmpdir runs page-shot on a small page with TMPDIR set to a fresh folder whose path is n bytes long and

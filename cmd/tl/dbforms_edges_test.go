@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcript"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func formAnswer(t *testing.T, e env, paths []string, args ...string) (stdout, stderr string) {

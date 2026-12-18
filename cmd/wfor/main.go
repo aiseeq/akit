@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/proc"
-	"github.com/aiseeq/akit/timearg"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/timearg"
 	"golang.org/x/sys/unix"
 )
 

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/rates"
+	"github.com/aiseeq/akit/v2/rates"
 )
 
 const commandName = "price"

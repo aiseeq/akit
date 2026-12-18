@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/clihelp"
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/proc"
 
-	"github.com/aiseeq/akit/edit"
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 const usage = `mut — run Go tests against one or more temporary source mutations.

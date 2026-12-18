@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/transcriptdb"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 const dbSession = "1234abcd-0000-0000-0000-000000000001"
