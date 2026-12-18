@@ -674,7 +674,7 @@ func TestDefaultAndDBBackendRefuseDatabaseOutageWithoutReadingFiles(t *testing.T
 			opened := watchTranscriptOpens(t, paths...)
 			var out, stderr bytes.Buffer
 			code := start([]string{"--all", "--grep", "needle"}, e.now, &out, &stderr)
-			if code == 0 || out.Len() != 0 || opened() || !strings.Contains(stderr.String(), "needs transcript files") {
+			if code == 0 || out.Len() != 0 || opened() || !strings.Contains(stderr.String(), " refused: ") {
 				t.Fatalf("backend %q: exit=%d stdout=%q stderr=%q", backend, code, out.String(), stderr.String())
 			}
 		})
@@ -717,7 +717,7 @@ func assertDBOnlyRefusal(t *testing.T, now time.Time, reason string, args ...str
 	form, _ := hide(strings.Join(args, " "))
 	if code != exitUsage || out.Len() != 0 || strings.Count(line, "\n") != 1 ||
 		!strings.Contains(line, form) || strings.Contains(line, dbOnlySyntheticKey) ||
-		!strings.Contains(line, "needs transcript files") || !strings.Contains(line, reason) {
+		!strings.Contains(line, " refused: ") || !strings.Contains(line, reason) {
 		t.Fatalf("db-only refusal: exit=%d stdout bytes=%d stderr=%q", code, out.Len(), line)
 	}
 }

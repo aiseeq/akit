@@ -684,7 +684,7 @@ func refuse(opts options, stderr io.Writer, reason string) int {
 		form = "current SESSION"
 	}
 	// run masks this stream as a whole, keys in the form and the reason included
-	fmt.Fprintf(stderr, "tl: %q needs transcript files: %s\n", form, strings.Join(strings.Fields(reason), " "))
+	fmt.Fprintf(stderr, "tl: %q refused: %s\n", form, strings.Join(strings.Fields(reason), " "))
 	return exitUsage
 }
 

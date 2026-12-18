@@ -487,7 +487,7 @@ func TestDBWaitPartialTranscriptRequiresStoredRaw(t *testing.T) {
 			args := []string{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}
 			got := waitAnswer(t, e, args...)
 			if tc.wantRefuse {
-				if !strings.HasPrefix(got, "exit 2\n") || !strings.Contains(got, "needs transcript files") || !strings.Contains(got, "loaded in part") {
+				if !strings.HasPrefix(got, "exit 2\n") || !strings.Contains(got, " refused: ") || !strings.Contains(got, "loaded in part") {
 					t.Fatalf("db-only --wait with disk-needed transcript: %s", got)
 				}
 				if opened() {
@@ -1139,7 +1139,7 @@ func TestDBWaitDefaultWindow(t *testing.T) {
 func waitRefusal(t *testing.T, e env, args ...string) string {
 	t.Helper()
 	code, out, errs := runTL(t, e, args...)
-	if code != exitUsage || out != "" || !strings.Contains(errs, "needs transcript files") {
+	if code != exitUsage || out != "" || !strings.Contains(errs, " refused: ") {
 		t.Errorf("%q: expected refusal, got %d %q %q", args, code, out, errs)
 	}
 	return errs
