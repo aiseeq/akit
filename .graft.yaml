@@ -27,7 +27,7 @@ tasks:
     deps: [test-font-states]
     run:
       - go test -timeout 0 -p {threads} -skip '^TestPageShotChecksFontsInEveryCapturedState$' -json ./cmd/page-shot
-      - go test -timeout 0 -p {threads} -run '^(TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
+      - go test -timeout 0 -p {threads} -run '^(TestDirtyMainMatrix|TestMayRunProgramSkipsNoCall|TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestTimeLimitIsNotKilled|TestGraftAdmitted|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
       - go test -timeout 0 -p {threads} -run '^TestStopChildGroupCancelRaceStress$' -json ./proc
   test-font-states:
     desc: проверить шрифты во всех состояниях страницы в браузере

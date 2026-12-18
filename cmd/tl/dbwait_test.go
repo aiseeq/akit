@@ -1833,6 +1833,9 @@ func keepsProgram(t *testing.T, text string) (programs int) {
 // A command is skipped without a parse only when the parse would find no call of the program: in the ways to write a
 // name the parser of commands is tested with, and in random commands put together from them.
 func TestMayRunProgramSkipsNoCall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("parser property sweep runs in graft test-heavy")
+	}
 	var pool []string
 	tests, err := filepath.Glob("../../shellcmd/*_test.go")
 	if err != nil || len(tests) == 0 {

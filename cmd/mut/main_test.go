@@ -178,6 +178,9 @@ func (f *fixture) unchanged(t *testing.T) {
 const goodTest = "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){if Add(2,3)!=5{t.Fatalf(\"got %d\",Add(2,3))}}\n"
 
 func TestGraftAdmitted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("environment admission check runs in graft test-heavy")
+	}
 	f := newFixture(t, goodTest)
 	spec := filepath.Join(f.dir, "spec")
 	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n\ncalc.go\n<<<<<<< SEARCH\na + b\n=======\nb + a\n>>>>>>> REPLACE\n"
@@ -577,6 +580,9 @@ func TestTimeLimitOfTests(t *testing.T) {
 // A package stopped at the time limit has not judged the mutant, whatever else failed in the run.
 // The test prints 1014 bytes without a newline: go test then splits its own line of the limit between two events.
 func TestTimeLimitIsNotKilled(t *testing.T) {
+	if testing.Short() {
+		t.Skip("time limit classification check runs in graft test-heavy")
+	}
 	for name, hangsOn := range map[string]string{"with the mutant": "!=5", "without the mutant": "==5"} {
 		f := newFixture(t, goodTest)
 		sub := filepath.Join(f.dir, "sub")
