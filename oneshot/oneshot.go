@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/akit/v2/price"
 )
 
@@ -37,7 +38,7 @@ type Request struct {
 	Dir string
 	// Timeout — потолок вызова; 0 — только ctx.
 	Timeout time.Duration
-	// Approved — файл одобренных моделей; пусто — ~/.config/models/approved.
+	// Approved — файл одобренных моделей; пусто — models.ApprovedPath.
 	Approved string
 	// CodexHome — абсолютный путь, CODEX_HOME дочернего codex: так вызывающий выбирает учётку; пусто — окружение
 	// процесса. С моделью claude — ошибка: у неё нет такой настройки, и вызов ушёл бы не туда, куда просили.
@@ -58,20 +59,20 @@ type Result struct {
 func Ask(ctx context.Context, req Request) (Result, error) {
 	path := req.Approved
 	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		var err error
+		if path, err = models.ApprovedPath(); err != nil {
 			return Result{}, fmt.Errorf("oneshot: %w", err)
 		}
-		path = filepath.Join(home, ".config", "models", "approved")
 	}
-	models, err := Approved(path)
+	approved, err := models.ReadApproved(path)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fmt.Errorf("oneshot: %w", err)
 	}
-	id, ok := models[req.Model]
-	if !ok {
+	at := slices.IndexFunc(approved, func(m models.Model) bool { return m.Name == req.Model })
+	if at < 0 {
 		return Result{}, fmt.Errorf("oneshot: model %q is not in %s", req.Model, path)
 	}
+	id := approved[at].ID
 	if req.Effort, err = effort(req.Effort); err != nil {
 		return Result{}, err
 	}
@@ -113,28 +114,6 @@ func effort(e string) (string, error) {
 	default:
 		return "", fmt.Errorf("oneshot: effort %q is not allowed, allowed high, xhigh", e)
 	}
-}
-
-// Approved читает список одобренных моделей: строки «<имя> <id>», комментарии с «#». Модели вне списка не
-// вызываются нигде.
-func Approved(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("oneshot: approved models: %w", err)
-	}
-	models := map[string]string{}
-	for l := range strings.SplitSeq(string(data), "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" || strings.HasPrefix(l, "#") {
-			continue
-		}
-		f := strings.Fields(l)
-		if len(f) != 2 {
-			return nil, fmt.Errorf("oneshot: %s: malformed line %q", path, l)
-		}
-		models[f[0]] = f[1]
-	}
-	return models, nil
 }
 
 func askClaude(ctx context.Context, req Request) (string, price.Usage, error) {

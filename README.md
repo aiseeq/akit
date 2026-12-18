@@ -8,6 +8,8 @@ setup under `~/.claude` (noted per tool). MIT license.
 Layout: library packages at the root (`edit`, `transcript`, `frozen`, …), one command per tool in `cmd/<tool>`. The `frozen` package reads and parses the frozen-project list for `tk` and other callers.
 Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/bin` from committed code only, prints each tool's revision.
 
+`models` reads the list of approved models and the difficulty map, and tells which provider a model belongs to.
+
 `codexlimit` provides `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
 
 ## pstop
