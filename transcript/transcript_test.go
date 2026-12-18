@@ -733,7 +733,7 @@ func TestReadCodexCalls(t *testing.T) {
 		`cmd local_shell a "bash -lc go test"`, `out local_shell a "ok"`,
 		`cmd local_shell b "ls"`, `out local_shell b "f"`,
 		`cmd exec c "one"`, `cmd exec c "two"`, `out exec c "1 2"`,
-		`out local_shell d "none"`,
+		`cmd local_shell d ""`, `out local_shell d "none"`,
 	}
 	var evs []Event
 	add := func(e Event) { evs = append(evs, e) }
@@ -772,11 +772,11 @@ func TestReadCodexCalls(t *testing.T) {
 		named = named || names.Any(func(name string) bool { return name == localShell })
 		return bytes.Contains(raw, []byte(`_output"`))
 	}, add)
-	check("ReadReaderWithTools", err, []string{want[1], want[3], want[6], want[7]})
+	check("ReadReaderWithTools", err, []string{want[1], want[3], want[6], want[8]})
 	if !named {
 		t.Error("the filter was not given local_shell")
 	}
-	// a kept call without a command gives no event, the filter still learns the name
+	// the filter learns the name from a kept call without a command
 	named = false
 	_, err = ReadReaderWithTools("r", strings.NewReader(item(`{"type":"local_shell_call","call_id":"d","action":{"command":[]}}`)+"\n{}\n"), func(_ []byte, names ToolNames) bool {
 		named = named || names.Any(func(name string) bool { return name == localShell })

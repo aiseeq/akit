@@ -284,7 +284,8 @@ func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []
 		// The record has no tool name. Codex pairs the output by id when the call has no call_id.
 		id := cmp.Or(pl.CallID, pl.ID)
 		p.tools[id] = localShell
-		return call(ev(Cmd, localShell, argsCommand(string(pl.Action))), id, pl.Action)
+		// A call without a command is a call too: its output has a pair.
+		return call([]Event{{Role: Cmd, Who: localShell, Text: argsCommand(string(pl.Action))}}, id, pl.Action)
 	case "custom_tool_call_output", "function_call_output":
 		return p.output(pl)
 	default:
