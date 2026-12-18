@@ -21,9 +21,9 @@ var Difficulties = []string{"DO", "HUNT", "ARCH"}
 // Model is a line of the approved list.
 type Model struct {
 	Name string
-	// ID is written as in the file: a prefix with a slash may name the allowed route.
+	// ID is written as in the file: a provider prefix (openai/gpt-x) is kept.
 	ID string
-	// Key is ID without its route, see Normalize.
+	// Key is ID without the provider prefix, see Normalize.
 	Key string
 	// Line is the line number in the file, from 1.
 	Line int
@@ -124,17 +124,17 @@ func lines(data []byte) iter.Seq2[int, []string] {
 	}
 }
 
-// Normalize drops the route of a model id: openai/gpt-x and gpt-x are one model.
+// Normalize drops the provider prefix of a model id: openai/gpt-x and gpt-x are one model.
 func Normalize(id string) string { return id[strings.LastIndexByte(id, '/')+1:] }
 
 // Provider is whose limit a model spends: anthropic, openai, ollama or waibee; "" for an unknown model.
-// It takes an id with or without its route, or a name of the approved list.
+// It takes an id with or without its provider prefix, or a name of the approved list.
 func Provider(model string) string {
 	model = strings.ToLower(model)
-	if route, _, ok := strings.Cut(model, "/"); ok {
-		switch route {
+	if prefix, _, ok := strings.Cut(model, "/"); ok {
+		switch prefix {
 		case "anthropic", "openai", "waibee":
-			return route
+			return prefix
 		case "opencode", "ollama":
 			return "ollama"
 		}

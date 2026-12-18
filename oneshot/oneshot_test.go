@@ -402,6 +402,28 @@ func TestClaudeSchema(t *testing.T) {
 	}
 }
 
+// The list is the default one, and the id goes to the CLI as it is written there.
+func TestApprovedDefaultPath(t *testing.T) {
+	dir := fakeCLI(t, "codex", `{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}
+{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MODELS_APPROVED", "")
+	if err := os.MkdirAll(filepath.Join(home, ".config/models"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".config/models/approved"), []byte("sol vendor/sol-9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Ask(context.Background(), Request{Model: "sol", Input: "x"})
+	if err != nil || res.ID != "vendor/sol-9" {
+		t.Fatalf("id %q, %v", res.ID, err)
+	}
+	if args := read(t, dir+"/args"); !strings.Contains(args, "-m\nvendor/sol-9\n") {
+		t.Errorf("args lack the id as written:\n%s", args)
+	}
+}
+
 func TestNotApproved(t *testing.T) {
 	_, err := Ask(context.Background(), Request{Model: "luna", Input: "x", Approved: approved(t)})
 	if err == nil || !strings.Contains(err.Error(), `"luna" is not in`) {
