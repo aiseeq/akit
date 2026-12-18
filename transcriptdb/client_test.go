@@ -234,3 +234,27 @@ func TestParamEncoding(t *testing.T) {
 		}
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWithTransportReplacesOnlyTheTransport(t *testing.T) {
+	c, err := New("http://db.invalid:1", "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.hc.Timeout = time.Minute
+	network := c.hc.Transport
+	asked := 0
+	other := c.WithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		asked++
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	if err := other.Ping(t.Context()); err != nil || asked != 1 {
+		t.Errorf("ping: %v, asked %d times", err, asked)
+	}
+	if other.hc.Timeout != time.Minute || c.hc.Transport != network {
+		t.Errorf("timeout %s, the transport of the first client kept: %t", other.hc.Timeout, c.hc.Transport == network)
+	}
+}

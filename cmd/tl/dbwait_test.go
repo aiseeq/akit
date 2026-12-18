@@ -2036,20 +2036,22 @@ func TestToolsWithCommandsAreCommandTools(t *testing.T) {
 
 // The timer runs only while a read waits for the server, not while the lines are parsed.
 func TestStallReaderTimesReadsOnly(t *testing.T) {
-	dbWaitStall = 50 * time.Millisecond
-	t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
-	fired := make(chan struct{}, 1)
-	timer := time.AfterFunc(dbWaitStall, func() { fired <- struct{}{} })
-	defer timer.Stop()
-	r := &stallReader{r: strings.NewReader("ab"), timer: timer}
-	if _, err := r.Read(make([]byte, 1)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-fired:
-		t.Error("the timer ran after the read")
-	case <-time.After(4 * dbWaitStall):
-	}
+	synctest.Test(t, func(t *testing.T) {
+		dbWaitStall = 50 * time.Millisecond
+		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
+		fired := make(chan struct{}, 1)
+		timer := time.AfterFunc(dbWaitStall, func() { fired <- struct{}{} })
+		defer timer.Stop()
+		r := &stallReader{r: strings.NewReader("ab"), timer: timer}
+		if _, err := r.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-fired:
+			t.Error("the timer ran after the read")
+		case <-time.After(4 * dbWaitStall):
+		}
+	})
 }
 
 // A command of wrappers alone whose call runs inside and outside a loop is skipped by --wait-all as by --wait,

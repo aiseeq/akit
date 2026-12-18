@@ -76,9 +76,11 @@ func New(base, db string) (*Client, error) {
 
 // WithTransport returns a client that sends its requests through rt: a test serves them without a network.
 func (c *Client) WithTransport(rt http.RoundTripper) *Client {
-	other := *c
-	other.hc = &http.Client{Transport: rt}
-	return &other
+	hc := *c.hc
+	hc.Transport = rt
+	d := *c
+	d.hc = &hc
+	return &d
 }
 
 // Ping asks the server's /ping; nil — it answered OK.
