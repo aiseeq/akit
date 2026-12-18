@@ -19,6 +19,7 @@ import (
 // fakeCH answers the statements the loader sends, as ClickHouse would for these tables: inserts are kept by table,
 // a repeated insert_deduplication_token is dropped, DELETE removes the rows of a file. It records every insert.
 type fakeCH struct {
+	poisoned    []int  // files of every insert refused for poison
 	poison      string // a path whose insert into blobs is always refused
 	blobInserts []int  // body bytes of every insert into blobs
 	mu          sync.Mutex
@@ -203,6 +204,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			f.blobInserts = append(f.blobInserts, len(body))
 			if f.poison != "" && slices.ContainsFunc(rows, func(row []string) bool { return row[0] == f.poison }) {
+				f.poisoned = append(f.poisoned, len(rows))
 				http.Error(w, "Code: 999. poison", http.StatusInternalServerError)
 				return
 			}

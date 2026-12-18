@@ -386,7 +386,7 @@ func TestBlobClockBack(t *testing.T) {
 
 // What is read while the file changes is not stored; the file stays in the queue.
 func TestBlobChangesWhileRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
+	path, at := filepath.Join(t.TempDir(), "f"), time.Now().Add(-time.Hour)
 	for name, change := range map[string]func() error{
 		"grown": func() error { return os.WriteFile(path, []byte("first, longer"), 0o600) },
 		"cut":   func() error { return os.Truncate(path, 2) },
@@ -394,10 +394,13 @@ func TestBlobChangesWhileRead(t *testing.T) {
 			return errors.Join(os.WriteFile(path, []byte("other"), 0o600), os.Chtimes(path, time.Now(), time.Now().Add(time.Second)))
 		},
 		"replaced": func() error {
-			return errors.Join(os.Rename(path, path+".old"), os.WriteFile(path, []byte("first"), 0o600))
+			return errors.Join(os.Rename(path, path+".old"), os.WriteFile(path, []byte("first"), 0o600), os.Chtimes(path, at, at))
 		},
 	} {
 		write(t, path, []byte("first"))
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
 		st, err := os.Lstat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -440,4 +443,44 @@ func TestBlobsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.stored(path, []byte("once"))
+}
+
+// A refused file goes in an insert of its own: new files on either side of it are not refused with it again.
+func TestBlobRefusedGoesAlone(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(sessionDir(h.home), "tool-results")
+	bad := filepath.Join(dir, "5.txt")
+	write(t, bad, []byte("x"))
+	write(t, filepath.Join(dir, "6.txt"), []byte("x"))
+	h.fake.set(func(f *fakeCH) { f.poison = bad })
+	l := h.loader(nil)
+	h.pass(l) // both are refused together
+	for _, name := range []string{"4.txt", "7.txt"} {
+		write(t, filepath.Join(dir, name), []byte("x"))
+	}
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.pass(l)
+	}
+	if got := h.fake.poisoned; !slices.Equal(got, []int{2, 1}) {
+		t.Fatalf("files in the refused inserts: %v, want both and then the one", got)
+	}
+	if n := h.blobRows(); n != 3 || h.left(l) != 1 {
+		t.Fatalf("%d rows, %d left", n, h.left(l))
+	}
+	// taken at last: the file after it must not join its insert
+	write(t, filepath.Join(dir, "8.txt"), []byte("x"))
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(blobRetry + time.Minute)
+	l.now = func() time.Time { return now }
+	if err := l.sendBlobs(blobPass); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.fake.poisoned; !slices.Equal(got, []int{2, 1, 1}) {
+		t.Fatalf("files in the refused inserts: %v", got)
+	}
 }
