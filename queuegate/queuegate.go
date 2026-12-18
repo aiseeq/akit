@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/models"
 )
 
 // maxAge is how long a written gate stays trusted.
@@ -249,7 +251,7 @@ func pairsAdmit(prio, diff string, open []string) bool {
 		return pairOpen(prio, diff, open)
 	}
 	// A ticket without a difficulty may turn out to be any of them.
-	for _, d := range []string{"DO", "HUNT", "ARCH"} {
+	for _, d := range models.Difficulties {
 		if !pairOpen(prio, d, open) {
 			return false
 		}

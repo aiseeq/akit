@@ -469,7 +469,6 @@ func (d *dbPath) collectOpenQuestions(sources []source, byID map[uint64]source, 
 		blocked := map[string]bool{}
 		for i := range itemsByID[f.id] {
 			item := &itemsByID[f.id][i]
-			ev := item.ev
 			ev, err := restoreOpenQuestionEvent(*item, parsed)
 			if err != nil {
 				return nil, err
