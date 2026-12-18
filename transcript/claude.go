@@ -579,8 +579,8 @@ func toolInput(name string, raw json.RawMessage) string {
 
 func parts(raw json.RawMessage) []part {
 	ps, err := parseBlocks[part](raw)
-	if err != nil {
-		return nil //nolint:silent-error-handling // a message with broken blocks gives no events
+	if err != nil { //nolint:silent-error-handling // a message with broken blocks gives no events
+		return nil
 	}
 	return ps
 }
