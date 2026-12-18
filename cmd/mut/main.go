@@ -610,7 +610,7 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 	}()
 	// Wait is performed by the reader goroutine after stdout closes; signals are relayed and restoration follows it.
 	select {
-	case err = <-done:
+	case <-done: // the outcome is in the events and the exit code
 	case sig := <-sigc:
 		var signalErr error
 		if sig != os.Interrupt { // the terminal has sent Ctrl-C to the whole process group
@@ -620,7 +620,7 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 		defer timer.Stop()
 		for waiting := true; waiting; {
 			select {
-			case err = <-done:
+			case <-done:
 				waiting = false
 			case next := <-sigc:
 				signalErr = errors.Join(signalErr, relaySignal(cmd.Process.Pid, next))
@@ -636,7 +636,6 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 		}
 		return verdictOf(text, signalStatus(sig), false)
 	}
-	_ = err
 	return classify(events, stderr.String(), cmd.ProcessState.ExitCode())
 }
 
