@@ -572,7 +572,7 @@ func (u *run) callFor(e transcript.Event, isClaude bool) (string, bool) {
 		}
 		return e.Text, true
 	}
-	if e.Who != "exec" && e.Who != "exec_command" && e.Who != "write_stdin" {
+	if !waits.CodexShell(e.Who) && e.Who != "write_stdin" { // write_stdin: input of a running command
 		return "", false
 	}
 	return e.Text, true

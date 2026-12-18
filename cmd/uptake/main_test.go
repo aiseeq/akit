@@ -431,8 +431,10 @@ func TestRunClassifiers(t *testing.T) {
 	if _, ok := u.callFor(transcript.Event{Who: "Read"}, true); ok {
 		t.Error("Read accepted as Claude shell")
 	}
-	if _, ok := u.callFor(transcript.Event{Who: "exec"}, false); !ok {
-		t.Error("exec rejected as Codex shell")
+	for who, want := range map[string]bool{"exec": true, "exec_command": true, "shell": true, "shell_command": true, "local_shell": true, "write_stdin": true, "wait": false} {
+		if _, ok := u.callFor(transcript.Event{Who: who}, false); ok != want {
+			t.Errorf("Codex callFor %s: %t, want %t", who, ok, want)
+		}
 	}
 	for _, tc := range []struct{ in, want string }{{"", ""}, {"Exit code 1\ntl: no events in range", "tl: no events in range"}, {"other output", ""}} {
 		got, ok := u.pureNoEventsOutput(tc.in)
