@@ -129,9 +129,6 @@ func TestUsageWeek100(t *testing.T) {
 	if mixed.pctWeek100["anthropic"] != 2 || mixed.pctWeek100["openai"] != 1 || mixed.week100Replies["anthropic"] != 1 || mixed.week100Replies["openai"] != 1 {
 		t.Fatalf("mixed providers should calculate each reply using its provider rate: %+v", mixed)
 	}
-	if got := usageProvider("mystery-model"); got != "" {
-		t.Fatalf("unknown model provider = %q", got)
-	}
 	var unknown tally
 	unknown.addWeek100("mystery-model", 10, true, rates)
 	if unknown.noWeek100 != 1 {
@@ -144,16 +141,6 @@ func TestUsageWeek100(t *testing.T) {
 	}
 	if _, err := readUsageRates(filepath.Join(t.TempDir(), "absent.tsv"), time.Now()); err == nil {
 		t.Fatal("missing rates file should be reported")
-	}
-}
-
-func TestUsageProvider(t *testing.T) {
-	for model, want := range map[string]string{
-		"claude-opus": "anthropic", "gpt-5": "openai", "o3-mini": "openai", "codex-test": "openai", "local-model": "",
-	} {
-		if got := usageProvider(model); got != want {
-			t.Errorf("usageProvider(%q) = %q, want %q", model, got, want)
-		}
 	}
 }
 

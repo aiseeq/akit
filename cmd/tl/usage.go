@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/akit/v2/price"
 	"github.com/aiseeq/akit/v2/rates"
 	"github.com/aiseeq/akit/v2/session"
@@ -49,7 +50,7 @@ func (t *tally) add(model string, u *price.Usage) {
 }
 
 func (t *tally) addWeek100(model string, usd float64, priced bool, rates map[string]usageRate) {
-	provider := usageProvider(model)
+	provider := models.Provider(model)
 	rate, ok := rates[provider]
 	if !ok || provider == "" || !rate.usable() {
 		t.noWeek100++
@@ -118,7 +119,7 @@ func reportUsage(res result, sources []source, opts options, e env, w io.Writer)
 		providerSet[provider] = true
 	}
 	for _, rp := range replies {
-		if provider := usageProvider(rp.r.Model); provider != "" {
+		if provider := models.Provider(rp.r.Model); provider != "" {
 			providerSet[provider] = true
 		}
 	}
@@ -226,7 +227,7 @@ func usageSummary(total tally, replies []usageReply, sessionCount int, ratePath 
 			providers[provider] = true
 		}
 		for _, rp := range replies {
-			if provider := usageProvider(rp.r.Model); provider != "" {
+			if provider := models.Provider(rp.r.Model); provider != "" {
 				providers[provider] = true
 			}
 		}
@@ -354,18 +355,4 @@ func readUsageRates(path string, now time.Time) (map[string]usageRate, error) {
 			validFrom: row.ValidFrom, line: row.Line, invalid: invalid}
 	}
 	return selected, nil
-}
-
-func usageProvider(model string) string {
-	model = strings.ToLower(model)
-	switch {
-	case strings.HasPrefix(model, "claude-"):
-		return "anthropic"
-	case strings.HasPrefix(model, "gpt-"), strings.HasPrefix(model, "codex-"):
-		return "openai"
-	case len(model) > 1 && model[0] == 'o' && model[1] >= '0' && model[1] <= '9':
-		return "openai"
-	default:
-		return ""
-	}
 }

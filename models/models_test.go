@@ -105,10 +105,11 @@ func TestProvider(t *testing.T) {
 	for model, want := range map[string]string{
 		"anthropic/claude-x": "anthropic", "claude-x": "anthropic", "opus": "anthropic", "Opus": "anthropic",
 		"openai/gpt-9": "openai", "gpt-9": "openai", "sol-9": "openai",
+		"codex-mini": "openai", "o3": "openai", "o3-mini": "openai", "o": "", "o-mini": "",
 		"sol": "openai", "luna": "openai", "terra": "openai", "astra": "openai",
 		"ollama/any": "ollama", "opencode/any": "ollama", "deepseek": "ollama", "deepseek-v9": "ollama", "deepseek/v9": "ollama",
 		"waibee/deepseek/v9": "waibee", "waibee/gpt-9": "waibee",
-		"": "", "other": "", "other/gpt-9": "", "solar": "",
+		"": "", "other": "", "other/gpt-9": "", "solar": "", "codex": "",
 	} {
 		if got := Provider(model); got != want {
 			t.Errorf("Provider(%q) = %q, want %q", model, got, want)

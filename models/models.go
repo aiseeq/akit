@@ -148,7 +148,8 @@ func Provider(model string) string {
 	switch {
 	case strings.HasPrefix(model, "claude-"):
 		return "anthropic"
-	case strings.HasPrefix(model, "gpt-"), strings.HasPrefix(model, "sol-"):
+	case strings.HasPrefix(model, "gpt-"), strings.HasPrefix(model, "sol-"), strings.HasPrefix(model, "codex-"),
+		len(model) > 1 && model[0] == 'o' && model[1] >= '0' && model[1] <= '9':
 		return "openai"
 	case strings.HasPrefix(model, "deepseek"):
 		return "ollama"
