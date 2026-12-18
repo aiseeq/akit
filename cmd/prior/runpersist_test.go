@@ -89,6 +89,64 @@ func TestRunIndexDefersSmallUpdates(t *testing.T) {
 	}
 }
 
+// One edit large enough to cost more than the snapshot is saved at once, and no cache with checksums waits for the disk.
+func TestRunIndexSavesLargeEditWithoutSync(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	const count = 256
+	path := func(i int) string { return filepath.Join(root, fmt.Sprintf("%04d.md", i)) }
+	for i := range count {
+		write(t, path(i), "original\n")
+	}
+	renderRunReports(t, root, "needle")
+	caches := []string{cachePath(runIndexName), cachePath(runContentName), runTreeCachePath(root)}
+	for _, cache := range caches {
+		if err := os.WriteFile(cache, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var syncs, reads atomic.Int32
+	syncFile := syncCacheFile
+	syncCacheFile = func(f *os.File) error {
+		syncs.Add(1)
+		return syncFile(f)
+	}
+	t.Cleanup(func() { syncCacheFile = syncFile })
+	renderRunReports(t, root, "needle")
+	for _, cache := range caches {
+		if info, err := os.Stat(cache); err != nil || info.Size() == 0 {
+			t.Fatalf("%s is not rebuilt: %v", filepath.Base(cache), err)
+		}
+	}
+	var large strings.Builder
+	for i := 0; large.Len() < 512<<10; i++ {
+		fmt.Fprintln(&large, i*i)
+	}
+	write(t, path(0), large.String()+"needle\n")
+	renderRunReports(t, root, "needle")
+	runSourceReadHook = func(string) { reads.Add(1) }
+	t.Cleanup(func() { runSourceReadHook = nil })
+	if got := renderRunReports(t, root, "needle"); got != "0000.md: needle\n" || reads.Load() != 0 {
+		t.Fatalf("after a large edit: %q, %d source reads", got, reads.Load())
+	}
+	// The large report is gone, so its stored copy outweighs the rest and the contents are compacted.
+	content := cachePath(runContentName)
+	before, err := os.Stat(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		write(t, path(i), "replaced\n")
+	}
+	renderRunReports(t, root, "needle")
+	if after, err := os.Stat(content); err != nil || after.Size() >= before.Size() {
+		t.Fatalf("contents are not compacted: %v", err)
+	}
+	if n := syncs.Load(); n != 0 {
+		t.Fatalf("%d waits for the disk", n)
+	}
+}
+
 func TestRunIndexSkipsUnindexablePath(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
 	root := t.TempDir()

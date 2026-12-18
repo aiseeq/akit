@@ -336,6 +336,9 @@ func saveCacheBytes(path string, data []byte) error {
 	return replaceCacheBytes(path, data, true)
 }
 
+// syncCacheFile is a variable so that a test can count the waits for the disk.
+var syncCacheFile = (*os.File).Sync
+
 // Only caches that verify their data before use can recover from a lost
 // write after rename. Keep the sync for formats without that protection.
 func replaceCacheBytes(path string, data []byte, syncData bool) (err error) {
@@ -360,7 +363,7 @@ func replaceCacheBytes(path string, data []byte, syncData bool) (err error) {
 		}
 	}()
 	if _, err = tmp.Write(data); err == nil && syncData {
-		err = tmp.Sync()
+		err = syncCacheFile(tmp)
 	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
