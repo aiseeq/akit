@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -482,5 +484,75 @@ func TestBlobRefusedGoesAlone(t *testing.T) {
 	}
 	if got := h.fake.poisoned; !slices.Equal(got, []int{2, 1, 1}) {
 		t.Fatalf("files in the refused inserts: %v", got)
+	}
+}
+
+// cutBlobs sends the loader to a server that cuts every connection; it returns how many inserts it has got. Each takes
+// blobTimeout of the loader's clock.
+func cutBlobs(t *testing.T, l *loader, now *time.Time) *int {
+	t.Helper()
+	tries := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		tries++
+		*now = now.Add(blobTimeout)
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(srv.Close)
+	l.srv.base = srv.URL + "/"
+	return &tries
+}
+
+// --once ends after the first insert without an answer, however many files there are.
+func TestBlobsOnceServerAway(t *testing.T) {
+	h := newHarness(t)
+	for i := range 8 {
+		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), make([]byte, 9<<20))
+	}
+	l := h.loader(nil)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	tries := cutBlobs(t, l, &now)
+	if err := l.sendAllBlobs(); err == nil || *tries != 1 {
+		t.Fatalf("%d tries, error %v", *tries, err)
+	}
+}
+
+// A server that does not answer holds the transcripts for one insert in blobRetry, whatever the number of files; a
+// file it never takes does not hold the others once it answers.
+func TestBlobsHoldPassesOnce(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(sessionDir(h.home), "tool-results")
+	for i := range 30 {
+		write(t, filepath.Join(dir, fmt.Sprintf("%02d.txt", i)), []byte("x"))
+	}
+	l := h.loader(nil)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	if err := l.listBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	base := l.srv.base
+	tries := cutBlobs(t, l, &now)
+	for begin := now; now.Sub(begin) < time.Hour; now = now.Add(5 * time.Second) {
+		if err := l.sendBlobs(blobPass); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if limit := int(time.Hour/blobRetry) + 1; *tries < 2 || *tries > limit {
+		t.Fatalf("%d inserts of a minute in an hour, want 2 to %d", *tries, limit)
+	}
+	l.srv.base = base
+	h.fake.set(func(f *fakeCH) { f.poison = filepath.Join(dir, "00.txt") })
+	for range 5 {
+		now = now.Add(blobRetry)
+		if err := l.sendBlobs(blobPass); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := h.blobRows(); n != 29 || h.left(l) != 1 {
+		t.Fatalf("%d rows, %d left", n, h.left(l))
 	}
 }

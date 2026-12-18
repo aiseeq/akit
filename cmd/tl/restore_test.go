@@ -10,15 +10,18 @@ import (
 	"io/fs"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -454,5 +457,100 @@ func TestRestoreExitCodes(t *testing.T) {
 	errs.Reset()
 	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead {
 		t.Errorf("no database: code %d, want %d: %s", code, exitRead, errs.String())
+	}
+}
+
+// A transcript loaded in part is a failure to wait out, not a session that does not exist.
+func TestRestoreLoadedInPart(t *testing.T) {
+	e := fakeHome(t)
+	const id = "90000000-0000-4000-8000-000000000779"
+	path := filepath.Join(e.home, ".claude", "projects", "-p", id+".jsonl")
+	line := `{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
+	putFile(t, path, line+line)
+	ch := newFakeCH(t, []string{path}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if strings.Contains(r.URL.Query().Get("query")+string(body), "FORMAT JSONEachRow") {
+			fmt.Fprintf(w, `{"file_id":1,"path":%q,"kind":"claude","size":%d,"ingested":%d,"lines":1}`+"\n", path, 2*len(line), len(line))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		ch.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	var errs bytes.Buffer
+	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead || !strings.Contains(errs.String(), "loaded in part") {
+		t.Errorf("code %d, want %d: %s", code, exitRead, errs.String())
+	}
+}
+
+// Folders made for a file that could not be put in place are taken back.
+func TestPlaceRemembersFolders(t *testing.T) {
+	dir := t.TempDir()
+	var made folders
+	if err := place([]staged{{dest: filepath.Join(dir, "a", "b", "f"), tmp: filepath.Join(dir, "missing")}}, &made); err == nil {
+		t.Fatal("a missing file is placed")
+	}
+	made.remove()
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("left %v, %v", left, err)
+	}
+}
+
+// What a killed restore has left is removed by the next one in the folder; a file of that name is not ours.
+func TestRestoreRemovesLeftAside(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	dir := filepath.Dir(paths[0])
+	putFile(t, filepath.Join(dir, asidePrefix+"1", "0"), "left")
+	file := filepath.Join(dir, asidePrefix+"file")
+	putFile(t, file, "kept")
+	if err := heldSet(t, e, "", paths, content).restore(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	content[file] = "kept"
+	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("files %q, want %q", got, content)
+	}
+}
+
+// A closed terminal stops restore as Ctrl-C does: with an exit code of its own, not killed by the signal.
+func TestRestoreHangup(t *testing.T) {
+	const id = "90000000-0000-4000-8000-000000000780"
+	if home := os.Getenv("TL_RESTORE_HANGUP_HOME"); home != "" {
+		os.Exit(restoreMain([]string{id, "--list"}, env{home: home, now: time.Now()}, io.Discard, os.Stderr))
+	}
+	asked := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the end of the connection is seen after the body
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRestoreHangup$")
+	cmd.Env = append(os.Environ(), "TL_RESTORE_HANGUP_HOME="+t.TempDir(), "TL_CLICKHOUSE_URL="+srv.URL)
+	var errs bytes.Buffer
+	cmd.Stderr = &errs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	select {
+	case <-asked:
+	case err := <-ended:
+		t.Fatalf("ended before the signal: %v: %s", err, errs.String())
+	}
+	if err := proc.SignalChild(cmd.Process.Pid, syscall.SIGHUP); err != nil {
+		t.Error(err)
+	}
+	if err := <-ended; cmd.ProcessState.ExitCode() != exitRead {
+		t.Fatalf("ended with %v, want code %d: %s", err, exitRead, errs.String())
 	}
 }

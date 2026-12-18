@@ -262,8 +262,11 @@ func (r *restorer) restore(w io.Writer) (err error) {
 	if err := made.add(filepath.Dir(main)); err != nil {
 		return err
 	}
+	if err := removeLeftAside(filepath.Dir(main)); err != nil {
+		return err
+	}
 	// beside the transcript: link works within one file system
-	aside, err := os.MkdirTemp(filepath.Dir(main), ".tl-restore-")
+	aside, err := os.MkdirTemp(filepath.Dir(main), asidePrefix)
 	if err != nil {
 		return fmt.Errorf("folder for the files aside: %w", err)
 	}
@@ -288,6 +291,24 @@ func (r *restorer) restore(w io.Writer) (err error) {
 		return err
 	}
 	fmt.Fprintf(w, "restored %d files, %d bytes: %s\n", len(set), total, main)
+	return nil
+}
+
+const asidePrefix = ".tl-restore-"
+
+// removeLeftAside removes what a killed restore has left in dir. The lock is held: no other restore works here.
+func removeLeftAside(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("look for leftovers: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), asidePrefix) {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return fmt.Errorf("remove leftovers: %w", err)
+			}
+		}
+	}
 	return nil
 }
 

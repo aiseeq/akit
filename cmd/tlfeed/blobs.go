@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -54,12 +55,26 @@ type blobs struct {
 	known  map[string]blobSeen
 	queue  map[string]bool // to look at
 	failed map[string]blobFailure
-	moves  int // files stored or failed so far: --once ends when a round moves none
+	moves  int       // files stored or failed so far: --once ends when a round moves none
+	away   time.Time // an insert got no answer then: none is sent until blobRetry has passed
+	once   bool      // --once: what failed is left to the next run
 	read   func(path string, stored blobSeen, known bool) ([]byte, blobSeen, error)
 }
 
 func newBlobs() blobs {
 	return blobs{known: map[string]blobSeen{}, queue: map[string]bool{}, failed: map[string]blobFailure{}, read: readBlob}
+}
+
+// waits reports whether it is too early to try again what failed at.
+func (b *blobs) waits(at, now time.Time) bool {
+	return !at.IsZero() && (b.once || now.Sub(at) < blobRetry)
+}
+
+// order gives the queue with the files that failed last at its end: one that always fails does not hold the others.
+func (b *blobs) order() []string {
+	return slices.SortedFunc(maps.Keys(b.queue), func(x, y string) int {
+		return cmp.Or(b.failed[x].at.Compare(b.failed[y].at), cmp.Compare(x, y))
+	})
 }
 
 func (b *blobs) done(path string) {
@@ -165,8 +180,11 @@ func readWhole(f *os.File, st fs.FileInfo) ([]byte, error) {
 // transcripts: the file waits for blobRetry and shows in the state file.
 func (l *loader) sendBlobs(budget int64) error {
 	defer func() { l.st.setBlobs(len(l.blobs.queue), l.blobs.problem()) }()
+	if l.blobs.waits(l.blobs.away, l.now()) {
+		return nil // every try may hold the transcripts for blobTimeout
+	}
 	var b blobInsert
-	for _, path := range slices.Sorted(maps.Keys(l.blobs.queue)) {
+	for _, path := range l.blobs.order() {
 		select {
 		case <-l.stop:
 			return errStopped
@@ -176,7 +194,7 @@ func (l *loader) sendBlobs(budget int64) error {
 			break
 		}
 		fail := l.blobs.failed[path]
-		if !fail.at.IsZero() && l.now().Sub(fail.at) < blobRetry {
+		if l.blobs.waits(fail.at, l.now()) {
 			continue
 		}
 		stored, known := l.blobs.known[path]
@@ -210,8 +228,10 @@ func (l *loader) sendBlobs(budget int64) error {
 }
 
 // sendAllBlobs stores the whole queue, for --once. A file that grows is left to the next run; one that fails is an
-// error after the others are stored.
+// error after the others are stored. No file is tried again after it failed alone, so the rounds end; a server that
+// does not answer ends them at once.
 func (l *loader) sendAllBlobs() error {
+	l.blobs.once = true
 	for before := -1; l.blobs.moves != before; {
 		before = l.blobs.moves
 		if err := l.sendBlobs(math.MaxInt64); err != nil {
@@ -274,7 +294,9 @@ func (l *loader) storeBlobs(b *blobInsert) bool {
 	if err != nil {
 		fail := blobFailure{at: l.now(), alone: true}
 		var refused *chError
-		if len(b.paths) > 1 && errors.As(err, &refused) {
+		if !errors.As(err, &refused) {
+			l.blobs.away = fail.at
+		} else if len(b.paths) > 1 {
 			fail.at = time.Time{}
 		}
 		l.blobFailed(fmt.Errorf("insert blobs: %w", err), fail, b.paths...)
