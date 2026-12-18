@@ -66,7 +66,8 @@ type Event struct {
 	// ответа модели есть ход, хотя в записи ответа promptId нет. У codex пуст.
 	Turn string
 	// CallID — вызов инструмента: у cmd — его id, у out — id вызова, чей это вывод. Error — вывод ошибки
-	// (is_error; у codex — «Script failed»).
+	// (is_error; у codex — «Script failed»). У codex один вызов с несколькими командами — несколько cmd с одним
+	// CallID и одним Raw: вызовы считают по CallID, а не по событиям.
 	CallID string
 	Error  bool
 	// Raw — JSON как в записи: у cmd — ввод инструмента, у out и ask — содержимое вывода, у attach и реплики из

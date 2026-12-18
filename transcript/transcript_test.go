@@ -711,34 +711,78 @@ func TestCodexRepeatAfterSkipIsNotACall(t *testing.T) {
 	}
 }
 
-// A local_shell_call gives its command and is the tool of its output; several commands of one custom_tool_call are
-// several events of one call with one output.
+// A local_shell_call gives its command and is the tool of its output on every way to read; several commands of one
+// custom_tool_call are several events of one call with one output.
 func TestReadCodexCalls(t *testing.T) {
 	item := func(payload string) string {
 		return `{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":` + payload + `}`
 	}
-	evs, _ := events(t,
+	input := strings.Join([]string{
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"s1"}}`,
 		item(`{"type":"local_shell_call","call_id":"a","id":"x","status":"completed","action":{"type":"exec","command":["bash","-lc","go test"],"timeout_ms":1000}}`),
 		item(`{"type":"function_call_output","call_id":"a","output":"ok"}`),
 		item(`{"type":"local_shell_call","id":"b","status":"completed","action":{"type":"exec","command":["ls"]}}`),
-		item(`{"type":"local_shell_call_output","call_id":"b","output":"f"}`),
+		item(`{"type":"shell_output","call_id":"b","output":"f"}`),
+		item(`{"type":"shell_output","call_id":"unknown","output":"of no call"}`),
 		item(`{"type":"custom_tool_call","name":"exec","call_id":"c","input":"await exec_command({cmd:\"one\"}); await exec_command({cmd:\"two\"})"}`),
 		item(`{"type":"custom_tool_call_output","call_id":"c","output":"1 2"}`),
-	)
-	got := make([]string, 0, len(evs))
-	for _, e := range evs {
-		got = append(got, fmt.Sprintf("%s %s %s %q", e.Role, e.Who, e.CallID, e.Text))
-	}
+		item(`{"type":"local_shell_call","call_id":"d","action":{"type":"exec","command":[]}}`),
+		item(`{"type":"function_call_output","call_id":"d","output":"none"}`),
+	}, "\n") + "\n"
 	want := []string{
 		`cmd local_shell a "bash -lc go test"`, `out local_shell a "ok"`,
 		`cmd local_shell b "ls"`, `out local_shell b "f"`,
 		`cmd exec c "one"`, `cmd exec c "two"`, `out exec c "1 2"`,
+		`out local_shell d "none"`,
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("events\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	var evs []Event
+	add := func(e Event) { evs = append(evs, e) }
+	check := func(way string, err error, want []string) {
+		t.Helper()
+		got := make([]string, 0, len(evs))
+		for _, e := range evs {
+			got = append(got, fmt.Sprintf("%s %s %s %q", e.Role, e.Who, e.CallID, e.Text))
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %v, events\n%s\nwant\n%s", way, err, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
-	if !strings.Contains(string(evs[0].Raw), `"timeout_ms":1000`) {
-		t.Errorf("raw call: %s", evs[0].Raw)
+	_, err := ReadReader("r", strings.NewReader(input), nil, add)
+	check("ReadReader", err, want)
+	if !strings.Contains(string(evs[0].Raw), `"timeout_ms":1000`) || !bytes.Equal(evs[4].Raw, evs[5].Raw) {
+		t.Errorf("raw calls: %s, %s, %s", evs[0].Raw, evs[4].Raw, evs[5].Raw)
+	}
+	evs = nil
+	_, err = ReadReaderCalls("r", strings.NewReader(input), add, nil)
+	check("ReadReaderCalls", err, want)
+	evs = nil
+	p := NewParser()
+	for line := range strings.Lines(input) {
+		got, err := p.Parse([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, got...)
+	}
+	check("Parse", nil, want)
+	// the filter drops the calls: their outputs keep the name of the tool, and the filter is given it
+	evs = nil
+	named := false
+	_, err = ReadReaderWithTools("r", strings.NewReader(input), func(raw []byte, names ToolNames) bool {
+		named = named || names.Any(func(name string) bool { return name == localShell })
+		return bytes.Contains(raw, []byte(`_output"`))
+	}, add)
+	check("ReadReaderWithTools", err, []string{want[1], want[3], want[6], want[7]})
+	if !named {
+		t.Error("the filter was not given local_shell")
+	}
+	// a kept call without a command gives no event, the filter still learns the name
+	named = false
+	_, err = ReadReaderWithTools("r", strings.NewReader(item(`{"type":"local_shell_call","call_id":"d","action":{"command":[]}}`)+"\n{}\n"), func(_ []byte, names ToolNames) bool {
+		named = named || names.Any(func(name string) bool { return name == localShell })
+		return true
+	}, add)
+	if err != nil || !named {
+		t.Errorf("a call without a command: %v, the filter was given local_shell: %v", err, named)
 	}
 }

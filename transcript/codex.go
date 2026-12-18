@@ -285,16 +285,21 @@ func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []
 		id := cmp.Or(pl.CallID, pl.ID)
 		p.tools[id] = localShell
 		return call(ev(Cmd, localShell, argsCommand(string(pl.Action))), id, pl.Action)
-	case "custom_tool_call_output", "function_call_output", "local_shell_call_output":
-		text, failed := outputText(pl.Output)
-		// Вывод есть и пустой: exec с пустым выводом после шапки «Script completed» — тоже вывод вызова.
-		out := call([]Event{{Role: Out, Who: p.tools[pl.CallID], Text: text}}, pl.CallID, pl.Output)
-		for i := range out {
-			out[i].Error = failed
+	case "custom_tool_call_output", "function_call_output":
+		return p.output(pl)
+	default:
+		// The output of a known call is its output under any type name.
+		if _, known := p.tools[pl.CallID]; known && strings.HasSuffix(pl.Type, "_output") {
+			return p.output(pl)
 		}
-		return out
 	}
 	return nil
+}
+
+func (p *codexParser) output(pl *payload) []Event {
+	text, failed := outputText(pl.Output)
+	// Вывод есть и пустой: exec с пустым выводом после шапки «Script completed» — тоже вывод вызова.
+	return []Event{{Role: Out, Who: p.tools[pl.CallID], Text: text, CallID: pl.CallID, Raw: pl.Output, Error: failed}}
 }
 
 // eventMsg — события event_msg: реплики и текст агента (когда файл их пишет) и расход.
