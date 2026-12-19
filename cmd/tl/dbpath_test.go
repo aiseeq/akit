@@ -370,6 +370,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
+		if !strings.HasPrefix(sql, "SELECT path FROM files FINAL WHERE kind != 'codex-ext'") {
+			s.t.Errorf("link_names reads more than the paths, or other files: %s", sql)
+		}
 		for _, f := range s.files {
 			if f.kind == transcriptdb.KindCodexExt && strings.Contains(sql, "WHERE kind != 'codex-ext'") {
 				continue
