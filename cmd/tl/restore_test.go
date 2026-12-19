@@ -286,6 +286,8 @@ func TestLiveRestore(t *testing.T) {
 	putFile(t, filepath.Join(session, "tool-results", "b1.txt"), "a\tb\\n\x00\xff\n")
 	putFile(t, filepath.Join(session, "tool-results", "empty.txt"), "")
 	putFile(t, rollout, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"01a172ac-0000-7000-8000-000000000001","cwd":"/x"}}`+"\n")
+	external := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-56-01a172ad-0000-7000-8000-000000000002.jsonl")
+	putFile(t, external, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"01a172ad-0000-7000-8000-000000000002","cwd":"/y"}}`+"\n")
 
 	bin := filepath.Join(t.TempDir(), "tlfeed")
 	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
@@ -327,7 +329,7 @@ func TestLiveRestore(t *testing.T) {
 		return out.String() + errs.String()
 	}
 	root := filepath.Join(e.home, ".claude", "projects", "-home-x-restore")
-	files, fighter := tree(t, root), tree(t, filepath.Dir(rollout))
+	files, fighter, outside := tree(t, root), tree(t, filepath.Dir(rollout)), tree(t, filepath.Dir(external))
 	if msg := tl(exitRead, id); !strings.Contains(msg, "is there already") {
 		t.Fatalf("over a live transcript: %s", msg)
 	}
@@ -338,8 +340,10 @@ func TestLiveRestore(t *testing.T) {
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(rollout); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{rollout, external} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	feed() // the loader sees them gone
 	tl(0, sub)
@@ -353,6 +357,10 @@ func TestLiveRestore(t *testing.T) {
 	tl(0, "01a172ac-0000-7000-8000-000000000001")
 	if got := tree(t, filepath.Dir(rollout)); !maps.Equal(got, fighter) {
 		t.Fatal("the rollout came back different")
+	}
+	tl(0, "01a172ad-0000-7000-8000-000000000002")
+	if got := tree(t, filepath.Dir(external)); !maps.Equal(got, outside) {
+		t.Fatal("the rollout outside worker tasks came back different")
 	}
 	feed()
 	if after := held(); after != before {
@@ -631,6 +639,41 @@ func TestRestoreExitCodes(t *testing.T) {
 	errs.Reset()
 	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead {
 		t.Errorf("no database: code %d, want %d: %s", code, exitRead, errs.String())
+	}
+}
+
+// A Codex rollout outside worker tasks is found by its id too, after the sessions: it cannot be taken for one of them.
+func TestRestoreFindsExternalRollout(t *testing.T) {
+	e := fakeHome(t)
+	at := time.Now().UTC().Add(-time.Hour)
+	rollout := func(id string) string {
+		p := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-55-"+id+".jsonl")
+		putFile(t, p, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"`+id+`","cwd":"/x"}}`+"\n")
+		return p
+	}
+	const ext, shared = "01a172ac-0000-7000-8000-000000000002", "90000000-0000-7000-8000-000000000003"
+	const id = "90000000-0000-4000-8000-000000000780"
+	session := filepath.Join(e.home, ".claude", "projects", "-p", id+".jsonl")
+	writeWorkFile(t, session, []string{workRecord(t, "user", at, "FIRST", "")})
+	alone, beside := rollout(ext), rollout(shared)
+	srv := httptest.NewServer(newFakeCH(t, []string{session, alone, beside}, nil))
+	t.Cleanup(srv.Close)
+	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	c, err := newCHClientFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &restorer{c: c, ctx: t.Context(), e: e}
+	for arg, want := range map[string]string{
+		ext: alone, "id:" + ext: alone, ext[:8]: alone, alone: alone, shared: beside,
+		id: session, id[:8]: session, session: session,
+	} {
+		if got, err := r.transcriptPath(t.Context(), arg); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", arg, got, err, want)
+		}
+	}
+	if got, err := r.transcriptPath(t.Context(), "deadbeef"); err == nil || failureCode(err) != exitUsage {
+		t.Errorf("an unknown id: %q, %v", got, err)
 	}
 }
 
