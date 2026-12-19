@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -124,11 +125,7 @@ type restoreFile struct {
 func (r *restorer) find(id string) error {
 	ctx, cancel := context.WithTimeout(r.ctx, dbQueryTimeout)
 	defer cancel()
-	d := &dbPath{c: r.c, ctx: ctx, opts: options{args: []string{id}}, e: r.e}
-	if err := d.loadFiles(); err != nil {
-		return err
-	}
-	path, err := d.find(id)
+	path, err := r.transcriptPath(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -172,6 +169,29 @@ func (r *restorer) find(id string) error {
 	}
 	sort.Slice(r.files, func(i, j int) bool { return r.files[i].path < r.files[j].path })
 	return nil
+}
+
+// transcriptPath is the path of the transcript id names. It is looked up as the first line of a reference: only there
+// a rollout outside worker tasks is found by its id, when no session has it.
+func (r *restorer) transcriptPath(ctx context.Context, id string) (string, error) {
+	refs, err := splitRefs([]string{id})
+	if err != nil {
+		return "", err
+	}
+	ref := eventRef{id: id, line: 1}
+	if len(refs) == 1 { // a reference to a line names its transcript
+		ref = refs[0]
+	}
+	d := &dbPath{c: r.c, ctx: ctx, opts: options{args: []string{fmt.Sprintf("%s:%d", ref.id, ref.line)}}, e: r.e}
+	if err := d.loadFiles(); err != nil {
+		return "", err
+	}
+	roots, files := d.eventLookupInput()
+	src, _, err := transcript.ResolveEventInFiles(d.lineRef(ref), roots, files, transcript.EventLookupOptions{DatabaseOnly: true})
+	if err != nil {
+		return "", err
+	}
+	return src.Path, nil
 }
 
 // newestByPath keeps the row loaded last of every path.
