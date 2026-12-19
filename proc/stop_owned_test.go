@@ -681,6 +681,82 @@ func TestOwnedSessionTargetRechecksStartAndSIDAfterPidfdOpen(t *testing.T) {
 	}
 }
 
+// A member taken into the list may exit, or give its PID to another process, before it is opened.
+func TestOwnedSessionTargetTakesMemberChangedSinceScanForRace(t *testing.T) {
+	const sid, pid, minStart = 50, 60, 100
+	for name, stat := range map[string]Stat{
+		"zombie":        {State: "Z", Sid: sid, Start: "120"},
+		"dead":          {State: "X", Sid: sid, Start: "120"},
+		"other session": {State: "S", Sid: sid + 1, Start: "130"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			realRead, realOpen := readSessionStat, openSessionPidfd
+			t.Cleanup(func() { readSessionStat, openSessionPidfd = realRead, realOpen })
+			readSessionStat = func(string, int) (Stat, error) { return stat, nil }
+			openSessionPidfd = func(int, int) (int, error) {
+				t.Error("a process that is not a member is opened")
+				return -1, unix.ESRCH
+			}
+			target, err := ownedSessionTarget("/proc", sid, minStart, pid)
+			if target != nil || !errors.Is(err, errStopTargetChanged) {
+				t.Errorf("ownedSessionTarget = %v, %v; want a refusal as a changed target", target, err)
+			}
+		})
+	}
+}
+
+func TestStopSessionMemberExitedSinceScanIsNoError(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "trap '' TERM; sleep 30 & wait")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = SignalChild(cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	leader := cmd.Process.Pid
+	member := 0
+	for deadline := time.Now().Add(10 * time.Second); member == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the session has no second member")
+		}
+		pids, err := sessionPIDs("/proc", os.Getpid(), leader, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range pids {
+			if pid != leader {
+				member = pid
+			}
+		}
+	}
+	realRead := readSessionStat
+	t.Cleanup(func() { readSessionStat = realRead })
+	reads := 0
+	readSessionStat = func(root string, pid int) (Stat, error) {
+		stat, err := realRead(root, pid)
+		if pid == member {
+			if reads++; reads == 2 { // the first read lists the member, the second one checks it
+				stat.State = "Z"
+			}
+		}
+		return stat, err
+	}
+	result, err := StopSession(sessionRecordFor(t, leader), 0, syscall.SIGTERM)
+	if err != nil {
+		t.Errorf("StopSession error = %v, want none for a member that exited", err)
+	}
+	if reads < 2 || result.Killed != 2 {
+		t.Errorf("reads of the member = %d, result = %+v; want both processes killed by the end", reads, result)
+	}
+	_ = cmd.Wait()
+	waited = true
+}
+
 func TestStopSessionRechecksLeaderAfterPidfdOpenBeforeMembers(t *testing.T) {
 	cmd := exec.Command("sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
