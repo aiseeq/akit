@@ -243,6 +243,26 @@ func TestBuildFailed(t *testing.T) {
 	}
 	f.unchanged(t)
 }
+
+// The words of a failed build in what a test prints are its output: the mutant is killed, not an error.
+func TestBuildFailedWordsInTestOutput(t *testing.T) {
+	f := newFixture(t, "package calc\nimport (\"fmt\"; \"testing\")\nfunc TestAdd(t *testing.T){if Add(2,3)!=5{fmt.Println(\"FAIL\\tx [build failed]\"); t.Error(\"FAIL x [setup failed]\")}}\n")
+	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
+	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd") {
+		t.Fatalf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+}
+
+// A package go could not set up is a failed build.
+func TestSetupFailed(t *testing.T) {
+	f := newFixture(t, goodTest)
+	out, code := f.run(t, "package calc\n", "package calc\nimport _ \"nosuch\"\n", "calc.go", "--", "./...")
+	if code != 2 || !strings.Contains(out, "build failed") {
+		t.Fatalf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+}
 func TestNoMatch(t *testing.T) {
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "missing", "x", "calc.go", "--", "./...")

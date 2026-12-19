@@ -726,7 +726,7 @@ func summarize(events []event) testSummary {
 			}
 		}
 		if e.Action == "output" {
-			s.addOutput(pkg, e.Output)
+			s.addOutput(pkg, e)
 			if s.raw[pkg] == nil {
 				s.raw[pkg] = &strings.Builder{}
 			}
@@ -761,8 +761,10 @@ func summarize(events []event) testSummary {
 	return s
 }
 
-func (s *testSummary) addOutput(pkg, output string) {
-	if strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]") {
+func (s *testSummary) addOutput(pkg string, e event) {
+	output := e.Output
+	// A test may print these words too: go says them of a package, with no test named.
+	if e.Test == "" && (strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]")) {
 		s.addBuild(pkg, output)
 		return
 	}
