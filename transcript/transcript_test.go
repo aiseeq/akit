@@ -724,6 +724,8 @@ func TestBlankCommandGivesEvent(t *testing.T) {
 		{`{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{\"cmd\":\"\\n\",\"workdir\":\"/x\"}"}`, `{"cmd":"\n","workdir":"/x"}`},
 		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"cmd\":null,\"command\":[\"ls\"]}"}`, "ls"},
 		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"command\":[\"\"],\"workdir\":\"/x\"}"}`, `{"command":[""],"workdir":"/x"}`},
+		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"command\":[],\"workdir\":\"/x\"}"}`, `{"command":[],"workdir":"/x"}`},
+		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"command\":\" \",\"workdir\":\"/x\"}"}`, `{"command":" ","workdir":"/x"}`},
 	} {
 		evs, _ := events(t, `{"timestamp":"2026-10-25T10:00:03Z","type":"response_item","payload":`+c.payload+`}`)
 		var got []string
