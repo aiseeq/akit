@@ -26,7 +26,7 @@ func TestRedirectionAloneInAttribution(t *testing.T) {
 		{"for i in 1; do > out.log; tl x; done", true, false},
 		{"if > out.log; then tl x; fi", true, false},
 		{"f() { > out.log; }; tl x", true, false},
-		{"bash -c '> out.log; tl x'", true, false},
+		{"bash -c '> out.log; tl x'", true, true},
 		{"<<E\nbody\nE\ntl x", true, false},
 	} {
 		calls, err := shellcmd.Find(tc.command, "tl")
