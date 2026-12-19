@@ -1407,9 +1407,22 @@ func TestExitWatcherRLimit(t *testing.T) {
 			t.Fatalf("run code=%d, want timeout with pidfd as an optional watcher", code)
 		}
 
-		runtime.LockOSThread()
-		tid := unix.Gettid()
-		runtime.UnlockOSThread()
+		// A pidfd opens for the main thread, whose id is that of the process: the failure needs another one, alive to the end.
+		tids, stop := make(chan int), make(chan struct{})
+		defer close(stop)
+		tid := os.Getpid()
+		for tid == os.Getpid() {
+			go func() {
+				runtime.LockOSThread()
+				tids <- unix.Gettid()
+				<-stop
+			}()
+			tid = <-tids
+		}
+		if fd, err := unix.PidfdOpen(tid, 0); err == nil {
+			_ = unix.Close(fd)
+			t.Fatalf("a pidfd opened for the thread %d: the test needs one that does not", tid)
+		}
 		quick := exec.Command("bash", "-c", "sleep 0.15")
 		if err := quick.Start(); err != nil {
 			t.Fatal(err)
