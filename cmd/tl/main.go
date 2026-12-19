@@ -103,7 +103,8 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 Uses the loader's wait records and parses stored lines for
                 transcripts with incomplete records.
   --wait-all    TSV per start day, program and subcommand; wrapper-only commands use their first program;
-                jq FILE and grep -r are programs, not wrappers; a command of several programs is left out;
+                jq FILE and grep -r are programs, not wrappers; a command of several programs, one of them
+                in a loop too, is left out;
                 subcommand * is the row over all calls of the program that day
   --q N         percentile for --wait, from 1 to 99 (default 50); needs at least
                 3 events for --q 50 and below, 20 above

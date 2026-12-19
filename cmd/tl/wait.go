@@ -526,9 +526,6 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 	var program cachedShellCall
 	count := 0
 	for _, call := range found {
-		if call.Loop && !isRequestedWaitProgram(call, requestedProgram, requestedSub) {
-			continue
-		}
 		if isRequestedWaitProgram(call, requestedProgram, requestedSub) {
 			count++
 			program = call
@@ -547,10 +544,11 @@ func selectNamedWaitProgram(found []cachedShellCall, requestedProgram, requested
 func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 	var program cachedShellCall
 	for _, call := range found {
-		if call.Loop || call.wrapper() {
+		if call.wrapper() {
 			continue
 		}
-		if call.Background || program.Name != "" {
+		// a program in a loop takes its own time, whatever runs beside it
+		if call.Loop || call.Background || program.Name != "" {
 			return cachedShellCall{}
 		}
 		program = call
@@ -585,7 +583,7 @@ func selectWaitProgramCall(found []cachedShellCall, requested cachedShellCall) c
 			program = call
 			continue
 		}
-		if call.Loop || call.wrapper() {
+		if call.wrapper() {
 			continue
 		}
 		return cachedShellCall{}

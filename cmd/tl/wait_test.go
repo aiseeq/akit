@@ -128,11 +128,26 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 		t.Fatalf("--wait-all identity before a loop = %q %q %v", program, sub, ok)
 	}
 	calls, invalid = parseWaitCalls("glint rules; for x in a b; do glint other; done")
-	if !matchedWaitCallData(calls, invalid, "glint", "rules") {
-		t.Fatal("--wait discarded glint rules because a different glint command is in a loop")
+	if matchedWaitCallData(calls, invalid, "glint", "rules") {
+		t.Fatal("--wait gave glint rules the time of another command in a loop")
 	}
-	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); !ok || program != "glint" || sub != "rules" {
-		t.Fatalf("--wait-all identity with a different loop command = %q %q %v", program, sub, ok)
+	if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); ok {
+		t.Fatalf("--wait-all gave %q %q the time of another command in a loop", program, sub)
+	}
+	// the program of a loop after another one, behind pipes of wrappers and in every kind of loop
+	for _, command := range []string{
+		"worker done a --drop-tree 2>&1 | tail -2 | cut -c1-200; for t in x y; do tk done $t --by z --check \"ok\"; done",
+		"worker done a; while read -r t; do tk done $t; done < list",
+		"until tk done x; do sleep 1; done; worker done a",
+		"worker done a; for t in x y; do if true; then tk done $t; fi; done",
+	} {
+		calls, invalid := parseWaitCalls(command)
+		if matchedWaitCallData(calls, invalid, "worker", "done") {
+			t.Errorf("--wait gave worker done the time of %q", command)
+		}
+		if program, sub, ok := waitCallDataIdentity(calls, invalid, "", ""); ok {
+			t.Errorf("--wait-all gave %s %s the time of %q", program, sub, command)
+		}
 	}
 	calls, invalid = parseWaitCalls("glint rules; for x in a b; do glint rules; done")
 	if matchedWaitCallData(calls, invalid, "glint", "rules") {
@@ -172,11 +187,11 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 	}
 	path := writeWaitTranscript(t, e, "loop-wait.jsonl", claudeWaitRows(specs))
 	code, out, errOut := runFixture(t, e, "--wait", "glint rules", "--q", "95", path)
-	if code != 0 || out != "1000\n" || !strings.Contains(errOut, "22 wait event(s)") {
-		t.Errorf("--wait code=%d out=%q stderr=%q; want 22 non-loop program events", code, out, errOut)
+	if code != 0 || out != "1000\n" || !strings.Contains(errOut, "21 wait event(s)") {
+		t.Errorf("--wait code=%d out=%q stderr=%q; want 21 events of the program alone", code, out, errOut)
 	}
 	code, out, errOut = runFixture(t, e, "--wait-all", path)
-	want := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly) + "\tglint\trules\t22\t22000\t1000\t1000"
+	want := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC).Local().Format(time.DateOnly) + "\tglint\trules\t21\t21000\t1000\t1000"
 	if code != 0 || !strings.Contains(out, want) {
 		t.Errorf("--wait-all code=%d out=%q stderr=%q; want row %q", code, out, errOut, want)
 	}
