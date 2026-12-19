@@ -130,6 +130,45 @@ func TestNextNamesWhatFired(t *testing.T) {
 	}
 }
 
+// One ticket is named once, however many names the wait has for it and however many times it was closed.
+func TestNextNamesAFiredTicketOnce(t *testing.T) {
+	for _, until := range []string{
+		"закрытия first-part и p1/first-part",
+		"закрытия first-part и 20260101-1000-MED-first-part",
+		"закрытия git/p1/first-part и p1/first-part",
+	} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "first-part", "в работе")
+		q.waiting("waiter", until)
+		q.done("first-part")
+		if out := q.run("next"); strings.Count(out, "закрыт ") != 1 {
+			t.Errorf("%s: %q", until, out)
+		}
+	}
+	for _, until := range []string{"ответа", "закрытия p1/first-part"} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "first-part", "в работе")
+		q.waiting("waiter", until)
+		q.run("set", "first-part", "--blocks", "waiter")
+		q.done("first-part")
+		q.run("start", "first-part", "--reopen")
+		q.run("set", "first-part", "--blocks", "waiter")
+		q.done("first-part")
+		if out := q.run("next"); strings.Count(out, "закрыт ") != 1 {
+			t.Errorf("%s, closed twice: %q", until, out)
+		}
+	}
+}
+
+// A wait of a date alone has no other words to check.
+func TestNextOfADateAloneHasNoRest(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.waiting("waiter", "2026-01-01 12:00")
+	if out := q.run("next"); !strings.Contains(out, "сработало: наступил срок") || strings.Contains(out, "остальной текст") {
+		t.Errorf("%q", out)
+	}
+}
+
 func TestDoneNamesTheWokenWaitAsNext(t *testing.T) {
 	q := newUnblockQueue(t)
 	q.ticket(q.dir, "blocker", "в работе")

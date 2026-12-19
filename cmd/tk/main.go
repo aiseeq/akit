@@ -2756,6 +2756,12 @@ func waitTimeDeadline(value string, now time.Time) (time.Time, bool) {
 	return timearg.Deadline(deadlineText, now)
 }
 
+func waitIsDateAlone(value string) bool {
+	value = timearg.NormalizeSpaces(value)
+	_, end, ok := timearg.LeadingClockSpan(value)
+	return ok && end == len(value)
+}
+
 // setWaiting leaves one Ждёт field in the header (the lines before the first section), right under Статус,
 // wherever the earlier ones stood; a ticket without Статус is left as it is.
 func setWaiting(s, value string) string {
@@ -5284,6 +5290,7 @@ func waitTriggersErr(t task) ([]string, error) {
 		index = newWaitReferenceIndex()
 	}
 	var found []string
+	named := make(map[string]bool) // a ticket may stand in the wait under several names
 	for _, ref := range taskBlockedBy(t) {
 		linked, ok, err := lookupWaitReferenceErr(project, ref, index)
 		if err != nil {
@@ -5293,12 +5300,13 @@ func waitTriggersErr(t task) ([]string, error) {
 			if !taskstate.ClosedStatus(linked.status) {
 				return nil, nil
 			}
-			if closedAfterWait(linked, &t) {
+			if closedAfterWait(linked, &t) && !named[linked.path] {
+				named[linked.path] = true
 				found = append(found, "закрыт "+ref)
 			}
 		}
 	}
-	gone, err := removedBlockerTriggers(t, project, index)
+	gone, err := removedBlockerTriggers(t, project, index, named)
 	if err != nil {
 		return nil, err
 	}
@@ -5318,8 +5326,9 @@ func waitTriggersErr(t task) ([]string, error) {
 		if !taskstate.ClosedStatus(linked.status) {
 			return nil, nil
 		}
-		if trigger := "закрыт " + ref; closedAfterWait(linked, &t) && !slices.Contains(found, trigger) {
-			found = append(found, trigger)
+		if closedAfterWait(linked, &t) && !named[linked.path] {
+			named[linked.path] = true
+			found = append(found, "закрыт "+ref)
 		}
 	}
 	if waitHasUnresolvedCandidate(taskWait(t), refs) {
@@ -6088,7 +6097,10 @@ func nextLine(choice nextChoice, errout io.Writer) string {
 	line := strings.TrimSuffix(row.String(), "\n")
 	if choice.task.status == "ждёт" {
 		if wake := wakeReasons(choice.task, waitTriggers(choice.task)); len(wake) > 0 {
-			line += " сработало: " + strings.Join(wake, ", ") + "; остальной текст условия не проверен"
+			line += " сработало: " + strings.Join(wake, ", ")
+			if !waitIsDateAlone(taskWait(choice.task)) {
+				line += "; остальной текст условия не проверен"
+			}
 		}
 	}
 	if choice.gate.Valid && !choice.gate.Live {

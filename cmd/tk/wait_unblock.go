@@ -54,7 +54,8 @@ func taskGoneBlockers(t task) (closed []string, unlinked bool) {
 // removedBlockerTriggers names the blockers that left the header when that ends the wait.
 // A blocker reopened since does not, though its link is not restored, and a blocker
 // in an external tracker holds it. A date still ahead does not: whichever comes first wakes.
-func removedBlockerTriggers(t task, project string, index *waitReferenceIndex) ([]string, error) {
+// It leaves out the tickets that named holds by path and adds its own there.
+func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, named map[string]bool) ([]string, error) {
 	closed, unlinked := taskGoneBlockers(t)
 	if len(closed) == 0 && !unlinked {
 		return nil, nil
@@ -87,7 +88,16 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex) (
 	}
 	triggers := make([]string, 0, len(closed)+1)
 	for _, ref := range closed {
-		triggers = append(triggers, "закрыт "+ref)
+		key := ref
+		if linked, ok, err := lookupWaitReferenceErr(project, ref, index); err != nil {
+			return nil, fmt.Errorf("%q: %w", ref, err)
+		} else if ok {
+			key = linked.path
+		}
+		if !named[key] {
+			named[key] = true
+			triggers = append(triggers, "закрыт "+ref)
+		}
 	}
 	if unlinked {
 		triggers = append(triggers, "снята связь с блокером")
