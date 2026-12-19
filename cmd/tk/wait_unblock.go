@@ -26,26 +26,26 @@ var (
 
 // blockersGoneSinceWait goes by the order of the records: their minutes do not
 // tell a wait from a close in the same minute.
-func blockersGoneSinceWait(body string) (closed []string, unlinked bool) {
+func blockersGoneSinceWait(body string) (closed, unlinked []string) {
 	if !strings.Contains(body, " разблокирован — ") {
-		return nil, false
+		return nil, nil
 	}
 	for _, record := range journalLines(body) {
 		header := journalRecordHeader(record)
 		if waitRecordRE.MatchString(header) {
-			closed, unlinked = nil, false
+			closed, unlinked = nil, nil
 		} else if match := unblockedRecordRE.FindStringSubmatch(header); match == nil {
 			continue
 		} else if match[2] == "закрыт" {
 			closed = append(closed, match[1])
 		} else {
-			unlinked = true
+			unlinked = append(unlinked, match[1])
 		}
 	}
 	return closed, unlinked
 }
 
-func taskGoneBlockers(t task) (closed []string, unlinked bool) {
+func taskGoneBlockers(t task) (closed, unlinked []string) {
 	if t.facts != nil {
 		return t.facts.ClosedBlockers, t.facts.Unlinked
 	}
@@ -58,7 +58,7 @@ func taskGoneBlockers(t task) (closed []string, unlinked bool) {
 // It leaves out the tickets that named holds by path and adds its own there.
 func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, named map[string]bool) ([]string, error) {
 	closed, unlinked := taskGoneBlockers(t)
-	if len(closed) == 0 && !unlinked {
+	if len(closed) == 0 && len(unlinked) == 0 {
 		return nil, nil
 	}
 	keys := slices.Clone(closed) // the path of a ticket, or its name when the queue no longer holds it
@@ -91,15 +91,17 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 			return nil, nil
 		}
 	}
-	triggers := make([]string, 0, len(closed)+1)
+	triggers := make([]string, 0, len(closed)+len(unlinked))
 	for i, ref := range closed {
 		if key := keys[i]; !named[key] {
 			named[key] = true
 			triggers = append(triggers, "закрыт "+ref)
 		}
 	}
-	if unlinked {
-		triggers = append(triggers, "снята связь с блокером")
+	for _, ref := range unlinked {
+		if trigger := "снята связь с " + ref; !slices.Contains(triggers, trigger) {
+			triggers = append(triggers, trigger)
+		}
 	}
 	return triggers, nil
 }

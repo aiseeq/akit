@@ -198,7 +198,7 @@ type taskFacts struct {
 	Actors                             map[string]string `json:",omitempty"`
 	RenamedFrom                        []string          `json:",omitempty"`
 	ClosedBlockers                     []string          `json:",omitempty"` // blockers the journal records as closed since the last wait
-	Unlinked                           bool              `json:",omitempty"` // the journal records a blocking link taken off since the last wait
+	Unlinked                           []string          `json:",omitempty"` // blockers whose link the journal records as taken off since the last wait
 	WaitedStamp, ClosedStamp           string            `json:",omitempty"` // the latest records of a wait and of a close
 }
 
@@ -2758,6 +2758,9 @@ func waitTimeDeadline(value string, now time.Time) (time.Time, bool) {
 
 func waitIsDateAlone(value string) bool {
 	value = timearg.NormalizeSpaces(value)
+	if _, err := time.Parse(time.DateOnly, value); err == nil {
+		return true
+	}
 	_, end, ok := timearg.LeadingClockSpan(value)
 	return ok && end == len(value)
 }
@@ -5326,7 +5329,7 @@ func waitTriggersErr(t task) ([]string, error) {
 		if !taskstate.ClosedStatus(linked.status) {
 			return nil, nil
 		}
-		if closedAfterWait(linked, &t) && !named[linked.path] {
+		if closedAfterWait(linked, &t) && !named[linked.path] && !named[ref] { // by name: a blocker gone from the queue
 			named[linked.path] = true
 			found = append(found, "закрыт "+ref)
 		}

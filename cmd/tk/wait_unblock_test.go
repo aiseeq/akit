@@ -160,12 +160,40 @@ func TestNextNamesAFiredTicketOnce(t *testing.T) {
 	}
 }
 
+// The queue no longer holds a blocker that went to the archive, so its name in the text stands for it.
+func TestNextNamesAnArchivedBlockerOnce(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "first-part", "в работе")
+	q.waiting("waiter", "закрытия first-part")
+	q.run("set", "first-part", "--blocks", "waiter")
+	q.done("first-part")
+	q.run("archive", "--older", "0s")
+	if out := q.run("next"); strings.Count(out, "закрыт ") != 1 {
+		t.Errorf("%q", out)
+	}
+}
+
+func TestNextNamesAnUnlinkedBlocker(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "first-part", "в работе")
+	q.waiting("waiter", "ответа")
+	for range 2 {
+		q.run("set", "first-part", "--blocks", "waiter")
+		q.run("set", "first-part", "--unblocks", "waiter")
+	}
+	if out := q.run("next"); strings.Count(out, "снята связь с first-part") != 1 {
+		t.Errorf("%q", out)
+	}
+}
+
 // A wait of a date alone has no other words to check.
 func TestNextOfADateAloneHasNoRest(t *testing.T) {
-	q := newUnblockQueue(t)
-	q.waiting("waiter", "2026-01-01 12:00")
-	if out := q.run("next"); !strings.Contains(out, "сработало: наступил срок") || strings.Contains(out, "остальной текст") {
-		t.Errorf("%q", out)
+	for _, until := range []string{"2026-01-01 12:00", "2026-01-01"} {
+		q := newUnblockQueue(t)
+		q.waiting("waiter", until)
+		if out := q.run("next"); !strings.Contains(out, "сработало: наступил срок") || strings.Contains(out, "остальной текст") {
+			t.Errorf("%s: %q", until, out)
+		}
 	}
 }
 
