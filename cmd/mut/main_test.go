@@ -243,6 +243,36 @@ func TestBuildFailed(t *testing.T) {
 	}
 	f.unchanged(t)
 }
+
+// The words of a failed build in what a test prints are its output: the mutant is killed, not an error.
+func TestBuildFailedWordsInTestOutput(t *testing.T) {
+	f := newFixture(t, "package calc\nimport (\"fmt\"; \"testing\")\nfunc TestAdd(t *testing.T){if Add(2,3)!=5{fmt.Println(\"FAIL\\tx [build failed]\"); t.Error(\"FAIL x [setup failed]\")}}\n")
+	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
+	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd") {
+		t.Fatalf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+}
+
+// go may name a failed build only in words, without the field of the event.
+func TestBuildFailedByWords(t *testing.T) {
+	for _, words := range []string{"[build failed]", "[setup failed]"} {
+		events := []event{{Action: "output", Package: "x", Output: "FAIL\tx " + words + "\n"}, {Action: "fail", Package: "x"}}
+		if v := classify(events, "", 1); v.code != 2 || !strings.Contains(v.text, "build failed") {
+			t.Errorf("%s: %+v", words, v)
+		}
+	}
+}
+
+// A package go could not set up is a failed build.
+func TestSetupFailed(t *testing.T) {
+	f := newFixture(t, goodTest)
+	out, code := f.run(t, "package calc\n", "package calc\nimport _ \"nosuch\"\n", "calc.go", "--", "./...")
+	if code != 2 || !strings.Contains(out, "build failed") {
+		t.Fatalf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+}
 func TestNoMatch(t *testing.T) {
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "missing", "x", "calc.go", "--", "./...")
@@ -258,6 +288,46 @@ func TestNoTestRan(t *testing.T) {
 		t.Fatalf("got %d %q", code, out)
 	}
 	f.unchanged(t)
+}
+
+// go takes -C only as the first flag, so the flags of mut go after it; the mutated file is still named from the
+// folder of the call.
+func TestChdirStaysFirst(t *testing.T) {
+	f := newFixture(t, goodTest)
+	for _, chdir := range [][]string{{"-C", filepath.Base(f.dir)}, {"-C=" + filepath.Base(f.dir)}, {"--C", filepath.Base(f.dir)}} {
+		cmd := exec.Command(mutBinary, append(append([]string{"a + b", "a - b", filepath.Join(filepath.Base(f.dir), "calc.go"), "--"}, chdir...), "-run", "TestAdd", ".")...)
+		cmd.Dir = filepath.Dir(f.dir)
+		cmd.Env = mutEnv(t, f.bin)
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "killed: FAIL TestAdd") {
+			t.Errorf("%q: %v %s", chdir, err, out)
+		}
+		f.unchanged(t)
+	}
+}
+
+// A run go or graft refused says why, not that -run matched nothing.
+func TestRefusedRunShowsReason(t *testing.T) {
+	f := newFixture(t, goodTest)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-run", "TestAdd", "-C", ".", "./..."}, "-C flag must be first flag"},
+		{[]string{"-count=many", "./..."}, `invalid value "many" for flag -count`},
+	} {
+		out, code := f.run(t, append([]string{"a + b", "a - b", "calc.go", "--"}, c.args...)...)
+		if code != 2 || !strings.Contains(out, c.want) || strings.Contains(out, "check -run") || strings.Contains(out, "memory ceiling") {
+			t.Errorf("%q: got %d %q", c.args, code, out)
+		}
+		f.unchanged(t)
+	}
+	if v := classify(nil, "graft: exec: heavy\ngraft: no such profile\n", 2); v.code != 2 || !strings.Contains(v.text, "no such profile") {
+		t.Errorf("refused by graft: %+v", v)
+	}
+	// what go says before the reason does not hide it
+	if v := classify(nil, strings.Repeat("go: downloading x v1.0.0\n", 9)+"go: x v1.0.0: checksum mismatch\n", 1); !strings.Contains(v.text, "checksum mismatch") {
+		t.Errorf("a reason after other lines: %+v", v)
+	}
 }
 
 // A run whose tests were all skipped tested nothing: the mutant did not survive

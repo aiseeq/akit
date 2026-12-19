@@ -329,9 +329,10 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 
 // testArgs adds what mut needs to the caller's go test arguments. The time limit of go test is off unless the
 // caller set one: in goFlags, which a run moved to another machine would not see, or in args, whose value go
-// takes as the last one.
+// takes as the last one. A leading -C stays first: go takes it nowhere else.
 func testArgs(args []string, goFlags string) []string {
-	out := append([]string(nil), args...)
+	chdir := chdirArgs(args)
+	out := slices.Clone(args[chdir:])
 	hasJSON, hasCount := false, false
 	timeout := "-timeout=0"
 	for f := range strings.FieldsSeq(goFlags) {
@@ -355,7 +356,22 @@ func testArgs(args []string, goFlags string) []string {
 	if !hasCount {
 		out = append([]string{"-count=1"}, out...)
 	}
-	return append([]string{timeout}, out...)
+	return slices.Concat(args[:chdir], []string{timeout}, out)
+}
+
+// chdirArgs is how many of the first arguments are go's -C flag with its folder.
+func chdirArgs(args []string) int {
+	if len(args) == 0 {
+		return 0
+	}
+	name, _, hasValue := strings.Cut(args[0], "=")
+	switch {
+	case name != "-C" && name != "--C":
+		return 0
+	case hasValue:
+		return 1
+	}
+	return min(2, len(args))
 }
 
 type mutation struct {
@@ -710,7 +726,7 @@ func summarize(events []event) testSummary {
 			}
 		}
 		if e.Action == "output" {
-			s.addOutput(pkg, e.Output)
+			s.addOutput(pkg, e)
 			if s.raw[pkg] == nil {
 				s.raw[pkg] = &strings.Builder{}
 			}
@@ -745,8 +761,10 @@ func summarize(events []event) testSummary {
 	return s
 }
 
-func (s *testSummary) addOutput(pkg, output string) {
-	if strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]") {
+func (s *testSummary) addOutput(pkg string, e event) {
+	output := e.Output
+	// A test may print these words too: go says them of a package, with no test named.
+	if e.Test == "" && (strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]")) {
 		s.addBuild(pkg, output)
 		return
 	}
@@ -830,6 +848,9 @@ func classify(events []event, stderr string, exit int) verdict {
 		}
 		return verdictOf(fmt.Sprintf("error: graft exit %d: %s", exit, last), 2, false)
 	}
+	if len(s.runs) == 0 && exit != 0 {
+		return verdictOf(fmt.Sprintf("error: no test ran, exit %d: %s", exit, refusal(stderr)), 2, false)
+	}
 	if len(s.runs) == 0 {
 		return verdictOf("error: no test ran (check -run and packages)", 2, false)
 	}
@@ -837,6 +858,18 @@ func classify(events []event, stderr string, exit int) verdict {
 		return verdictOf(fmt.Sprintf("error: go test exit %d: %s", exit, strings.TrimSpace(stderr)), 2, false)
 	}
 	return survivedOrSkipped(s)
+}
+
+// refusal is why a run started no test: what go printed or, when it printed nothing, the last line of graft.
+func refusal(stderr string) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	said := slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+		return strings.TrimSpace(l) == "" || strings.HasPrefix(l, "graft: ")
+	})
+	if len(said) == 0 {
+		return lines[len(lines)-1]
+	}
+	return strings.Join(said, " | ")
 }
 
 // survivedOrSkipped judges a run that passed: every test skipped is an error,
