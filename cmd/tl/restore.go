@@ -246,25 +246,19 @@ func (r *restorer) restore(w io.Writer) (err error) {
 		}
 	}()
 	root := cmp.Or(r.to, r.e.home)
-	if err := made.add(root); err != nil {
-		return err
-	}
-	if err := locks.add(r.ctx, root); err != nil {
+	if err := locks.add(r.ctx, root, &made); err != nil {
 		return err
 	}
 	main := r.dest(r.main.path)
+	// the root may have another name, a symlink above: a restore by that one has another lock
+	if err := locks.add(r.ctx, filepath.Dir(main), &made); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(main); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
 			return fmt.Errorf("look at the transcript: %w", err)
 		}
 		return fmt.Errorf("%s is there already; nothing is written", main)
-	}
-	if err := made.add(filepath.Dir(main)); err != nil {
-		return err
-	}
-	// the root may have another name, a symlink above: a restore by that one has another lock
-	if err := locks.add(r.ctx, filepath.Dir(main)); err != nil {
-		return err
 	}
 	if err := removeLeftAside(filepath.Dir(main)); err != nil {
 		return err
@@ -384,30 +378,60 @@ func (l *folderLocks) release() {
 	}
 }
 
-// add keeps a second restore below the same folder waiting: it would take the files the first one has placed for
-// files that were there before, and the first may still take them back. A folder locked already is not waited for.
-func (l *folderLocks) add(ctx context.Context, dir string) error {
-	f, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("lock: %w", err)
-	}
-	l.held = append(l.held, f)
-	st, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("lock: %w", err)
-	}
-	for _, h := range l.held[:len(l.held)-1] {
-		if held, err := h.Stat(); err == nil && os.SameFile(held, st) {
+// add makes dir where it is missing and keeps a second restore below the same folder waiting: it would take the files
+// the first one has placed for files that were there before, and the first may still take them back. With them it
+// takes back the folders it has made, so a lock that was waited for may be of a folder that is gone: then again.
+func (l *folderLocks) add(ctx context.Context, dir string, made *folders) error {
+	for {
+		if err := made.add(dir); err != nil {
+			return err
+		}
+		f, err := os.Open(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		if l.holds(f) {
+			f.Close()
 			return nil
 		}
+		if err := lockFile(ctx, f); err != nil {
+			f.Close()
+			return err
+		}
+		if there, err := os.Open(dir); err == nil {
+			same := sameFile(f, there)
+			there.Close()
+			if same {
+				l.held = append(l.held, f)
+				return nil
+			}
+		}
+		f.Close()
 	}
+}
+
+// holds reports whether f is a folder locked already: waiting for it would not end.
+func (l *folderLocks) holds(f *os.File) bool {
+	return slices.ContainsFunc(l.held, func(h *os.File) bool { return sameFile(h, f) })
+}
+
+func sameFile(a, b *os.File) bool {
+	x, errA := a.Stat()
+	y, errB := b.Stat()
+	return errA == nil && errB == nil && os.SameFile(x, y)
+}
+
+func lockFile(ctx context.Context, f *os.File) error {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			return fmt.Errorf("lock %s: %w", dir, err)
+			return fmt.Errorf("lock %s: %w", f.Name(), err)
 		}
 		select {
 		case <-ctx.Done():

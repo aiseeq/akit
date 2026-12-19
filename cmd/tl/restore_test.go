@@ -445,7 +445,62 @@ func TestRestoreWaitsUnderAnotherName(t *testing.T) {
 	if err := second.restore(io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	again := heldSet(t, e, other, paths, content)
+	if err := again.restore(io.Discard); err == nil || !strings.Contains(err.Error(), "is there already") {
+		t.Errorf("the same session by another name ended with %v", err)
+	}
 	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("files %q, want %q", got, content)
+	}
+}
+
+// A restore waits for another that fails and takes back the folder they both go to: the folder is made again.
+func TestRestoreAfterFolderIsTakenBack(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	other := t.TempDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(e.home, ".claude"), filepath.Join(other, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	first := heldSet(t, e, "", paths, content)
+	reading, goOn := make(chan struct{}), make(chan struct{})
+	first.main.open = func() (io.ReadCloser, error) {
+		close(reading)
+		<-goOn
+		return nil, errors.New("no answer")
+	}
+	failed, done := make(chan error, 1), make(chan error, 1)
+	go func() { failed <- first.restore(io.Discard) }()
+	<-reading
+	go func() { done <- heldSet(t, e, other, paths, content).restore(io.Discard) }()
+	<-time.After(2 * lockPoll) // the second has the folder open by now
+	close(goOn)
+	if err := <-failed; err == nil || !strings.Contains(err.Error(), "no answer") {
+		t.Errorf("the first ended with %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("files %q, want %q", got, content)
+	}
+}
+
+// A transcript right in the root: its folder is locked already, the restore does not wait for itself.
+func TestRestoreIntoTheRoot(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "a.jsonl")
+	content := map[string]string{path: "{}\n"}
+	r := heldSet(t, env{home: home, now: time.Now()}, "", []string{path}, content)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	r.ctx = ctx
+	if err := r.restore(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, home); !maps.Equal(got, content) {
 		t.Fatalf("files %q, want %q", got, content)
 	}
 }
