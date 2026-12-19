@@ -260,6 +260,42 @@ func TestNoTestRan(t *testing.T) {
 	f.unchanged(t)
 }
 
+// go takes -C only as the first flag, so the flags of mut go after it; the mutated file is still named from the
+// folder of the call.
+func TestChdirStaysFirst(t *testing.T) {
+	f := newFixture(t, goodTest)
+	for _, chdir := range [][]string{{"-C", filepath.Base(f.dir)}, {"-C=" + filepath.Base(f.dir)}, {"--C", filepath.Base(f.dir)}} {
+		cmd := exec.Command(mutBinary, append(append([]string{"a + b", "a - b", filepath.Join(filepath.Base(f.dir), "calc.go"), "--"}, chdir...), "-run", "TestAdd", ".")...)
+		cmd.Dir = filepath.Dir(f.dir)
+		cmd.Env = mutEnv(t, f.bin)
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "killed: FAIL TestAdd") {
+			t.Errorf("%q: %v %s", chdir, err, out)
+		}
+		f.unchanged(t)
+	}
+}
+
+// A run go or graft refused says why, not that -run matched nothing.
+func TestRefusedRunShowsReason(t *testing.T) {
+	f := newFixture(t, goodTest)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-run", "TestAdd", "-C", ".", "./..."}, "-C flag must be first flag"},
+		{[]string{"-count=many", "./..."}, `invalid value "many" for flag -count`},
+	} {
+		out, code := f.run(t, append([]string{"a + b", "a - b", "calc.go", "--"}, c.args...)...)
+		if code != 2 || !strings.Contains(out, c.want) || strings.Contains(out, "check -run") || strings.Contains(out, "memory ceiling") {
+			t.Errorf("%q: got %d %q", c.args, code, out)
+		}
+		f.unchanged(t)
+	}
+	if v := classify(nil, "graft: exec: heavy\ngraft: no such profile\n", 2); v.code != 2 || !strings.Contains(v.text, "no such profile") {
+		t.Errorf("refused by graft: %+v", v)
+	}
+}
+
 // A run whose tests were all skipped tested nothing: the mutant did not survive
 // them, and the answer names the skip reason.
 func TestAllSkipped(t *testing.T) {
