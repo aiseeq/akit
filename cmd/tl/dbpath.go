@@ -753,14 +753,14 @@ func (d *dbPath) find(arg string) (string, error) {
 // must be unique across all indexed sessions.
 func (d *dbPath) linkNames() ([]string, error) {
 	// External Codex links use paths.
-	rows, err := d.query(chQuery{Name: "link_names", SQL: "SELECT path, session, kind FROM files FINAL WHERE kind != '" + transcriptdb.KindCodexExt + "'"})
+	rows, err := d.query(chQuery{Name: "link_names", SQL: "SELECT path FROM files FINAL WHERE kind != '" + transcriptdb.KindCodexExt + "'"})
 	if err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(rows))
 	for _, row := range rows {
-		if len(row) != 3 {
-			return nil, fmt.Errorf("link names: %d fields in a row, want 3", len(row))
+		if len(row) != 1 {
+			return nil, fmt.Errorf("link names: %d fields in a row, want 1", len(row))
 		}
 		names = append(names, row[0])
 	}
