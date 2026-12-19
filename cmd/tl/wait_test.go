@@ -140,6 +140,7 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 		"worker done a; while read -r t; do tk done $t; done < list",
 		"until tk done x; do sleep 1; done; worker done a",
 		"worker done a; for t in x y; do if true; then tk done $t; fi; done",
+		"worker done a; for t in x y; do worker done $t & done",
 	} {
 		calls, invalid := parseWaitCalls(command)
 		if matchedWaitCallData(calls, invalid, "worker", "done") {
