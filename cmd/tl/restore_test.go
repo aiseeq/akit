@@ -404,6 +404,49 @@ func TestRestoreWaitsForAnother(t *testing.T) {
 	}
 }
 
+// One folder has two names: a restore by one waits for a restore by the other, whose files aside it would remove.
+func TestRestoreWaitsUnderAnotherName(t *testing.T) {
+	e, root, paths, content := restoreCase(t)
+	other := t.TempDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(e.home, ".claude"), filepath.Join(other, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(filepath.Dir(paths[0]), "50000000-0000-4000-8000-000000000002.jsonl")
+	content[next] = "{}\n"
+	first := heldSet(t, e, "", paths, content)
+	reading, goOn := make(chan struct{}), make(chan struct{})
+	open := first.main.open
+	first.main.open = func() (io.ReadCloser, error) {
+		close(reading)
+		<-goOn
+		return open()
+	}
+	done := make(chan error, 1)
+	go func() { done <- first.restore(io.Discard) }()
+	<-reading
+	short, cancel := context.WithTimeout(t.Context(), 3*lockPoll)
+	defer cancel()
+	second := heldSet(t, e, other, []string{next}, content)
+	second.ctx = short
+	if err := second.restore(io.Discard); err == nil || !strings.Contains(err.Error(), "another restore") {
+		t.Errorf("a restore beside another ended with %v", err)
+	}
+	close(goOn)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	second.ctx = t.Context()
+	if err := second.restore(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, root); !maps.Equal(got, content) {
+		t.Fatalf("files %q, want %q", got, content)
+	}
+}
+
 // What somebody else has put under the name of a placed file since is not taken back.
 func TestTakeBackLeavesForeign(t *testing.T) {
 	dir := t.TempDir()

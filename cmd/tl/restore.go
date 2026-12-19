@@ -238,20 +238,20 @@ type staged struct {
 // is not restored. Nothing that exists is written over: link fails on a name that is taken.
 func (r *restorer) restore(w io.Writer) (err error) {
 	var made folders
+	var locks folderLocks
+	defer locks.release()
 	defer func() {
 		if err != nil {
-			made.remove()
+			made.remove() // under the locks: nobody works in them yet
 		}
 	}()
 	root := cmp.Or(r.to, r.e.home)
 	if err := made.add(root); err != nil {
 		return err
 	}
-	unlock, err := lockFolder(r.ctx, root)
-	if err != nil {
+	if err := locks.add(r.ctx, root); err != nil {
 		return err
 	}
-	defer unlock()
 	main := r.dest(r.main.path)
 	if _, err := os.Lstat(main); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
@@ -260,6 +260,10 @@ func (r *restorer) restore(w io.Writer) (err error) {
 		return fmt.Errorf("%s is there already; nothing is written", main)
 	}
 	if err := made.add(filepath.Dir(main)); err != nil {
+		return err
+	}
+	// the root may have another name, a symlink above: a restore by that one has another lock
+	if err := locks.add(r.ctx, filepath.Dir(main)); err != nil {
 		return err
 	}
 	if err := removeLeftAside(filepath.Dir(main)); err != nil {
@@ -371,26 +375,43 @@ func (f *folders) remove() {
 	}
 }
 
-// lockFolder keeps a second restore below the same folder waiting: it would take the files the first one has placed
-// for files that were there before, and the first may still take them back.
-func lockFolder(ctx context.Context, dir string) (unlock func(), err error) {
+// folderLocks are the folders a restore has locked.
+type folderLocks struct{ held []*os.File }
+
+func (l *folderLocks) release() {
+	for _, f := range l.held {
+		f.Close()
+	}
+}
+
+// add keeps a second restore below the same folder waiting: it would take the files the first one has placed for
+// files that were there before, and the first may still take them back. A folder locked already is not waited for.
+func (l *folderLocks) add(ctx context.Context, dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
-		return nil, fmt.Errorf("lock: %w", err)
+		return fmt.Errorf("lock: %w", err)
+	}
+	l.held = append(l.held, f)
+	st, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("lock: %w", err)
+	}
+	for _, h := range l.held[:len(l.held)-1] {
+		if held, err := h.Stat(); err == nil && os.SameFile(held, st) {
+			return nil
+		}
 	}
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { f.Close() }, nil
+			return nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			f.Close()
-			return nil, fmt.Errorf("lock %s: %w", dir, err)
+			return fmt.Errorf("lock %s: %w", dir, err)
 		}
 		select {
 		case <-ctx.Done():
-			f.Close()
-			return nil, fmt.Errorf("stopped waiting for another restore, nothing is written: %w", ctx.Err())
+			return fmt.Errorf("stopped waiting for another restore, nothing is written: %w", ctx.Err())
 		case <-time.After(lockPoll):
 		}
 	}
