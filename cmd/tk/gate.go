@@ -45,6 +45,7 @@ var gateStopGrace = 10 * time.Second
 // doneChecks holds the results of done's checks for the journal line.
 type doneChecks struct {
 	glintFindings int
+	glintNew      int
 	gate          string
 	notes         string // the notes the journal got while the checks ran
 }

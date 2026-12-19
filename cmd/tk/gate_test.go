@@ -338,7 +338,7 @@ func TestHelpAndGuideDescribeDoneGate(t *testing.T) {
 			t.Errorf("tk -h and tk guide should both mention %q", want)
 		}
 	}
-	for _, want := range []string{"then graft gate", "then glint"} {
+	for _, want := range []string{"then graft gate", "then glint", ".glint-baseline reports new findings"} {
 		if !strings.Contains(help.String(), want) {
 			t.Errorf("tk -h lacks the done order %q", want)
 		}

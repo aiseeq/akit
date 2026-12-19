@@ -90,7 +90,7 @@ Flags:
   --note TEXT    review: add a review note to the journal
   --check TEXT   done: describe independent verification (a missing check is reported)
   --doer NAME    done: specify the executor of an older ticket
-  --glint-debt S done: link findings to an open ticket when glint reports them
+  --glint-debt S done: link findings to an open ticket; .glint-baseline reports new findings
                  done runs the plan, then graft gate (GRAFT_MODULES_HOLD=1, go.mod stays as is) when the
                  project has .graft.yaml, then glint -s low. A red gate keeps the ticket open: stderr names
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
@@ -3875,15 +3875,18 @@ type glintReport struct {
 	Summary *struct {
 		Total *int `json:"total"`
 	} `json:"summary"`
-	Issues *[]struct {
-		Rule     string `json:"rule"`
-		Severity string `json:"severity"`
-		File     string `json:"file"`
-		Line     int    `json:"line"`
-	} `json:"issues"`
+	Issues     *[]glintFinding `json:"issues"`
+	Advisories []glintFinding  `json:"advisories"`
 }
 
-func checkGlint(root string) (glintReport, error) {
+type glintFinding struct {
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+}
+
+func checkGlint(root string, flags ...string) (glintReport, error) {
 	if _, err := os.Stat(filepath.Join(root, ".glint.yaml")); errors.Is(err, os.ErrNotExist) {
 		return glintReport{}, nil
 	} else if err != nil {
@@ -3893,7 +3896,7 @@ func checkGlint(root string) (glintReport, error) {
 	if err != nil {
 		return glintReport{}, fmt.Errorf("find glint in PATH: %w", err)
 	}
-	cmd := exec.Command(path, "check", ".", "-s", "low", "-o", "json")
+	cmd := exec.Command(path, append([]string{"check", ".", "-s", "low", "-o", "json"}, flags...)...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	var stdout, stderr bytes.Buffer
@@ -3977,32 +3980,55 @@ func prepareDone(t *task, o options, errout io.Writer) int {
 
 // glintStep — шаг glint в done: находки любого уровня закрытие держат, пока их не связали с тикетом долга.
 // Идёт после graft gate: тот уже прогрел кэш glint.
-func glintStep(o options, errout io.Writer) (int, int) {
+// С тикетом долга новые против .glint-baseline находки только называются: закрытие они не держат.
+func glintStep(o options, errout io.Writer) (findings, added, code int) {
 	if o.baseRoot == "" {
-		return 0, 0
+		return 0, 0, 0
 	}
 	report, err := checkGlint(o.baseRoot)
 	if err != nil {
-		return 0, fail(errout, err)
+		return 0, 0, fail(errout, err)
 	}
-	findings := 0
-	if report.Summary != nil {
-		findings = *report.Summary.Total
+	if report.Summary == nil {
+		return 0, 0, 0
 	}
-	if findings > 0 && o.glintDebt == "" {
-		reportGlintFindings(errout, findings, *report.Issues)
-		return 0, exitNone
+	findings = *report.Summary.Total
+	if o.glintDebt != "" {
+		return findings, reportGlintGrowth(errout, o.baseRoot), 0
 	}
-	return findings, 0
+	if findings > 0 {
+		fmt.Fprintf(errout, "tk: glint: %d findings; fix them or pass --glint-debt SLUG (an open ticket for all of them)\n", findings)
+		listGlintFindings(errout, findings, *report.Issues)
+		return 0, 0, exitNone
+	}
+	return 0, 0, 0
 }
 
-func reportGlintFindings(w io.Writer, findings int, issues []struct {
-	Rule     string `json:"rule"`
-	Severity string `json:"severity"`
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-}) {
-	fmt.Fprintf(w, "tk: glint: %d findings; fix them or pass --glint-debt SLUG (an open ticket for all of them)\n", findings)
+// reportGlintGrowth names the findings .glint-baseline does not list and returns their number. It only reports: a list
+// that is absent or cannot be compared gives a message and 0.
+func reportGlintGrowth(w io.Writer, root string) int {
+	const name = ".glint-baseline"
+	if _, err := os.Stat(filepath.Join(root, name)); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(w, "tk: no %s: glint debt is not compared; create it with glint check . -s low --write-baseline %s\n", name, name)
+		return 0
+	}
+	report, err := checkGlint(root, "--baseline", name)
+	if err != nil {
+		fmt.Fprintf(w, "tk: cannot compare with %s: %v; closing without the comparison\n", name, err)
+		return 0
+	}
+	if report.Issues == nil {
+		return 0
+	}
+	added := slices.Concat(*report.Issues, report.Advisories)
+	if len(added) > 0 {
+		fmt.Fprintf(w, "tk: glint debt grew by %d new findings; fix them or update %s in a separate change\n", len(added), name)
+		listGlintFindings(w, len(added), added)
+	}
+	return len(added)
+}
+
+func listGlintFindings(w io.Writer, findings int, issues []glintFinding) {
 	shown := min(len(issues), 10)
 	for _, issue := range issues[:shown] {
 		fmt.Fprintf(w, "%s %s:%d %s\n", issue.Severity, issue.File, issue.Line, issue.Rule)
@@ -4030,7 +4056,7 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 		return checks, nil, code
 	}
 	checks.gate = gate
-	if checks.glintFindings, code = glintStep(o, errout); code != 0 {
+	if checks.glintFindings, checks.glintNew, code = glintStep(o, errout); code != 0 {
 		return checks, nil, code
 	}
 	release, err := lockTasks(filepath.Dir(t.path))
@@ -4452,8 +4478,11 @@ func transitionJournal(o options, next string, checks doneChecks) string {
 		if checks.gate != "" {
 			line += "; " + checks.gate
 		}
-		if checks.glintFindings > 0 && o.glintDebt != "" {
+		if checks.glintFindings+checks.glintNew > 0 && o.glintDebt != "" {
 			line += fmt.Sprintf("; glint: %d findings, debt %s", checks.glintFindings, o.glintDebt)
+			if checks.glintNew > 0 {
+				line += fmt.Sprintf(", %d new", checks.glintNew)
+			}
 		}
 	}
 	if o.cmd == "reject" || o.cmd == "release" {

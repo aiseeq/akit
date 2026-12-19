@@ -1036,9 +1036,177 @@ func TestDoneGlintBlocksAndDebtAllows(t *testing.T) {
 	if code := transition(ticket, options, &out, &errOut); code != 0 {
 		t.Fatalf("debt completion failed: code=%d err=%q", code, errOut.String())
 	}
+	if !strings.Contains(errOut.String(), "no .glint-baseline") || !strings.Contains(errOut.String(), "glint check . -s low --write-baseline .glint-baseline") {
+		t.Fatalf("missing baseline hint: %q", errOut.String())
+	}
 	updated, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(updated), "готово — reviewer: synthetic check; glint: 1 findings, debt debt") {
 		t.Fatalf("missing debt record: %s, %v", updated, err)
+	}
+}
+
+func TestDoneGlintBaselineReportsNewFindingFromJSONEvenWhenGlintExitsZero(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, ".glint.yaml"), "rules: {}\n")
+	writeTestFile(t, filepath.Join(root, ".glint-baseline"), "accepted old finding\n")
+	writeTestFile(t, filepath.Join(dir, "20200101-1200-LOW-debt.md"), "# Debt\n\nСтатус: открыт\n")
+	path := filepath.Join(dir, "20200101-1201-MEDIUM-change.md")
+	body := "# Change\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n"
+	writeTestFile(t, path, body)
+	bin := t.TempDir()
+	// This is the JSON shape after glint applies --baseline. The exit status is deliberately zero,
+	// as it is for low severity findings and advisories.
+	writeTestFile(t, filepath.Join(bin, "glint"), "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) printf '%s\\n' '1 new, 1 accepted, 0 of the list not met' >&2; printf '%s' '{\"summary\":{\"total\":1},\"issues\":[{\"rule\":\"new-rule\",\"severity\":\"low\",\"file\":\"sample.go\",\"line\":8}],\"advisories\":[]}' ;; *) printf '%s' '{\"summary\":{\"total\":2},\"issues\":[{\"rule\":\"old-rule\",\"severity\":\"low\",\"file\":\"old.go\",\"line\":2},{\"rule\":\"new-rule\",\"severity\":\"low\",\"file\":\"sample.go\",\"line\":8}],\"advisories\":[]}' ;; esac\n")
+	if err := os.Chmod(filepath.Join(bin, "glint"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ticket, err := find(dir, "change")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := transition(ticket, options{cmd: "done", by: "reviewer", check: "synthetic check", glintDebt: "debt", baseRoot: root}, &out, &errOut)
+	if code != 0 || !strings.Contains(errOut.String(), "1 new findings") || !strings.Contains(errOut.String(), "low sample.go:8 new-rule") || !strings.Contains(errOut.String(), "update .glint-baseline in a separate change") {
+		t.Fatalf("new low finding should be reported based on JSON and allow completion: code=%d stderr=%q", code, errOut.String())
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(updated), "Статус: готово") || !strings.Contains(string(updated), "glint: 2 findings, debt debt, 1 new") {
+		t.Fatalf("completion should journal all and new findings: %s, %v", updated, err)
+	}
+}
+
+func TestDoneGlintBaselineAllowsZeroNewAndNoFlagKeepsLegacyCheck(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, ".glint.yaml"), "rules: {}\n")
+	writeTestFile(t, filepath.Join(root, ".glint-baseline"), "accepted\n")
+	writeTestFile(t, filepath.Join(dir, "20200101-1200-LOW-debt.md"), "# Debt\n\nСтатус: открыт\n")
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "glint"), "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) printf '%s\\n' '0 new, 1 accepted, 0 of the list not met' >&2; printf '%s' '{\"summary\":{\"total\":0},\"issues\":[],\"advisories\":[]}' ;; *) printf '%s' '{\"summary\":{\"total\":1},\"issues\":[{\"rule\":\"old-rule\",\"severity\":\"low\",\"file\":\"sample.go\",\"line\":7}]}' ;; esac\n")
+	if err := os.Chmod(filepath.Join(bin, "glint"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	run := func(slug string, debt bool) (int, string, string) {
+		t.Helper()
+		path := filepath.Join(dir, "20200101-1201-MEDIUM-"+slug+".md")
+		body := "# Change\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n"
+		writeTestFile(t, path, body)
+		ticket, err := find(dir, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := options{cmd: "done", by: "reviewer", check: "synthetic check", baseRoot: root}
+		if debt {
+			o.glintDebt = "debt"
+		}
+		var out, errOut bytes.Buffer
+		code := transition(ticket, o, &out, &errOut)
+		return code, errOut.String(), read(t, path)
+	}
+	if code, stderr, body := run("baseline-ok", true); code != 0 || !strings.Contains(body, "Статус: готово") || strings.Contains(stderr, "no .glint-baseline") {
+		t.Fatalf("zero new findings should close: code=%d stderr=%q body=%q", code, stderr, body)
+	}
+	if code, stderr, body := run("legacy", false); code == 0 || !strings.Contains(stderr, "1 findings") || strings.Contains(body, "Статус: готово") {
+		t.Fatalf("without --glint-debt legacy finding should still block: code=%d stderr=%q body=%q", code, stderr, body)
+	}
+}
+
+func TestDoneGlintBaselineWithRealGlintPreservesShiftAndFindsNewLowAdvisories(t *testing.T) {
+	glint, err := exec.LookPath("glint")
+	if err != nil {
+		t.Skip("glint is not in PATH")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "tasks")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, "go.mod"), "module example.com/synthetic\n\ngo 1.24\n")
+	writeTestFile(t, filepath.Join(root, ".glint.yaml"), "version: 1\nsettings:\n  min_severity: low\n")
+	writeTestFile(t, filepath.Join(root, "sample.go"), "package synthetic\n\nfunc old(value int) int { return 1 }\n")
+	cmd := exec.Command(glint, "check", ".", "-s", "low", "--write-baseline", ".glint-baseline")
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("glint --write-baseline: %v: %s", err, output)
+	}
+	writeTestFile(t, filepath.Join(dir, "20200101-1200-LOW-debt.md"), "# Debt\n\nСтатус: открыт\n")
+	writeTestFile(t, filepath.Join(root, "sample.go"), "package synthetic\n\n// shifted down\nfunc old(value int) int { return 1 }\n")
+	runDone := func(slug string) (int, string, string) {
+		t.Helper()
+		path := filepath.Join(dir, "20200101-1201-MEDIUM-"+slug+".md")
+		body := "# Change\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n"
+		writeTestFile(t, path, body)
+		ticket, err := find(dir, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := transition(ticket, options{cmd: "done", by: "reviewer", check: "synthetic check", glintDebt: "debt", baseRoot: root}, &out, &errOut)
+		return code, errOut.String(), read(t, path)
+	}
+	if code, stderr, body := runDone("shifted"); code != 0 || !strings.Contains(body, "Статус: готово") || strings.Contains(stderr, "debt grew") {
+		t.Fatalf("line shift made accepted finding new: code=%d stderr=%q body=%q", code, stderr, body)
+	}
+	writeTestFile(t, filepath.Join(root, "sample.go"), "package synthetic\n\n// shifted down\nfunc replacement(value int) int { return 1 }\n")
+	if code, stderr, body := runDone("replacement"); code != 0 || !strings.Contains(stderr, "new findings") || !strings.Contains(stderr, "low sample.go:4 unused-param") || !strings.Contains(body, "Статус: готово") || !strings.Contains(body, ", 2 new") {
+		t.Fatalf("new low advisory with glint exit 0 must be reported and journaled: code=%d stderr=%q body=%q", code, stderr, body)
+	}
+}
+
+// A comparison with the list that fails in any way is a message: the ticket closes as without the list.
+func TestDoneGlintFailedComparisonDoesNotBlock(t *testing.T) {
+	for name, compared := range map[string]string{
+		"broken list":     `echo 'Error: read baseline: malformed' >&2; exit 1`,
+		"unknown flag":    `echo 'Error: unknown flag: --baseline' >&2; exit 1`,
+		"rule panic":      `echo 'Error: 1 rule panic(s)' >&2; printf '%s' '{"summary":{"total":0},"issues":[],"advisories":[]}'; exit 1`,
+		"not JSON":        `echo text`,
+		"JSON of another": `echo '{}'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "docs", "tasks")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(root, ".glint.yaml"), "rules: {}\n")
+			writeTestFile(t, filepath.Join(root, ".glint-baseline"), "a list\n")
+			writeTestFile(t, filepath.Join(dir, "20200101-1200-LOW-debt.md"), "# Debt\n\nСтатус: открыт\n")
+			path := filepath.Join(dir, "20200101-1201-MEDIUM-change.md")
+			writeTestFile(t, path, "# Change\n\nСтатус: на проверке\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n")
+			bin := t.TempDir()
+			writeTestFile(t, filepath.Join(bin, "glint"), "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) "+compared+` ;; *) printf '%s' '{"summary":{"total":1},"issues":[{"rule":"old-rule","severity":"low","file":"sample.go","line":7}]}' ;; esac`+"\n")
+			if err := os.Chmod(filepath.Join(bin, "glint"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			ticket, err := find(dir, "change")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			code := transition(ticket, options{cmd: "done", by: "reviewer", check: "synthetic check", glintDebt: "debt", baseRoot: root}, &out, &errOut)
+			body := read(t, path)
+			if code != 0 || !strings.Contains(errOut.String(), "cannot compare with .glint-baseline") || !strings.Contains(body, "Статус: готово") || !strings.Contains(body, "glint: 1 findings, debt debt\n") {
+				t.Errorf("a failed comparison should warn and close: code=%d stderr=%q body=%q", code, errOut.String(), body)
+			}
+		})
+	}
+}
+
+// Advisories are not in the total: new ones are named and journaled also when it is zero.
+func TestTransitionJournalNamesNewFindingsWithZeroTotal(t *testing.T) {
+	entry := transitionJournal(options{cmd: "done", by: "reviewer", glintDebt: "debt"}, "готово", doneChecks{glintNew: 2})
+	if !strings.Contains(entry, "glint: 0 findings, debt debt, 2 new") {
+		t.Errorf("journal entry = %q", entry)
 	}
 }
 
