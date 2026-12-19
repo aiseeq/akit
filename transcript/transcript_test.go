@@ -622,6 +622,9 @@ func TestCodexPayloadParsingEdges(t *testing.T) {
 		{name: "command string", fn: func() string { return argsCommand(`{"cmd":"echo hi"}`) }, want: "echo hi"},
 		{name: "command array", fn: func() string { return argsCommand(`{"cmd":["echo","hi"]}`) }, want: "echo hi"},
 		{name: "alternate command array", fn: func() string { return argsCommand(`{"cmd":false,"command":["git","status"]}`) }, want: "git status"},
+		{name: "null command", fn: func() string { return argsCommand(`{"cmd":null,"command":["ls"]}`) }, want: "ls"},
+		{name: "blank command before another", fn: func() string { return argsCommand(`{"cmd":" ","command":"ls"}`) }, want: "ls"},
+		{name: "blank command array", fn: func() string { return argsCommand(`{"cmd":[""],"workdir":"/x"}`) }, want: ""},
 		{name: "malformed command fallback", fn: func() string { return argsCommand(`{`) }, want: "{"},
 		{name: "empty output object fallback", fn: func() string {
 			got, failed := outputText(json.RawMessage(`{"output":""}`))
@@ -708,6 +711,30 @@ func TestCodexRepeatAfterSkipIsNotACall(t *testing.T) {
 	}
 	if want := "[4:true 5:false]"; fmt.Sprint(got) != want {
 		t.Fatalf("line:repeat after skip %v, want %s", got, want)
+	}
+}
+
+// A call whose command is blank gives an event with the code or the arguments as they are: a call with input is never
+// lost, so a check that reads events sees it.
+func TestBlankCommandGivesEvent(t *testing.T) {
+	for _, c := range []struct{ payload, want string }{
+		{`{"type":"custom_tool_call","call_id":"c","name":"exec","input":"exec_command({cmd:\" \"}); readFile(\"/x\")"}`, `exec_command({cmd:" "}); readFile("/x")`},
+		{`{"type":"custom_tool_call","call_id":"c","name":"exec","input":"exec_command({cmd:'\\t'}); exec_command({cmd:\"\\n\"}); exec_command({cmd:\"ls\"})"}`, `\t|ls`},
+		{`{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{\"cmd\":\"\",\"workdir\":\"/x\"}"}`, `{"cmd":"","workdir":"/x"}`},
+		{`{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{\"cmd\":\"\\n\",\"workdir\":\"/x\"}"}`, `{"cmd":"\n","workdir":"/x"}`},
+		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"cmd\":null,\"command\":[\"ls\"]}"}`, "ls"},
+		{`{"type":"function_call","call_id":"c","name":"shell","arguments":"{\"command\":[\"\"],\"workdir\":\"/x\"}"}`, `{"command":[""],"workdir":"/x"}`},
+	} {
+		evs, _ := events(t, `{"timestamp":"2026-10-25T10:00:03Z","type":"response_item","payload":`+c.payload+`}`)
+		var got []string
+		for _, e := range evs {
+			if e.Role == Cmd {
+				got = append(got, e.Text)
+			}
+		}
+		if strings.Join(got, "|") != c.want {
+			t.Errorf("%s: events %q, want %q", c.payload, got, c.want)
+		}
 	}
 }
 

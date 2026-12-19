@@ -279,7 +279,11 @@ func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []
 	case "function_call":
 		p.tools[pl.CallID] = pl.Name
 		args := str(pl.Arguments)
-		return call(ev(Cmd, pl.Name, argsCommand(args)), pl.CallID, argsJSON(args, pl.Arguments))
+		cmd := argsCommand(args)
+		if strings.TrimSpace(cmd) == "" {
+			cmd = args // a call with arguments is never lost
+		}
+		return call(ev(Cmd, pl.Name, cmd), pl.CallID, argsJSON(args, pl.Arguments))
 	case "local_shell_call":
 		// The record has no tool name. Codex pairs the output by id when the call has no call_id.
 		id := cmp.Or(pl.CallID, pl.ID)
@@ -403,7 +407,7 @@ func execCommands(code string) []string {
 		if s[0] != '"' || json.Unmarshal([]byte(s), &s) != nil {
 			s = s[1 : len(s)-1]
 		}
-		if s != "" {
+		if strings.TrimSpace(s) != "" {
 			cmds = append(cmds, s)
 		}
 	}
@@ -413,7 +417,8 @@ func execCommands(code string) []string {
 	return cmds
 }
 
-// argsCommand — команда из аргументов function_call (старый вид: exec_command, shell).
+// argsCommand — команда из аргументов function_call (старый вид: exec_command, shell): первое непустое поле; оба
+// пусты или null — пустая команда, ни одного поля не разобрать — аргументы как есть.
 func argsCommand(args string) string {
 	var a struct {
 		Cmd     json.RawMessage `json:"cmd"`
@@ -422,17 +427,21 @@ func argsCommand(args string) string {
 	if json.Unmarshal([]byte(args), &a) != nil {
 		return args
 	}
+	cmd := args
 	for _, raw := range []json.RawMessage{a.Cmd, a.Command} {
 		var s string
-		if json.Unmarshal(raw, &s) == nil {
-			return s
+		if json.Unmarshal(raw, &s) != nil {
+			var list []string
+			if json.Unmarshal(raw, &list) != nil {
+				continue
+			}
+			s = strings.Join(list, " ")
 		}
-		var list []string
-		if json.Unmarshal(raw, &list) == nil {
-			return strings.Join(list, " ")
+		if cmd = s; strings.TrimSpace(cmd) != "" {
+			break
 		}
 	}
-	return args
+	return cmd
 }
 
 // execHeader — шапка, которую exec codex ставит перед выводом команды.
