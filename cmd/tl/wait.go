@@ -547,8 +547,7 @@ func selectAnyWaitProgram(found []cachedShellCall) cachedShellCall {
 		if call.wrapper() {
 			continue
 		}
-		// a program in a loop takes its own time, whatever runs beside it
-		if call.Loop || call.Background || program.Name != "" {
+		if call.Background || program.Name != "" {
 			return cachedShellCall{}
 		}
 		program = call
