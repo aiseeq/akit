@@ -254,6 +254,16 @@ func TestBuildFailedWordsInTestOutput(t *testing.T) {
 	f.unchanged(t)
 }
 
+// go may name a failed build only in words, without the field of the event.
+func TestBuildFailedByWords(t *testing.T) {
+	for _, words := range []string{"[build failed]", "[setup failed]"} {
+		events := []event{{Action: "output", Package: "x", Output: "FAIL\tx " + words + "\n"}, {Action: "fail", Package: "x"}}
+		if v := classify(events, "", 1); v.code != 2 || !strings.Contains(v.text, "build failed") {
+			t.Errorf("%s: %+v", words, v)
+		}
+	}
+}
+
 // A package go could not set up is a failed build.
 func TestSetupFailed(t *testing.T) {
 	f := newFixture(t, goodTest)
