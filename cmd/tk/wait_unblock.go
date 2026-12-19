@@ -51,18 +51,18 @@ func taskGoneBlockers(t task) (closed []string, unlinked bool) {
 	return blockersGoneSinceWait(t.body)
 }
 
-// removedBlockersReached tells whether blockers that left the header end the wait.
+// removedBlockerTriggers names the blockers that left the header when that ends the wait.
 // A blocker reopened since does not, though its link is not restored, and a blocker
 // in an external tracker holds it. A date still ahead does not: whichever comes first wakes.
-func removedBlockersReached(t task, project string, index *waitReferenceIndex) (bool, error) {
+func removedBlockerTriggers(t task, project string, index *waitReferenceIndex) ([]string, error) {
 	closed, unlinked := taskGoneBlockers(t)
 	if len(closed) == 0 && !unlinked {
-		return false, nil
+		return nil, nil
 	}
 	for _, ref := range closed {
 		refProject, id, ok, err := waitReferenceTargetErrUsing(project, ref, index.resolveProject)
 		if err != nil {
-			return false, fmt.Errorf("%q: %w", ref, err)
+			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
 		if !ok {
 			continue
@@ -70,22 +70,29 @@ func removedBlockersReached(t task, project string, index *waitReferenceIndex) (
 		// A reopened ticket is never in the archive.
 		linked, ok, err := index.lookupActive(refProject, id)
 		if err != nil {
-			return false, fmt.Errorf("%q: %w", ref, err)
+			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
 		if ok && !taskstate.ClosedStatus(linked.status) {
-			return false, nil
+			return nil, nil
 		}
 	}
 	for _, ref := range taskBlockedBy(t) {
 		transferred, err := transferredBlocker(project, ref, index)
 		if err != nil {
-			return false, fmt.Errorf("%q: %w", ref, err)
+			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
 		if transferred {
-			return false, nil
+			return nil, nil
 		}
 	}
-	return true, nil
+	triggers := make([]string, 0, len(closed)+1)
+	for _, ref := range closed {
+		triggers = append(triggers, "закрыт "+ref)
+	}
+	if unlinked {
+		triggers = append(triggers, "снята связь с блокером")
+	}
+	return triggers, nil
 }
 
 func transferredBlocker(project, ref string, index *waitReferenceIndex) (bool, error) {

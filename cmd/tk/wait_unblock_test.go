@@ -63,7 +63,7 @@ func (q unblockQueue) wakes(slug string) bool {
 	var out, errout bytes.Buffer
 	runMain([]string{"next", "--by", "taker"}, time.Now(), &out, &errout)
 	woke := strings.HasPrefix(out.String(), slug+" ждёт ")
-	if woke != strings.Contains(out.String(), "условие наступило") {
+	if woke != strings.Contains(out.String(), " сработало: ") {
 		q.t.Fatalf("wake of %s without its mark: %q %q", slug, out.String(), errout.String())
 	}
 	return woke
@@ -95,6 +95,37 @@ func TestLosingTheOnlyBlockerWakesAWait(t *testing.T) {
 					t.Fatal("the wait was stranded")
 				}
 			})
+		}
+	}
+}
+
+// tk knows the closing of a ticket it reads in the text, not the rest of the condition: the line names the one that
+// fired and does not call the condition met.
+func TestNextNamesWhatFired(t *testing.T) {
+	for _, c := range []struct{ until, want string }{
+		{"закрытия first-part и second-part, выкатки v0.13 и ответа заказчика", "сработало: закрыт first-part, закрыт second-part;"},
+		{"2026-01-01 12:00 или закрытия first-part", "сработало: наступил срок, закрыт first-part;"},
+		{"2026-01-01 12:00 ответ", "сработало: наступил срок;"},
+		{"2099-01-01 12:00 закрытия first-part", "сработало: закрыт first-part;"},
+	} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "first-part", "в работе")
+		q.ticket(q.dir, "second-part", "в работе")
+		q.waiting("waiter", c.until)
+		q.done("second-part")
+		if strings.Contains(c.until, "second-part") && q.wakes("waiter") {
+			t.Errorf("%s: woke with first open", c.until)
+		}
+		q.done("first-part")
+		out := q.run("next")
+		if !strings.Contains(out, c.want+" остальной текст условия не проверен") || strings.Contains(out, "условие наступило") {
+			t.Errorf("%s: %q", c.until, out)
+		}
+		var next struct {
+			Fired []string `json:"triggered_by"`
+		}
+		if err := json.Unmarshal([]byte(q.run("next", "--json")), &next); err != nil || "сработало: "+strings.Join(next.Fired, ", ")+";" != c.want {
+			t.Errorf("%s: json %q %v", c.until, next.Fired, err)
 		}
 	}
 }
