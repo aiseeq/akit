@@ -24,6 +24,9 @@ func (u *run) writeReport() error {
 	rows := u.reportTallies(lastDay)
 	var b strings.Builder
 	u.writeReportTitle(&b, from, to)
+	if len(u.skippedDatabaseFiles) > 0 {
+		fmt.Fprintf(&b, "\nПропущено записей ClickHouse: %d (см. [skipped-transcripts.tsv](skipped-transcripts.tsv)).\n", len(u.skippedDatabaseFiles))
+	}
 	u.writeReportUtilityRows(&b, rows)
 	u.writeWebtextHookSummary(&b, from)
 	u.writeReportIssueSummary(&b)

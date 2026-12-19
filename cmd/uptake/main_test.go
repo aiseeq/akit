@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,7 +16,277 @@ import (
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waits"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
+
+func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
+	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
+		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
+	}
+	base := os.Getenv("AKIT_CLICKHOUSE_URL")
+	if base == "" {
+		base = "http://127.0.0.1:18123"
+	}
+	db := fmt.Sprintf("uptake_test_%d", time.Now().UnixNano())
+	home := filepath.Join(t.TempDir(), "home")
+	tempRoot := t.TempDir()
+	t.Setenv("TMPDIR", tempRoot)
+	path := filepath.Join(home, ".claude", "projects", "synthetic-project", "session.jsonl")
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	writeCalls := func(path, callID string) {
+		writeTranscript(t, path, `{"parentUuid":null,"type":"user","timestamp":"`+at.Format(time.RFC3339)+`","message":{"role":"user","content":"run"}}`+"\n"+
+			`{"parentUuid":"a","type":"assistant","timestamp":"`+at.Add(time.Second).Format(time.RFC3339)+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"`+callID+`","name":"Bash","input":{"command":"busy"}}]}}`+"\n"+
+			`{"parentUuid":"b","type":"user","timestamp":"`+at.Add(2*time.Second).Format(time.RFC3339)+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"`+callID+`","content":"done"}]}}`+"\n"+
+			`{"parentUuid":"b","type":"assistant","timestamp":"`+at.Add(3*time.Second).Format(time.RFC3339)+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"example-call","name":"Bash","input":{"command":"sub A B absent.txt"}}]}}`+"\n"+
+			`{"parentUuid":"c","type":"user","timestamp":"`+at.Add(4*time.Second).Format(time.RFC3339)+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"example-call","is_error":true,"content":"sub: open absent.txt: no such file or directory; nothing changed"}]}}`)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCalls(path, "call-main")
+	subPath := filepath.Join(home, ".claude", "projects", "synthetic-project", "session", "subagents", "agent-0123456789abcdef.jsonl")
+	writeCalls(subPath, "call-sub")
+	cleanupDB := func() {
+		t.Helper()
+		resp, err := http.Post(base+"/", "text/plain", strings.NewReader("DROP DATABASE IF EXISTS "+db+" SYNC"))
+		if err != nil {
+			t.Logf("drop test database: %v", err)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= http.StatusBadRequest {
+			body, _ := io.ReadAll(resp.Body)
+			t.Logf("drop test database: %s: %s", resp.Status, body)
+		}
+	}
+	t.Cleanup(cleanupDB)
+
+	bin := filepath.Join(t.TempDir(), "tlfeed")
+	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
+		t.Fatalf("build tlfeed: %v\n%s", err, out)
+	}
+	state := t.TempDir()
+	cmd := exec.Command(bin, "--once", "--url", base, "--db", db, "--home", home, "--state", "")
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+state, "XDG_STATE_HOME="+state)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tlfeed: %v\n%s", err, out)
+	}
+	t.Setenv("TL_CLICKHOUSE_URL", base)
+	t.Setenv("TL_CLICKHOUSE_DB", db)
+
+	since, until := at.Add(-time.Minute), at.Add(time.Minute)
+	run := func(label string) (map[string][]byte, string, string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), label)
+		u := newRun(since, until, 20261219, out, home)
+		client, err := transcriptdb.NewFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.transcriptDB = client
+		output, err := captureUptakeOutput(t, func() error { return u.runUptake(since, until) })
+		if err != nil {
+			t.Fatalf("uptake %s: %v", label, err)
+		}
+		files := map[string][]byte{}
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			data, err := os.ReadFile(filepath.Join(out, name))
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			files[name] = data
+		}
+		return files, out, output
+	}
+	disk, _, _ := run("disk")
+	partialPath := filepath.Join(home, ".claude", "projects", "synthetic-project", "partial-session.jsonl")
+	writeCalls(partialPath, "call-partial")
+	cmd = exec.Command(bin, "--once", "--url", base, "--db", db, "--home", home, "--state", "")
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+state, "XDG_STATE_HOME="+state)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tlfeed partial transcript: %v\n%s", err, out)
+	}
+	query := "ALTER TABLE " + db + ".files UPDATE ingested=8 WHERE path='" + partialPath + "' SETTINGS mutations_sync=2"
+	resp, err := http.Post(base+"/", "text/plain", strings.NewReader(query))
+	if err != nil {
+		t.Fatalf("mark partial test transcript: %v", err)
+	}
+	response, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil || resp.StatusCode >= http.StatusBadRequest {
+		t.Fatalf("mark partial test transcript: %s: %s (%v)", resp.Status, response, readErr)
+	}
+	if err := os.Remove(partialPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(subPath); err != nil {
+		t.Fatal(err)
+	}
+	dbFiles, _, output := run("database")
+	if got, want := string(dbFiles["counts.tsv"]), string(disk["counts.tsv"]); got != want {
+		t.Errorf("database transcript counts differ from disk: got %q, want %q", got, want)
+	}
+	if !strings.Contains(string(dbFiles["counts.tsv"]), "claude-main\tbusy\tcalls\t1") || !strings.Contains(string(dbFiles["counts.tsv"]), "claude-sub\tbusy\tcalls\t1") {
+		t.Errorf("project or subagent grouping was not retained:\n%s", dbFiles["counts.tsv"])
+	}
+	for name, want := range disk {
+		if name == "report.md" {
+			continue
+		}
+		if got := dbFiles[name]; string(got) != string(want) {
+			t.Errorf("%s differs between disk and ClickHouse:\n--- disk ---\n%s\n--- ClickHouse ---\n%s", name, want, got)
+		}
+	}
+	if got := string(dbFiles["skipped-transcripts.tsv"]); !strings.Contains(got, partialPath+"\t") || !strings.Contains(got, "loaded in part") {
+		t.Errorf("skipped transcript list does not identify the partial file and reason:\n%s", got)
+	}
+	if !strings.Contains(output, "Пропущено транскриптов из ClickHouse: 1") {
+		t.Errorf("output does not report skipped transcript count:\n%s", output)
+	}
+	if !strings.Contains(output, "\nТранскриптов: 2\n") {
+		t.Errorf("the transcript total does not count the restored ones:\n%s", output)
+	}
+	if !strings.Contains(output, "Транскриптов из ClickHouse: 2") {
+		t.Errorf("output does not report restored transcript count:\n%s", output)
+	}
+	if !strings.Contains(string(dbFiles["report.md"]), "Пропущено записей ClickHouse: 1") || !strings.Contains(string(dbFiles["report.md"]), "[skipped-transcripts.tsv](skipped-transcripts.tsv)") {
+		t.Errorf("report.md does not link the skipped-transcript list:\n%s", dbFiles["report.md"])
+	}
+	if !strings.Contains(string(dbFiles["examples.tsv"]), path+":4") {
+		t.Errorf("examples.tsv does not retain the original transcript path:\n%s", dbFiles["examples.tsv"])
+	}
+	entries, err := os.ReadDir(tempRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "akit-uptake-transcript-") {
+			t.Errorf("temporary restored transcript remains after report: %s", entry.Name())
+		}
+	}
+}
+
+func captureUptakeOutput(t *testing.T, run func() error) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	runErr := run()
+	_ = w.Close()
+	os.Stdout = old
+	data, readErr := io.ReadAll(r)
+	_ = r.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return string(data), runErr
+}
+
+func TestUptakeDatabaseUnavailableFailsWithoutReport(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "empty-home")
+	client, err := transcriptdb.New("http://127.0.0.1:1", "uptake_test_unreachable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	since, until := time.Now().Add(-time.Hour), time.Now()
+	out := filepath.Join(t.TempDir(), "report")
+	u := newRun(since, until, 20261219, out, home)
+	u.transcriptDB = client
+	err = u.runUptake(since, until)
+	code, message := uptakeErrorResult(err)
+	if code != 1 || !strings.Contains(message, "ClickHouse") || !strings.Contains(message, "files") {
+		t.Fatalf("database error result = (%d, %q), want a clear ClickHouse files error", code, message)
+	}
+	if _, err := os.Stat(filepath.Join(out, "report.md")); !os.IsNotExist(err) {
+		t.Fatalf("report.md exists after database failure: %v", err)
+	}
+}
+
+func TestUptakeAllDiskReportsMatchWithEmptyDatabase(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	path := filepath.Join(home, ".claude", "projects", "synthetic-project", "synthetic-session.jsonl")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	writeTranscript(t, path, `{"parentUuid":null,"type":"user","timestamp":"`+at.Format(time.RFC3339)+`","message":{"role":"user","content":"synthetic"}}`)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	since, until := at.Add(-time.Minute), at.Add(time.Minute)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer server.Close()
+	client, err := transcriptdb.New(server.URL, "uptake_test_empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, db *transcriptdb.Client) (map[string][]byte, string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), name)
+		u := newRun(since, until, 20261219, out, home)
+		u.transcriptDB = db
+		output, err := captureUptakeOutput(t, func() error { return u.runUptake(since, until) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := make(map[string][]byte, len(entries))
+		for _, entry := range entries {
+			data, err := os.ReadFile(filepath.Join(out, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[entry.Name()] = data
+		}
+		return files, output
+	}
+	want, diskOutput := run("disk-only", nil)
+	got, databaseOutput := run("empty-database", client)
+	if !equalReportFiles(want, got) {
+		t.Fatalf("all-disk reports changed with an empty database: disk files %v, database files %v", sortedReportNames(want), sortedReportNames(got))
+	}
+	if strings.Contains(diskOutput, "Транскриптов из ClickHouse:") || strings.Contains(databaseOutput, "Транскриптов из ClickHouse:") {
+		t.Fatalf("output should omit database transcript count when none were restored: disk=%q database=%q", diskOutput, databaseOutput)
+	}
+	if _, ok := got["skipped-transcripts.tsv"]; ok {
+		t.Fatal("all-disk report unexpectedly has skipped-transcripts.tsv")
+	}
+}
+
+func equalReportFiles(a, b map[string][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, want := range a {
+		if string(b[name]) != string(want) {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedReportNames(files map[string][]byte) []string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
 
 func TestUptakeDailyServiceDoesNotExpireWhileQueued(t *testing.T) {
 	data, err := os.ReadFile("../../contrib/systemd/uptake-daily.service")

@@ -7,9 +7,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math/rand"
@@ -27,6 +29,7 @@ import (
 	"github.com/aiseeq/akit/v2/timearg"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waits"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 const (
@@ -50,10 +53,15 @@ type taskWrite struct {
 	failed                       bool
 }
 
+type skippedDatabaseTranscript struct{ path, reason string }
+
 type run struct {
 	start, end                                              string
 	seed                                                    int
 	outputDir, home                                         string
+	transcriptDB                                            *transcriptdb.Client
+	databaseFiles                                           int
+	skippedDatabaseFiles                                    []skippedDatabaseTranscript
 	counts                                                  map[string]int
 	examples, subCases, editSamples, waitSamples            []example
 	habitCandidates                                         map[string][]example
@@ -731,7 +739,11 @@ func (u *run) findExitCode(v any) int {
 }
 
 func (u *run) process(path string) {
-	isClaude, models, evs, outs, ok := u.readProcessTranscript(path)
+	u.processFrom(path, path)
+}
+
+func (u *run) processFrom(path, readPath string) {
+	isClaude, models, evs, outs, ok := u.readProcessTranscriptFrom(path, readPath)
 	if !ok {
 		return
 	}
@@ -748,13 +760,17 @@ func (u *run) process(path string) {
 }
 
 func (u *run) readProcessTranscript(path string) (bool, map[int]string, []transcript.Event, map[string]transcript.Event, bool) {
+	return u.readProcessTranscriptFrom(path, path)
+}
+
+func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, map[int]string, []transcript.Event, map[string]transcript.Event, bool) {
 	isClaude, _ := u.extract(path)
 	models := map[int]string(nil)
 	if !isClaude {
-		models = u.modelMap(path)
+		models = u.modelMap(readPath)
 	}
 	var evs []transcript.Event
-	meta, err := transcript.Read(path, nil, func(e transcript.Event) {
+	meta, err := transcript.Read(readPath, nil, func(e transcript.Event) {
 		if u.valid(e.Time) {
 			evs = append(evs, e)
 		}
@@ -775,7 +791,7 @@ func (u *run) readProcessTranscript(path string) (bool, map[int]string, []transc
 		return false, nil, nil, nil, false
 	}
 	if !isClaude {
-		res, err := codexCommandResults(path)
+		res, err := codexCommandResults(readPath)
 		if err != nil {
 			slog.Error("read codex command results", "path", path, "error", err)
 			u.unreadFiles++
@@ -1446,6 +1462,12 @@ func main() {
 		os.Exit(1)
 	}
 	u := newRun(args.since, args.until, args.seed, args.out, home)
+	db, err := transcriptdb.NewFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "uptake: transcript database:", err)
+		os.Exit(1)
+	}
+	u.transcriptDB = db.WithTool("uptake")
 	u.releasesPath, u.labelsPath, u.rescorePath = args.releases, args.labels, args.rescore
 	if err := u.runUptake(args.since, args.until); err != nil {
 		code, message := uptakeErrorResult(err)
@@ -1567,18 +1589,25 @@ func (u *run) runUptake(since, until time.Time) error {
 	if err := os.MkdirAll(u.outputDir, dirMode); err != nil {
 		return fmt.Errorf("create output directory %s: %w", u.outputDir, err)
 	}
-	sources, err := transcript.AllSourcesWalkOrder(u.home, since, "", true, true)
+	sources, missing, err := u.transcriptSources(since)
 	if err != nil {
-		return fmt.Errorf("list transcripts: %w", err)
+		return err
 	}
-	for _, src := range sources {
-		u.process(src.Path)
+	if err := u.processTranscriptSources(sources, missing); err != nil {
+		return err
 	}
 	u.readWebtextHookLogs(since, until)
 	if err := u.writeTables(); err != nil {
 		return fmt.Errorf("write report: %w", err)
 	}
-	fmt.Printf("Окно: %s — %s (%s)\nТранскриптов: %d\nОтчёт: %s\n", since.In(time.Local).Format("2006-01-02 15:04 MST"), until.In(time.Local).Format("2006-01-02 15:04 MST"), time.Local, len(sources), filepath.Join(u.outputDir, "report.md"))
+	fmt.Printf("Окно: %s — %s (%s)\nТранскриптов: %d\n", since.In(time.Local).Format("2006-01-02 15:04 MST"), until.In(time.Local).Format("2006-01-02 15:04 MST"), time.Local, len(sources)+u.databaseFiles)
+	if u.databaseFiles > 0 {
+		fmt.Printf("Транскриптов из ClickHouse: %d\n", u.databaseFiles)
+	}
+	if len(u.skippedDatabaseFiles) > 0 {
+		fmt.Printf("Пропущено транскриптов из ClickHouse: %d\n", len(u.skippedDatabaseFiles))
+	}
+	fmt.Printf("Отчёт: %s\n", filepath.Join(u.outputDir, "report.md"))
 	if u.unreadFiles > 0 || u.badLines > 0 || len(u.hookReadErrors) > 0 || u.hookBadLines > 0 {
 		unread := u.unreadFiles + len(u.hookReadErrors)
 		bad := u.badLines + u.hookBadLines
@@ -1586,6 +1615,179 @@ func (u *run) runUptake(since, until time.Time) error {
 		return fmt.Errorf("incomplete input: %d unread files, %d damaged lines", unread, bad)
 	}
 	return nil
+}
+
+func (u *run) transcriptSources(since time.Time) ([]transcript.Source, []*transcriptdb.File, error) {
+	sources, err := transcript.AllSourcesWalkOrder(u.home, since, "", true, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list transcripts: %w", err)
+	}
+	if u.transcriptDB == nil {
+		return sources, nil, nil
+	}
+	missing, err := u.listMissingTranscripts(since, sources)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sources, missing, nil
+}
+
+// processTranscriptSources processes the transcripts of the disk and those only the database holds.
+func (u *run) processTranscriptSources(sources []transcript.Source, missing []*transcriptdb.File) error {
+	return inWalkOrder(sources, missing, func(src transcript.Source) { u.process(src.Path) }, u.processDatabaseTranscript)
+}
+
+// inWalkOrder passes on the disk sources in the order given and each database file where the walk of the disk would
+// have met it, so a report does not depend on which of the two holds a transcript.
+func inWalkOrder(sources []transcript.Source, missing []*transcriptdb.File, disk func(transcript.Source), database func(*transcriptdb.File) error) error {
+	missing = slices.Clone(missing)
+	slices.SortFunc(missing, func(a, b *transcriptdb.File) int { return compareWalkOrder(a.Path, b.Path) })
+	for _, src := range sources {
+		for len(missing) > 0 && compareWalkOrder(missing[0].Path, src.Path) < 0 {
+			if err := database(missing[0]); err != nil {
+				return err
+			}
+			missing = missing[1:]
+		}
+		disk(src)
+	}
+	for _, file := range missing {
+		if err := database(file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// compareWalkOrder orders paths as filepath.WalkDir meets them: name by name, not byte by byte, where "a-b" would
+// come before "a/b".
+func compareWalkOrder(a, b string) int {
+	separator := string(filepath.Separator)
+	return slices.Compare(strings.Split(filepath.Clean(a), separator), strings.Split(filepath.Clean(b), separator))
+}
+
+// processDatabaseTranscript restores one transcript, processes it under its own path and removes the copy at once. A
+// transcript the database does not hold whole is recorded as skipped; any other failure is an error.
+func (u *run) processDatabaseTranscript(file *transcriptdb.File) error {
+	path := filepath.Clean(file.Path)
+	tempHome, err := os.MkdirTemp("", "akit-uptake-transcript-")
+	if err != nil {
+		return fmt.Errorf("create temporary transcript directory: %w", err)
+	}
+	readPath, restoreErr := u.restoreTranscript(tempHome, file)
+	if restoreErr == nil {
+		u.processFrom(path, readPath)
+	}
+	if err := os.RemoveAll(tempHome); err != nil {
+		return errors.Join(restoreErr, fmt.Errorf("remove temporary transcript directory %s: %w", tempHome, err))
+	}
+	if restoreErr == nil {
+		u.databaseFiles++
+		return nil
+	}
+	if !skippableDatabaseTranscriptError(file, restoreErr) {
+		return restoreErr
+	}
+	u.skippedDatabaseFiles = append(u.skippedDatabaseFiles, skippedDatabaseTranscript{path: path, reason: restoreErr.Error()})
+	return nil
+}
+
+// listMissingTranscripts returns eligible database files that have no disk copy.
+func (u *run) listMissingTranscripts(since time.Time, disk []transcript.Source) ([]*transcriptdb.File, error) {
+	files, err := u.transcriptDB.Files(context.Background(), "startsWith(path, {home:String}) AND mtime >= {since:DateTime('UTC')}", map[string]string{
+		"home":  filepath.Clean(u.home) + string(filepath.Separator),
+		"since": transcriptdb.DateTimeParam(since),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list transcripts from ClickHouse: %w", err)
+	}
+	missing, err := u.missingDatabaseTranscripts(files, since, disk)
+	if err != nil {
+		return nil, err
+	}
+	return missing, nil
+}
+
+func skippableDatabaseTranscriptError(file *transcriptdb.File, err error) bool {
+	return errors.Is(err, transcriptdb.ErrRawGap) || (file.NeedsDiskRead() && errors.Is(err, os.ErrNotExist))
+}
+
+func (u *run) missingDatabaseTranscripts(files []transcriptdb.File, since time.Time, disk []transcript.Source) ([]*transcriptdb.File, error) {
+	onDisk := make(map[string]struct{}, len(disk))
+	for _, src := range disk {
+		onDisk[filepath.Clean(src.Path)] = struct{}{}
+	}
+	var missing []*transcriptdb.File
+	patterns := transcript.SourcePatterns(u.home, true, true)
+	for i := range files {
+		file := &files[i]
+		if !file.ModifiedNotBefore(since) {
+			continue
+		}
+		matched := false
+		for _, pattern := range patterns {
+			ok, err := filepath.Match(pattern, file.Path)
+			if err != nil {
+				return nil, fmt.Errorf("match ClickHouse transcript path %s: %w", file.Path, err)
+			}
+			if ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		logicalPath := filepath.Clean(file.Path)
+		if _, ok := onDisk[logicalPath]; ok {
+			continue
+		}
+		if _, err := os.Stat(logicalPath); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat transcript %s: %w", logicalPath, err)
+		}
+		missing = append(missing, file)
+	}
+	return missing, nil
+}
+
+func (u *run) restoreTranscript(tempHome string, file *transcriptdb.File) (string, error) {
+	if u.transcriptDB == nil {
+		return "", errors.New("ClickHouse client is unavailable")
+	}
+	logicalPath := filepath.Clean(file.Path)
+	rel, err := filepath.Rel(u.home, logicalPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("ClickHouse transcript path is outside home: %s", file.Path)
+	}
+	readPath := filepath.Join(tempHome, rel)
+	if err := os.MkdirAll(filepath.Dir(readPath), dirMode); err != nil {
+		return "", fmt.Errorf("create temporary path for transcript %s: %w", logicalPath, err)
+	}
+	// Open has one raw stream per file_id, so each missing transcript needs its own read.
+	r, err := u.transcriptDB.Open(context.Background(), *file)
+	if err != nil {
+		return "", fmt.Errorf("read transcript %s from ClickHouse: %w", logicalPath, err)
+	}
+	w, err := os.OpenFile(readPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode)
+	if err != nil {
+		_ = r.Close()
+		return "", fmt.Errorf("create temporary transcript %s: %w", logicalPath, err)
+	}
+	_, copyErr := io.Copy(w, r)
+	writeCloseErr := w.Close()
+	readCloseErr := r.Close()
+	if copyErr != nil {
+		return "", fmt.Errorf("restore transcript %s from ClickHouse: %w", logicalPath, copyErr)
+	}
+	if writeCloseErr != nil {
+		return "", fmt.Errorf("close restored transcript %s: %w", logicalPath, writeCloseErr)
+	}
+	if readCloseErr != nil {
+		return "", fmt.Errorf("close ClickHouse transcript %s: %w", logicalPath, readCloseErr)
+	}
+	return readPath, nil
 }
 
 func (u *run) writeTLEmpty() error {
@@ -1736,6 +1938,9 @@ func (u *run) writeTables() error {
 	if err := u.writeErrors(); err != nil {
 		return err
 	}
+	if err := u.writeSkippedDatabaseTranscripts(); err != nil {
+		return err
+	}
 	if err := u.writeTkPair(); err != nil {
 		return err
 	}
@@ -1749,6 +1954,18 @@ func (u *run) writeTables() error {
 		return err
 	}
 	return u.writeReport()
+}
+
+func (u *run) writeSkippedDatabaseTranscripts() error {
+	if len(u.skippedDatabaseFiles) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("path\treason\n")
+	for _, skipped := range u.skippedDatabaseFiles {
+		fmt.Fprintf(&b, "%s\t%s\n", u.clean(skipped.path), u.clean(skipped.reason))
+	}
+	return u.save("skipped-transcripts.tsv", b.String())
 }
 
 func (u *run) sampleTL(in []example) []example {
