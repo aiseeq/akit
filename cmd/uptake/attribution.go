@@ -155,7 +155,7 @@ func (p *flowParser) visitList(stmts []*syntax.Stmt, state flowState) {
 }
 
 func (p *flowParser) visitStmt(stmt *syntax.Stmt, state flowState) {
-	if stmt == nil {
+	if stmt == nil || stmt.Cmd == nil { // a redirection alone, as in > out.log
 		return
 	}
 	state.blocked = state.blocked || stmt.Negated || stmt.Background
@@ -873,6 +873,9 @@ func wrapperOwnsExit(call shellcmd.Call, code int, output string) bool {
 }
 
 func containsOutputFilter(command syntax.Command) bool {
+	if command == nil { // a redirection alone, as in | > out.log
+		return false
+	}
 	found := false
 	syntax.Walk(command, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
