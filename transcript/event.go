@@ -589,7 +589,7 @@ func (rd *reader) emitParsed(raw []byte, codex bool, events []Event) {
 			rd.flushCalls()
 		}
 	}
-	// Вызов Codex с пустой командой запоминает имя, но не создаёт событие Cmd.
+	// Вызов Codex с пустыми аргументами запоминает имя, но не создаёт событие Cmd.
 	if rd.toolNames != nil && !hasCall && codex && (MayHideType(raw) ||
 		bytes.Contains(raw, []byte(`"function_call"`)) || bytes.Contains(raw, []byte(`"custom_tool_call"`))) {
 		rd.collectToolNames()

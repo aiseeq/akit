@@ -281,7 +281,7 @@ func (p *codexParser) responseItem(pl *payload, ev func(Role, string, string) []
 		args := str(pl.Arguments)
 		cmd := argsCommand(args)
 		if strings.TrimSpace(cmd) == "" {
-			cmd = args // a call with arguments is never lost
+			cmd = args // a blank command does not hide a call that has arguments
 		}
 		return call(ev(Cmd, pl.Name, cmd), pl.CallID, argsJSON(args, pl.Arguments))
 	case "local_shell_call":
