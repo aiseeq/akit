@@ -376,12 +376,15 @@ func TestRestoreWaitsForAnother(t *testing.T) {
 	go func() { done <- first.restore(io.Discard) }()
 	<-reading
 
-	short, cancel := context.WithTimeout(t.Context(), 3*lockPoll)
-	defer cancel()
-	stopped := heldSet(t, e, "", paths, content)
-	stopped.ctx = short
-	if err := stopped.restore(io.Discard); err == nil || !strings.Contains(err.Error(), "another restore") {
-		t.Fatalf("a restore beside another ended with %v", err)
+	for _, set := range [][]string{paths, paths[1:2]} { // a subagent of the session goes to another folder
+		short, cancel := context.WithTimeout(t.Context(), 3*lockPoll)
+		stopped := heldSet(t, e, "", set, content)
+		stopped.ctx = short
+		err := stopped.restore(io.Discard)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "another restore") {
+			t.Fatalf("a restore of %s beside another ended with %v", set[0], err)
+		}
 	}
 	opened := make(chan struct{}, 1)
 	second.files[0].open = func() (io.ReadCloser, error) {
