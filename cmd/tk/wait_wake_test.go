@@ -280,7 +280,7 @@ func TestNextWakesOnClosedLocalReferencesAndDueListsUndatedWait(t *testing.T) {
 	writeRunMainTask(t, archive, "20261120-1810-MED-readme.md", "# README\n\nСтатус: готово\n")
 	writeRunMainTask(t, dir, "20261120-1900-MED-archivewait.md", "# Archive wait\n\nСтатус: ждёт\nЖдёт: после archived\n\n## Журнал\n- 2026-11-20 10:00 ждёт — tester: ждёт\n")
 	var nextOut, nextErr bytes.Buffer
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &nextOut, &nextErr); code != 0 || !strings.Contains(nextOut.String(), "by-blocker") || !strings.Contains(nextOut.String(), "условие наступило") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &nextOut, &nextErr); code != 0 || !strings.Contains(nextOut.String(), "by-blocker") || !strings.Contains(nextOut.String(), "сработало: закрыт ") {
 		t.Fatalf("next local closed blocker: code=%d out=%q err=%q", code, nextOut.String(), nextErr.String())
 	}
 	loaded, err := loadTasks(dir, true)
@@ -348,7 +348,7 @@ func TestNextWakesOnClosedLocalReferencesAndDueListsUndatedWait(t *testing.T) {
 	}
 	nextOut.Reset()
 	nextErr.Reset()
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &nextOut, &nextErr); code != 0 || !strings.Contains(nextOut.String(), "by-text") || !strings.Contains(nextOut.String(), "условие наступило") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &nextOut, &nextErr); code != 0 || !strings.Contains(nextOut.String(), "by-text") || !strings.Contains(nextOut.String(), "сработало: закрыт ") {
 		t.Fatalf("next local closed mentioned ticket: code=%d out=%q err=%q", code, nextOut.String(), nextErr.String())
 	}
 	if err := os.WriteFile(filepath.Join(dir, "20261120-1110-MED-openref.md"), []byte("# Open ref\n\nСтатус: готово\n"), 0o644); err != nil {
@@ -477,7 +477,7 @@ func TestNextWakesOnClosedCrossProjectWaitReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errout bytes.Buffer
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.Contains(out.String(), "cross-blocked") || !strings.Contains(out.String(), "условие наступило") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.Contains(out.String(), "cross-blocked") || !strings.Contains(out.String(), "сработало: закрыт ") {
 		t.Fatalf("next cross-project blocker: code=%d out=%q err=%q", code, out.String(), errout.String())
 	}
 	if err := os.WriteFile(blocked, []byte("# Cross blocked\n\nСтатус: готово\n"), 0o644); err != nil {
@@ -485,7 +485,7 @@ func TestNextWakesOnClosedCrossProjectWaitReference(t *testing.T) {
 	}
 	out.Reset()
 	errout.Reset()
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.HasPrefix(strings.TrimSpace(out.String()), "waiting ") || !strings.Contains(out.String(), "условие наступило") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.HasPrefix(strings.TrimSpace(out.String()), "waiting ") || !strings.Contains(out.String(), "сработало: закрыт ") {
 		t.Fatalf("next cross-project wait reference: code=%d out=%q err=%q", code, out.String(), errout.String())
 	}
 	if err := os.WriteFile(first, []byte("# Waiting\n\nСтатус: готово\n"), 0o644); err != nil {
@@ -493,7 +493,7 @@ func TestNextWakesOnClosedCrossProjectWaitReference(t *testing.T) {
 	}
 	out.Reset()
 	errout.Reset()
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.Contains(out.String(), "waiting-alias") || !strings.Contains(out.String(), "условие наступило") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &errout); code != 0 || !strings.Contains(out.String(), "waiting-alias") || !strings.Contains(out.String(), "сработало: закрыт ") {
 		t.Fatalf("next short cross project reference: code=%d out=%q err=%q", code, out.String(), errout.String())
 	}
 }
@@ -749,8 +749,8 @@ func TestWaitConditionKeepsUnresolvedBlockersAndCandidatesAsleep(t *testing.T) {
 					continue
 				}
 				task.waitIndex = idx
-				got, err := waitConditionReachedErr(task)
-				if err != nil || got {
+				got, err := waitTriggersErr(task)
+				if err != nil || len(got) > 0 {
 					t.Fatalf("wait condition = %v, err=%v; want asleep", got, err)
 				}
 				return

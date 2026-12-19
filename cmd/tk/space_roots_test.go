@@ -224,7 +224,7 @@ func TestSpaceRootWaitReferencesAreListedAndWake(t *testing.T) {
 			t.Chdir(workRoot)
 			out.Reset()
 			stderr.Reset()
-			if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "условие наступило") || !strings.Contains(out.String(), "после home/blocker") {
+			if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "закрыт home/blocker;") || !strings.Contains(out.String(), "после home/blocker") {
 				t.Fatalf("wait did not wake after %s: code %d stdout %q stderr %q", remove, code, out.String(), stderr.String())
 			}
 		})
@@ -339,7 +339,7 @@ func TestSpaceRootWaitReferenceFindsArchivedRootTicket(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "условие наступило") || !strings.Contains(stdout.String(), "после home/blocker") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "сработало: закрыт ") || !strings.Contains(stdout.String(), "после home/blocker") {
 		t.Fatalf("archived root wait did not wake: code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -431,7 +431,7 @@ func TestSpaceRootWorkWaitReferenceIsListedAndBlocks(t *testing.T) {
 	t.Chdir(home)
 	out.Reset()
 	stderr.Reset()
-	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "условие наступило") || !strings.Contains(out.String(), "после work/blocker") {
+	if code := runMain([]string{"next", "--by", "tester"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "сработало: закрыт ") || !strings.Contains(out.String(), "после work/blocker") {
 		t.Fatalf("work wait did not wake: code %d stdout %q stderr %q", code, out.String(), stderr.String())
 	}
 }

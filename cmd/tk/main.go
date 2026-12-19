@@ -1161,8 +1161,9 @@ const guideText = `Зависимости
   Нераспознанное время, невозможная дата и относительное «2h» не принимаются
   новым tk wait. Старые ожидания без срока видны в tk ls --due с пометкой
   «требует даты». Когда срок наступил или закрыт названный тикет/блокер,
-  tk next выдаёт задачу с пометкой «условие наступило»; tk ls --due показывает
-  ожидания с наступившим сроком.
+  tk next выдаёт задачу и называет, что сработало: срок или закрытый тикет.
+  Остальной текст условия tk не проверяет. tk ls --due показывает ожидания
+  с наступившим сроком.
   tk done и tk reject блокера и tk set --unblocks убирают связь у ждущей задачи.
   Без открытых блокеров задача сразу попадает в tk next, даже если срок впереди.
   Другой открытый блокер, в том числе перенесённый, держит её дальше; блокер,
@@ -5139,8 +5140,14 @@ func localNextObject(root string, t task, closed bool) (map[string]any, error) {
 		return nil, fmt.Errorf("decode local ticket: %w", err)
 	}
 	obj["source"], obj["closed"] = "local", closed
-	if t.status == "ждёт" && waitConditionReached(t) {
-		obj["condition_reached"] = true
+	if t.status == "ждёт" {
+		triggers := waitTriggers(t)
+		if len(triggers) > 0 {
+			obj["condition_reached"] = true
+		}
+		if wake := wakeReasons(t, triggers); len(wake) > 0 {
+			obj["triggered_by"] = wake
+		}
 	}
 	return obj, nil
 }
@@ -5249,58 +5256,70 @@ func eligibleForNext(t task, actor string) bool {
 	return waitDueNow
 }
 
-func waitConditionReached(t task) bool {
-	reached, err := waitConditionReachedErr(t)
+func waitConditionReached(t task) bool { return len(waitTriggers(t)) > 0 }
+
+// waitTriggers is what ended the wait besides its date, empty while it goes on or cannot be read.
+func waitTriggers(t task) []string {
+	triggers, err := waitTriggersErr(t)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tk: cannot read wait reference for %q: %v\n", t.slug, err)
-		return false
+		return nil //nolint:log-and-return-zero // one unreadable reference must not hide the queue: the wait goes on, stderr says why
 	}
-	return reached
+	return triggers
 }
 
-func waitConditionReachedErr(t task) (bool, error) {
+// wakeReasons adds a date that has come to the triggers of a wait.
+func wakeReasons(t task, triggers []string) []string {
+	now := time.Now()
+	if at, ok := waitTimeDeadline(taskWait(t), now); ok && !at.After(now) {
+		return append([]string{"наступил срок"}, triggers...)
+	}
+	return triggers
+}
+
+func waitTriggersErr(t task) ([]string, error) {
 	project := taskProject(t.path)
 	index := t.waitIndex
 	if index == nil {
 		index = newWaitReferenceIndex()
 	}
-	found := false
+	var found []string
 	for _, ref := range taskBlockedBy(t) {
 		linked, ok, err := lookupWaitReferenceErr(project, ref, index)
 		if err != nil {
-			return false, fmt.Errorf("%q: %w", ref, err)
+			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
 		if ok {
 			if !taskstate.ClosedStatus(linked.status) {
-				return false, nil
+				return nil, nil
 			}
 			if closedAfterWait(linked, &t) {
-				found = true
+				found = append(found, "закрыт "+ref)
 			}
 		}
 	}
-	gone, err := removedBlockersReached(t, project, index)
+	gone, err := removedBlockerTriggers(t, project, index)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	found = found || gone
+	found = append(found, gone...)
 	refs, err := waitReferencesUsing(taskWait(t), index.resolveProject)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	for _, ref := range refs {
 		linked, exists, err := lookupWaitReferenceErr(project, ref, index)
 		if err != nil {
-			return false, fmt.Errorf("%q: %w", ref, err)
+			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
 		if !exists {
 			continue
 		}
 		if !taskstate.ClosedStatus(linked.status) {
-			return false, nil
+			return nil, nil
 		}
-		if closedAfterWait(linked, &t) {
-			found = true
+		if trigger := "закрыт " + ref; closedAfterWait(linked, &t) && !slices.Contains(found, trigger) {
+			found = append(found, trigger)
 		}
 	}
 	if waitHasUnresolvedCandidate(taskWait(t), refs) {
@@ -6067,8 +6086,10 @@ func nextLine(choice nextChoice, errout io.Writer) string {
 	var row bytes.Buffer
 	printTask(&row, choice.task, "", errout)
 	line := strings.TrimSuffix(row.String(), "\n")
-	if choice.task.status == "ждёт" && waitConditionReached(choice.task) {
-		line += " условие наступило"
+	if choice.task.status == "ждёт" {
+		if wake := wakeReasons(choice.task, waitTriggers(choice.task)); len(wake) > 0 {
+			line += " сработало: " + strings.Join(wake, ", ") + "; остальной текст условия не проверен"
+		}
 	}
 	if choice.gate.Valid && !choice.gate.Live {
 		line += " закрыто"
