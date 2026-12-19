@@ -50,6 +50,8 @@ func TestOKCondWarnsWhenCancelStopDegrades(t *testing.T) {
 	}
 }
 
+// Only the tests that spend seconds in waiting run in parallel. The ones that measure this process (its CPU, descriptors
+// and inotify watches) stay in sequence: the parallel ones start after them.
 func TestMain(m *testing.M) {
 	if err := proc.BecomeChildSubreaper(); err != nil {
 		panic(err)
@@ -290,6 +292,7 @@ func TestFileWatcherWakesWhileWriterKeepsFileOpen(t *testing.T) {
 }
 
 func TestLineWatcherCoalescesWritesToWatchedFile(t *testing.T) {
+	t.Parallel()
 	const helperEnv = "AKIT_WFOR_BUSY_LINE_HELPER"
 	if watched := os.Getenv(helperEnv); watched != "" {
 		opts, err := parseArgs([]string{"line", "NEVER", watched, "--timeout", "3s", "--every", "10s"}, time.Now)
@@ -395,6 +398,7 @@ func TestFileConditionsShareInotifyFDAndCloseAfterWatcherStops(t *testing.T) {
 }
 
 func TestFileWatcherIgnoresWritesToUnrelatedFiles(t *testing.T) {
+	t.Parallel()
 	const helperEnv = "AKIT_WFOR_FILE_WATCH_HELPER"
 	if watched := os.Getenv(helperEnv); watched != "" {
 		opts, err := parseArgs([]string{"line", "NEVER", watched, "--timeout", "2500ms", "--every", "10s"}, time.Now)
@@ -1372,6 +1376,7 @@ func TestExitWatcherCancellationWithManyPIDs(t *testing.T) {
 }
 
 func TestExitWatcherRLimit(t *testing.T) {
+	t.Parallel()
 	const helperEnv = "AKIT_WFOR_RLIMIT_HELPER"
 	if os.Getenv(helperEnv) == "1" {
 		var limit unix.Rlimit
@@ -1551,6 +1556,7 @@ func TestCheckErrorStops(t *testing.T) {
 }
 
 func TestExit(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("sleep", "1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1595,6 +1601,7 @@ func TestOk(t *testing.T) {
 }
 
 func TestOkTimeoutKillsProcessGroup(t *testing.T) {
+	t.Parallel()
 	pidPath := filepath.Join(t.TempDir(), "pid")
 	start := time.Now()
 	code, out, _ := wfor(t, "ok", "sleep 30 & echo $! >"+pidPath+"; wait", "--timeout", "2s")
@@ -1688,6 +1695,7 @@ func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 }
 
 func TestTime(t *testing.T) {
+	t.Parallel()
 	at := time.Now().Add(1500 * time.Millisecond).Format(time.RFC3339)
 	code, out, _ := wfor(t, "time", at, "--every", "50ms", "--timeout", "5s")
 	if code != 0 || !strings.Contains(out, "(reached)") {
