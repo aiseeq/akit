@@ -488,6 +488,79 @@ func TestRestoreAfterFolderIsTakenBack(t *testing.T) {
 	}
 }
 
+// A folder taken back and made again by somebody else while its lock was waited for: the lock is of the new one.
+func TestFolderLockIsOfTheFolderThere(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "p")
+	var made folders
+	var first, second folderLocks
+	if err := first.add(t.Context(), dir, &made); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var made folders
+		done <- second.add(t.Context(), dir, &made)
+	}()
+	<-time.After(2 * lockPoll) // the second has the folder open by now
+	if err := os.Rename(dir, dir+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first.release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	defer second.release()
+	there, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer there.Close()
+	if !second.holds(there) {
+		t.Error("the lock is of the folder that is gone")
+	}
+}
+
+// A restore stopped while it waits leaves the folder it has made: another has the lock of it and works there.
+func TestFolderLockStoppedLeavesTheFolder(t *testing.T) {
+	top := t.TempDir()
+	var made folders
+	var first folderLocks
+	if err := first.add(t.Context(), filepath.Join(top, "p"), &made); err != nil {
+		t.Fatal(err)
+	}
+	defer first.release()
+	// by this name the folder is not there until "new" is made: the second makes it and finds it locked
+	dir := top + "/new/../p"
+	ctx, cancel := context.WithTimeout(t.Context(), lockPoll)
+	defer cancel()
+	late := folders{made: []string{"before"}}
+	var second folderLocks
+	if err := second.add(ctx, dir, &late); err == nil || !strings.Contains(err.Error(), "another restore") {
+		t.Fatalf("ended with %v", err)
+	}
+	if !slices.Equal(late.made, []string{"before"}) {
+		t.Errorf("to take back: %q", late.made)
+	}
+}
+
+// A symlink to a folder that is not there, a disk not mounted, is somebody's: a failed restore does not remove it.
+func TestRestoreLeavesDanglingLink(t *testing.T) {
+	e, _, paths, content := restoreCase(t)
+	link, target := filepath.Join(e.home, ".claude"), filepath.Join(t.TempDir(), "away")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := heldSet(t, e, "", paths, content).restore(io.Discard); err == nil {
+		t.Error("restored below a link that leads nowhere")
+	}
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Errorf("the link is %q, %v", got, err)
+	}
+}
+
 // A transcript right in the root: its folder is locked already, the restore does not wait for itself.
 func TestRestoreIntoTheRoot(t *testing.T) {
 	home := t.TempDir()

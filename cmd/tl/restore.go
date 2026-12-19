@@ -349,7 +349,8 @@ type folders struct{ made []string }
 func (f *folders) add(dir string) error {
 	var missing []string
 	for p := dir; ; p = filepath.Dir(p) {
-		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) || p == filepath.Dir(p) {
+		// a symlink that leads nowhere is there too, and not ours to take back
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) || p == filepath.Dir(p) {
 			break
 		}
 		missing = append(missing, p)
@@ -382,6 +383,7 @@ func (l *folderLocks) release() {
 // the first one has placed for files that were there before, and the first may still take them back. With them it
 // takes back the folders it has made, so a lock that was waited for may be of a folder that is gone: then again.
 func (l *folderLocks) add(ctx context.Context, dir string, made *folders) error {
+	before := len(made.made)
 	for {
 		if err := made.add(dir); err != nil {
 			return err
@@ -399,15 +401,14 @@ func (l *folderLocks) add(ctx context.Context, dir string, made *folders) error 
 		}
 		if err := lockFile(ctx, f); err != nil {
 			f.Close()
+			made.made = made.made[:before] // another works there now
 			return err
 		}
-		if there, err := os.Open(dir); err == nil {
-			same := sameFile(f, there)
-			there.Close()
-			if same {
-				l.held = append(l.held, f)
-				return nil
-			}
+		locked, errLocked := f.Stat()
+		there, errThere := os.Stat(dir)
+		if errLocked == nil && errThere == nil && os.SameFile(locked, there) {
+			l.held = append(l.held, f)
+			return nil
 		}
 		f.Close()
 	}
@@ -415,13 +416,11 @@ func (l *folderLocks) add(ctx context.Context, dir string, made *folders) error 
 
 // holds reports whether f is a folder locked already: waiting for it would not end.
 func (l *folderLocks) holds(f *os.File) bool {
-	return slices.ContainsFunc(l.held, func(h *os.File) bool { return sameFile(h, f) })
-}
-
-func sameFile(a, b *os.File) bool {
-	x, errA := a.Stat()
-	y, errB := b.Stat()
-	return errA == nil && errB == nil && os.SameFile(x, y)
+	st, err := f.Stat()
+	return err == nil && slices.ContainsFunc(l.held, func(h *os.File) bool {
+		held, err := h.Stat()
+		return err == nil && os.SameFile(held, st)
+	})
 }
 
 func lockFile(ctx context.Context, f *os.File) error {
