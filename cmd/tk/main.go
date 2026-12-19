@@ -5258,12 +5258,11 @@ func eligibleForNext(t task, actor string) bool {
 
 func waitConditionReached(t task) bool { return len(waitTriggers(t)) > 0 }
 
-// waitTriggers is what ended the wait besides its date, empty while it goes on.
+// waitTriggers is what ended the wait besides its date, empty while it goes on or cannot be read.
 func waitTriggers(t task) []string {
 	triggers, err := waitTriggersErr(t)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tk: cannot read wait reference for %q: %v\n", t.slug, err)
-		return nil
 	}
 	return triggers
 }
