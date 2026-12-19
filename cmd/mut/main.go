@@ -849,7 +849,7 @@ func classify(events []event, stderr string, exit int) verdict {
 		return verdictOf(fmt.Sprintf("error: graft exit %d: %s", exit, last), 2, false)
 	}
 	if len(s.runs) == 0 && exit != 0 {
-		return verdictOf(fmt.Sprintf("error: go test exit %d, no test ran: %s", exit, refusal(stderr)), 2, false)
+		return verdictOf(fmt.Sprintf("error: no test ran, exit %d: %s", exit, refusal(stderr)), 2, false)
 	}
 	if len(s.runs) == 0 {
 		return verdictOf("error: no test ran (check -run and packages)", 2, false)
@@ -869,7 +869,7 @@ func refusal(stderr string) string {
 	if len(said) == 0 {
 		return lines[len(lines)-1]
 	}
-	return strings.Join(firstN(said, 5), " | ")
+	return strings.Join(said, " | ")
 }
 
 // survivedOrSkipped judges a run that passed: every test skipped is an error,

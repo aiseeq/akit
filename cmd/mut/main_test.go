@@ -314,6 +314,10 @@ func TestRefusedRunShowsReason(t *testing.T) {
 	if v := classify(nil, "graft: exec: heavy\ngraft: no such profile\n", 2); v.code != 2 || !strings.Contains(v.text, "no such profile") {
 		t.Errorf("refused by graft: %+v", v)
 	}
+	// what go says before the reason does not hide it
+	if v := classify(nil, strings.Repeat("go: downloading x v1.0.0\n", 9)+"go: x v1.0.0: checksum mismatch\n", 1); !strings.Contains(v.text, "checksum mismatch") {
+		t.Errorf("a reason after other lines: %+v", v)
+	}
 }
 
 // A run whose tests were all skipped tested nothing: the mutant did not survive
