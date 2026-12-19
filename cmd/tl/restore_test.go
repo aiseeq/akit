@@ -337,6 +337,9 @@ func TestLiveRestore(t *testing.T) {
 	if len(list) != len(files) || !strings.HasPrefix(list[0], session+".jsonl\t") {
 		t.Fatalf("list of %d files: %q", len(files), list)
 	}
+	if line := tl(0, "01a172ad-0000-7000-8000-000000000002", "--list"); !strings.HasPrefix(line, external+"\t") || strings.Count(line, "\n") != 1 {
+		t.Fatalf("list of a rollout outside worker tasks: %q", line)
+	}
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
