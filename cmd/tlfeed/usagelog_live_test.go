@@ -110,6 +110,65 @@ func logRows(t *testing.T, srv *server, db string) string {
 	return scalar(t, srv, fmt.Sprintf("SELECT countIf(kind = 'usage'), uniqExactIf((account, ts), kind = 'limit') FROM %s.usage_log", db))
 }
 
+// On synthetic events, the OR ranges and the compact multi-range predicate select the same rows, including both
+// interval boundaries and gaps within one file.
+func TestLiveFileKeysLineConditionMatchesORRanges(t *testing.T) {
+	srv, db := liveServer(t)
+	h := &harness{t: t, home: t.TempDir()}
+	h.liveLoader(srv, db) // creates the test database tables through the normal test helper
+
+	var ranges []*file
+	add := func(id uint64, from, to int) {
+		ranges = append(ranges, &file{id: id, ulLines: from, evLines: to})
+	}
+	add(701, 10, 12)
+	add(701, 20, 22) // a second interval for the same file
+	for i := range 500 {
+		from := 1000 + i*3
+		add(702, from, from+2)
+	}
+
+	var values strings.Builder
+	addRow := func(id uint64, line int, n int) {
+		if values.Len() != 0 {
+			values.WriteString(",")
+		}
+		fmt.Fprintf(&values, "('2026-12-19 12:00:00.000',%d,%d,'out','usage','reply-%d','')", id, line, n)
+	}
+	row := 0
+	// Lower and upper boundaries, an interior line, and lines just outside each range.
+	for _, line := range []int{9, 10, 11, 12, 13, 19, 20, 21, 22, 23} {
+		addRow(701, line, row)
+		row++
+	}
+	for i := range 500 {
+		from := 1000 + i*3
+		for _, line := range []int{from, from + 1, from + 2, from + 3} {
+			addRow(702, line, row)
+			row++
+		}
+	}
+	if _, err := srv.query(context.Background(), fmt.Sprintf("INSERT INTO %s.events (ts,file_id,line,role,kind,reply_id,request_id) VALUES %s", db, values.String()), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := make([]string, 0, len(ranges))
+	for _, f := range ranges {
+		legacy = append(legacy, lineRange(f, f.ulLines, f.evLines))
+	}
+	_, compact := fileKeys(db, ranges)
+	selectRows := func(condition string) string {
+		t.Helper()
+		return query(t, srv, fmt.Sprintf("SELECT file_id, line FROM %s.events WHERE (reply_id != '' OR request_id != '') AND (%s) ORDER BY file_id, line FORMAT TabSeparated", db, condition))
+	}
+	gotOld := selectRows(strings.Join(legacy, " OR "))
+	gotNew := selectRows(compact)
+	if gotOld != gotNew {
+		t.Fatalf("OR ranges and compact condition selected different rows: old=%d bytes new=%d bytes\nold:\n%s\nnew:\n%s",
+			len(gotOld), len(gotNew), gotOld, gotNew)
+	}
+}
+
 // Against a live server, the acceptance of usage_log on synthetic transcripts: the sums of the log by (day, model)
 // equal those of usage where each (session, reply_id, request_id) counts by its row with the most out_tok, and by key
 // and labels too, through growth of a reply between passes, a copy of replies in a subagent, a rewind that raises one

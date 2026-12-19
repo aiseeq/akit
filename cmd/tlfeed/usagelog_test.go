@@ -59,6 +59,45 @@ func lineRange(f *file, from, to int) string {
 	return fmt.Sprintf("(file_id = %d AND line > %d AND line <= %d)", f.id, from, to)
 }
 
+func TestFileKeysLineCondition(t *testing.T) {
+	fs := func(ranges ...[3]int) []*file {
+		out := make([]*file, 0, len(ranges))
+		for _, r := range ranges {
+			out = append(out, &file{id: uint64(r[0]), ulLines: r[1], evLines: r[2]})
+		}
+		return out
+	}
+	tests := []struct {
+		name string
+		fs   []*file
+		want string
+	}{
+		{name: "empty", want: "0"},
+		{name: "one", fs: fs([3]int{7, 2, 5}), want: "(file_id = 7 AND line > 2 AND line <= 5)"},
+		{name: "two same file", fs: fs([3]int{7, 2, 5}, [3]int{7, 8, 11}),
+			want: "file_id IN (7) AND arrayExists(x -> file_id = x.1 AND line > x.2 AND line <= x.3, [(7, 2, 5), (7, 8, 11)])"},
+		{name: "many", fs: fs([3]int{7, 2, 5}, [3]int{8, 0, 4}, [3]int{7, 9, 12}),
+			want: "file_id IN (7, 8) AND arrayExists(x -> file_id = x.1 AND line > x.2 AND line <= x.3, [(7, 2, 5), (8, 0, 4), (7, 9, 12)])"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys, limits := fileKeys("db", tt.fs)
+			if limits != tt.want || !strings.Contains(keys, "AND ("+tt.want+") AND ts > since") {
+				t.Fatalf("limits condition %q, keys %q; want %q", limits, keys, tt.want)
+			}
+		})
+	}
+
+	many := make([]*file, 500)
+	for i := range many {
+		many[i] = &file{id: uint64(i%3 + 1), ulLines: i * 2, evLines: i*2 + 1}
+	}
+	_, got := fileKeys("db", many)
+	if !strings.HasPrefix(got, "file_id IN (1, 2, 3) AND arrayExists(") || strings.Count(got, "(") < 501 {
+		t.Fatalf("500 range condition has wrong form or lost ranges: %q", shorten(got, 300))
+	}
+}
+
 // The lines of a file go to usage_log once: a reconcile looks up the keys of the lines past ul_lines, its files row
 // records them, a pass with nothing new writes nothing, and the next lines go under a larger seq.
 func TestLogTakesNewLinesOnce(t *testing.T) {

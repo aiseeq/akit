@@ -139,20 +139,30 @@ func logSettings(seq uint64) url.Values {
 
 // fileKeys — the keys of a reconcile of fs, as a query of (session, reply_id, request_id, ts), and the condition on
 // events of the Codex rate limit points it copies: the lines past ulLines, and every key the log has for a file
-// loaded anew.
+// loaded anew. For multiple ranges, keeping the key condition on file_id and checking the line bounds against a tuple
+// array avoids expanding the primary-key condition into a large OR tree.
 func fileKeys(db string, fs []*file) (keys, limits string) {
-	var ranges, sweep []string
+	var ranges, tuples, ids, sweep []string
+	seenIDs := make(map[uint64]bool)
 	for _, f := range fs {
 		if from := min(f.ulLines, f.evLines); from < f.evLines {
 			ranges = append(ranges, fmt.Sprintf("(file_id = %d AND line > %d AND line <= %d)", f.id, from, f.evLines))
+			tuples = append(tuples, fmt.Sprintf("(%d, %d, %d)", f.id, from, f.evLines))
+			if !seenIDs[f.id] {
+				seenIDs[f.id] = true
+				ids = append(ids, strconv.FormatUint(f.id, 10))
+			}
 		}
 		if f.ulSweep {
 			sweep = append(sweep, strconv.FormatUint(f.id, 10))
 		}
 	}
 	lines := "0"
-	if len(ranges) > 0 {
+	if len(ranges) == 1 {
 		lines = strings.Join(ranges, " OR ")
+	} else if len(ranges) > 1 {
+		lines = fmt.Sprintf("file_id IN (%s) AND arrayExists(x -> file_id = x.1 AND line > x.2 AND line <= x.3, [%s])",
+			strings.Join(ids, ", "), strings.Join(tuples, ", "))
 	}
 	keys = fmt.Sprintf("SELECT usage_session AS session, reply_id, request_id, ts FROM %s.events "+
 		"WHERE (reply_id != '' OR request_id != '') AND (%s) AND ts > since", db, lines)
