@@ -5263,6 +5263,7 @@ func waitTriggers(t task) []string {
 	triggers, err := waitTriggersErr(t)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tk: cannot read wait reference for %q: %v\n", t.slug, err)
+		return nil //nolint:log-and-return-zero // one unreadable reference must not hide the queue: the wait goes on, stderr says why
 	}
 	return triggers
 }
