@@ -374,7 +374,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.kind == transcriptdb.KindCodexExt && strings.Contains(sql, "WHERE kind != 'codex-ext'") {
 				continue
 			}
-			row(f.path, f.session, f.kind)
+			row(f.path)
 		}
 	case "usage":
 		for _, u := range s.usageAnswer(q, sql) {
