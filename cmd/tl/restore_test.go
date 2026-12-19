@@ -667,6 +667,7 @@ func TestRestoreFindsExternalRollout(t *testing.T) {
 	for arg, want := range map[string]string{
 		ext: alone, "id:" + ext: alone, ext[:8]: alone, alone: alone, shared: beside,
 		id: session, id[:8]: session, session: session,
+		id + ":3": session, "id:" + id + ":3": session, session + ":3": session, ext + ":3": alone, alone + ":3": alone,
 	} {
 		if got, err := r.transcriptPath(t.Context(), arg); err != nil || got != want {
 			t.Errorf("%s: %q, %v, want %q", arg, got, err, want)

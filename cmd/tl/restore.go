@@ -174,8 +174,15 @@ func (r *restorer) find(id string) error {
 // transcriptPath is the path of the transcript id names. It is looked up as the first line of a reference: only there
 // a rollout outside worker tasks is found by its id, when no session has it.
 func (r *restorer) transcriptPath(ctx context.Context, id string) (string, error) {
+	refs, err := splitRefs([]string{id})
+	if err != nil {
+		return "", err
+	}
 	ref := eventRef{id: id, line: 1}
-	d := &dbPath{c: r.c, ctx: ctx, opts: options{args: []string{id + ":1"}}, e: r.e}
+	if len(refs) == 1 { // a reference to a line names its transcript
+		ref = refs[0]
+	}
+	d := &dbPath{c: r.c, ctx: ctx, opts: options{args: []string{fmt.Sprintf("%s:%d", ref.id, ref.line)}}, e: r.e}
 	if err := d.loadFiles(); err != nil {
 		return "", err
 	}
