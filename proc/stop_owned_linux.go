@@ -378,7 +378,7 @@ func ownUnitTargetHasManagerParent(root string, pid int) error {
 // counting processes already sent the requested signal. Any other pidfd_open
 // error skips that process in the current batch; a later batch may open and
 // signal it. Such errors are returned with the result, except a process that
-// exited or changed identity, which is not an error.
+// exited, left the session or changed identity, which is not an error.
 func StopSession(rec SessionRecord, grace time.Duration, sig syscall.Signal) (StopResult, error) {
 	if err := validateOwnedStopArgs(grace, sig); err != nil {
 		return StopResult{}, err
@@ -956,7 +956,8 @@ func ownedSessionTarget(root string, sessionID int, minStart uint64, pid int) (*
 	}
 	start, err := numericStart(stat.Start)
 	if err != nil || stat.Sid != sessionID || start < minStart || stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) {
-		return nil, fmt.Errorf("PID %d is not a member of recorded session", pid)
+		// The scan has just listed it as a member: it exited or left the session since, or its PID is of another process.
+		return nil, fmt.Errorf("PID %d is not a member of recorded session: %w", pid, errors.Join(errStopTargetChanged, err))
 	}
 	fd, err := openSessionPidfd(pid, 0)
 	if err != nil {
