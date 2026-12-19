@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/akit/v2/taskstate"
@@ -60,7 +61,8 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 	if len(closed) == 0 && !unlinked {
 		return nil, nil
 	}
-	for _, ref := range closed {
+	keys := slices.Clone(closed) // the path of a ticket, or its name when the queue no longer holds it
+	for i, ref := range closed {
 		refProject, id, ok, err := waitReferenceTargetErrUsing(project, ref, index.resolveProject)
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", ref, err)
@@ -76,6 +78,9 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 		if ok && !taskstate.ClosedStatus(linked.status) {
 			return nil, nil
 		}
+		if ok {
+			keys[i] = linked.path
+		}
 	}
 	for _, ref := range taskBlockedBy(t) {
 		transferred, err := transferredBlocker(project, ref, index)
@@ -87,14 +92,8 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 		}
 	}
 	triggers := make([]string, 0, len(closed)+1)
-	for _, ref := range closed {
-		key := ref
-		if linked, ok, err := lookupWaitReferenceErr(project, ref, index); err != nil {
-			return nil, fmt.Errorf("%q: %w", ref, err)
-		} else if ok {
-			key = linked.path
-		}
-		if !named[key] {
+	for i, ref := range closed {
+		if key := keys[i]; !named[key] {
 			named[key] = true
 			triggers = append(triggers, "закрыт "+ref)
 		}
