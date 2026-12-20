@@ -614,6 +614,15 @@ func (s *fakeCH) rawJSON(q url.Values, sql string, row func(...any)) {
 	if !strings.Contains(sql, "INNER JOIN raw_json_wanted AS wanted USING (file_id, line)") {
 		s.t.Errorf("raw-json query: %s", sql)
 	}
+	// Without a condition on the primary key ClickHouse reads the whole raw table for the join.
+	if !strings.Contains(sql, "WHERE (raw.file_id, raw.line) IN (SELECT file_id, line FROM raw_json_wanted)") {
+		s.t.Errorf("raw-json query reads raw without its primary key: %s", sql)
+	}
+	type match struct {
+		file      *chFile
+		line, ord int
+	}
+	var matches []match
 	for wanted := range strings.SplitSeq(strings.TrimSpace(q.Get("raw_json_wanted_rows")), "\n") {
 		fields := strings.Split(wanted, "\t")
 		if len(fields) != 3 {
@@ -621,11 +630,22 @@ func (s *fakeCH) rawJSON(q url.Values, sql string, row func(...any)) {
 		}
 		id, _ := strconv.ParseUint(fields[0], 10, 64)
 		line, _ := strconv.Atoi(fields[1])
+		ord, _ := strconv.Atoi(fields[2])
 		for _, f := range s.files {
 			if f.id == id && line > 0 && line <= len(f.raw) {
-				row(id, line, f.raw[line-1])
+				matches = append(matches, match{file: f, line: line, ord: ord})
 			}
 		}
+	}
+	// A join returns rows in no promised order; the fake returns them in the reverse of the wanted order unless the
+	// query sorts by it.
+	if strings.Contains(sql, "ORDER BY wanted.ord") {
+		slices.SortStableFunc(matches, func(a, b match) int { return a.ord - b.ord })
+	} else {
+		slices.SortStableFunc(matches, func(a, b match) int { return b.ord - a.ord })
+	}
+	for _, m := range matches {
+		row(m.file.id, m.line, m.file.raw[m.line-1])
 	}
 }
 

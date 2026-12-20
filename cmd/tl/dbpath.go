@@ -1761,6 +1761,11 @@ func rawRefsForHits(hits []hit, files map[string]*dbFile) []rawRef {
 	return ordered
 }
 
+// rawJSONSQL reads the raw lines of the wanted references in their order. The IN over the primary key lets
+// ClickHouse read only the granules of those lines: a join alone reads the whole raw table.
+const rawJSONSQL = "SELECT raw.file_id, raw.line, raw.raw FROM raw INNER JOIN raw_json_wanted AS wanted USING (file_id, line) " +
+	"WHERE (raw.file_id, raw.line) IN (SELECT file_id, line FROM raw_json_wanted) ORDER BY wanted.ord"
+
 func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, error) {
 	if len(refs) == 0 {
 		return exitNone, nil
@@ -1770,7 +1775,7 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 		fmt.Fprintf(&wanted, "%d\t%d\t%d\n", ref.fileID, ref.line, i)
 	}
 	table := &transcriptdb.Table{Name: "raw_json_wanted", Columns: "file_id UInt64, line UInt32, ord UInt32", TSV: wanted.String()}
-	q := chQuery{Name: "raw-json", Table: table, SQL: "SELECT raw.file_id, raw.line, raw.raw FROM raw INNER JOIN raw_json_wanted AS wanted USING (file_id, line) ORDER BY wanted.ord", Settings: rawSettings}
+	q := chQuery{Name: "raw-json", Table: table, SQL: rawJSONSQL, Settings: rawSettings}
 	badJSON := 0
 	rows, written := 0, 0
 	err := d.c.EachTSV(d.ctx, q, func(row []string) error {
