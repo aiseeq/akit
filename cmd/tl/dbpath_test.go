@@ -614,7 +614,7 @@ func (s *fakeCH) rawJSON(q url.Values, sql string, row func(...any)) {
 	if !strings.Contains(sql, "INNER JOIN raw_json_wanted AS wanted USING (file_id, line)") {
 		s.t.Errorf("raw-json query: %s", sql)
 	}
-	for _, wanted := range strings.Split(strings.TrimSpace(q.Get("raw_json_wanted_rows")), "\n") {
+	for wanted := range strings.SplitSeq(strings.TrimSpace(q.Get("raw_json_wanted_rows")), "\n") {
 		fields := strings.Split(wanted, "\t")
 		if len(fields) != 3 {
 			continue
