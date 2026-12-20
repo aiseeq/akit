@@ -423,6 +423,7 @@ func TestHoverSurfaceIsUnderTheText(t *testing.T) {
 		{"dark-header-light-body", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;width:260px"><div style="background:#0b0d13;color:#e6e8f0">a long dark header over the bubble body</div><div style="background:#fafafa;color:#111;height:120px">Body</div></div>`, "dark", "rgb(250, 250, 250)"},
 		{"dark-frame-light-inner", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#0b0d13;padding:8px"><div style="background:#fafafa;color:#111;padding:12px">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
 		{"light-span-in-light-body", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;width:260px;height:160px"><div style="background:#0b0d13;color:#e6e8f0;height:30px">Header</div><div style="padding:20px"><span style="background:#fafafa">Light bubble body</span></div></div>`, "dark", "rgb(250, 250, 250)"},
+		{"text-directly-in-shadow-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#0b0d13;color:#e6e8f0;width:260px">Header<div id="host" style="background:#fafafa;color:#111;height:120px"></div></div><script>host.attachShadow({mode:"open"}).textContent="Light bubble body"</script>`, "dark", "rgb(250, 250, 250)"},
 		{"transparent-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0"><div style="background:#fafafa;color:#111">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
