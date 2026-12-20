@@ -397,6 +397,21 @@ func TestHoverWarningsUseInnerSurfaceAndDeduplicateStickyBubble(t *testing.T) {
 
 // TestHoverSurfaceIsUnderTheText: the background of a bubble is the one its text lies on; a small colored
 // swatch, bar or badge inside a dark bubble does not make it light.
+func TestHoverCollectErrorEndsTheWait(t *testing.T) {
+	browser := newLayoutTestBrowser(t)
+	page := `<!doctype html><button id="trigger">show</button><div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111">Tip</div>` +
+		`<script>trigger.onmouseenter=()=>{tip.style.opacity=1;window.getComputedStyle=()=>{throw new Error("collect fails")}}</script>`
+	path := writeLayoutTestPage(t, "collect-error", page)
+	tab, cancel := newLayoutTestTab(t, browser, path, 800, 600)
+	defer cancel()
+	ctx, stop := context.WithTimeout(tab, 30*time.Second)
+	defer stop()
+	_, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), "collect-error.png"))
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "collect fails") {
+		t.Fatalf("ошибка сбора должна сразу вернуться из ожидания пузыря, а не держать его до срока: err=%v, срок=%v", err, ctx.Err())
+	}
+}
+
 func TestHoverSurfaceIsUnderTheText(t *testing.T) {
 	browser := newLayoutTestBrowser(t)
 	for _, tc := range []struct {
@@ -406,6 +421,7 @@ func TestHoverSurfaceIsUnderTheText(t *testing.T) {
 		{"light-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px"><span style="display:inline-block;width:10px;height:10px;background:#111"></span> Light bubble</div>`, "dark", "rgb(250, 250, 250)"},
 		{"invisible-dark-text", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px">Light<div style="background:#0b0d13;width:200px;height:20px;font-size:0">hidden dark text that is long enough to outweigh the visible one</div></div>`, "dark", "rgb(250, 250, 250)"},
 		{"dark-header-light-body", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;width:260px"><div style="background:#0b0d13;color:#e6e8f0">a long dark header over the bubble body</div><div style="background:#fafafa;color:#111;height:120px">Body</div></div>`, "dark", "rgb(250, 250, 250)"},
+		{"dark-frame-light-inner", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#0b0d13;padding:8px"><div style="background:#fafafa;color:#111;padding:12px">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
 		{"transparent-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0"><div style="background:#fafafa;color:#111">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
