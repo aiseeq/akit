@@ -55,6 +55,7 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 Unparsable line counts include only lines retained for parsing.
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
                 masked like all output (see Masking)
+  --json        with --raw: print each matching jsonl line as JSON
   -C N          with --grep: N events around each hit
   --all         all indexed Claude Code transcripts, including subagents
   --no-subagents with --all: omit subagent transcripts
@@ -160,6 +161,7 @@ type options struct {
 	until         time.Time
 	grep          string
 	raw           string
+	json          bool
 	context       int
 	all           bool
 	codex         bool
@@ -194,7 +196,7 @@ var errHelpJSON = errors.New("help json")
 var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "-C", "--project", "--wait", "--q", "--max", "--width"}
 
 var machineHelp = func() clihelp.Help {
-	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all"), valueFlags...)
+	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all --json"), valueFlags...)
 	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
@@ -340,6 +342,8 @@ func setSwitch(opts *options, name string) bool {
 		opts.waitAll = true
 	case "--version":
 		opts.version = true
+	case "--json":
+		opts.json = true
 	default:
 		return false
 	}
@@ -348,6 +352,12 @@ func setSwitch(opts *options, name string) bool {
 
 // checkCombos отвергает флаги, которые не работают друг без друга или вместе.
 func checkCombos(opts options) error {
+	if opts.json && opts.raw == "" {
+		return errors.New("--json works with --raw")
+	}
+	if opts.json && (opts.usage || opts.worktime || opts.openQuestions || opts.grep != "" || opts.waitProg != "" || opts.waitAll) {
+		return errors.New("--json cannot be used with --usage, --grep, --worktime, --open-questions or --wait")
+	}
 	if err := checkWorktimeCombos(opts); err != nil {
 		return err
 	}

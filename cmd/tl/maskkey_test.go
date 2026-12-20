@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,19 @@ import (
 
 	"github.com/aiseeq/akit/v2/secretmask"
 )
+
+func TestMaskJSONLineKeepsEscapedStringValid(t *testing.T) {
+	plainMask(t)
+	key := "sk" + "-proj-" + strings.Repeat("x9Y8", 6)
+	line := `{"type":"attachment","message":{"content":"value ` + key + ` next \"quoted\" text"}}`
+	masked, err := maskJSONLine(line)
+	if err != nil || !json.Valid([]byte(masked)) {
+		t.Fatalf("masked JSON invalid: %v", err)
+	}
+	if strings.Contains(masked, key) || !strings.Contains(masked, "[скрыто:sk]") || !strings.Contains(masked, `\"quoted\"`) {
+		t.Fatalf("masked JSON did not preserve safe content and hide the key")
+	}
+}
 
 // The key is created once, private, and read back the same; a short key file is
 // an error, not a new key.

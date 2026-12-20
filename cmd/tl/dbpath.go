@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +91,7 @@ type dbPath struct {
 	namedSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
+	rawMatched     []rawMatch
 	trace          io.Writer
 	waitQueryTest  func(chQuery) ([][]string, error)
 	waitReadAll    bool // a failed completion comparison requires the lines, including transcripts the event index missed
@@ -99,6 +101,12 @@ type dbPath struct {
 	dirtyValidated map[uint64]dirtyValidationResult
 	// traceMu keeps the trace lines of the queries that run at once whole.
 	traceMu sync.Mutex
+}
+
+type rawMatch struct {
+	fileID uint64
+	line   int
+	text   string
 }
 
 type dirtyValidationResult struct {
@@ -201,6 +209,9 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	d.tracef("result", start, len(res.hits))
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
+	if opts.json {
+		return writeRawJSON(rawMatchesForHits(d.rawMatched, res.hits, d.files), opts.max, stdout, stderr)
+	}
 	if opts.usage {
 		return reportUsage(res, sources, opts, e, stdout), nil
 	}
@@ -862,20 +873,47 @@ func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 		ids[i] = s.file.id
 	}
 	params["files"] = chUints(ids)
-	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond
+	selectSQL := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND "
+	if d.opts.json {
+		selectSQL = "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} AND "
+	}
+	sql := selectSQL + cond
 	lines := d.snapshotLineParams(ids, false)
 	params["file_lines"] = chUints(lines)
 	sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
-	rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql + " GROUP BY file_id", Params: params, Settings: rawSettings})
+	if !d.opts.json {
+		sql += " GROUP BY file_id"
+	}
+	rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql + map[bool]string{true: " ORDER BY file_id, line"}[d.opts.json], Params: params, Settings: rawSettings})
 	if err != nil {
 		return nil, err
 	}
 	var tsv strings.Builder
+	byFile := map[string][]string{}
 	for _, row := range rows {
-		if len(row) != 2 {
-			return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+		if !d.opts.json {
+			if len(row) != 2 {
+				return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+			}
+			tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+			continue
 		}
-		tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+		if len(row) != 3 {
+			return nil, fmt.Errorf("raw-lines: %d fields in a row, want 3", len(row))
+		}
+		fileID, parseErr := strconv.ParseUint(row[0], 10, 64)
+		line, lineErr := strconv.Atoi(row[1])
+		if parseErr != nil || lineErr != nil || line < 1 {
+			return nil, fmt.Errorf("raw-lines: invalid file or line %q:%q", row[0], row[1])
+		}
+		byFile[row[0]] = append(byFile[row[0]], row[1])
+		d.rawMatched = append(d.rawMatched, rawMatch{fileID: fileID, line: line, text: row[2]})
+	}
+	if !d.opts.json {
+		return &transcriptdb.Table{Name: rawLinesTable, Columns: rawLinesColumns, TSV: tsv.String()}, nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(byFile)) {
+		tsv.WriteString(id + "\t[" + strings.Join(byFile[id], ",") + "]\n")
 	}
 	return &transcriptdb.Table{Name: rawLinesTable, Columns: rawLinesColumns, TSV: tsv.String()}, nil
 }
@@ -1642,6 +1680,9 @@ func (d *dbPath) usageHits(ids []uint64, kinds []string, byID map[uint64]stored)
 // refs batches lines of each transcript and prints them in argument order.
 // If a group cannot be read as a whole, resolve its lines individually.
 func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
+	if d.opts.json {
+		return d.rawJSONRefs(refs, stdout, stderr)
+	}
 	width := 0
 	if d.opts.widthSet {
 		width = d.opts.width
@@ -1679,6 +1720,106 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		code = max(code, result)
 	}
 	return code, nil
+}
+
+func (d *dbPath) rawJSONRefs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
+	wanted := make(map[[2]uint64]bool, len(refs))
+	files := make(map[uint64]*dbFile)
+	sources := make(map[uint64]source)
+	for _, ref := range refs {
+		src, file, err := d.groupSource(ref)
+		if err != nil {
+			return 0, err
+		}
+		if file == nil || file.id == 0 {
+			return 0, transcript.ErrEventQuery
+		}
+		if err := d.checkDBOnlyFile(file, src.ID); err != nil {
+			return 0, err
+		}
+		wanted[[2]uint64{file.id, uint64(ref.line)}] = true
+		files[file.id] = file
+		sources[file.id] = src
+	}
+	inDB := make([]stored, 0, len(files))
+	for id, file := range files {
+		inDB = append(inDB, stored{src: sources[id], file: file})
+	}
+	if _, err := d.readRawLines(inDB); err != nil {
+		return 0, err
+	}
+	hits, err := d.storedHits(inDB)
+	if err != nil {
+		return 0, err
+	}
+	selected := make([]hit, 0, len(hits))
+	for i := range hits {
+		file := d.files[hits[i].src.Path]
+		if file != nil && wanted[[2]uint64{file.id, uint64(hits[i].ev.Line)}] {
+			selected = append(selected, hits[i].hit)
+		}
+	}
+	matches := rawMatchesForHits(d.rawMatched, selected, d.files)
+	return writeRawJSON(matches, d.opts.max, stdout, stderr)
+}
+
+func rawMatchesForHits(matches []rawMatch, hits []hit, files map[string]*dbFile) []rawMatch {
+	order := make(map[[2]uint64]int)
+	for i := range hits {
+		hit := &hits[i]
+		file := files[hit.src.Path]
+		if file == nil {
+			continue
+		}
+		key := [2]uint64{file.id, uint64(hit.ev.Line)}
+		if _, exists := order[key]; !exists {
+			order[key] = len(order)
+		}
+	}
+	byKey := make(map[[2]uint64]rawMatch, len(matches))
+	for _, match := range matches {
+		key := [2]uint64{match.fileID, uint64(match.line)}
+		if _, exists := order[key]; exists {
+			byKey[key] = match
+		}
+	}
+	ordered := make([]rawMatch, 0, len(byKey))
+	for key := range order {
+		if match, ok := byKey[key]; ok {
+			ordered = append(ordered, match)
+		}
+	}
+	slices.SortFunc(ordered, func(a, b rawMatch) int {
+		return cmp.Compare(order[[2]uint64{a.fileID, uint64(a.line)}], order[[2]uint64{b.fileID, uint64(b.line)}])
+	})
+	return ordered
+}
+
+func writeRawJSON(matches []rawMatch, maxLines int, stdout, stderr io.Writer) (int, error) {
+	if maxLines > 0 && len(matches) > maxLines {
+		matches = matches[len(matches)-maxLines:]
+	}
+	badJSON := 0
+	for _, match := range matches {
+		if !json.Valid([]byte(match.text)) {
+			badJSON++
+			continue
+		}
+		masked, err := maskJSONLine(match.text)
+		if err != nil {
+			return 0, fmt.Errorf("mask raw JSON line %d: %w", match.line, err)
+		}
+		if _, err := fmt.Fprintln(stdout, masked); err != nil {
+			return 0, fmt.Errorf("write raw JSON line: %w", err)
+		}
+	}
+	if badJSON > 0 {
+		fmt.Fprintf(stderr, "tl: %d строк не JSON\n", badJSON)
+	}
+	if len(matches) == 0 {
+		return exitNone, nil
+	}
+	return 0, nil
 }
 
 // groupEvents reads the lines of several refs to one transcript in a single query; an error sends each ref to showRef.

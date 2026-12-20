@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +19,55 @@ const maskKeyLen = 32
 // hide маскирует весь вывод tl. Без ключа — secretmask.Mask; start ставит маску с метками
 // (длина и метка скрытого значения по ключу), когда ключ есть или создан.
 var hide = secretmask.Mask
+
+// maskJSONLine keeps the original JSON bytes when masking can be applied in place. If a mask touches JSON
+// syntax, it masks decoded strings and re-encodes the value so the output remains valid JSON.
+func maskJSONLine(line string) (string, error) {
+	if !json.Valid([]byte(line)) {
+		return "", errors.New("raw line is not valid JSON")
+	}
+	masked, _ := hide(line)
+	if json.Valid([]byte(masked)) {
+		return masked, nil
+	}
+	dec := json.NewDecoder(bytes.NewBufferString(line))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return "", fmt.Errorf("raw JSON: %w", err)
+	}
+	if dec.Decode(new(any)) == nil {
+		return "", errors.New("raw JSON contains more than one value")
+	}
+	value = maskJSONValue(value)
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("mask raw JSON: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func maskJSONValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		masked, _ := hide(v)
+		return masked
+	case []any:
+		for i := range v {
+			v[i] = maskJSONValue(v[i])
+		}
+		return v
+	case map[string]any:
+		for key, item := range v {
+			maskedKey, _ := hide(key)
+			delete(v, key)
+			v[maskedKey] = maskJSONValue(item)
+		}
+		return v
+	default:
+		return value
+	}
+}
 
 // maskKeyPath — $XDG_STATE_HOME/akit/mask-key, без XDG_STATE_HOME — ~/.local/state/akit/mask-key.
 // Ключ постоянный: метки одного значения совпадают между вызовами tl.

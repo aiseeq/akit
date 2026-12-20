@@ -573,22 +573,30 @@ func (s *fakeCH) tableRequest(q url.Values, boundary string, body []byte) string
 
 // rawLines answers readRawLines: the lines of raw that --raw matches, also those past what the events table has.
 func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
-	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND "
-	if !strings.HasPrefix(sql, want) || !strings.Contains(sql, " GROUP BY file_id") {
+	jsonQuery := strings.HasPrefix(sql, "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} AND ")
+	plainQuery := strings.HasPrefix(sql, "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND ")
+	if !jsonQuery && (!plainQuery || !strings.Contains(sql, " GROUP BY file_id")) || jsonQuery && !strings.Contains(sql, " ORDER BY file_id, line") {
 		s.t.Errorf("raw-lines query: %s", sql)
 	}
 	ids := chArray(q.Get("param_files"))
 	for _, f := range s.files {
+		if !slices.Contains(ids, strconv.FormatUint(f.id, 10)) {
+			continue
+		}
 		var lines []string
 		for i := range f.raw {
 			if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}") && i+1 > fakeLineLimit(q, f, "file_lines") {
 				continue
 			}
 			if s.rawMatch(q, f, i+1) {
-				lines = append(lines, strconv.Itoa(i+1))
+				if jsonQuery {
+					row(f.id, i+1, f.raw[i])
+				} else {
+					lines = append(lines, strconv.Itoa(i+1))
+				}
 			}
 		}
-		if len(lines) > 0 && slices.Contains(ids, strconv.FormatUint(f.id, 10)) {
+		if plainQuery && len(lines) > 0 {
 			row(f.id, "["+strings.Join(lines, ",")+"]")
 		}
 	}
@@ -1164,7 +1172,7 @@ func TestRawSummarySQL(t *testing.T) {
 func TestRawLinesSQL(t *testing.T) {
 	var sql string
 	var params url.Values
-	answer := "11\t[3,1]\n12\t[7]\n"
+	answer := "11\t3\t{\"a\":3}\n12\t7\t{\"b\":7}\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		sql, params = string(body), r.URL.Query()
@@ -1175,24 +1183,106 @@ func TestRawLinesSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`}, e: env{}}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`, json: true}, e: env{}}
 	inDB := []stored{{file: &dbFile{id: 11, lines: 3}}, {file: &dbFile{id: 12, lines: 7}}}
 	got, err := d.readRawLines(inDB)
-	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
+	wantRaw := []rawMatch{{fileID: 11, line: 3, text: `{"a":3}`}, {fileID: 12, line: 7, text: `{"b":7}`}}
+	if err != nil || got.Name != "raw_lines" || got.TSV != "11\t[3]\n12\t[7]\n" || !slices.Equal(d.rawMatched, wantRaw) {
 		t.Fatalf("raw lines = %+v, %v", got, err)
 	}
-	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
+	const want = "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
 		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})" +
-		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) GROUP BY file_id FORMAT TabSeparated"
+		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) ORDER BY file_id, line FORMAT TabSeparated"
 	if sql != want {
 		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
 	}
 	if params.Get("param_files") != "[11,12]" || params.Get("max_block_size") != "1024" || params.Get("max_threads") != "8" {
 		t.Errorf("raw lines params: %v", params)
 	}
-	answer = "11\n"
+	d.opts.json = false
+	d.rawMatched = nil
+	answer = "11\t[3]\n12\t[7]\n"
+	_, err = d.readRawLines(inDB)
+	if err != nil || !strings.HasPrefix(sql, "SELECT file_id, groupArray(line) FROM raw") || strings.Contains(sql, ", raw FROM raw") {
+		t.Errorf("plain raw-lines query = %s, err %v", sql, err)
+	}
+	d.opts.json = true
+	answer = "11\t1\n"
 	if _, err := d.readRawLines(inDB); err == nil {
 		t.Error("a malformed row was taken")
+	}
+}
+
+func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
+	e := fakeHome(t)
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000006",
+		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"synthetic attachment body"}}`,
+		`{"timestamp":"2026-10-25T10:10:03Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":73,"window_minutes":10080}}}}`,
+	)
+	probeServe(t, []string{path}, nil)
+	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
+	if code != 0 || errOut != "" {
+		t.Fatalf("raw JSON: exit %d, stderr %q", code, errOut)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d raw JSON lines", len(lines))
+	}
+	for _, line := range lines {
+		if !json.Valid([]byte(line)) {
+			t.Fatalf("raw output is not JSON: %q", line)
+		}
+	}
+	if !strings.Contains(lines[0], "synthetic attachment body") || !strings.Contains(lines[1], `"rate_limits"`) {
+		t.Fatalf("full raw payloads missing")
+	}
+	windowCode, windowOut, _ := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--since", "2026-10-25 10:10:03", "--until", "2026-10-25 10:10:03", "--max", "0")
+	if windowCode != 0 || strings.Contains(windowOut, "synthetic attachment body") || !strings.Contains(windowOut, `"rate_limits"`) {
+		t.Fatalf("time window raw JSON = exit %d, %q", windowCode, windowOut)
+	}
+	roleCode, roleOut, _ := runTL(t, e, "--all", "--role", "user", "--raw", "attachment|rate_limits", "--json", "--max", "0")
+	if roleCode == 0 || roleOut != "" {
+		t.Fatalf("role-filtered raw JSON = exit %d, %q", roleCode, roleOut)
+	}
+	defaultCode, defaultOut, _ := runTL(t, e, "--all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
+	if strings.Contains(defaultOut, "synthetic attachment body") || defaultCode == 0 && strings.TrimSpace(defaultOut) == "" {
+		t.Fatalf("default-role raw JSON = exit %d, %q", defaultCode, defaultOut)
+	}
+	plainCode, plainOut, _ := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--max", "0")
+	if plainCode != 0 || strings.Contains(plainOut, `"rate_limits"`) || json.Valid([]byte(strings.TrimSpace(plainOut))) {
+		t.Fatalf("plain --raw output changed: exit %d", plainCode)
+	}
+	if _, err := parseArgs([]string{"--json"}, e.now); err == nil || !strings.Contains(err.Error(), "--raw") {
+		t.Fatalf("--json without --raw error = %v", err)
+	}
+	for _, args := range [][]string{{"--raw", "x", "--json", "--usage"}, {"--raw", "x", "--json", "--grep", "x"}, {"--raw", "x", "--json", "--worktime"}, {"--raw", "x", "--json", "--open-questions"}, {"--raw", "x", "--json", "--wait", "go"}} {
+		if _, err := parseArgs(args, e.now); err == nil {
+			t.Errorf("parseArgs(%q) succeeded", args)
+		}
+	}
+}
+
+func TestRawMatchesFollowEventOrderOnce(t *testing.T) {
+	file := &dbFile{id: 7}
+	hits := []hit{
+		{src: source{Path: "p"}, ev: transcript.Event{Line: 2}},
+		{src: source{Path: "p"}, ev: transcript.Event{Line: 1}},
+		{src: source{Path: "p"}, ev: transcript.Event{Line: 2}},
+	}
+	matches := []rawMatch{{fileID: 7, line: 1, text: `{"n":1}`}, {fileID: 7, line: 2, text: `{"n":2}`}}
+	got := rawMatchesForHits(matches, hits, map[string]*dbFile{"p": file})
+	want := []rawMatch{{fileID: 7, line: 2, text: `{"n":2}`}, {fileID: 7, line: 1, text: `{"n":1}`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("raw match order = %#v, want %#v", got, want)
+	}
+}
+
+func TestWriteRawJSONSkipsInvalidLines(t *testing.T) {
+	plainMask(t)
+	var stdout, stderr bytes.Buffer
+	code, err := writeRawJSON([]rawMatch{{text: `{"valid":1}`}, {text: `broken {`}, {text: `{"also":2}`}}, 0, &stdout, &stderr)
+	if err != nil || code != 0 || stdout.String() != "{\"valid\":1}\n{\"also\":2}\n" || !strings.Contains(stderr.String(), "1 строк не JSON") {
+		t.Fatalf("writeRawJSON = (%d, %q, %q, %v)", code, stdout.String(), stderr.String(), err)
 	}
 }
 
