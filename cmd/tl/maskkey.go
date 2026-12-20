@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/aiseeq/akit/v2/secretmask"
@@ -21,12 +20,17 @@ const maskKeyLen = 32
 // (длина и метка скрытого значения по ключу), когда ключ есть или создан.
 var hide = secretmask.Mask
 
+var errInvalidRawJSON = errors.New("raw line is not valid JSON")
+
 // maskJSONLine keeps the original JSON bytes except where hide replaces a JSON number with a text marker.
 func maskJSONLine(line string) (string, error) {
 	if !json.Valid([]byte(line)) {
-		return "", errors.New("raw line is not valid JSON")
+		return "", errInvalidRawJSON
 	}
 	masked, _ := hide(line)
+	if masked == line {
+		return line, nil
+	}
 	if json.Valid([]byte(masked)) {
 		return masked, nil
 	}
@@ -40,37 +44,21 @@ func maskJSONLine(line string) (string, error) {
 	if len(numberMarkers) == 0 {
 		return maskJSONScalars(line, masked)
 	}
-	targets, err := maskedNumberTargets(line, masked, numberMarkers)
-	if err != nil {
-		repaired, fallbackErr := maskJSONScalars(line, masked)
-		if fallbackErr != nil {
-			return "", errors.Join(err, fallbackErr)
-		}
-		return repaired, nil
-	}
-	type replacement struct {
-		start, end, marker int
-	}
-	replacements := make([]replacement, 0, len(targets))
-	for markerIndex, token := range targets {
-		replacements = append(replacements, replacement{token[0], token[1], markerIndex})
-	}
-	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start < replacements[j].start })
 	var out strings.Builder
 	last := 0
-	for _, replacement := range replacements {
-		quoted, err := json.Marshal(numberMarkers[replacement.marker].text)
+	for _, marker := range numberMarkers {
+		quoted, err := json.Marshal(marker.text)
 		if err != nil {
 			return "", fmt.Errorf("mask raw JSON number: %w", err)
 		}
-		out.WriteString(line[last:replacement.start])
+		out.WriteString(masked[last:marker.start])
 		out.Write(quoted)
-		last = replacement.end
+		last = marker.end
 	}
-	out.WriteString(line[last:])
+	out.WriteString(masked[last:])
 	repaired := out.String()
 	if !json.Valid([]byte(repaired)) {
-		return "", errors.New("masking changed JSON syntax after replacing masked values")
+		return maskJSONScalars(line, masked)
 	}
 	return repaired, nil
 }
@@ -292,84 +280,6 @@ func insideJSONString(line string, at int) bool {
 type hiddenMarker struct {
 	start, end int
 	text       string
-}
-
-func maskedNumberTargets(line, masked string, markers []hiddenMarker) ([][2]int, error) {
-	if len(markers) == 0 {
-		return nil, errors.New("masking changed JSON syntax without a matching value")
-	}
-	const placeholder = "9876543210123456789"
-	var repaired strings.Builder
-	markerStarts := make([]int, len(markers))
-	last := 0
-	for i, marker := range markers {
-		repaired.WriteString(masked[last:marker.start])
-		markerStarts[i] = repaired.Len()
-		repaired.WriteString(placeholder)
-		last = marker.end
-	}
-	repaired.WriteString(masked[last:])
-	if !json.Valid([]byte(repaired.String())) {
-		return nil, errors.New("masking changed JSON syntax outside a masked number")
-	}
-	originalTokens := jsonNumberTokens(line)
-	maskedTokens := jsonNumberTokens(repaired.String())
-	targets := make([][2]int, len(markers))
-	originalIndex, markerIndex := 0, 0
-	for _, token := range maskedTokens {
-		if markerIndex < len(markerStarts) && token[0] == markerStarts[markerIndex] {
-			if originalIndex >= len(originalTokens) {
-				return nil, errors.New("masked JSON number has no source value")
-			}
-			targets[markerIndex] = originalTokens[originalIndex]
-			originalIndex++
-			markerIndex++
-			continue
-		}
-		if originalIndex >= len(originalTokens) || line[originalTokens[originalIndex][0]:originalTokens[originalIndex][1]] != repaired.String()[token[0]:token[1]] {
-			return nil, errors.New("masking changed JSON number order")
-		}
-		originalIndex++
-	}
-	if markerIndex != len(markers) || originalIndex != len(originalTokens) {
-		return nil, errors.New("masking changed JSON number count")
-	}
-	return targets, nil
-}
-
-func jsonNumberTokens(line string) [][2]int {
-	var tokens [][2]int
-	inString, escaped := false, false
-	for i := 0; i < len(line); {
-		if inString {
-			if escaped {
-				escaped = false
-			} else if line[i] == '\\' {
-				escaped = true
-			} else if line[i] == '"' {
-				inString = false
-			}
-			i++
-			continue
-		}
-		if line[i] == '"' {
-			inString = true
-			i++
-			continue
-		}
-		if line[i] == '-' || line[i] >= '0' && line[i] <= '9' {
-			start := i
-			for i < len(line) && strings.ContainsRune("-+0123456789.eE", rune(line[i])) {
-				i++
-			}
-			if json.Valid([]byte(line[start:i])) {
-				tokens = append(tokens, [2]int{start, i})
-			}
-			continue
-		}
-		i++
-	}
-	return tokens
 }
 
 func newHiddenMarkers(masked, original string) []hiddenMarker {

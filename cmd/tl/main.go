@@ -583,7 +583,11 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 	if e.dbTrace == nil && os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = &errs
 	}
-	code := runOutput(opts, e, &out, &errs)
+	output := io.Writer(&out)
+	if opts.json {
+		output = stdout
+	}
+	code := runOutput(opts, e, output, &errs)
 	if err := errors.Join(writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
 		fmt.Fprintf(stderr, "tl: write output: %v\n", err)
 		return exitRead
@@ -667,7 +671,7 @@ func writeMaskedLines(w io.Writer, text string) error {
 	return nil
 }
 
-func runOutput(opts options, e env, stdout, stderr *bytes.Buffer) int {
+func runOutput(opts options, e env, stdout io.Writer, stderr *bytes.Buffer) int {
 	if opts.version {
 		fmt.Fprintln(stdout, buildversion.String("tl"))
 		return 0
@@ -695,8 +699,10 @@ func runOutput(opts options, e env, stdout, stderr *bytes.Buffer) int {
 	}
 	code, err := runOutputDB(opts, e, refs, stdout, stderr)
 	if err != nil {
-		// A failed query must not leak partial answers or trace output.
-		stdout.Reset()
+		// Buffered output is discarded on error; streamed JSON may already have been written.
+		if out, ok := stdout.(*bytes.Buffer); ok && !opts.json {
+			out.Reset()
+		}
 		stderr.Reset()
 		return refuse(opts, stderr, "database: "+err.Error())
 	}

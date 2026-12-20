@@ -2915,7 +2915,7 @@ func addToolPassword(text string, offset, at int, matches *[]contextMatch) {
 
 func findCommandWord(text, name string, prefix bool) (contextValue, bool) {
 	for start := 0; start+len(name) <= len(text); start++ {
-		if !commandLeftBoundary(text, start) || !asciiEqualFoldAt(text, start, name) {
+		if !asciiEqualFoldAt(text, start, name) || !commandLeftBoundary(text, start) {
 			continue
 		}
 		end := start + len(name)

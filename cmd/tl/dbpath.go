@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -208,7 +207,11 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.json {
-		return d.writeRawJSON(rawRefsForHits(res.hits, d.files), stdout, stderr)
+		hits := res.hits
+		if opts.max > 0 && len(hits) > opts.max {
+			hits = hits[len(hits)-opts.max:]
+		}
+		return d.writeRawJSON(rawRefsForHits(hits, d.files), stdout, stderr)
 	}
 	if opts.usage {
 		return reportUsage(res, sources, opts, e, stdout), nil
@@ -1755,9 +1758,6 @@ func rawRefsForHits(hits []hit, files map[string]*dbFile) []rawRef {
 }
 
 func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, error) {
-	if d.opts.max > 0 && len(refs) > d.opts.max {
-		refs = refs[len(refs)-d.opts.max:]
-	}
 	if len(refs) == 0 {
 		return exitNone, nil
 	}
@@ -1778,12 +1778,12 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 		if err != nil {
 			return fmt.Errorf("raw-json: invalid line %q", row[1])
 		}
-		if !json.Valid([]byte(row[2])) {
-			badJSON++
-			return nil
-		}
 		masked, err := maskJSONLine(row[2])
 		if err != nil {
+			if errors.Is(err, errInvalidRawJSON) {
+				badJSON++
+				return nil
+			}
 			return fmt.Errorf("mask raw JSON line %d: %w", line, err)
 		}
 		if _, err := fmt.Fprintln(stdout, masked); err != nil {
