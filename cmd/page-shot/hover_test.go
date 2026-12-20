@@ -462,6 +462,33 @@ func TestHoverSurfaceIsUnderTheText(t *testing.T) {
 	}
 }
 
+func TestHoverSurfaceBackgroundAlpha(t *testing.T) {
+	browser := newLayoutTestBrowser(t)
+	for _, tc := range []struct {
+		name, tip string
+		warn      bool
+	}{
+		{"subtle-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.05);color:white;padding:6px">Tip</div>`, false},
+		{"mostly-opaque-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.9);color:#111;padding:6px">Tip</div>`, true},
+		{"white-inside-dark-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#111;color:white;padding:6px"><span style="background:rgba(255,255,255,0.05)">Tip</span></div>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := `<!doctype html><style>:root{background:#111;color:white}button{margin:8px}</style><button id="trigger">show</button>` + tc.tip + `<script>trigger.onmouseenter=()=>tip.style.opacity=1</script>`
+			path := writeLayoutTestPage(t, tc.name, page)
+			ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
+			defer cancel()
+			warnings, _, err := checkHoverBubbles(ctx, "dark", 600, filepath.Join(t.TempDir(), tc.name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := warningOfKind(warnings, "фон") != nil
+			if got != tc.warn {
+				t.Fatalf("фон предупреждает %t, ожидалось %t: %#v", got, tc.warn, warnings)
+			}
+		})
+	}
+}
+
 func TestHoverCandidateScanIgnoresClosedDetailsAndTimedRerender(t *testing.T) {
 	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><button>button</button><details><summary>closed</summary><ul><li>hidden item</li></ul></details><ul id="rerender"></ul><script>setInterval(()=>rerender.innerHTML='<li>row one</li><li>row two</li>',50)</script>`
