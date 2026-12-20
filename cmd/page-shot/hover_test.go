@@ -470,6 +470,9 @@ func TestHoverSurfaceBackgroundAlpha(t *testing.T) {
 	}{
 		{"subtle-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.05);color:white;padding:6px">Tip</div>`, false},
 		{"mostly-opaque-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.9);color:#111;padding:6px">Tip</div>`, true},
+		{"fixed-tip-off-its-white-ancestor", `<div style="background:#fff;width:120px;height:40px"><div id="tip" style="position:fixed;top:200px;left:300px;opacity:0;background:rgba(0,0,0,0.2);color:white;padding:6px">Tip</div></div>`, false},
+		{"srgb-light", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:color(srgb 1 1 1 / 0.9);color:#111;padding:6px">Tip</div>`, true},
+		{"srgb-black-in-white-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fff;padding:6px"><span style="background:color(srgb 0 0 0);color:white">Tip</span></div>`, false},
 		{"white-inside-dark-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#111;color:white;padding:6px"><span style="background:rgba(255,255,255,0.05)">Tip</span></div>`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
