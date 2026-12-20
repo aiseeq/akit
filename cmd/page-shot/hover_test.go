@@ -395,6 +395,39 @@ func TestHoverWarningsUseInnerSurfaceAndDeduplicateStickyBubble(t *testing.T) {
 	}
 }
 
+// TestHoverSurfaceIsUnderTheText: the background of a bubble is the one its text lies on; a small colored
+// swatch, bar or badge inside a dark bubble does not make it light.
+func TestHoverSurfaceIsUnderTheText(t *testing.T) {
+	browser := newLayoutTestBrowser(t)
+	for _, tc := range []struct {
+		name, tip, theme, want string
+	}{
+		{"swatch", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#0b0d13;color:#e6e8f0;padding:6px"><span style="display:inline-block;width:10px;height:10px;background:#f5f0e6"></span> Astra <span style="display:inline-block;width:40px;height:3px;background:#fafafa"></span></div>`, "dark", ""},
+		{"light-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px"><span style="display:inline-block;width:10px;height:10px;background:#111"></span> Light bubble</div>`, "dark", "rgb(250, 250, 250)"},
+		{"transparent-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0"><div style="background:#fafafa;color:#111">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := `<!doctype html><style>:root{background:#111;color:white}button{margin:8px}</style><button id="trigger">show</button><button>other</button>` + tc.tip + `<script>trigger.onmouseenter=()=>tip.style.opacity=1</script>`
+			path := writeLayoutTestPage(t, tc.name, page)
+			ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
+			defer cancel()
+			warnings, _, err := checkHoverBubbles(ctx, tc.theme, 600, filepath.Join(t.TempDir(), tc.name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var bg []string
+			for _, w := range warnings {
+				if w.Kind == "фон" {
+					bg = append(bg, w.Bubble.BG)
+				}
+			}
+			if tc.want == "" && len(bg) != 0 || tc.want != "" && (len(bg) != 1 || bg[0] != tc.want) {
+				t.Fatalf("предупреждения о фоне %q, ждали %q: %#v", bg, tc.want, warnings)
+			}
+		})
+	}
+}
+
 func TestHoverCandidateScanIgnoresClosedDetailsAndTimedRerender(t *testing.T) {
 	browser := newLayoutTestBrowser(t)
 	page := `<!doctype html><button>button</button><details><summary>closed</summary><ul><li>hidden item</li></ul></details><ul id="rerender"></ul><script>setInterval(()=>rerender.innerHTML='<li>row one</li><li>row two</li>',50)</script>`
