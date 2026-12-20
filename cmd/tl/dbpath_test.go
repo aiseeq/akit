@@ -2606,3 +2606,23 @@ func TestRawSummaryMatchesLinesWithoutNewline(t *testing.T) {
 		})
 	}
 }
+
+// The mask must reach stdout: a secret in a matched line is absent from the decoded --json output.
+func TestRawJSONMasksSecretOnTheWayToStdout(t *testing.T) {
+	e := fakeHome(t)
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000007",
+		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"hello"},"password":"prefix\u0022hunter2pass"}`,
+	)
+	probeServe(t, []string{path}, nil)
+	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment", "--json", "--max", "0")
+	if code != 0 || strings.TrimSpace(out) == "" {
+		t.Fatalf("raw JSON: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &decoded); err != nil {
+		t.Fatalf("raw output is not JSON: %q", out)
+	}
+	if strings.Contains(out, "hunter2pass") || strings.Contains(fmt.Sprint(decoded), "hunter2pass") || !strings.Contains(out, "hello") {
+		t.Fatalf("secret reached stdout or safe text lost: %q", out)
+	}
+}
