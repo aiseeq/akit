@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -78,5 +79,27 @@ func TestRawJSONStreamsBeforeQueryEnds(t *testing.T) {
 	code := run(opts, e, out, &diag)
 	if code != 0 || !<-streamed {
 		t.Fatalf("output was not streamed: code %d, stderr %q", code, diag.String())
+	}
+}
+
+func TestRawJSONDeadlineKeepsOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "1\t1\t{\"type\":\"first\"}\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	client, err := newCHClient(srv.URL, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	d := &dbPath{c: client, ctx: ctx}
+	var out, diag bytes.Buffer
+	code, err := d.writeRawJSON([]rawRef{{fileID: 1, line: 1}}, &out, &diag)
+	if err != nil || code == 0 || out.String() != "{\"type\":\"first\"}\n" ||
+		!strings.Contains(diag.String(), "incomplete") || !strings.Contains(diag.String(), "--since") || !strings.Contains(diag.String(), "--max") {
+		t.Fatalf("deadline: code %d, err %v, out %q, stderr %q", code, err, out.String(), diag.String())
 	}
 }

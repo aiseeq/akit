@@ -421,6 +421,8 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						s.mu.Unlock()
 					}
 					text, flat = eventText(text, stored, cut, whole)
+				} else if strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, '', 0, _part") {
+					text = ""
 				} else if !strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, text, 0, _part") {
 					s.t.Errorf("an event projection the fake does not know: %s", sql)
 				}

@@ -142,7 +142,7 @@ func (r *physicalLineReader) lines() int {
 	return lines
 }
 
-// runDB queries the loader tables. The caller discards partial output on error.
+// runDB queries the loader tables. Raw JSON output is written as rows arrive.
 func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRef, stdout, stderr io.Writer) (int, error) {
 	if profilePath := os.Getenv("TL_DB_PPROF"); profilePath != "" {
 		profile, err := os.Create(profilePath)
@@ -1386,8 +1386,10 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 		}
 		hits, starts = filtered, filteredStarts
 	}
-	if err := d.cutEventTexts(hits, starts, width); err != nil {
-		return nil, err
+	if !d.opts.json {
+		if err := d.cutEventTexts(hits, starts, width); err != nil {
+			return nil, err
+		}
 	}
 	return hits, nil
 }
@@ -1395,7 +1397,9 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 	return func(w where) chQuery {
 		projection, matchExpr := "text, 0", ""
-		if width > 0 {
+		if d.opts.json {
+			projection = "'', 0"
+		} else if width > 0 {
 			projection = eventTextSQL
 			w.params["cut"] = strconv.Itoa(textCut(width))
 			w.params["whole"] = strconv.Itoa(max(wholeText, textCut(width)))
@@ -1768,7 +1772,7 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 	table := &transcriptdb.Table{Name: "raw_json_wanted", Columns: "file_id UInt64, line UInt32, ord UInt32", TSV: wanted.String()}
 	q := chQuery{Name: "raw-json", Table: table, SQL: "SELECT raw.file_id, raw.line, raw.raw FROM raw INNER JOIN raw_json_wanted AS wanted USING (file_id, line) ORDER BY wanted.ord", Settings: rawSettings}
 	badJSON := 0
-	rows := 0
+	rows, written := 0, 0
 	err := d.c.EachTSV(d.ctx, q, func(row []string) error {
 		rows++
 		if len(row) != 3 {
@@ -1789,9 +1793,14 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 		if _, err := fmt.Fprintln(stdout, masked); err != nil {
 			return fmt.Errorf("write raw JSON line: %w", err)
 		}
+		written++
 		return nil
 	})
 	if err != nil {
+		if written > 0 && errors.Is(d.ctx.Err(), context.DeadlineExceeded) {
+			fmt.Fprintln(stderr, "tl: JSON output is incomplete: deadline exceeded; narrow the request with --since or --max")
+			return exitRead, nil
+		}
 		return 0, err
 	}
 	if badJSON > 0 {

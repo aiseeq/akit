@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/secretmask"
 )
@@ -22,100 +23,102 @@ var hide = secretmask.Mask
 
 var errInvalidRawJSON = errors.New("raw line is not valid JSON")
 
-// maskJSONLine keeps the original JSON bytes except where hide replaces a JSON number with a text marker.
+// maskJSONLine changes only scalar tokens whose decoded content is masked.
 func maskJSONLine(line string) (string, error) {
 	if !json.Valid([]byte(line)) {
 		return "", errInvalidRawJSON
 	}
-	masked, _ := hide(line)
-	if masked == line {
-		return line, nil
-	}
-	if json.Valid([]byte(masked)) {
-		return masked, nil
-	}
-	markers := newHiddenMarkers(masked, line)
-	var numberMarkers []hiddenMarker
-	for _, marker := range markers {
-		if !insideJSONString(masked, marker.start) {
-			numberMarkers = append(numberMarkers, marker)
-		}
-	}
-	if len(numberMarkers) == 0 {
-		return maskJSONScalars(line, masked)
-	}
-	var out strings.Builder
-	last := 0
-	for _, marker := range numberMarkers {
-		quoted, err := json.Marshal(marker.text)
-		if err != nil {
-			return "", fmt.Errorf("mask raw JSON number: %w", err)
-		}
-		out.WriteString(masked[last:marker.start])
-		out.Write(quoted)
-		last = marker.end
-	}
-	out.WriteString(masked[last:])
-	repaired := out.String()
-	if !json.Valid([]byte(repaired)) {
-		return maskJSONScalars(line, masked)
-	}
-	return repaired, nil
-}
-
-func maskJSONScalars(line, masked string) (string, error) {
-	values, keys, err := parseJSONScalars(line)
+	values, err := parseJSONScalars(line)
 	if err != nil {
 		return "", err
 	}
-	type replacement struct {
-		start, end int
-		text       string
-	}
-	var replacements []replacement
-	for _, key := range keys {
-		maskedKey, _ := hide(line[key.start:key.end])
-		if found := newHiddenMarkers(maskedKey, line[key.start:key.end]); len(found) != 0 {
-			replacements = append(replacements, replacement{key.start, key.end, found[0].text})
-		}
-	}
-	for _, value := range values {
-		probe := line[value.start:value.end]
-		if value.keyStart >= 0 {
-			probe = line[value.keyStart:value.keyEnd] + ":" + probe
-		}
-		maskedProbe, _ := hide(probe)
-		if found := newHiddenMarkers(maskedProbe, probe); len(found) != 0 {
-			replacements = append(replacements, replacement{value.start, value.end, found[0].text})
-		}
-	}
-	if len(replacements) == 0 {
-		fallback, err := json.Marshal(masked)
-		if err != nil {
-			return "", fmt.Errorf("mask raw JSON line: %w", err)
-		}
-		return string(fallback), nil
-	}
 	var out strings.Builder
 	last := 0
-	for _, replacement := range replacements {
-		quoted, err := json.Marshal(replacement.text)
+	for _, value := range values {
+		masked, changed, err := maskJSONValue(line, value)
 		if err != nil {
-			return "", fmt.Errorf("mask raw JSON scalar: %w", err)
+			return "", err
 		}
-		out.WriteString(line[last:replacement.start])
-		out.Write(quoted)
-		last = replacement.end
+		if !changed {
+			continue
+		}
+		encoded, err := json.Marshal(masked)
+		if err != nil {
+			return "", fmt.Errorf("encode masked JSON value: %w", err)
+		}
+		out.WriteString(line[last:value.start])
+		out.Write(encoded)
+		last = value.end
+	}
+	if last == 0 {
+		return line, nil
 	}
 	out.WriteString(line[last:])
-	if !json.Valid([]byte(out.String())) {
-		fallback, err := json.Marshal(masked)
-		if err != nil {
-			return "", fmt.Errorf("mask raw JSON line: %w", err)
-		}
-		return string(fallback), nil
-	}
 	return out.String(), nil
+}
+
+func decodeJSONString(token string) (string, error) {
+	content := token[1 : len(token)-1]
+	if !strings.Contains(content, `\`) && utf8.ValidString(content) {
+		return content, nil
+	}
+	var decoded string
+	if err := json.Unmarshal([]byte(token), &decoded); err != nil {
+		return "", fmt.Errorf("decode JSON string: %w", err)
+	}
+	return decoded, nil
+}
+
+func maskJSONValue(line string, value jsonScalarSpan) (string, bool, error) {
+	token := line[value.start:value.end]
+	isString := token[0] == '"'
+	if !isString && (token == "true" || token == "false" || token == "null") {
+		return "", false, nil
+	}
+	decoded := token
+	if isString {
+		var err error
+		decoded, err = decodeJSONString(token)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	masked := decoded
+	if isString {
+		masked, _ = hide(decoded)
+	}
+	if value.keyStart >= 0 {
+		key, err := decodeJSONString(line[value.keyStart:value.keyEnd])
+		if err != nil {
+			return "", false, err
+		}
+		masked, err = maskJSONContext(key, masked, isString)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	return masked, masked != decoded, nil
+}
+
+func maskJSONContext(key, value string, isString bool) (string, error) {
+	keyJSON, err := json.Marshal(key)
+	if err != nil {
+		return "", fmt.Errorf("encode JSON key: %w", err)
+	}
+	prefix, suffix := string(keyJSON)+":", ""
+	if isString {
+		prefix += `"`
+		suffix = `"`
+	}
+	probe := prefix + value + suffix
+	masked, _ := hide(probe)
+	if masked == probe {
+		return value, nil
+	}
+	if strings.HasPrefix(masked, prefix) && strings.HasSuffix(masked, suffix) && len(masked) >= len(prefix)+len(suffix) {
+		return masked[len(prefix) : len(masked)-len(suffix)], nil
+	}
+	return value, nil
 }
 
 type jsonScalarSpan struct {
@@ -127,15 +130,14 @@ type jsonScalarParser struct {
 	s      string
 	i      int
 	values []jsonScalarSpan
-	keys   []jsonScalarSpan
 }
 
-func parseJSONScalars(line string) ([]jsonScalarSpan, []jsonScalarSpan, error) {
+func parseJSONScalars(line string) ([]jsonScalarSpan, error) {
 	p := jsonScalarParser{s: line}
 	if err := p.value(-1, -1); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return p.values, p.keys, nil
+	return p.values, nil
 }
 
 func (p *jsonScalarParser) space() {
@@ -174,9 +176,9 @@ func (p *jsonScalarParser) value(keyStart, keyEnd int) error {
 	}
 	switch p.s[p.i] {
 	case '{':
-		return p.object()
+		return p.object(keyStart, keyEnd)
 	case '[':
-		return p.array()
+		return p.array(keyStart, keyEnd)
 	case '"':
 		_, end, err := p.stringToken()
 		if err != nil {
@@ -196,27 +198,48 @@ func (p *jsonScalarParser) value(keyStart, keyEnd int) error {
 	}
 }
 
-func (p *jsonScalarParser) object() error {
+func (p *jsonScalarParser) object(parentStart, parentEnd int) error {
 	p.i++
 	p.space()
 	if p.i < len(p.s) && p.s[p.i] == '}' {
 		p.i++
 		return nil
 	}
+	nameStart, nameEnd := -1, -1
 	for {
 		p.space()
 		ks, ke, err := p.stringToken()
 		if err != nil {
 			return err
 		}
-		p.keys = append(p.keys, jsonScalarSpan{start: ks, end: ke})
 		p.space()
 		if p.i >= len(p.s) || p.s[p.i] != ':' {
 			return errors.New("invalid JSON object")
 		}
 		p.i++
-		if err := p.value(ks, ke); err != nil {
+		key, err := decodeJSONString(p.s[ks:ke])
+		if err != nil {
 			return err
+		}
+		contextStart, contextEnd := ks, ke
+		if key == "value" {
+			if nameStart >= 0 {
+				contextStart, contextEnd = nameStart, nameEnd
+			} else if parentStart >= 0 {
+				contextStart, contextEnd = parentStart, parentEnd
+			}
+		}
+		p.space()
+		memberStart := p.i
+		before := len(p.values)
+		if err := p.value(contextStart, contextEnd); err != nil {
+			return err
+		}
+		if (key == "name" || key == "key") && len(p.values) == before+1 {
+			v := p.values[before]
+			if v.start == memberStart && p.s[v.start] == '"' {
+				nameStart, nameEnd = v.start, v.end
+			}
 		}
 		p.space()
 		if p.i >= len(p.s) {
@@ -233,7 +256,7 @@ func (p *jsonScalarParser) object() error {
 	}
 }
 
-func (p *jsonScalarParser) array() error {
+func (p *jsonScalarParser) array(keyStart, keyEnd int) error {
 	p.i++
 	p.space()
 	if p.i < len(p.s) && p.s[p.i] == ']' {
@@ -241,7 +264,7 @@ func (p *jsonScalarParser) array() error {
 		return nil
 	}
 	for {
-		if err := p.value(-1, -1); err != nil {
+		if err := p.value(keyStart, keyEnd); err != nil {
 			return err
 		}
 		p.space()
@@ -257,68 +280,6 @@ func (p *jsonScalarParser) array() error {
 		}
 		p.i++
 	}
-}
-
-func insideJSONString(line string, at int) bool {
-	inString, escaped := false, false
-	for i := 0; i < at; i++ {
-		if inString {
-			if escaped {
-				escaped = false
-			} else if line[i] == '\\' {
-				escaped = true
-			} else if line[i] == '"' {
-				inString = false
-			}
-		} else if line[i] == '"' {
-			inString = true
-		}
-	}
-	return inString
-}
-
-type hiddenMarker struct {
-	start, end int
-	text       string
-}
-
-func newHiddenMarkers(masked, original string) []hiddenMarker {
-	var markers []hiddenMarker
-	seen := make(map[string]int)
-	for start := 0; ; {
-		i := strings.Index(original[start:], "[скрыто:")
-		if i < 0 {
-			break
-		}
-		i += start
-		end := strings.IndexByte(original[i:], ']')
-		if end < 0 {
-			break
-		}
-		end += i + 1
-		seen[original[i:end]]++
-		start = end
-	}
-	for start := 0; ; {
-		i := strings.Index(masked[start:], "[скрыто:")
-		if i < 0 {
-			break
-		}
-		i += start
-		end := strings.IndexByte(masked[i:], ']')
-		if end < 0 {
-			break
-		}
-		end += i + 1
-		markerText := masked[i:end]
-		if seen[markerText] > 0 {
-			seen[markerText]--
-		} else {
-			markers = append(markers, hiddenMarker{start: i, end: end, text: markerText})
-		}
-		start = end
-	}
-	return markers
 }
 
 // maskKeyPath — $XDG_STATE_HOME/akit/mask-key, без XDG_STATE_HOME — ~/.local/state/akit/mask-key.
