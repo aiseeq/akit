@@ -404,6 +404,8 @@ func TestHoverSurfaceIsUnderTheText(t *testing.T) {
 	}{
 		{"swatch", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#0b0d13;color:#e6e8f0;padding:6px"><span style="display:inline-block;width:10px;height:10px;background:#f5f0e6"></span> Astra <span style="display:inline-block;width:40px;height:3px;background:#fafafa"></span></div>`, "dark", ""},
 		{"light-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px"><span style="display:inline-block;width:10px;height:10px;background:#111"></span> Light bubble</div>`, "dark", "rgb(250, 250, 250)"},
+		{"invisible-dark-text", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px">Light<div style="background:#0b0d13;width:200px;height:20px;font-size:0">hidden dark text that is long enough to outweigh the visible one</div></div>`, "dark", "rgb(250, 250, 250)"},
+		{"dark-header-light-body", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;width:260px"><div style="background:#0b0d13;color:#e6e8f0">a long dark header over the bubble body</div><div style="background:#fafafa;color:#111;height:120px">Body</div></div>`, "dark", "rgb(250, 250, 250)"},
 		{"transparent-root", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0"><div style="background:#fafafa;color:#111">Light bubble</div></div>`, "dark", "rgb(250, 250, 250)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
