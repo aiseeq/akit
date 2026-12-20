@@ -472,6 +472,7 @@ func TestHoverSurfaceBackgroundAlpha(t *testing.T) {
 	}{
 		{"subtle-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.05);color:white;padding:6px">Tip</div>`, false},
 		{"mostly-opaque-white-on-dark", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:rgba(255,255,255,0.9);color:#111;padding:6px">Tip</div>`, true},
+		{"translucent-page-background-over-white", `<style>:root:root{background:rgba(125,125,125,.05)}</style><div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px">Tip</div>`, false},
 		{"non-rgb-dark-page-background", `<style>:root:root{background:color(srgb .05 .05 .05)}</style><div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:#fafafa;color:#111;padding:6px">Tip</div>`, true},
 		{"fixed-tip-off-its-white-ancestor", `<div style="background:#fff;width:120px;height:40px"><div id="tip" style="position:fixed;top:200px;left:300px;opacity:0;background:rgba(0,0,0,0.2);color:white;padding:6px">Tip</div></div>`, false},
 		{"srgb-light", `<div id="tip" style="position:fixed;top:20px;left:180px;opacity:0;background:color(srgb 1 1 1 / 0.9);color:#111;padding:6px">Tip</div>`, true},
