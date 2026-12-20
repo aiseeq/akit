@@ -100,26 +100,44 @@ func maskJSONValue(line string, value jsonScalarSpan) (string, bool, error) {
 	return masked, masked != decoded, nil
 }
 
+// maskJSONContext masks a value by its key the way the ordinary output sees a JSON pair: the key and the value
+// both JSON-encoded, so a quote or backslash inside the value cannot end the masked span early. When the mask
+// changed the pair in a way that does not map back onto the value, the whole value is hidden.
 func maskJSONContext(key, value string, isString bool) (string, error) {
 	keyJSON, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("encode JSON key: %w", err)
 	}
-	prefix, suffix := string(keyJSON)+":", ""
+	encoded := value
 	if isString {
-		prefix += `"`
-		suffix = `"`
+		valueJSON, err := json.Marshal(value)
+		if err != nil {
+			return "", fmt.Errorf("encode JSON value: %w", err)
+		}
+		encoded = string(valueJSON)
 	}
-	probe := prefix + value + suffix
+	prefix := string(keyJSON) + ":"
+	probe := prefix + encoded
 	masked, _ := hide(probe)
 	if masked == probe {
 		return value, nil
 	}
-	if strings.HasPrefix(masked, prefix) && strings.HasSuffix(masked, suffix) && len(masked) >= len(prefix)+len(suffix) {
-		return masked[len(prefix) : len(masked)-len(suffix)], nil
+	rest, ok := strings.CutPrefix(masked, prefix)
+	if !ok {
+		return hiddenJSONValue, nil
 	}
-	return value, nil
+	if !isString {
+		return rest, nil
+	}
+	var out string
+	if json.Unmarshal([]byte(rest), &out) != nil {
+		return hiddenJSONValue, nil
+	}
+	return out, nil
 }
+
+// hiddenJSONValue replaces a value whose masked form cannot be mapped back onto it.
+const hiddenJSONValue = "[скрыто]"
 
 type jsonScalarSpan struct {
 	start, end       int

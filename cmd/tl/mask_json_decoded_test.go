@@ -125,3 +125,25 @@ func TestMaskJSONDoesNotTreatNestedNameAsFieldContext(t *testing.T) {
 		}
 	}
 }
+
+// A quote inside a value under a secret key must not end the masked span early.
+func TestMaskJSONQuoteInsideKeyedSecret(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"attachment","password":"prefix\u0022hunter2pass"}`,
+		`{"type":"attachment","password":"prefix\"hunter2pass"}`,
+		`{"type":"attachment","password":"prefix\\hunter2pass"}`,
+		`{"type":"attachment","pass\u0077ord":"a\"b\"hunter2pass"}`,
+	} {
+		got, err := maskJSONLine(line)
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		var result map[string]any
+		if err := json.Unmarshal([]byte(got), &result); err != nil {
+			t.Fatalf("%s: невалидный JSON %q: %v", line, got, err)
+		}
+		if strings.Contains(fmt.Sprint(result), "hunter2pass") {
+			t.Fatalf("%s: секрет в выводе: %s", line, got)
+		}
+	}
+}
