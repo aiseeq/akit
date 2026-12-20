@@ -367,6 +367,8 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "raw-lines":
 		s.rawLines(q, sql, row)
+	case "raw-json":
+		s.rawJSON(q, sql, row)
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
@@ -549,15 +551,24 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // tableRequest is the statement of a multipart request; the rows of its table go to q as raw_lines_rows.
 func (s *fakeCH) tableRequest(q url.Values, boundary string, body []byte) string {
-	if q.Get("raw_lines_structure") != "file_id UInt64, lines Array(UInt32)" || q.Get("raw_lines_format") != "TabSeparated" {
-		s.t.Errorf("table raw_lines: structure %q, format %q", q.Get("raw_lines_structure"), q.Get("raw_lines_format"))
-	}
 	form, err := multipart.NewReader(bytes.NewReader(body), boundary).ReadForm(1 << 20)
-	if err != nil || len(form.Value["query"]) != 1 || len(form.File["raw_lines"]) != 1 {
+	if err != nil || len(form.Value["query"]) != 1 || len(form.File) != 1 {
 		s.t.Errorf("multipart request: %+v, %v", form, err)
 		return ""
 	}
-	file, err := form.File["raw_lines"][0].Open()
+	name := "raw_lines"
+	if q.Get("raw_json_wanted_structure") != "" {
+		name = "raw_json_wanted"
+		if q.Get(name+"_structure") != "file_id UInt64, line UInt32, ord UInt32" {
+			s.t.Errorf("table %s structure: %q", name, q.Get(name+"_structure"))
+		}
+	} else if q.Get("raw_lines_structure") != "file_id UInt64, lines Array(UInt32)" {
+		s.t.Errorf("table raw_lines structure: %q", q.Get("raw_lines_structure"))
+	}
+	if q.Get(name+"_format") != "TabSeparated" || len(form.File[name]) != 1 {
+		s.t.Errorf("table %s format/files: %q %+v", name, q.Get(name+"_format"), form.File)
+	}
+	file, err := form.File[name][0].Open()
 	if err != nil {
 		s.t.Error(err)
 		return ""
@@ -565,17 +576,16 @@ func (s *fakeCH) tableRequest(q url.Values, boundary string, body []byte) string
 	defer file.Close()
 	rows, err := io.ReadAll(file)
 	if err != nil || len(rows) == 0 {
-		s.t.Errorf("table raw_lines: %q, %v", rows, err)
+		s.t.Errorf("table %s: %q, %v", name, rows, err)
 	}
-	q.Set("raw_lines_rows", string(rows))
+	q.Set(name+"_rows", string(rows))
 	return form.Value["query"][0]
 }
 
 // rawLines answers readRawLines: the lines of raw that --raw matches, also those past what the events table has.
 func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
-	jsonQuery := strings.HasPrefix(sql, "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} AND ")
 	plainQuery := strings.HasPrefix(sql, "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND ")
-	if !jsonQuery && (!plainQuery || !strings.Contains(sql, " GROUP BY file_id")) || jsonQuery && !strings.Contains(sql, " ORDER BY file_id, line") {
+	if !plainQuery || !strings.Contains(sql, " GROUP BY file_id") || strings.Contains(sql, ", raw FROM raw") {
 		s.t.Errorf("raw-lines query: %s", sql)
 	}
 	ids := chArray(q.Get("param_files"))
@@ -589,15 +599,30 @@ func (s *fakeCH) rawLines(q url.Values, sql string, row func(...any)) {
 				continue
 			}
 			if s.rawMatch(q, f, i+1) {
-				if jsonQuery {
-					row(f.id, i+1, f.raw[i])
-				} else {
-					lines = append(lines, strconv.Itoa(i+1))
-				}
+				lines = append(lines, strconv.Itoa(i+1))
 			}
 		}
 		if plainQuery && len(lines) > 0 {
 			row(f.id, "["+strings.Join(lines, ",")+"]")
+		}
+	}
+}
+
+func (s *fakeCH) rawJSON(q url.Values, sql string, row func(...any)) {
+	if !strings.Contains(sql, "INNER JOIN raw_json_wanted AS wanted USING (file_id, line)") {
+		s.t.Errorf("raw-json query: %s", sql)
+	}
+	for _, wanted := range strings.Split(strings.TrimSpace(q.Get("raw_json_wanted_rows")), "\n") {
+		fields := strings.Split(wanted, "\t")
+		if len(fields) != 3 {
+			continue
+		}
+		id, _ := strconv.ParseUint(fields[0], 10, 64)
+		line, _ := strconv.Atoi(fields[1])
+		for _, f := range s.files {
+			if f.id == id && line > 0 && line <= len(f.raw) {
+				row(id, line, f.raw[line-1])
+			}
 		}
 	}
 }
@@ -1172,7 +1197,7 @@ func TestRawSummarySQL(t *testing.T) {
 func TestRawLinesSQL(t *testing.T) {
 	var sql string
 	var params url.Values
-	answer := "11\t3\t{\"a\":3}\n12\t7\t{\"b\":7}\n"
+	answer := "11\t[3]\n12\t[7]\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		sql, params = string(body), r.URL.Query()
@@ -1186,13 +1211,12 @@ func TestRawLinesSQL(t *testing.T) {
 	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`, json: true}, e: env{}}
 	inDB := []stored{{file: &dbFile{id: 11, lines: 3}}, {file: &dbFile{id: 12, lines: 7}}}
 	got, err := d.readRawLines(inDB)
-	wantRaw := []rawMatch{{fileID: 11, line: 3, text: `{"a":3}`}, {fileID: 12, line: 7, text: `{"b":7}`}}
-	if err != nil || got.Name != "raw_lines" || got.TSV != "11\t[3]\n12\t[7]\n" || !slices.Equal(d.rawMatched, wantRaw) {
+	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
 		t.Fatalf("raw lines = %+v, %v", got, err)
 	}
-	const want = "SELECT file_id, line, raw FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
+	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
 		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})" +
-		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) ORDER BY file_id, line FORMAT TabSeparated"
+		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) GROUP BY file_id FORMAT TabSeparated"
 	if sql != want {
 		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
 	}
@@ -1200,16 +1224,10 @@ func TestRawLinesSQL(t *testing.T) {
 		t.Errorf("raw lines params: %v", params)
 	}
 	d.opts.json = false
-	d.rawMatched = nil
 	answer = "11\t[3]\n12\t[7]\n"
 	_, err = d.readRawLines(inDB)
 	if err != nil || !strings.HasPrefix(sql, "SELECT file_id, groupArray(line) FROM raw") || strings.Contains(sql, ", raw FROM raw") {
 		t.Errorf("plain raw-lines query = %s, err %v", sql, err)
-	}
-	d.opts.json = true
-	answer = "11\t1\n"
-	if _, err := d.readRawLines(inDB); err == nil {
-		t.Error("a malformed row was taken")
 	}
 }
 
@@ -1235,6 +1253,10 @@ func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], "synthetic attachment body") || !strings.Contains(lines[1], `"rate_limits"`) {
 		t.Fatalf("full raw payloads missing")
+	}
+	refCode, refOut, refErr := runTL(t, e, "--role", "all", "--raw", "attachment|rate_limits", "--json", "6a7b8c9d-0000-4000-8000-000000000006:1,2")
+	if refCode != 0 || refErr != "" || len(strings.Split(strings.TrimSpace(refOut), "\n")) != 2 {
+		t.Fatalf("raw JSON REF: exit %d, stderr %q, output %q", refCode, refErr, refOut)
 	}
 	windowCode, windowOut, _ := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--since", "2026-10-25 10:10:03", "--until", "2026-10-25 10:10:03", "--max", "0")
 	if windowCode != 0 || strings.Contains(windowOut, "synthetic attachment body") || !strings.Contains(windowOut, `"rate_limits"`) {
@@ -1269,20 +1291,27 @@ func TestRawMatchesFollowEventOrderOnce(t *testing.T) {
 		{src: source{Path: "p"}, ev: transcript.Event{Line: 1}},
 		{src: source{Path: "p"}, ev: transcript.Event{Line: 2}},
 	}
-	matches := []rawMatch{{fileID: 7, line: 1, text: `{"n":1}`}, {fileID: 7, line: 2, text: `{"n":2}`}}
-	got := rawMatchesForHits(matches, hits, map[string]*dbFile{"p": file})
-	want := []rawMatch{{fileID: 7, line: 2, text: `{"n":2}`}, {fileID: 7, line: 1, text: `{"n":1}`}}
+	got := rawRefsForHits(hits, map[string]*dbFile{"p": file})
+	want := []rawRef{{fileID: 7, line: 2}, {fileID: 7, line: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("raw match order = %#v, want %#v", got, want)
 	}
 }
 
-func TestWriteRawJSONSkipsInvalidLines(t *testing.T) {
-	plainMask(t)
+func TestRawJSONSkipsInvalidLines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "11\t1\t{\"valid\":1}\n11\t2\tbroken {\n11\t3\t{\"also\":2}\n")
+	}))
+	defer srv.Close()
+	c, err := newCHClient(srv.URL, "tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{max: 0}}
 	var stdout, stderr bytes.Buffer
-	code, err := writeRawJSON([]rawMatch{{text: `{"valid":1}`}, {text: `broken {`}, {text: `{"also":2}`}}, 0, &stdout, &stderr)
+	code, err := d.writeRawJSON([]rawRef{{fileID: 11, line: 1}, {fileID: 11, line: 2}, {fileID: 11, line: 3}}, &stdout, &stderr)
 	if err != nil || code != 0 || stdout.String() != "{\"valid\":1}\n{\"also\":2}\n" || !strings.Contains(stderr.String(), "1 строк не JSON") {
-		t.Fatalf("writeRawJSON = (%d, %q, %q, %v)", code, stdout.String(), stderr.String(), err)
+		t.Fatalf("raw JSON = (%d, %q, %q, %v)", code, stdout.String(), stderr.String(), err)
 	}
 }
 

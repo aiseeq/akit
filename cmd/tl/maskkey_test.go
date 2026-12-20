@@ -26,6 +26,34 @@ func TestMaskJSONLineKeepsEscapedStringValid(t *testing.T) {
 	}
 }
 
+func TestMaskJSONLinePreservesUnmaskedSyntaxWithNumberSecret(t *testing.T) {
+	plainMask(t)
+	line := `{"password":123456789123456789,"x":1,"x":2,"escaped":"\u0061"}`
+	masked, err := maskJSONLine(line)
+	if err != nil || !json.Valid([]byte(masked)) {
+		t.Fatalf("masked JSON invalid: %v: %q", err, masked)
+	}
+	if strings.Contains(masked, "123456789123456789") || !strings.Contains(masked, `"password":"[скрыто:password]"`) {
+		t.Fatalf("numeric secret not masked: %s", masked)
+	}
+	if !strings.Contains(masked, `,"x":1,"x":2,"escaped":"\u0061"`) {
+		t.Fatalf("unmasked JSON bytes changed: %s", masked)
+	}
+}
+
+func TestMaskJSONLineKeepsEscapedSecretValid(t *testing.T) {
+	plainMask(t)
+	secret := "hunter2pass"
+	line := `{"password":"a\\\"` + secret + `"}`
+	masked, err := maskJSONLine(line)
+	if err != nil || !json.Valid([]byte(masked)) {
+		t.Fatalf("masked JSON invalid: %v: %q", err, masked)
+	}
+	if strings.Contains(masked, secret) {
+		t.Fatalf("secret remains in masked JSON: %s", masked)
+	}
+}
+
 // The key is created once, private, and read back the same; a short key file is
 // an error, not a new key.
 func TestMaskKeyCreatedOnceAndKept(t *testing.T) {
