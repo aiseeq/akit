@@ -97,6 +97,9 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 commands is not counted; codex rollouts need --codex. A lone event
                 is 1m. Midnight crossings split at local midnight; day rows
                 round up to 15m and total sums the rounded rows.
+  --workweek    with --worktime: one line "total<TAB>…" in Jira hours of an
+                8×5 week instead of rows per day: the wall time of the period
+                (24×7) × 40/168 (÷4.2), rounded up to 15m.
   --gap D       activity split threshold (default 3m)
   --key-gap D   maximum time after a key match to keep a key chunk open (default 15m)
   --wait PROG [SUB]  nearest-rank percentile of program wait time in milliseconds
@@ -174,6 +177,7 @@ type options struct {
 	usage         bool
 	openQuestions bool
 	worktime      bool
+	workweek      bool
 	gap           time.Duration
 	gapSet        bool
 	keyGap        time.Duration
@@ -196,7 +200,7 @@ var errHelpJSON = errors.New("help json")
 var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "-C", "--project", "--wait", "--q", "--max", "--width"}
 
 var machineHelp = func() clihelp.Help {
-	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --version --wait-all --json"), valueFlags...)
+	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --workweek --version --wait-all --json"), valueFlags...)
 	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
@@ -338,6 +342,8 @@ func setSwitch(opts *options, name string) bool {
 		opts.openQuestions = true
 	case "--worktime":
 		opts.worktime = true
+	case "--workweek":
+		opts.workweek = true
 	case "--wait-all":
 		opts.waitAll = true
 	case "--version":
@@ -428,6 +434,9 @@ func checkWorktimeCombos(opts options) error {
 	}
 	if opts.worktime && (opts.waitProg != "" || opts.waitAll) {
 		return errors.New("--worktime and --wait cannot be used together")
+	}
+	if !opts.worktime && opts.workweek {
+		return errors.New("--workweek works with --worktime")
 	}
 	if !opts.worktime && opts.gapSet {
 		return errors.New("--gap works with --worktime")

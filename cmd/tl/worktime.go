@@ -234,7 +234,12 @@ func firstTime(events []time.Time) time.Time {
 	return first
 }
 
-func writeWorktimeOutput(intervals []interval, matched bool, w io.Writer) int {
+// workweekShare converts agent wall time (24×7, 168 hours a week) to Jira hours of an 8×5 week (40 hours).
+func workweekShare(wall time.Duration) time.Duration { return wall * 40 / 168 }
+
+// writeWorktimeOutput prints the rounded time of each local day and their sum; with workweek — one line with
+// the wall time of the whole period in hours of an 8×5 week.
+func writeWorktimeOutput(intervals []interval, matched, workweek bool, w io.Writer) int {
 	if !matched {
 		fmt.Fprintln(w, "tl: no sessions with matching key")
 		return exitNone
@@ -243,6 +248,14 @@ func writeWorktimeOutput(intervals []interval, matched bool, w io.Writer) int {
 	if len(merged) == 0 {
 		fmt.Fprintln(w, "tl: no activity in the selected time window")
 		return exitNone
+	}
+	if workweek {
+		var wall time.Duration
+		for _, span := range merged {
+			wall += span.end.Sub(span.start)
+		}
+		fmt.Fprintf(w, "total\t%s\n", jiraDuration(workweekShare(wall)))
+		return 0
 	}
 	byDay := map[string]time.Duration{}
 	for _, span := range merged {

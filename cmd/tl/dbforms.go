@@ -49,7 +49,7 @@ func (d *dbPath) worktime(sources []source, stdout, stderr io.Writer) (int, erro
 		until = time.Date(maxWorktimeYear, time.December, 31, 23, 59, 59, 999999999, time.Local)
 	}
 	intervals, has := worktimeIntervals(activities, windows, d.opts.gap, d.opts.keyGap, interval{since, until})
-	return writeWorktimeOutput(intervals, has, stdout), nil
+	return writeWorktimeOutput(intervals, has, d.opts.workweek, stdout), nil
 }
 
 func (d *dbPath) worktimeSources(sources []source) ([]source, map[string]sourceActivity, []uint64, map[uint64]source, error) {

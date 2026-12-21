@@ -769,3 +769,51 @@ func TestWorktimeBareKeyMatchesWholeWordInAnyScript(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkweekTotalIsWallTimeOfPeriodInEightByFiveHours(t *testing.T) {
+	day := time.Date(2026, 11, 10, 22, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		name  string
+		spans []interval
+		want  string
+	}{
+		// 7h wall / 4.2 = 1h40m, rounded up to 1h45m.
+		{"one span", []interval{{day, day.Add(7 * time.Hour)}}, "total\t1h 45m\n"},
+		// 4h12m wall across midnight and two spans / 4.2 = exactly 1h: the period is summed, not the days.
+		{"two spans", []interval{{day, day.Add(2 * time.Hour)}, {day.Add(3 * time.Hour), day.Add(5*time.Hour + 12*time.Minute)}}, "total\t1h\n"},
+		// overlap is counted once: 0..2h and 1h..4h12m make 4h12m.
+		{"overlap", []interval{{day, day.Add(2 * time.Hour)}, {day.Add(time.Hour), day.Add(4*time.Hour + 12*time.Minute)}}, "total\t1h\n"},
+		{"one minute", []interval{{day, day.Add(time.Minute)}}, "total\t15m\n"},
+	} {
+		var out strings.Builder
+		if code := writeWorktimeOutput(tc.spans, true, true, &out); code != 0 || out.String() != tc.want {
+			t.Errorf("%s: code %d, output %q; want %q", tc.name, code, out.String(), tc.want)
+		}
+	}
+}
+
+func TestWorkweekFlagGoesThroughCommandLine(t *testing.T) {
+	now := time.Now()
+	if _, err := parseArgs([]string{"--all", "--workweek"}, now); err == nil || !strings.Contains(err.Error(), "works with --worktime") {
+		t.Fatalf("--workweek without --worktime error = %v", err)
+	}
+	e, dir := workHome(t)
+	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
+	rows := []string{workRecord(t, "user", start, "KEY-123", "human"),
+		workRecord(t, "user", start.Add(14*time.Minute), "KEY-123", "human")}
+	writeWorkFile(t, workParentPath(dir), rows)
+	code, days, stderr := runWorktime(t, e, "--all", "--worktime", "--grep", "KEY-123")
+	if code != 0 || stderr != "" || !strings.Contains(days, "total\t") {
+		t.Fatalf("day rows: code %d, output %q, stderr %q", code, days, stderr)
+	}
+	code, out, stderr := runWorktime(t, e, "--all", "--worktime", "--workweek", "--grep", "KEY-123")
+	if code != 0 || stderr != "" || out != "total\t15m\n" {
+		t.Fatalf("workweek: code %d, output %q, stderr %q; want one total line of 15m", code, out, stderr)
+	}
+}
+
+func TestWorkweekHelpDescribesConversion(t *testing.T) {
+	if !strings.Contains(usage, "--workweek") || !strings.Contains(usage, "40/168") {
+		t.Fatal("tl -h does not describe --workweek and its 40/168 conversion")
+	}
+}
