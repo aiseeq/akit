@@ -58,6 +58,18 @@ type Table struct {
 	columns   map[string]int // header name → cell index
 }
 
+// CodexPlan returns the rates.tsv plan for a Codex plan type.
+func CodexPlan(planType string) (plan string, ok bool) {
+	plan, ok = codexPlans[planType]
+	return plan, ok
+}
+
+var codexPlans = map[string]string{
+	"self_serve_business_prolite": "business-prolite",
+	"prolite":                     "pro-100",
+	"promax":                      "pro-500",
+}
+
 // HasColumn reports whether the header names column name, so callers can tell
 // a missing column from an empty cell.
 func (t Table) HasColumn(name string) bool {

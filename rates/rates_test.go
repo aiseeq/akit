@@ -7,6 +7,28 @@ import (
 	"time"
 )
 
+func TestCodexPlan(t *testing.T) {
+	tests := []struct {
+		planType string
+		want     string
+		ok       bool
+	}{
+		{planType: "self_serve_business_prolite", want: "business-prolite", ok: true},
+		{planType: "prolite", want: "pro-100", ok: true},
+		{planType: "promax", want: "pro-500", ok: true},
+		{planType: "", ok: false},
+		{planType: "unknown", ok: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.planType, func(t *testing.T) {
+			got, ok := CodexPlan(tt.planType)
+			if got != tt.want || ok != tt.ok {
+				t.Errorf("CodexPlan(%q) = %q, %v; want %q, %v", tt.planType, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
 func readFixture(t *testing.T, body string) Table {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rates.tsv")
