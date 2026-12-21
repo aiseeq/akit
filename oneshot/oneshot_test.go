@@ -82,6 +82,21 @@ func TestClaude(t *testing.T) {
 	}
 }
 
+func TestDuplicateModelNameIsRejectedBeforeClient(t *testing.T) {
+	dir := fakeCLI(t, "codex", "should not run")
+	path := filepath.Join(t.TempDir(), "approved")
+	if err := os.WriteFile(path, []byte("luna gpt-6.1\nluna gpt-6.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Ask(context.Background(), Request{Model: "luna", Input: "x", Approved: path})
+	if err == nil || !strings.Contains(err.Error(), path+": model \"luna\" is ambiguous on lines 1 and 2") {
+		t.Fatalf("err %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "args")); !os.IsNotExist(statErr) {
+		t.Fatalf("client ran before duplicate name was rejected: stat err=%v", statErr)
+	}
+}
+
 func TestClaudeError(t *testing.T) {
 	fakeCLI(t, "claude", `{"result":"Prompt is too long","is_error":true,"usage":{}}`)
 	_, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Approved: approved(t)})

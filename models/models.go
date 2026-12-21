@@ -78,6 +78,22 @@ func ParseApproved(path string, data []byte) ([]Model, error) {
 	return list, nil
 }
 
+// FindApprovedByName returns the unique model with name, if present.
+func FindApprovedByName(path string, list []Model, name string) (Model, bool, error) {
+	var found Model
+	ok := false
+	for _, model := range list {
+		if model.Name != name {
+			continue
+		}
+		if ok {
+			return Model{}, false, fmt.Errorf("%s: model %q is ambiguous on lines %d and %d", path, name, found.Line, model.Line)
+		}
+		found, ok = model, true
+	}
+	return found, ok, nil
+}
+
 // ReadDifficulty reads the difficulty map at path.
 func ReadDifficulty(path string) (map[string]Route, error) {
 	data, err := os.ReadFile(path)

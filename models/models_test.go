@@ -22,6 +22,28 @@ func TestParseApproved(t *testing.T) {
 	}
 }
 
+func TestFindApprovedByName(t *testing.T) {
+	list, err := ParseApproved("approved", []byte("luna gpt-6.1\nsol gpt-6.1-sol\nluna gpt-6.2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := FindApprovedByName("approved", list, "luna"); found || err == nil ||
+		err.Error() != `approved: model "luna" is ambiguous on lines 1 and 3` {
+		t.Fatalf("duplicate name: found=%v, err=%v", found, err)
+	}
+	model, found, err := FindApprovedByName("approved", list, "sol")
+	if err != nil || !found || model.ID != "gpt-6.1-sol" || model.Line != 2 {
+		t.Fatalf("unique name: model=%+v, found=%v, err=%v", model, found, err)
+	}
+	model, found, err = FindApprovedByName("approved", list, "missing")
+	if err != nil || found || model != (Model{}) {
+		t.Fatalf("missing name: model=%+v, found=%v, err=%v", model, found, err)
+	}
+	if got := list[2].Key; got != "gpt-6.2" || list[2].ID != "gpt-6.2" {
+		t.Errorf("second luna ID was not retained for ID lookup: %+v", list[2])
+	}
+}
+
 func TestParseApprovedRefuses(t *testing.T) {
 	for data, want := range map[string]string{
 		"a b\n\nlone\n":     `list:3: want "<name> <id>", got "lone"`,

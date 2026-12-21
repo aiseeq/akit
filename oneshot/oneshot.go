@@ -68,11 +68,14 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("oneshot: %w", err)
 	}
-	at := slices.IndexFunc(approved, func(m models.Model) bool { return m.Name == req.Model })
-	if at < 0 {
+	model, found, err := models.FindApprovedByName(path, approved, req.Model)
+	if err != nil {
+		return Result{}, fmt.Errorf("oneshot: %w", err)
+	}
+	if !found {
 		return Result{}, fmt.Errorf("oneshot: model %q is not in %s", req.Model, path)
 	}
-	id := approved[at].ID
+	id := model.ID
 	if req.Effort, err = effort(req.Effort); err != nil {
 		return Result{}, err
 	}
