@@ -5198,3 +5198,13 @@ func TestQuestionInProgressKeepsItsGroupUnderCritOnly(t *testing.T) {
 		t.Errorf("open question visible %v, open plain hidden under crit_only", gateVisible(open, crit))
 	}
 }
+
+func TestGitMainRootOfPlainBareIsEmpty(t *testing.T) {
+	src, _ := sharedTasksRepo(t, true)
+	bare := filepath.Join(t.TempDir(), "plain.git")
+	gitTest(t, src, "clone", "-q", "--bare", src, bare)
+	got, err := gitMainRoot(bare)
+	if err != nil || got != "" {
+		t.Fatalf("gitMainRoot(bare) = %q, %v; want empty main", got, err)
+	}
+}

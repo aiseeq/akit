@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
@@ -301,8 +302,8 @@ func validGitCommonDir(path string) error {
 }
 
 func primaryRoot(common, fallback string) (string, error) {
-	if filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
+	if main := gitroot.MainFromCommon(common); main != "" {
+		return main, nil
 	}
 	config := filepath.Join(common, "config")
 	file, err := os.Open(config)

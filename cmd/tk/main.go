@@ -26,6 +26,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/queuegate"
 	"github.com/aiseeq/akit/v2/shellcmd"
@@ -1374,10 +1375,7 @@ func gitMainRoot(target string) (string, error) {
 		return "", fmt.Errorf("git rev-parse in %s: %w", target, err)
 	}
 	common := strings.TrimSpace(string(b))
-	if filepath.Base(common) != ".git" {
-		return "", nil
-	}
-	return filepath.Dir(common), nil
+	return gitroot.MainFromCommon(common), nil
 }
 
 func destinationProject(name string) (string, error) {
@@ -1940,10 +1938,7 @@ func resolveTaskBase() (string, string, string, bool, error) {
 		if len(lines) != 2 {
 			return "", "", "", false, fmt.Errorf("git rev-parse: want toplevel and common dir, got %q", b)
 		}
-		root, main := lines[0], ""
-		if filepath.Base(lines[1]) == ".git" {
-			main = filepath.Dir(lines[1])
-		}
+		root, main := lines[0], gitroot.MainFromCommon(lines[1])
 		return root, filepath.Join(root, "docs/tasks"), main, true, nil
 	}
 	cwd, err := os.Getwd()
