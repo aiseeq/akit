@@ -14,7 +14,7 @@ import (
 func extRolloutRows(cwd, text string) []string {
 	return []string{
 		`{"timestamp":"2026-10-25T10:20:00Z","type":"session_meta","payload":{"id":"x","cwd":"` + cwd + `"}}`,
-		`{"timestamp":"2026-10-25T10:20:01Z","type":"turn_context","payload":{"cwd":"` + cwd + `","model":"gpt-5"}}`,
+		`{"timestamp":"2026-10-25T10:20:01Z","type":"turn_context","payload":{"cwd":"` + cwd + `","model":"gpt-test-unpriced"}}`,
 		`{"timestamp":"2026-10-25T10:20:02Z","type":"event_msg","payload":{"type":"user_message","message":"` + text + `"}}`,
 		`{"timestamp":"2026-10-25T10:20:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":700,"total_tokens":1700},"last_token_usage":{"input_tokens":1000,"output_tokens":700,"total_tokens":1700}}}}`,
 	}

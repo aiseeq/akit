@@ -13,11 +13,11 @@ import (
 // of the first turn comes after a tool result whose record also names the turn.
 var turnLines = []string{
 	`{"parentUuid":null,"isSidechain":false,"promptId":"p1","type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"сделай X"}}`,
-	`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":5,"output_tokens":9}}}`,
+	`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m1","model":"claude-test-opus","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":5,"output_tokens":9}}}`,
 	`{"parentUuid":"a","isSidechain":false,"promptId":"p1","type":"user","timestamp":"2026-10-25T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a\nb"}]}}`,
-	`{"type":"assistant","requestId":"r2","timestamp":"2026-10-25T10:00:03Z","message":{"id":"m2","model":"claude-opus-5-5","content":[{"type":"text","text":"готово"}],"usage":{"input_tokens":6,"output_tokens":3}}}`,
+	`{"type":"assistant","requestId":"r2","timestamp":"2026-10-25T10:00:03Z","message":{"id":"m2","model":"claude-test-opus","content":[{"type":"text","text":"готово"}],"usage":{"input_tokens":6,"output_tokens":3}}}`,
 	`{"parentUuid":"b","isSidechain":false,"promptId":"p2","type":"user","timestamp":"2026-10-25T10:01:00Z","message":{"role":"user","content":"ещё Y"}}`,
-	`{"type":"assistant","requestId":"r3","timestamp":"2026-10-25T10:01:01Z","message":{"id":"m3","model":"claude-opus-5-5","content":[{"type":"text","text":"ок"}],"usage":{"input_tokens":7,"output_tokens":2}}}`,
+	`{"type":"assistant","requestId":"r3","timestamp":"2026-10-25T10:01:01Z","message":{"id":"m3","model":"claude-test-opus","content":[{"type":"text","text":"ок"}],"usage":{"input_tokens":7,"output_tokens":2}}}`,
 }
 
 func turns(evs []Event) string {

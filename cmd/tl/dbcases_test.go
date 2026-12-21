@@ -38,10 +38,10 @@ func writeSearchCaseSession(t *testing.T, e env) []string {
 		userRecord("2026-10-24T07:07:00.000Z", "гизмо у нас остался"),
 		userRecord("2026-10-25T09:00:00.000Z", "списки ровно на конце окна"),
 		userRecord("2026-10-25T09:00:00.001Z", "списки после окна"),
-		usageAt("2026-10-23T20:00:01Z", "u1", "claude-haiku-4-5", "ответ за двое суток", 11),
-		usageAt("2026-10-24T11:59:59.999Z", "u2", "claude-haiku-5-5", "ответ за миг до суток", 12),
-		usageAt("2026-10-24T12:00:00Z", "u3", "claude-opus-4-5", "ответ ровно в начале суток", 13),
-		usageAt("2026-10-25T08:00:00Z", "u4", "claude-sonnet-4-5", "ответ внутри суток", 14),
+		usageAt("2026-10-23T20:00:01Z", "u1", "claude-test-first", "ответ за двое суток", 11),
+		usageAt("2026-10-24T11:59:59.999Z", "u2", "claude-test-second", "ответ за миг до суток", 12),
+		usageAt("2026-10-24T12:00:00Z", "u3", "claude-test-third", "ответ ровно в начале суток", 13),
+		usageAt("2026-10-25T08:00:00Z", "u4", "claude-test-fourth", "ответ внутри суток", 14),
 	)
 	sub := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", searchCaseSession, "subagents", "agent-e5e5e5e5.jsonl")
 	writeWorkFile(t, sub, []string{

@@ -181,17 +181,17 @@ func TestLiveUsageLogMatchesUsage(t *testing.T) {
 	sub := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents", "agent-a1b2c3d4e5f60718.jsonl")
 
 	// day 1 and day 2, two models; r2 streams in three parts, r3 begins in the first pass and ends in the next
-	r2last := u.part("r2", "claude-opus-5-5", 3, 20, 30, 200, 0)
-	head := u.prompt("p1", 0) + u.part("r1", "claude-opus-5-5", 1, 10, 5, 100, 7) +
-		u.part("r2", "claude-opus-5-5", 2, 20, 1, 200, 0) + u.part("r2", "claude-opus-5-5", 2, 20, 9, 200, 0) + r2last +
-		u.prompt("p2", 26*60) + u.part("r4", "claude-sonnet-5", 26*60+1, 3, 4, 0, 50) + u.part("r3", "claude-sonnet-5", 26*60+2, 8, 2, 0, 0)
+	r2last := u.part("r2", "claude-test-opus", 3, 20, 30, 200, 0)
+	head := u.prompt("p1", 0) + u.part("r1", "claude-test-opus", 1, 10, 5, 100, 7) +
+		u.part("r2", "claude-test-opus", 2, 20, 1, 200, 0) + u.part("r2", "claude-test-opus", 2, 20, 9, 200, 0) + r2last +
+		u.prompt("p2", 26*60) + u.part("r4", "claude-test-sonnet", 26*60+1, 3, 4, 0, 50) + u.part("r3", "claude-test-sonnet", 26*60+2, 8, 2, 0, 0)
 	write(t, path, []byte(head))
-	write(t, sub, []byte(u.prompt("s1", 30)+u.part("r1", "claude-opus-5-5", 1, 10, 5, 100, 7)+u.part("x1", "claude-haiku-5", 31, 1, 1, 1, 1)))
+	write(t, sub, []byte(u.prompt("s1", 30)+u.part("r1", "claude-test-opus", 1, 10, 5, 100, 7)+u.part("x1", "claude-test-haiku", 31, 1, 1, 1, 1)))
 	rollout := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
 		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
 	write(t, rollout, []byte(strings.Join([]string{
 		fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":"01a172ac-0000-7000-8000-000000000001","cwd":"/w/c","creator_account_id":"acc-1"}}`, u.at(60)),
-		fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/w/c","model":"gpt-5.5"}}`, u.at(60)),
+		fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/w/c","model":"gpt-test-model"}}`, u.at(60)),
 		fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107},"last_token_usage":{"input_tokens":50,"cached_input_tokens":20,"output_tokens":2,"total_tokens":52}},"rate_limits":{"primary":{"used_percent":31.5,"window_minutes":300,"resets_at":1793082766},"secondary":null,"plan_type":"pro"}}}`, u.at(61)),
 	}, "\n")+"\n"))
 	l := h.liveLoader(srv, db)
@@ -204,7 +204,7 @@ WHERE file_id = (SELECT file_id FROM %s.files FINAL WHERE kind = 'codex') ORDER 
 	}
 
 	// r3 ends with more output; a new turn
-	tail := u.part("r3", "claude-sonnet-5", 26*60+3, 8, 40, 0, 0) + u.prompt("p3", 27*60) + u.part("r5", "claude-opus-5-5", 27*60+1, 1, 2, 3, 4)
+	tail := u.part("r3", "claude-test-sonnet", 26*60+3, 8, 40, 0, 0) + u.prompt("p3", 27*60) + u.part("r5", "claude-test-opus", 27*60+1, 1, 2, 3, 4)
 	appendTo(t, path, []byte(tail))
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ WHERE file_id = (SELECT file_id FROM %s.files FINAL WHERE kind = 'codex') ORDER 
 	// the loaded bytes change: r1 more output, r2 less (its last part goes), r4 another model
 	rewritten := strings.Replace(head, r2last, "", 1)
 	rewritten = strings.Replace(rewritten, `"output_tokens":5,"cache_read_input_tokens":100`, `"output_tokens":6,"cache_read_input_tokens":100`, 1)
-	rewritten = strings.Replace(rewritten, `"id":"r4","model":"claude-sonnet-5"`, `"id":"r4","model":"claude-opus-5-5"`, 1)
+	rewritten = strings.Replace(rewritten, `"id":"r4","model":"claude-test-sonnet"`, `"id":"r4","model":"claude-test-opus"`, 1)
 	write(t, path, []byte(rewritten+tail))
 	later := time.Now().Add(5 * time.Second)
 	if err := os.Chtimes(path, later, later); err != nil {
@@ -242,12 +242,12 @@ WHERE file_id = (SELECT file_id FROM %s.files FINAL WHERE kind = 'codex') ORDER 
 	logMatches(t, srv, db, "rewind")
 	// the minus of r4 carries the labels of its plus: the old model, its line and turn
 	minus := query(t, srv, fmt.Sprintf(`SELECT model, line, prompt_id, cwd, d_out FROM %s.usage_log WHERE reply_id = 'r4' ORDER BY seq, d_out FORMAT TabSeparated`, db))
-	if want := "claude-sonnet-5\t7\tp2\t/w/a\t4\nclaude-sonnet-5\t7\tp2\t/w/a\t-4\nclaude-opus-5-5\t6\tp2\t/w/a\t4\n"; minus != want {
+	if want := "claude-test-sonnet\t7\tp2\t/w/a\t4\nclaude-test-sonnet\t7\tp2\t/w/a\t-4\nclaude-test-opus\t6\tp2\t/w/a\t4\n"; minus != want {
 		t.Fatalf("rows of r4:\n%s\nwant\n%s", minus, want)
 	}
 
 	// cut: the last turn goes
-	write(t, path, []byte(rewritten+u.part("r3", "claude-sonnet-5", 26*60+3, 8, 40, 0, 0)))
+	write(t, path, []byte(rewritten+u.part("r3", "claude-test-sonnet", 26*60+3, 8, 40, 0, 0)))
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
@@ -329,11 +329,11 @@ func TestLiveLateReconcileAddsNothingBehindTheCursor(t *testing.T) {
 	h := &harness{t: t, home: t.TempDir()}
 	u := &ulog{base: time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Minute)}
 	path := claudePath(h.home)
-	write(t, path, []byte(u.prompt("p1", 0)+u.part("r1", "claude-opus-5-5", 1, 1, 1, 1, 1)))
+	write(t, path, []byte(u.prompt("p1", 0)+u.part("r1", "claude-test-opus", 1, 1, 1, 1, 1)))
 	l1 := h.liveLoader(srv, db)
 
 	// the first part of r2 is loaded; the reconcile of it waits on the way to the server
-	appendTo(t, path, []byte(u.part("r2", "claude-opus-5-5", 2, 5, 1, 0, 0)))
+	appendTo(t, path, []byte(u.part("r2", "claude-test-opus", 2, 5, 1, 0, 0)))
 	p.mu.Lock()
 	p.hold = true
 	p.mu.Unlock()
@@ -352,7 +352,7 @@ func TestLiveLateReconcileAddsNothingBehindTheCursor(t *testing.T) {
 	if err := l2.visitAll(paths); err != nil {
 		t.Fatal(err)
 	}
-	appendTo(t, path, []byte(u.part("r2", "claude-opus-5-5", 3, 5, 70, 0, 0)))
+	appendTo(t, path, []byte(u.part("r2", "claude-test-opus", 3, 5, 70, 0, 0)))
 	l2.cfg.logEvery, l2.logAt = time.Hour, time.Now()
 	if err := l2.pass(false); err != nil {
 		t.Fatal(err)

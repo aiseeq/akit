@@ -12,6 +12,13 @@ import (
 )
 
 func TestEventRowKeepsClaudePriceFields(t *testing.T) {
+	restore, err := price.SetTableForTest("# checked: test\n" +
+		"claude-test-opus\tbase\t4\t5\t8\t0.20\t20\n" +
+		"claude-test-opus\tfast\t8\t10\t16\t0.40\t40\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
 	const raw = `{"input_tokens":7,"output_tokens":90,"cache_read_input_tokens":0,"cache_creation_input_tokens":5000,"speed":"fast","inference_geo":"us","cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000}}`
 	u, err := transcript.ParseUsage([]byte(raw))
 	if err != nil {
@@ -19,7 +26,7 @@ func TestEventRowKeepsClaudePriceFields(t *testing.T) {
 	}
 	var b bytes.Buffer
 	eventRow(&b, &file{src: transcript.Source{ID: "agent", ParentID: "session"}, kind: "sub"}, &transcript.Event{
-		Line: 1, Role: transcript.Agent, Reply: &transcript.Reply{ID: "reply", RequestID: "request", Model: "claude-opus-5-5", Usage: u},
+		Line: 1, Role: transcript.Agent, Reply: &transcript.Reply{ID: "reply", RequestID: "request", Model: "claude-test-opus", Usage: u},
 	}, 7)
 	fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
 	if want := strings.Count(eventColumns, ",") + 1; len(fields) != want {
@@ -40,8 +47,8 @@ func TestEventRowKeepsClaudePriceFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	fromColumns := price.Usage{Input: 7, Output: 90, CacheWrite: 5000, Write1h: 5000, Fast: true, Geo: "us"}
-	got, ok := price.Cost("claude-opus-5-5", fromColumns)
-	want, rawOK := price.Cost("claude-opus-5-5", *fromRaw)
+	got, ok := price.Cost("claude-test-opus", fromColumns)
+	want, rawOK := price.Cost("claude-test-opus", *fromRaw)
 	if !ok || !rawOK || got != want || fromUsage != *fromRaw {
 		t.Fatalf("usage row price %.9f (ok %v), raw price %.9f (ok %v), columns %+v raw %+v", got, ok, want, rawOK, fromColumns, fromRaw)
 	}
@@ -55,11 +62,11 @@ func TestEventRowCodexUsesFullRolloutAndSkipsMissingUsage(t *testing.T) {
 	for _, name := range []string{"rollout-2026-11-25T10-00-00-0199abcd-1111-7000-8000-000000000001.jsonl", "rollout-2026-11-25T10-00-00-0199abcd-2222-7000-8000-000000000002.jsonl"} {
 		var b bytes.Buffer
 		eventRow(&b, &file{kind: "codex", src: transcript.Source{ID: "0199abcd", Path: "/synthetic/" + name}}, &transcript.Event{
-			Line: 12, Tokens: &transcript.Tokens{Model: "gpt-5", Last: &transcript.TokenUsage{Input: 10, CachedInput: 4, Output: 3}},
+			Line: 12, Tokens: &transcript.Tokens{Model: "gpt-test-model", Last: &transcript.TokenUsage{Input: 10, CachedInput: 4, Output: 3}},
 		}, 0)
 		fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
 		// model, reply key, request, input without the cached part, output, cache read, cache write
-		if got, want := strings.Join(fields[13:20], ","), "gpt-5,codex:12,,6,3,4,0"; got != want {
+		if got, want := strings.Join(fields[13:20], ","), "gpt-test-model,codex:12,,6,3,4,0"; got != want {
 			t.Errorf("codex usage fields %q, want %q", got, want)
 		}
 		want := strings.TrimSuffix(name, ".jsonl")
@@ -72,7 +79,7 @@ func TestEventRowCodexUsesFullRolloutAndSkipsMissingUsage(t *testing.T) {
 		t.Fatalf("rollouts sharing a prefix collapsed to %q", rows[0])
 	}
 	var b bytes.Buffer
-	eventRow(&b, &file{src: transcript.Source{ID: "session"}}, &transcript.Event{Reply: &transcript.Reply{ID: "without-usage", Model: "claude-opus-5-5"}}, 0)
+	eventRow(&b, &file{src: transcript.Source{ID: "session"}}, &transcript.Event{Reply: &transcript.Reply{ID: "without-usage", Model: "claude-test-opus"}}, 0)
 	fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
 	if fields[14] != "" || fields[15] != "" {
 		t.Fatalf("reply without usage was included in usage keys: %q", fields[14:16])
@@ -102,7 +109,7 @@ func TestEventRowFlatLen(t *testing.T) {
 func TestEventRowCodexRepeatHasNoUsageKey(t *testing.T) {
 	var b bytes.Buffer
 	eventRow(&b, &file{kind: "codex", src: transcript.Source{ID: "0199abcd", Path: "/synthetic/rollout-x.jsonl"}}, &transcript.Event{
-		Line: 7, Tokens: &transcript.Tokens{Model: "gpt-5", Repeat: true, Last: &transcript.TokenUsage{Input: 10, Output: 3}},
+		Line: 7, Tokens: &transcript.Tokens{Model: "gpt-test-model", Repeat: true, Last: &transcript.TokenUsage{Input: 10, Output: 3}},
 	}, 0)
 	fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
 	if got := strings.Join(fields[13:20], ","); got != ",,,0,0,0,0" {

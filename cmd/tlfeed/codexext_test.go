@@ -30,7 +30,7 @@ func evCol(t *testing.T, name string) int {
 func extRollout(cwd string) []byte {
 	return []byte(strings.Join([]string{
 		`{"timestamp":"2026-11-20T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"` + cwd + `"}}`,
-		`{"timestamp":"2026-11-20T10:00:01Z","type":"turn_context","payload":{"cwd":"` + cwd + `","model":"gpt-5"}}`,
+		`{"timestamp":"2026-11-20T10:00:01Z","type":"turn_context","payload":{"cwd":"` + cwd + `","model":"gpt-test-model"}}`,
 		`{"timestamp":"2026-11-20T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"run the task"}}`,
 		`{"timestamp":"2026-11-20T10:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3,"total_tokens":13},"last_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3,"total_tokens":13}}}}`,
 		`{"timestamp":"2026-11-20T10:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3,"total_tokens":13},"last_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3,"total_tokens":13}}}}`,
@@ -145,7 +145,7 @@ func TestEventRowCodexExtUsesFullRollout(t *testing.T) {
 	name := "rollout-2026-11-25T10-00-00-0199abcd-1111-7000-8000-000000000001"
 	var b bytes.Buffer
 	eventRow(&b, &file{kind: transcriptdb.KindCodexExt, project: "-work-repo", src: transcript.Source{ID: "0199abcd", Path: "/synthetic/.codex/sessions/" + name + ".jsonl"}}, &transcript.Event{
-		Line: 12, Tokens: &transcript.Tokens{Model: "gpt-5", Last: &transcript.TokenUsage{Input: 10, CachedInput: 4, Output: 3}},
+		Line: 12, Tokens: &transcript.Tokens{Model: "gpt-test-model", Last: &transcript.TokenUsage{Input: 10, CachedInput: 4, Output: 3}},
 	}, 0)
 	fields := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\t")
 	if fields[evCol(t, "kind")] != transcriptdb.KindCodexExt || fields[evCol(t, "project")] != "-work-repo" {

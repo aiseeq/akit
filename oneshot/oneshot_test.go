@@ -33,7 +33,7 @@ func fakeCLI(t *testing.T, name, out string) (dir string) {
 func approved(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "approved")
-	data := "# comment\nopus claude-opus-5-5\nsol gpt-6.1-sol\n"
+	data := "# comment\nopus claude-test-opus\nsol gpt-test-sol\n"
 	if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -60,11 +60,11 @@ func TestClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := price.Usage{Input: 5, CacheWrite: 100, CacheRead: 2000, Output: 7}
-	if res.Text != "ответ" || res.ID != "claude-opus-5-5" || res.Usage != want {
+	if res.Text != "ответ" || res.ID != "claude-test-opus" || res.Usage != want {
 		t.Errorf("got %+v", res)
 	}
 	args := read(t, dir+"/args")
-	for _, a := range []string{"--system-prompt\nбудь краток\n", "--effort\nxhigh\n", "--tools\n\n", "--model\nopus\n"} {
+	for _, a := range []string{"--system-prompt\nбудь краток\n", "--effort\nxhigh\n", "--tools\n\n", "--model\nclaude-test-opus\n"} {
 		if !strings.Contains(args, a) {
 			t.Errorf("args lack %q:\n%s", a, args)
 		}
@@ -85,7 +85,7 @@ func TestClaude(t *testing.T) {
 func TestDuplicateModelNameIsRejectedBeforeClient(t *testing.T) {
 	dir := fakeCLI(t, "codex", "should not run")
 	path := filepath.Join(t.TempDir(), "approved")
-	if err := os.WriteFile(path, []byte("luna gpt-6.1\nluna gpt-6.2\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("luna gpt-test-first\nluna gpt-test-second\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Ask(context.Background(), Request{Model: "luna", Input: "x", Approved: path})
@@ -226,7 +226,7 @@ func TestCodex(t *testing.T) {
 		t.Errorf("got %+v", res)
 	}
 	args := read(t, dir+"/args")
-	for _, a := range []string{"-m\ngpt-6.1-sol\n", "model_reasoning_effort=\"high\"\n", "--sandbox\nread-only\n",
+	for _, a := range []string{"-m\ngpt-test-sol\n", "model_reasoning_effort=\"high\"\n", "--sandbox\nread-only\n",
 		"--disable\nshell_tool\n", "--output-schema\n", "model_instructions_file="} {
 		if !strings.Contains(args, a) {
 			t.Errorf("args lack %q:\n%s", a, args)

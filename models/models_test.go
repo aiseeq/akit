@@ -23,7 +23,7 @@ func TestParseApproved(t *testing.T) {
 }
 
 func TestFindApprovedByName(t *testing.T) {
-	list, err := ParseApproved("approved", []byte("luna gpt-6.1\nsol gpt-6.1-sol\nluna gpt-6.2\n"))
+	list, err := ParseApproved("approved", []byte("luna gpt-test-first\nsol gpt-test-second\nluna gpt-test-third\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,14 +32,14 @@ func TestFindApprovedByName(t *testing.T) {
 		t.Fatalf("duplicate name: found=%v, err=%v", found, err)
 	}
 	model, found, err := FindApprovedByName("approved", list, "sol")
-	if err != nil || !found || model.ID != "gpt-6.1-sol" || model.Line != 2 {
+	if err != nil || !found || model.ID != "gpt-test-second" || model.Line != 2 {
 		t.Fatalf("unique name: model=%+v, found=%v, err=%v", model, found, err)
 	}
 	model, found, err = FindApprovedByName("approved", list, "missing")
 	if err != nil || found || model != (Model{}) {
 		t.Fatalf("missing name: model=%+v, found=%v, err=%v", model, found, err)
 	}
-	if got := list[2].Key; got != "gpt-6.2" || list[2].ID != "gpt-6.2" {
+	if got := list[2].Key; got != "gpt-test-third" || list[2].ID != "gpt-test-third" {
 		t.Errorf("second luna ID was not retained for ID lookup: %+v", list[2])
 	}
 }
@@ -126,12 +126,12 @@ func TestReadFiles(t *testing.T) {
 func TestProvider(t *testing.T) {
 	for model, want := range map[string]string{
 		"anthropic/claude-x": "anthropic", "claude-x": "anthropic", "opus": "anthropic", "Opus": "anthropic",
-		"openai/gpt-9": "openai", "gpt-9": "openai", "sol-9": "openai",
-		"codex-mini": "openai", "o3": "openai", "o3-mini": "openai", "o": "", "o-mini": "",
+		"openai/gpt-test-model": "openai", "gpt-test-model": "openai", "sol-9": "openai",
+		"codex-mini": "openai", "o9": "openai", "o9-mini": "openai", "o": "", "o-mini": "",
 		"sol": "openai", "luna": "openai", "terra": "openai", "astra": "openai",
 		"ollama/any": "ollama", "opencode/any": "ollama", "deepseek": "ollama", "deepseek-v9": "ollama", "deepseek/v9": "ollama",
-		"waibee/deepseek/v9": "waibee", "waibee/gpt-9": "waibee",
-		"": "", "other": "", "other/gpt-9": "", "solar": "", "codex": "",
+		"waibee/deepseek/v9": "waibee", "waibee/gpt-test-model": "waibee",
+		"": "", "other": "", "other/gpt-test-model": "", "solar": "", "codex": "",
 	} {
 		if got := Provider(model); got != want {
 			t.Errorf("Provider(%q) = %q, want %q", model, got, want)

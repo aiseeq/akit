@@ -27,8 +27,8 @@ func TestUsageDeduplicatesReplyAcrossSubagents(t *testing.T) {
 
 func TestUsageKeepsCodexRolloutsWithSharedPrefixSeparate(t *testing.T) {
 	hits := []hit{
-		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-1111.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-5", Last: &transcript.TokenUsage{Input: 3, Output: 5}}}},
-		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-2222.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-5", Last: &transcript.TokenUsage{Input: 7, Output: 9}}}},
+		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-1111.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-test-unpriced", Last: &transcript.TokenUsage{Input: 3, Output: 5}}}},
+		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-2222.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-test-unpriced", Last: &transcript.TokenUsage{Input: 7, Output: 9}}}},
 	}
 	if got := usageReplies(hits); len(got) != 2 {
 		t.Fatalf("rollouts sharing the timestamp prefix collapsed: %+v", got)
@@ -44,13 +44,29 @@ func usageRecord(msgID, model, text string, in, write, read, out int64) string {
 		msgID, msgID, model, text, in, write, read, out)
 }
 
+// testPrices — price table of the whole test package: fictional models, so a new model release changes no test.
+// A model of a test that must have no price is named claude-test-unpriced.
+const testPrices = "# checked: 2026-11-12\n" +
+	"claude-test-opus\tbase\t4\t5\t8\t0.20\t20\n" +
+	"claude-test-opus\tfast\t8\t10\t16\t0.40\t40\n" +
+	"claude-test-sonnet\tbase\t2\t2.5\t4\t0.10\t10\n" +
+	"claude-test-first\tbase\t1\t1.25\t2\t0.10\t5\n" +
+	"claude-test-second\tbase\t0.10\t0.125\t0.20\t0.01\t0.50\n" +
+	"gpt-test-model\tbase\t0.10\t0.125\t0.125\t0.01\t0.50\n"
+
+func init() {
+	if _, err := price.SetTableForTest(testPrices); err != nil {
+		panic(err)
+	}
+}
+
 func TestUsage(t *testing.T) {
 	e := fakeHome(t)
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	lines := []string{
-		usageRecord("m1", "claude-opus-5-5", "part one", 10, 1000, 20000, 1),
-		usageRecord("m1", "claude-opus-5-5", "part two", 10, 1000, 20000, 300),
-		usageRecord("m2", "claude-sonnet-5-5", "other", 5, 0, 30000, 100),
+		usageRecord("m1", "claude-test-opus", "part one", 10, 1000, 20000, 1),
+		usageRecord("m1", "claude-test-opus", "part two", 10, 1000, 20000, 300),
+		usageRecord("m2", "claude-test-sonnet", "other", 5, 0, 30000, 100),
 		usageRecord("m3", "some-unknown-model", "unpriced", 1, 0, 0, 1),
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
@@ -70,8 +86,8 @@ func TestUsage(t *testing.T) {
 	if !strings.Contains(rows[3], "configure XDG_CONFIG_HOME/akit/rates.tsv") {
 		t.Errorf("missing rates setup hint: %q", rows[3])
 	}
-	opus, _ := price.Cost("claude-opus-5-5", price.Usage{Input: 10, CacheWrite: 1000, CacheRead: 20000, Output: 300})
-	sonnet, _ := price.Cost("claude-sonnet-5-5", price.Usage{Input: 5, CacheRead: 30000, Output: 100})
+	opus, _ := price.Cost("claude-test-opus", price.Usage{Input: 10, CacheWrite: 1000, CacheRead: 20000, Output: 300})
+	sonnet, _ := price.Cost("claude-test-sonnet", price.Usage{Input: 5, CacheRead: 30000, Output: 100})
 	f := strings.Split(rows[2], "\t")
 	if f[0] != "total" || f[1] != "3" || f[2] != "16" || f[3] != "1000" || f[4] != "50000" || f[5] != "401" {
 		t.Errorf("split reply counted twice or sums wrong: %q", rows[2])
@@ -157,11 +173,11 @@ func TestUsageProviderColumns(t *testing.T) {
 	if err := os.MkdirAll(ratesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	claudeCost, ok := price.Cost("claude-opus-5-5", price.Usage{Input: 2_500_000})
+	claudeCost, ok := price.Cost("claude-test-opus", price.Usage{Input: 2_500_000})
 	if !ok {
 		t.Fatal("Claude fixture model has no API price")
 	}
-	openaiCost, ok := price.Cost("gpt-6-luna", price.Usage{Input: 1_000_000})
+	openaiCost, ok := price.Cost("gpt-test-model", price.Usage{Input: 1_000_000})
 	if !ok {
 		t.Fatal("OpenAI fixture model has no API price")
 	}
@@ -180,10 +196,10 @@ func TestUsageProviderColumns(t *testing.T) {
 		return path
 	}
 	both := writeTranscript("both.jsonl",
-		usageRecord("a1", "claude-opus-5-5", "anthropic", 2_500_000, 0, 0, 1),
-		usageRecord("o1", "gpt-6-luna", "openai", 1_000_000, 0, 0, 1))
+		usageRecord("a1", "claude-test-opus", "anthropic", 2_500_000, 0, 0, 1),
+		usageRecord("o1", "gpt-test-model", "openai", 1_000_000, 0, 0, 1))
 	claudeOnly := writeTranscript("claude-only.jsonl",
-		usageRecord("a2", "claude-opus-5-5", "anthropic", 3_750_000, 0, 0, 1))
+		usageRecord("a2", "claude-test-opus", "anthropic", 3_750_000, 0, 0, 1))
 	code, out, errOut := runFixture(t, e, "--usage", both, claudeOnly)
 	if code != 0 {
 		t.Fatalf("code %d, stderr %s", code, errOut)
@@ -235,8 +251,8 @@ func TestUsageFutureRatesKeepProviderColumnsAndMissingSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcriptPath := filepath.Join(t.TempDir(), "future.jsonl")
-	if err := os.WriteFile(transcriptPath, []byte(usageRecord("a", "claude-opus-5-5", "a", 2_500_000, 0, 0, 1)+"\n"+
-		usageRecord("o", "gpt-6-luna", "o", 1_000_000, 0, 0, 1)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(transcriptPath, []byte(usageRecord("a", "claude-test-opus", "a", 2_500_000, 0, 0, 1)+"\n"+
+		usageRecord("o", "gpt-test-model", "o", 1_000_000, 0, 0, 1)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := runFixture(t, e, "--usage", transcriptPath)
@@ -275,7 +291,7 @@ func TestUsageRateErrorTextRemainsStable(t *testing.T) {
 				t.Fatal(err)
 			}
 			transcriptPath := filepath.Join(t.TempDir(), "reply.jsonl")
-			if err := os.WriteFile(transcriptPath, []byte(usageRecord("a", "claude-opus-5-5", "a", 2_500_000, 0, 0, 1)+"\n"), 0o600); err != nil {
+			if err := os.WriteFile(transcriptPath, []byte(usageRecord("a", "claude-test-opus", "a", 2_500_000, 0, 0, 1)+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			_, out, _ := runFixture(t, e, "--usage", transcriptPath)
@@ -300,8 +316,8 @@ func TestUsageInvalidRateIsReportedAndNotUsed(t *testing.T) {
 	}
 	transcriptPath := filepath.Join(t.TempDir(), "invalid-rate.jsonl")
 	records := []string{
-		usageRecord("a1", "claude-opus-5-5", "anthropic", 2_500_000, 0, 0, 1),
-		usageRecord("o1", "gpt-6-luna", "openai", 1_000_000, 0, 0, 1),
+		usageRecord("a1", "claude-test-opus", "anthropic", 2_500_000, 0, 0, 1),
+		usageRecord("o1", "gpt-test-model", "openai", 1_000_000, 0, 0, 1),
 	}
 	if err := os.WriteFile(transcriptPath, []byte(strings.Join(records, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -365,8 +381,8 @@ func TestUsageColumnsIncludeReplyProviderWithoutCourse(t *testing.T) {
 	}
 	transcriptPath := filepath.Join(t.TempDir(), "mixed.jsonl")
 	records := []string{
-		usageRecord("a1", "claude-opus-5-5", "anthropic", 2_500_000, 0, 0, 1),
-		usageRecord("o1", "gpt-6-luna", "openai", 1_000_000, 0, 0, 1),
+		usageRecord("a1", "claude-test-opus", "anthropic", 2_500_000, 0, 0, 1),
+		usageRecord("o1", "gpt-test-model", "openai", 1_000_000, 0, 0, 1),
 	}
 	if err := os.WriteFile(transcriptPath, []byte(strings.Join(records, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -411,8 +427,8 @@ func TestUsageNoRatesColumnsAndSortByAPIPrice(t *testing.T) {
 				}
 				return path
 			}
-			cheap := write("a-cheap.jsonl", "gpt-6-luna", 1_000_000)
-			expensive := write("z-expensive.jsonl", "claude-opus-5-5", 2_500_000)
+			cheap := write("a-cheap.jsonl", "gpt-test-model", 1_000_000)
+			expensive := write("z-expensive.jsonl", "claude-test-opus", 2_500_000)
 			code, out, errOut := runFixture(t, e, "--usage", cheap, expensive)
 			if code != 0 {
 				t.Fatalf("code %d, stderr %s", code, errOut)
@@ -437,7 +453,7 @@ func TestUsageNoRatesColumnsAndSortByAPIPrice(t *testing.T) {
 func TestUsageScopeAll(t *testing.T) {
 	e := fakeHome(t)
 	projects := filepath.Join(e.home, ".claude", "projects")
-	rec := usageRecord("m1", "claude-opus-5-5", "reply", 10, 0, 0, 1)
+	rec := usageRecord("m1", "claude-test-opus", "reply", 10, 0, 0, 1)
 	if err := os.WriteFile(filepath.Join(projects, "-home-x-proj", "usage.jsonl"), []byte(rec+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +486,7 @@ func TestUsageCodexLastTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout-2026-10-25T10-00-00-0000.jsonl")
 	data := strings.Join([]string{
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"session-1"}}`,
-		`{"timestamp":"2026-10-25T10:00:01Z","type":"turn_context","payload":{"model":"gpt-6-luna"}}`,
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"turn_context","payload":{"model":"gpt-test-model"}}`,
 		`{"timestamp":"2026-10-25T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":4,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":111},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":4,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":111}}}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {

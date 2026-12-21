@@ -33,20 +33,27 @@ func TestTable(t *testing.T) {
 
 func TestCost(t *testing.T) {
 	u := Usage{Input: 1e6, Output: 1e6, CacheRead: 1e6, CacheWrite: 2e6, Write5m: 1e6, Write1h: 1e6}
-	// opus 5.5: 4 + 20 + 0.20 + 5 + 8
-	if c, ok := Cost("claude-opus-5-5", u); !ok || !near(c, 37.2) {
+	// opus 5.6: 4 + 20 + 0.20 + 5 + 8
+	if c, ok := Cost("claude-opus-5-6", u); !ok || !near(c, 37.2) {
 		t.Errorf("opus: %v %v", c, ok)
 	}
 	// деление записи не сходится — вся запись на 5 минут: 4 + 20 + 0.20 + 2×5
 	odd := u
 	odd.Write1h = 0
-	if c, _ := Cost("claude-opus-5-5", odd); !near(c, 34.2) {
+	if c, _ := Cost("claude-opus-5-6", odd); !near(c, 34.2) {
 		t.Errorf("запись без деления: %v", c)
 	}
 	fast := u
 	fast.Fast = true
-	if c, ok := Cost("claude-opus-5-5", fast); !ok || !near(c, 74.4) {
+	if c, ok := Cost("claude-opus-5-6", fast); !ok || !near(c, 74.4) {
 		t.Errorf("fast: %v %v", c, ok)
+	}
+	// older transcripts keep their model id and price
+	if c, ok := Cost("claude-opus-5-5", u); !ok || !near(c, 37.2) {
+		t.Errorf("opus 5.5: %v %v", c, ok)
+	}
+	if c, ok := Cost("claude-opus-5-5", fast); !ok || !near(c, 74.4) {
+		t.Errorf("opus 5.5 fast: %v %v", c, ok)
 	}
 	// fable 5.2: 8 + 40 + 0.20 + 10 + 16; fast — вдвое
 	if c, ok := Cost("claude-fable-5-2", u); !ok || !near(c, 74.2) {
@@ -60,11 +67,11 @@ func TestCost(t *testing.T) {
 	}
 	us := u
 	us.Geo = "us"
-	if c, _ := Cost("claude-opus-5-5", us); !near(c, 37.2*1.1) {
+	if c, _ := Cost("claude-opus-5-6", us); !near(c, 37.2*1.1) {
 		t.Errorf("us: %v", c)
 	}
 	us.Geo = "mars"
-	if _, ok := Cost("claude-opus-5-5", us); ok {
+	if _, ok := Cost("claude-opus-5-6", us); ok {
 		t.Error("неизвестная маршрутизация")
 	}
 	if g, ok := Geo("us"); !ok || g != 1.1 {

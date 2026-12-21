@@ -337,11 +337,11 @@ func events(t *testing.T, lines ...string) ([]Event, Meta) {
 func TestReadClaudeReplyAndCalls(t *testing.T) {
 	evs, _ := events(t,
 		`{"type":"user","promptId":"p1","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"Ты суб-агент: сделай X"}}`,
-		`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"","signature":"s"}],"usage":{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3,"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2},"speed":"fast","inference_geo":"us"}}}`,
-		`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:02Z","message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"sleep"}}],"usage":{"input_tokens":5,"output_tokens":9}}}`,
+		`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m1","model":"claude-test-opus","content":[{"type":"thinking","thinking":"","signature":"s"}],"usage":{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3,"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2},"speed":"fast","inference_geo":"us"}}}`,
+		`{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:02Z","message":{"id":"m1","model":"claude-test-opus","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"sleep"}}],"usage":{"input_tokens":5,"output_tokens":9}}}`,
 		`{"type":"user","promptId":"p1","timestamp":"2026-10-25T10:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"нет скилла"}]}]}}`,
 		`{"type":"attachment","timestamp":"2026-10-25T10:00:04Z","attachment":{"type":"hook_success","hookEvent":"PostToolUse","stdout":"ок","toolUseID":"t1"}}`,
-		`{"type":"assistant","timestamp":"2026-10-25T10:00:05Z","message":{"id":"m2","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		`{"type":"assistant","timestamp":"2026-10-25T10:00:05Z","message":{"id":"m2","model":"claude-test-opus","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
 		`{"type":"user","isMeta":true,"promptId":"p2","timestamp":"2026-10-25T10:00:06Z","message":{"role":"user","content":"Stop hook feedback: дальше"}}`,
 	)
 	got := make([]string, 0, len(evs))
@@ -357,7 +357,7 @@ func TestReadClaudeReplyAndCalls(t *testing.T) {
 		t.Errorf("ход: %q %q", evs[0].PromptID, evs[6].PromptID)
 	}
 	r := evs[1].Reply
-	if r == nil || r.ID != "m1" || r.RequestID != "r1" || r.Model != "claude-opus-5-5" || r.Usage == nil {
+	if r == nil || r.ID != "m1" || r.RequestID != "r1" || r.Model != "claude-test-opus" || r.Usage == nil {
 		t.Fatalf("ответ: %+v", r)
 	}
 	if u := *r.Usage; u.Input != 5 || u.Output != 1 || u.CacheRead != 7 || u.CacheWrite != 3 || u.Write5m != 1 || u.Write1h != 2 || !u.Fast || u.Geo != "us" {
@@ -450,7 +450,7 @@ func TestReadCodexEvents(t *testing.T) {
 	evs, meta := events(t,
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"child","cwd":"/w","originator":"codex_exec","creator_account_id":"acc1"}}`,
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"parent","cwd":"/p","originator":"codex-tui","creator_account_id":"acc2"}}`,
-		`{"timestamp":"2026-10-25T10:00:01Z","type":"turn_context","payload":{"cwd":"/w","model":"gpt-6-luna"}}`,
+		`{"timestamp":"2026-10-25T10:00:01Z","type":"turn_context","payload":{"cwd":"/w","model":"gpt-test-model"}}`,
 		`{"timestamp":"2026-10-25T10:00:02.001Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"посмотри"},{"type":"input_image","image_url":"data:"}]}}`,
 		`{"timestamp":"2026-10-25T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"посмотри","images":[],"local_images":["/x.png"]}}`,
 		`{"timestamp":"2026-10-25T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"смотрю"}}`,
@@ -472,7 +472,7 @@ func TestReadCodexEvents(t *testing.T) {
 		t.Fatalf("события:\n%s\nждали:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	tk := evs[2].Tokens
-	if tk == nil || tk.Model != "gpt-6-luna" || tk.Total.CachedInput != 60 || tk.Total.ReasoningOutput != 3 ||
+	if tk == nil || tk.Model != "gpt-test-model" || tk.Total.CachedInput != 60 || tk.Total.ReasoningOutput != 3 ||
 		tk.ContextWindow != 258400 || tk.Limits.PlanType != "prolite" || tk.Limits.Primary.ResetsAt != 1793082766 ||
 		tk.Limits.Secondary != nil {
 		t.Errorf("расход: %+v %+v", tk, tk.Limits)

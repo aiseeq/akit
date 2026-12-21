@@ -218,7 +218,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 	t.Run("copied subagent message", func(t *testing.T) {
 		e := reviewHome(t)
 		parents := []string{"11110000-0000-4000-8000-000000000001", "22220000-0000-4000-8000-000000000002"}
-		row := strings.ReplaceAll(usageRecord("synthetic-message", "claude-opus-5-5", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
+		row := strings.ReplaceAll(usageRecord("synthetic-message", "claude-test-opus", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 		for _, parent := range parents {
 			writeReviewClaude(t, e, "synthetic", parent, `{"type":"agent-name","agentName":"synthetic-parent"}`)
 			writeWorkFile(t, filepath.Join(e.home, ".claude", "projects", "synthetic", parent, "subagents", "agent-abcdef123456000001.jsonl"), []string{row})
@@ -240,7 +240,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 	t.Run("copied subagent message without request id", func(t *testing.T) {
 		e := reviewHome(t)
 		parents := []string{"55551111-0000-4000-8000-000000000001", "66662222-0000-4000-8000-000000000002"}
-		row := usageRecord("same-message", "claude-opus-5-5", "synthetic reply", 10, 0, 0, 20)
+		row := usageRecord("same-message", "claude-test-opus", "synthetic reply", 10, 0, 0, 20)
 		row = strings.ReplaceAll(row, "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 		row = strings.ReplaceAll(row, `"requestId":"req-same-message",`, "")
 		for _, parent := range parents {
@@ -257,7 +257,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 		e := reviewHome(t)
 		parents := []string{"33331111-0000-4000-8000-000000000001", "44442222-0000-4000-8000-000000000002"}
 		for i, parent := range parents {
-			row := usageRecord("same-message", "claude-opus-5-5", "synthetic reply", 10, 0, 0, 20)
+			row := usageRecord("same-message", "claude-test-opus", "synthetic reply", 10, 0, 0, 20)
 			row = strings.ReplaceAll(row, "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 			row = strings.ReplaceAll(row, "req-same-message", fmt.Sprintf("req-copy-%d", i))
 			writeReviewClaude(t, e, "synthetic", parent, `{"type":"agent-name","agentName":"synthetic-parent"}`)
@@ -273,7 +273,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 		e := reviewHome(t)
 		ids := []string{"33330000-0001-4000-8000-000000000003", "33330000-0002-4000-8000-000000000004"}
 		for i, id := range ids {
-			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("message-%d", i), "claude-opus-5-5", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
+			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("message-%d", i), "claude-test-opus", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 			writeReviewClaude(t, e, "synthetic", id, row)
 		}
 		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
@@ -295,7 +295,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 		})
 		ids := []string{"55550000-0001-4000-8000-000000000003", "55550000-0002-4000-8000-000000000004"}
 		for i, id := range ids {
-			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("pct-message-%d", i), "claude-opus-5-5", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
+			row := strings.ReplaceAll(usageRecord(fmt.Sprintf("pct-message-%d", i), "claude-test-opus", "synthetic reply", 10, 20, 30, 40), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 			writeReviewClaude(t, e, "synthetic", id, row)
 		}
 		code, out, stderr := runFixture(t, e, "--usage", "--all", "--since", "2026-11-13T00:00:00Z")
@@ -418,7 +418,7 @@ func TestUsageKeepsIndependentRepliesWithMatchingIDs(t *testing.T) {
 	e := reviewHome(t)
 	ids := []string{"abab1234-0001-4000-8000-000000000001", "abab1234-0002-4000-8000-000000000002"}
 	for i, id := range ids {
-		row := usageRecord("same-message", "claude-opus-5-5", "synthetic reply", 10, 0, 0, int64(i+1))
+		row := usageRecord("same-message", "claude-test-opus", "synthetic reply", 10, 0, 0, int64(i+1))
 		row = strings.ReplaceAll(row, "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 		row = strings.ReplaceAll(row, "req-same-message", fmt.Sprintf("req-%d", i))
 		writeReviewClaude(t, e, "synthetic", id, row)
@@ -453,8 +453,8 @@ func TestExternalTranscriptReferenceUsesPath(t *testing.T) {
 func TestUsageDeduplicationUsesMessageIDBeforeRequestID(t *testing.T) {
 	e := reviewHome(t)
 	id := "abab5678-0000-4000-8000-000000000001"
-	first := strings.ReplaceAll(usageRecord("same-message", "claude-opus-5-5", "first part", 10, 0, 0, 2), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
-	second := usageRecord("same-message", "claude-opus-5-5", "last part", 10, 0, 0, 20)
+	first := strings.ReplaceAll(usageRecord("same-message", "claude-test-opus", "first part", 10, 0, 0, 2), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
+	second := usageRecord("same-message", "claude-test-opus", "last part", 10, 0, 0, 20)
 	second = strings.ReplaceAll(second, "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 	second = strings.ReplaceAll(second, "req-same-message", "req-other")
 	writeReviewClaude(t, e, "synthetic", id, first, second)
@@ -468,7 +468,7 @@ func TestUsageKeepsRepliesWithoutIDsInDistinctSessions(t *testing.T) {
 	e := reviewHome(t)
 	ids := []string{"abab9876-0001-4000-8000-000000000001", "abab9876-0002-4000-8000-000000000002"}
 	for _, id := range ids {
-		row := strings.ReplaceAll(usageRecord("", "claude-opus-5-5", "synthetic reply", 10, 0, 0, 2), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
+		row := strings.ReplaceAll(usageRecord("", "claude-test-opus", "synthetic reply", 10, 0, 0, 2), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
 		row = strings.ReplaceAll(row, `"requestId":"req-"`, `"requestId":""`)
 		writeReviewClaude(t, e, "synthetic", id, row)
 	}

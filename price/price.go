@@ -62,7 +62,7 @@ func init() {
 	}
 }
 
-// modelDate — дата снимка в имени модели (claude-haiku-4-5-20251001): цена у снимка та же.
+// modelDate — дата снимка в имени модели (name-20251001): цена у снимка та же.
 var modelDate = regexp.MustCompile(`-\d{8}$`)
 
 // Of — цены модели; false — модели нет в таблице.
@@ -110,6 +110,18 @@ func Cost(model string, u Usage) (float64, bool) {
 		return 0, false
 	}
 	return r.Of(u) * g, true
+}
+
+// SetTableForTest swaps the embedded price table for a test fixture and returns a restore function.
+// Tests that use this process-wide hook must not run concurrently with other price lookups.
+func SetTableForTest(text string) (func(), error) {
+	checked, next, err := parse(text)
+	if err != nil {
+		return nil, err
+	}
+	oldChecked, oldModels := Checked, models
+	Checked, models = checked, next
+	return func() { Checked, models = oldChecked, oldModels }, nil
 }
 
 // columns — model, tier, пять цен и long_above (только у long).

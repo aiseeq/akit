@@ -97,7 +97,7 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 		if req.CodexHome != "" {
 			return Result{}, fmt.Errorf("oneshot: CodexHome is set for model %q, which does not run on codex", req.Model)
 		}
-		res.Text, res.Usage, err = askClaude(ctx, req)
+		res.Text, res.Usage, err = askClaude(ctx, req, id)
 	} else {
 		res.Text, res.Usage, err = askCodex(ctx, req, id, tmp)
 	}
@@ -119,8 +119,8 @@ func effort(e string) (string, error) {
 	}
 }
 
-func askClaude(ctx context.Context, req Request) (string, price.Usage, error) {
-	args := []string{"-p", "--model", req.Model, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+func askClaude(ctx context.Context, req Request, id string) (string, price.Usage, error) {
+	args := []string{"-p", "--model", id, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
 		"--no-session-persistence", "--disable-slash-commands", "--output-format", "json"}
 	if req.System != "" {
 		args = append(args, "--system-prompt", req.System)

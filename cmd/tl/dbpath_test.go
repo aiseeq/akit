@@ -1490,11 +1490,11 @@ func dbCorpus(t *testing.T) (env, []string, map[string]int) {
 		userRecord("2026-10-25T10:10:07.700Z", "fooы wfor_ wforы"),
 		userRecord("2026-10-25T10:10:07.800Z", "ſecret here"),
 		userRecord("2026-10-25T10:10:07.900Z", "api_\u212Aey and ΣΟΦΟΣ and İd"),
-		usageRecord("m1", "claude-opus-5-5", "часть один", 10, 1000, 20000, 1),
-		usageRecord("m1", "claude-opus-5-5", "часть два", 10, 1000, 20000, 300),
-		usageRecord("m2", "claude-sonnet-4-5", "другой ответ", 5, 0, 100, 40),
+		usageRecord("m1", "claude-test-opus", "часть один", 10, 1000, 20000, 1),
+		usageRecord("m1", "claude-test-opus", "часть два", 10, 1000, 20000, 300),
+		usageRecord("m2", "claude-test-unpriced", "другой ответ", 5, 0, 100, 40),
 		// the price of an hour's cache write and of fast mode is not in the token columns
-		`{"type":"assistant","timestamp":"2026-10-25T10:10:08Z","requestId":"req-m3","message":{"id":"m3","model":"claude-opus-5-5",`+
+		`{"type":"assistant","timestamp":"2026-10-25T10:10:08Z","requestId":"req-m3","message":{"id":"m3","model":"claude-test-opus",`+
 			`"role":"assistant","content":[{"type":"text","text":"быстрый ответ"}],"usage":{"input_tokens":7,"cache_creation_input_tokens":5000,`+
 			`"cache_read_input_tokens":0,"output_tokens":90,"speed":"fast","cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":5000}}}}`,
 		userRecord("2026-10-25T10:20:00.000Z", "needle first"),
@@ -2124,7 +2124,7 @@ func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
 	project := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	at := func(record, clock string) string { return strings.ReplaceAll(record, "10:00:00Z", clock) }
 	version := func(clock string, read, out int64) string {
-		return at(usageRecord("windowed", "claude-opus-5-5", clock, 10, 0, read, out), clock)
+		return at(usageRecord("windowed", "claude-test-opus", clock, 10, 0, read, out), clock)
 	}
 	var paths []string
 	session := func(n int, rows ...string) string {
@@ -2210,16 +2210,16 @@ func TestDBUsageCountsReplies(t *testing.T) {
 		filepath.Join(e.home, ".local", "state", "worker", "w1", "codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199cccc-0000-7000-8000-000000000001.jsonl"),
 		filepath.Join(project, sessionID+".jsonl"),
 	}
-	writeWorkFile(t, paths[0], []string{userRecord("2026-10-25T09:59:00Z", "one"), usageRecord("shared", "claude-opus-5-5", "parent", 10, 0, 0, 3)})
+	writeWorkFile(t, paths[0], []string{userRecord("2026-10-25T09:59:00Z", "one"), usageRecord("shared", "claude-test-opus", "parent", 10, 0, 0, 3)})
 	writeWorkFile(t, paths[1], []string{
 		userRecord("2026-10-25T09:59:00Z", "two"),
-		noIDs(usageRecord("", "claude-opus-5-5", "no ids", 10, 0, 0, 7)),
-		noIDs(usageRecord("", "claude-opus-5-5", "no ids again", 10, 0, 0, 7)),
+		noIDs(usageRecord("", "claude-test-opus", "no ids", 10, 0, 0, 7)),
+		noIDs(usageRecord("", "claude-test-opus", "no ids again", 10, 0, 0, 7)),
 		strings.NewReplacer(`"requestId":"req-"`, `"requestId":"req-only"`, `"id":"",`, "", `"model":"",`, "").Replace(usageRecord("", "", "request only", 10, 0, 0, 5)),
 		strings.NewReplacer(`"requestId":"req-message",`, "", `"model":"",`, "").Replace(usageRecord("message", "", "message id only", 10, 0, 0, 6)),
 	})
-	writeWorkFile(t, paths[2], []string{usageRecord("shared", "claude-opus-5-5", "copy", 10, 0, 0, 1), at(usageRecord("shared", "claude-opus-5-5", "copy", 10, 0, 0, 4), "10:02:00Z")})
-	writeWorkFile(t, paths[3], []string{at(usageRecord("shared", "claude-opus-5-5", "copy", 10, 0, 0, 9), "10:01:00Z")})
+	writeWorkFile(t, paths[2], []string{usageRecord("shared", "claude-test-opus", "copy", 10, 0, 0, 1), at(usageRecord("shared", "claude-test-opus", "copy", 10, 0, 0, 4), "10:02:00Z")})
+	writeWorkFile(t, paths[3], []string{at(usageRecord("shared", "claude-test-opus", "copy", 10, 0, 0, 9), "10:01:00Z")})
 	rollout := extRolloutRows("/work/proj", "запуск")
 	writeWorkFile(t, paths[4], append(rollout, rollout[len(rollout)-1]))
 	ch := newFakeCH(t, paths, map[string]int{})
