@@ -39,9 +39,9 @@ var filesTimeout = 10 * time.Second
 var validateDBOnlyDirtyHook func()
 
 // rawSettings is the profile of a search in the raw lines: lines of json reach megabytes, and with the default
-// block of 65536 rows each of the 8 threads holds blocks of hundreds of megabytes and the query passes the 2 GiB
+// block of 65536 rows each thread holds blocks of hundreds of megabytes and the query passes the 2 GiB
 // limit; blocks of 1024 rows or 16 MB keep it under 200 MiB.
-var rawSettings = url.Values{"max_threads": {"8"}, "max_block_size": {"1024"}, "preferred_block_size_bytes": {"16000000"}}
+var rawSettings = url.Values{"max_block_size": {"1024"}, "preferred_block_size_bytes": {"16000000"}}
 
 // dbFile is one transcript's metadata in files FINAL.
 type dbFile struct {
@@ -158,8 +158,7 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 			_ = profile.Close()
 		}()
 	}
-	ctx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
-	defer cancel()
+	ctx = withDBTimeout(ctx, dbQueryTimeout)
 	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, trace: e.dbTrace, waitStderr: stderr}
 	f, err := newFilter(opts)
 	if err != nil {
@@ -378,8 +377,7 @@ func (d *dbPath) queryIn(ctx context.Context, q chQuery) ([][]string, error) {
 }
 
 func (d *dbPath) loadFiles() error {
-	ctx, cancel := context.WithTimeout(d.ctx, filesTimeout)
-	defer cancel()
+	ctx := withDBTimeout(d.ctx, filesTimeout)
 	where, err := d.filePredicate()
 	if err != nil {
 		return err
@@ -1032,7 +1030,7 @@ func (d *dbPath) startRawSummary(inDB []stored) (<-chan rawSummary, context.Canc
 	if deadline, ok := d.ctx.Deadline(); ok {
 		left = time.Until(deadline)
 	}
-	ctx, cancel := context.WithTimeout(d.ctx, left/2)
+	ctx, cancel := context.WithCancel(withDBTimeout(d.ctx, left/2))
 	done := make(chan rawSummary, 1)
 	go func() { done <- d.rawSummary(ctx, inDB) }()
 	return done, cancel
@@ -1802,7 +1800,7 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 		return nil
 	})
 	if err != nil {
-		if written > 0 && errors.Is(d.ctx.Err(), context.DeadlineExceeded) {
+		if written > 0 && errors.Is(err, context.DeadlineExceeded) {
 			fmt.Fprintln(stderr, "tl: JSON output is incomplete: deadline exceeded; narrow the request with --since or --max")
 			return exitRead, nil
 		}

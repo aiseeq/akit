@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,10 +38,11 @@ const (
 // Client is the ClickHouse HTTP interface, standard library only. Every request is read-only: readonly=1 goes
 // with the settings of each query, so the server refuses anything that writes.
 type Client struct {
-	base string
-	db   string
-	tool string
-	hc   *http.Client
+	base  string
+	db    string
+	tool  string
+	hc    *http.Client
+	admit QueryAdmission
 }
 
 // defaultTool tags the queries of a client no tool has named (WithTool).
@@ -72,6 +74,84 @@ func New(base, db string) (*Client, error) {
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: dialTimeout}).DialContext,
 		ResponseHeaderTimeout: headerTimeout, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16}
 	return &Client{base: strings.TrimRight(base, "/") + "/", db: db, tool: defaultTool, hc: &http.Client{Transport: tr}}, nil
+}
+
+// QueryAdmission may wait for capacity and set per-request settings. On success
+// it returns the request context and a release function called after the
+// response body is closed, or immediately if the request fails.
+type QueryAdmission func(context.Context, url.Values) (context.Context, func(), error)
+
+// WithQueryAdmission returns a copy that calls admit once per SQL request.
+// Row callbacks must finish before starting another query in the same pool.
+func (c *Client) WithQueryAdmission(admit QueryAdmission) *Client {
+	d := *c
+	d.admit = admit
+	return &d
+}
+
+type readTimeoutKey struct{}
+
+type readTimeout struct {
+	timer *time.Timer
+	limit time.Duration
+}
+
+// WithReadTimeout starts a timer for one admitted request. It bounds the wait
+// for headers and each subsequent body read, excluding time spent handling data.
+// Call it from QueryAdmission and cancel it when releasing the slot.
+func WithReadTimeout(ctx context.Context, limit time.Duration, cause error) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(limit, func() { cancel(cause) })
+	return context.WithValue(ctx, readTimeoutKey{}, &readTimeout{timer, limit}), func() {
+		timer.Stop()
+		cancel(nil)
+	}
+}
+
+type admittedBody struct {
+	ctx       context.Context
+	body      io.ReadCloser
+	idle      *readTimeout
+	stop      func() bool
+	closeBody func()
+	closeErr  error
+}
+
+// A callback may be blocked writing to a pipe whose reader needs this slot.
+// Close on cancellation independently of the callback, always before release.
+func watchBody(ctx context.Context, body io.ReadCloser, release func()) *admittedBody {
+	idle, _ := ctx.Value(readTimeoutKey{}).(*readTimeout)
+	if idle != nil {
+		idle.timer.Stop()
+	}
+	b := &admittedBody{ctx: ctx, body: body, idle: idle}
+	b.closeBody = sync.OnceFunc(func() {
+		defer release()
+		b.closeErr = body.Close()
+	})
+	b.stop = context.AfterFunc(ctx, b.closeBody)
+	return b
+}
+
+func (b *admittedBody) Read(p []byte) (int, error) {
+	if err := context.Cause(b.ctx); err != nil {
+		return 0, err
+	}
+	if b.idle != nil {
+		b.idle.timer.Reset(b.idle.limit)
+		defer b.idle.timer.Stop()
+	}
+	n, err := b.body.Read(p)
+	if cause := context.Cause(b.ctx); cause != nil {
+		return n, cause
+	}
+	return n, err
+}
+
+func (b *admittedBody) Close() error {
+	b.stop()
+	b.closeBody()
+	return b.closeErr
 }
 
 // WithTransport returns a client that sends its requests through rt: a test serves them without a network.
@@ -235,7 +315,6 @@ func (c *Client) EachTSV(ctx context.Context, q Query, fn func(fields []string) 
 func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	params := url.Values{}
 	maps.Copy(params, q.Settings)
-	params.Set("readonly", "1")
 	params.Set("database", c.db)
 	params.Set("log_comment", c.tool+":"+q.Name)
 	if q.Compress {
@@ -264,6 +343,20 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 		}
 		body, contentType = form, formType
 	}
+	var release func()
+	if c.admit != nil {
+		var err error
+		ctx, release, err = c.admit(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
+	params.Set("readonly", "1")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"?"+params.Encode(), body)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse request: %w", err)
@@ -280,6 +373,10 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if release != nil {
+		resp.Body = watchBody(ctx, resp.Body, release)
+		release = nil // the response owns the slot, including on HTTP errors
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()

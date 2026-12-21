@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ErrRawGap marks a transcript whose lines raw does not hold as loaded: a lack, a repeat, another place. The server
@@ -60,8 +61,15 @@ func (c *Client) OpenLines(ctx context.Context, f File, first, last uint32) (io.
 	if err != nil {
 		return nil, err
 	}
-	short := func(got uint32) error { return c.shortErr(ctx, f, first, got, last) }
-	return &rawReader{body: body, r: bufio.NewReaderSize(body, 1<<16), file: f, last: first - 1, end: last, short: short}, nil
+	closeBody := sync.OnceValue(body.Close)
+	short := func(got uint32) error {
+		// raw_count needs its own slot, even in a one-slot pool.
+		if err := closeBody(); err != nil {
+			return cutErr(f, got, last, err)
+		}
+		return c.shortErr(ctx, f, first, got, last)
+	}
+	return &rawReader{closeBody: closeBody, r: bufio.NewReaderSize(body, 1<<16), file: f, last: first - 1, end: last, short: short}, nil
 }
 
 // postRaw asks for a column of the lines first to last of a file, in order.
@@ -92,7 +100,8 @@ func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
+	closeBody := sync.OnceValue(body.Close)
+	defer closeBody()
 	r := bufio.NewReaderSize(body, 1<<16)
 	offs := make([]int64, 0, f.Lines)
 	var row [12]byte // line UInt32, off UInt64
@@ -102,6 +111,9 @@ func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
 		if _, err := io.ReadFull(r, row[:]); errors.Is(err, io.EOF) && last == f.Lines {
 			return offs, nil
 		} else if errors.Is(err, io.EOF) {
+			if err := closeBody(); err != nil {
+				return nil, cutErr(f, last, f.Lines, err)
+			}
 			return nil, c.shortErr(ctx, f, 1, last, f.Lines)
 		} else if err != nil {
 			return nil, cutErr(f, last, f.Lines, err)
@@ -123,14 +135,14 @@ func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
 
 // rawReader turns the RowBinary answer (line UInt32, raw String) into the bytes of the file.
 type rawReader struct {
-	body io.ReadCloser
-	r    *bufio.Reader
-	file File
-	last uint32 // the number of the last line given
-	end  uint32 // the number of the last line asked for
-	buf  []byte // the current line with its '\n'
-	off  int
-	err  error // the error, or io.EOF once the end is checked
+	closeBody func() error
+	r         *bufio.Reader
+	file      File
+	last      uint32 // the number of the last line given
+	end       uint32 // the number of the last line asked for
+	buf       []byte // the current line with its '\n'
+	off       int
+	err       error // the error, or io.EOF once the end is checked
 
 	short func(last uint32) error // the error of an answer that ended after line last
 }
@@ -212,4 +224,4 @@ func (c *Client) shortErr(ctx context.Context, f File, first, last, end uint32) 
 	return cutErr(f, last, end, errors.Join(io.ErrUnexpectedEOF, err))
 }
 
-func (r *rawReader) Close() error { return r.body.Close() }
+func (r *rawReader) Close() error { return r.closeBody() }

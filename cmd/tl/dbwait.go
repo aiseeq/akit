@@ -34,13 +34,13 @@ const (
 var (
 	// dbWaitPause is the wait before the second attempt; each next one waits as much longer.
 	dbWaitPause = 500 * time.Millisecond
-	// dbWaitStall bounds the wait for the next line of a transcript: the read itself lasts as long as lines come.
+	// dbWaitStall bounds a stream read. Active streams can last longer.
 	dbWaitStall = dbQueryTimeout
 	// dbWaitQuery bounds one attempt of one query: the work of the call between the queries is not counted.
 	dbWaitQuery = dbQueryTimeout
 )
 
-var errWaitStalled = errors.New("the database sends no lines")
+var errWaitStalled = errors.New("the database sends no data")
 
 // waitForm tells whether the call measures waits.
 func waitForm(opts options) bool { return opts.waitProg != "" || opts.waitAll }
@@ -325,20 +325,17 @@ func (d *dbPath) waitQuery(q chQuery) ([][]string, error) {
 
 func (d *dbPath) waitQueryIn(ctx context.Context, q chQuery) (rows [][]string, err error) {
 	err = whileBusy(ctx, func() (err error) {
-		ctx, cancel := context.WithTimeout(ctx, dbWaitQuery)
-		defer cancel()
+		ctx := withDBTimeout(ctx, dbWaitQuery)
 		rows, err = d.queryIn(ctx, q)
 		return err
 	})
 	return rows, err
 }
 
-// inTime runs the queries of ask within dbWaitQuery.
+// inTime gives each query of ask its own dbWaitQuery.
 func (d *dbPath) inTime(ask func() error) error {
 	base := d.ctx
-	ctx, cancel := context.WithTimeout(base, dbWaitQuery)
-	defer cancel()
-	d.ctx = ctx
+	d.ctx = withDBTimeout(base, dbWaitQuery)
 	defer func() { d.ctx = base }()
 	return ask()
 }
@@ -755,10 +752,6 @@ func (d *dbPath) waitRead(files []waitFile) (result, error) {
 func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent, error) {
 	var events []cachedWaitEvent
 	err := whileBusy(ctx, func() error {
-		ctx, cancel := context.WithCancelCause(ctx)
-		defer cancel(nil)
-		stall := time.AfterFunc(dbWaitStall, func() { cancel(errWaitStalled) })
-		defer stall.Stop()
 		lines, err := d.openWaitTranscript(ctx, f)
 		if err == nil {
 			defer lines.Close()
@@ -766,7 +759,7 @@ func (d *dbPath) waitEvents(ctx context.Context, f waitFile) ([]cachedWaitEvent,
 			if !d.opts.until.IsZero() {
 				head.left = transcript.SourceStartLines
 			}
-			events, err = readWaitEventsFrom(f.src.Path, io.TeeReader(&stallReader{r: lines, timer: stall}, head))
+			events, err = readWaitEventsFrom(f.src.Path, io.TeeReader(lines, head))
 			if err == nil && d.opts.all && transcript.StartsAfter(f.src.Path, &head.text, d.opts.until) {
 				events = nil
 			}
@@ -782,19 +775,6 @@ func (d *dbPath) openWaitTranscript(ctx context.Context, f waitFile) (io.ReadClo
 		return nil, fmt.Errorf("transcript is loaded in part (%s)", f.part)
 	}
 	return d.c.OpenLoaded(ctx, f.row)
-}
-
-// stallReader keeps the timer to the time a read waits for the server.
-type stallReader struct {
-	r     io.Reader
-	timer *time.Timer
-}
-
-func (s *stallReader) Read(p []byte) (int, error) {
-	s.timer.Reset(dbWaitStall)
-	n, err := s.r.Read(p)
-	s.timer.Stop()
-	return n, err
 }
 
 // headLines keeps the first lines written to it.

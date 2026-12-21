@@ -2039,17 +2039,17 @@ func TestStallReaderTimesReadsOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dbWaitStall = 50 * time.Millisecond
 		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
-		fired := make(chan struct{}, 1)
-		timer := time.AfterFunc(dbWaitStall, func() { fired <- struct{}{} })
-		defer timer.Stop()
-		r := &stallReader{r: strings.NewReader("ab"), timer: timer}
-		if _, err := r.Read(make([]byte, 1)); err != nil {
+		slotEnv(t, 1)
+		serveInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(w, 1)
+		}))
+		err := slotClient(t).EachTSV(t.Context(), chQuery{Name: "slow-handler", SQL: "SELECT 1"}, func([]string) error {
+			time.Sleep(4 * dbWaitStall)
+			probeSlot(t, false)
+			return nil
+		})
+		if err != nil {
 			t.Fatal(err)
-		}
-		select {
-		case <-fired:
-			t.Error("the timer ran after the read")
-		case <-time.After(4 * dbWaitStall):
 		}
 	})
 }

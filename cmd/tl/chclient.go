@@ -21,7 +21,11 @@ func tlNamed(c *chClient, err error) (*chClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	c = c.WithTool("tl")
+	slots, err := newDBSlots()
+	if err != nil {
+		return nil, err
+	}
+	c = c.WithTool("tl").WithQueryAdmission(slots.admit)
 	if chTransport != nil {
 		c = c.WithTransport(chTransport)
 	}

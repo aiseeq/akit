@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1242,7 +1243,7 @@ func TestRawLinesSQL(t *testing.T) {
 	if sql != want {
 		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
 	}
-	if params.Get("param_files") != "[11,12]" || params.Get("max_block_size") != "1024" || params.Get("max_threads") != "8" {
+	if params.Get("param_files") != "[11,12]" || params.Get("max_block_size") != "1024" || params.Get("max_threads") != strconv.Itoa(max(1, runtime.NumCPU()/defaultDBSlots)) {
 		t.Errorf("raw lines params: %v", params)
 	}
 	d.opts.json = false

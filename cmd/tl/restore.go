@@ -123,8 +123,7 @@ type restoreFile struct {
 // find collects the files of the transcript id names: of a session also its tool results and its subagents, with
 // their metadata; of a subagent its metadata.
 func (r *restorer) find(id string) error {
-	ctx, cancel := context.WithTimeout(r.ctx, dbQueryTimeout)
-	defer cancel()
+	ctx := withDBTimeout(r.ctx, dbQueryTimeout)
 	path, err := r.transcriptPath(ctx, id)
 	if err != nil {
 		return err
