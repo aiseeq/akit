@@ -31,6 +31,38 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestTaskReposMissingRootIsError(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "missing")
+	_, err := taskRepos("ignored", base)
+	if err == nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("taskRepos() error = %v, want missing root error", err)
+	}
+	want := fmt.Sprintf("read repository directory %q: open %s: %v", base, base, syscall.ENOENT)
+	if err.Error() != want {
+		t.Fatalf("taskRepos() error = %q, want %q", err, want)
+	}
+}
+
+func TestTaskReposENOTDIRIsError(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docs := filepath.Join(repo, "docs")
+	if err := os.WriteFile(docs, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := taskRepos("ignored", base)
+	if err == nil || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("taskRepos() error = %v, want ENOTDIR", err)
+	}
+	want := fmt.Sprintf("check task directory in %q: stat %s: %v", repo, filepath.Join(repo, "docs", "tasks"), syscall.ENOTDIR)
+	if err.Error() != want {
+		t.Fatalf("taskRepos() error = %q, want %q", err, want)
+	}
+}
+
 // Without a session and without --by the actor is unknown: tk refuses rather than guessing a name.
 func TestPrepareActorWithoutSessionNeedsBy(t *testing.T) {
 	oldSession := session

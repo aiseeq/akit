@@ -29,6 +29,7 @@ import (
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/queuegate"
 	"github.com/aiseeq/akit/v2/shellcmd"
+	"github.com/aiseeq/akit/v2/taskroots"
 	"github.com/aiseeq/akit/v2/taskstate"
 	"github.com/aiseeq/akit/v2/timearg"
 	"mvdan.cc/sh/v3/syntax"
@@ -2572,30 +2573,15 @@ func taskRepos(root, baseDir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve repository directory %q: %w", baseDir, err)
 	}
-	entries, err := os.ReadDir(base)
+	repos, err := taskroots.Find(base, os.ReadDir, os.Lstat, func(repo string) (bool, error) {
+		_, err := os.Stat(filepath.Join(repo, "docs/tasks"))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read repository directory %q: %w", base, err)
-	}
-	candidates := []string{base}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			candidates = append(candidates, filepath.Join(base, entry.Name()))
-		}
-	}
-	var repos []string
-	for _, repo := range candidates {
-		gitInfo, gitErr := os.Lstat(filepath.Join(repo, ".git"))
-		if gitErr == nil && !gitInfo.IsDir() {
-			continue
-		}
-		if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("check repository marker in %q: %w", repo, gitErr)
-		}
-		if _, err := os.Stat(filepath.Join(repo, "docs/tasks")); err == nil {
-			repos = append(repos, repo)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("check task directory in %q: %w", repo, err)
-		}
+		return nil, err
 	}
 	return repos, nil
 }
