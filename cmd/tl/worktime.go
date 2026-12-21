@@ -234,8 +234,21 @@ func firstTime(events []time.Time) time.Time {
 	return first
 }
 
-// workweekShare converts agent wall time (24×7, 168 hours a week) to Jira hours of an 8×5 week (40 hours).
-func workweekShare(wall time.Duration) time.Duration { return wall * 40 / 168 }
+// workweekShare converts agent wall time (24×7, 168 hours a week) to Jira hours of an 8×5 week (40 hours),
+// rounded up to 15m: one 15m step of the week is 63m of wall time, so whole steps are counted without the
+// remainder lost by dividing durations.
+func workweekShare(wall time.Duration) time.Duration {
+	const step = 15 * time.Minute
+	const wallStep = step * 168 / 40
+	if wall <= 0 {
+		return 0
+	}
+	steps := wall / wallStep
+	if wall%wallStep != 0 {
+		steps++
+	}
+	return steps * step
+}
 
 // writeWorktimeOutput prints the rounded time of each local day and their sum; with workweek — one line with
 // the wall time of the whole period in hours of an 8×5 week.

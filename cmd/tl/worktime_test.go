@@ -784,6 +784,11 @@ func TestWorkweekTotalIsWallTimeOfPeriodInEightByFiveHours(t *testing.T) {
 		// overlap is counted once: 0..2h and 1h..4h12m make 4h12m.
 		{"overlap", []interval{{day, day.Add(2 * time.Hour)}, {day.Add(time.Hour), day.Add(4*time.Hour + 12*time.Minute)}}, "total\t1h\n"},
 		{"one minute", []interval{{day, day.Add(time.Minute)}}, "total\t15m\n"},
+		// 63m of wall time is exactly one 15m step; a nanosecond more starts the next one.
+		{"one step", []interval{{day, day.Add(63 * time.Minute)}}, "total\t15m\n"},
+		{"one step and a nanosecond", []interval{{day, day.Add(63*time.Minute + 1)}}, "total\t30m\n"},
+		// eight years of activity: no overflow.
+		{"eight years", []interval{{day, day.Add(8 * 365 * 24 * time.Hour)}}, "total\t16685h 45m\n"},
 	} {
 		var out strings.Builder
 		if code := writeWorktimeOutput(tc.spans, true, true, &out); code != 0 || out.String() != tc.want {
