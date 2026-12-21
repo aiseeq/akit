@@ -1,0 +1,80 @@
+package limitrefusal
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestClassifyAcceptance(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want Classification
+	}{
+		{"account usage limit", "usage limit", Classification{AccountCredits: true}},
+		{"mixed rate quota and gateway", "429 quota 402", Classification{Tempo: true, GatewayBalance: true}},
+		{"gateway insufficient funds", "insufficient_funds", Classification{GatewayBalance: true}},
+		{"tempo alone", "429", Classification{Tempo: true}},
+		{"no limit", "request failed", Classification{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Classify(tt.text)
+			if got != tt.want {
+				t.Fatalf("Classify(%q) = %+v, want %+v", tt.text, got, tt.want)
+			}
+			if got.IsLimit() != (tt.want != (Classification{})) {
+				t.Errorf("IsLimit() = %v, want %v", got.IsLimit(), tt.want != (Classification{}))
+			}
+		})
+	}
+}
+
+// These rows preserve every text sample used to exercise a refusal classifier
+// in llmark, dream, and chooks. Class labels follow each source's semantics.
+func TestSourceSamples(t *testing.T) {
+	tests := []struct {
+		source string
+		text   string
+		want   Classification
+	}{
+		{"llmark credits", "out of credits", Classification{AccountCredits: true}},
+		{"llmark credits", "You've hit your usage limit", Classification{AccountCredits: true}},
+		{"llmark credits", "exceeded your quota", Classification{AccountCredits: true}},
+		{"llmark tempo mixed", "429: out of credits", Classification{Tempo: true}},
+		{"llmark tempo mixed", "rate limit: usage limit", Classification{Tempo: true}},
+		{"llmark tempo mixed", "too many requests; quota exceeded", Classification{Tempo: true}},
+		{"llmark other", "401 Unauthorized", Classification{}},
+		{"llmark other", "500 Internal Server Error", Classification{}},
+		{"llmark other", "network connection reset", Classification{}},
+		{"llmark outcome", "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", Classification{AccountCredits: true}},
+		{"llmark tempo", "429 Too Many Requests", Classification{Tempo: true}},
+		{"llmark gateway", "402 insufficient_funds", Classification{GatewayBalance: true}},
+		{"dream usage limit", "You’ve hit your usage limit, limit reached.\nTry again at 12:48 PM.", Classification{AccountCredits: true}},
+		{"dream combined marker text", "итог: 429 строк, quota 402", Classification{Tempo: true, GatewayBalance: true}},
+		{"dream gateway", "HTTP 402 Payment Required", Classification{GatewayBalance: true}},
+		{"dream gateway", "Insufficient_Funds", Classification{GatewayBalance: true}},
+		{"dream credit only", "usage limit reached", Classification{AccountCredits: true}},
+		{"dream number boundary", "code 4020", Classification{}},
+		{"dream non-refusal outcome text", "402", Classification{GatewayBalance: true}},
+		{"chooks tempo", "429 rate limit: too many requests", Classification{Tempo: true}},
+		{"chooks tempo", "429 rate limit " + strings.Repeat("x", 900), Classification{Tempo: true}},
+		{"llmark other", "tests failed", Classification{}},
+		{"number boundary", "code 4290", Classification{}},
+		{"number boundary", "code 1429", Classification{}},
+		{"number boundary", "code 1402", Classification{}},
+		{"case", "QUOTA exceeded", Classification{AccountCredits: true}},
+		{"case", "RATE LIMIT", Classification{Tempo: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.source+"/"+tt.text, func(t *testing.T) {
+			got := Classify(tt.text)
+			if got != tt.want {
+				t.Fatalf("Classify(%q) = %+v, want %+v", tt.text, got, tt.want)
+			}
+			if got.IsLimit() != (tt.want != (Classification{})) {
+				t.Errorf("IsLimit() = %v, want %v", got.IsLimit(), tt.want != (Classification{}))
+			}
+		})
+	}
+}

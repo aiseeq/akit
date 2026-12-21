@@ -1,0 +1,34 @@
+// Package limitrefusal classifies provider refusal text without deciding what
+// the caller should do next.
+package limitrefusal
+
+import "regexp"
+
+var (
+	tempoPattern          = regexp.MustCompile(`(?i)rate limit|\b429\b|too many requests`)
+	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|quota`)
+	gatewayBalancePattern = regexp.MustCompile(`(?i)\b402\b|insufficient_funds`)
+)
+
+// Classification records the three independent refusal signals. A tempo
+// refusal suppresses account-credit exhaustion even when both appear in text.
+type Classification struct {
+	Tempo          bool
+	AccountCredits bool
+	GatewayBalance bool
+}
+
+// Classify extracts refusal signals from provider error or output text.
+func Classify(text string) Classification {
+	tempo := tempoPattern.MatchString(text)
+	return Classification{
+		Tempo:          tempo,
+		AccountCredits: accountCreditsPattern.MatchString(text) && !tempo,
+		GatewayBalance: gatewayBalancePattern.MatchString(text),
+	}
+}
+
+// IsLimit reports whether any of the three limit signals is present.
+func (c Classification) IsLimit() bool {
+	return c.Tempo || c.AccountCredits || c.GatewayBalance
+}
