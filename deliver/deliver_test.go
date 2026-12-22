@@ -141,6 +141,9 @@ func TestToSession(t *testing.T) {
 				if frame.Type == "auth" && frame.Token != "tok" {
 					t.Errorf("token %q", frame.Token)
 				}
+				if frame.Type == "user" && (!strings.Contains(line, "hello") || !strings.Contains(line, `from-name=\"watcher\"`)) {
+					t.Errorf("message %s", line)
+				}
 				types = append(types, frame.Type)
 			}
 			if !slices.Equal(types, c.types) {
