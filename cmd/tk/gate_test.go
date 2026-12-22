@@ -384,26 +384,43 @@ func TestNoGateRejectsFlagAsReason(t *testing.T) {
 	}
 }
 
-// A full reference to the caller's own project closes the ticket there, but the gate checks the caller's worktree.
+// A full reference to the caller's own project closes the ticket there, but the gate checks the caller's worktree,
+// in a repository with a main tree and in a bare one.
 func TestDoneByFullReferenceGatesCallerWorktree(t *testing.T) {
-	r := newGateRepo(t, gateTicket, "test ! -e broken\n")
-	wt := filepath.Join(filepath.Dir(r.root), "wt")
-	gitTest(t, r.root, "worktree", "add", "-q", wt, "-b", "feature")
-	writeTestFile(t, filepath.Join(wt, "broken"), "x\n")
-	done := func(from string) (int, string) {
-		t.Helper()
-		t.Chdir(from)
-		var out, errOut bytes.Buffer
-		code := run(options{cmd: "done", id: "../proj/change", by: "reviewer", check: "synthetic check"}, &out, &errOut)
-		return code, errOut.String()
-	}
-	if code, stderr := done(wt); code == 0 || strings.Contains(read(t, r.path), "Статус: готово") {
-		t.Fatalf("closed past a red gate of the worktree: code %d, %s", code, stderr)
-	}
-	if calls := read(t, r.calls); calls != wt+" gate\n" {
-		t.Fatalf("graft calls = %q, want one gate in the worktree %s", calls, wt)
-	}
-	if code, stderr := done(r.dir); code != 0 || !strings.Contains(read(t, r.path), "Статус: готово") {
-		t.Fatalf("not closed from the main tree: code %d, %s", code, stderr)
+	for _, bare := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bare=%t", bare), func(t *testing.T) {
+			r := newGateRepo(t, gateTicket, "test ! -e broken\n")
+			base := filepath.Dir(r.root)
+			repo, project, wt := r.root, r.root, filepath.Join(base, "wt")
+			if bare {
+				repo, project = filepath.Join(base, "bare.git"), filepath.Join(base, "bare")
+				gitTest(t, r.root, "clone", "-q", "--bare", r.root, repo)
+				gitTest(t, repo, "worktree", "add", "-q", project, "main")
+			}
+			gitTest(t, repo, "worktree", "add", "-q", wt, "-b", "feature")
+			writeTestFile(t, filepath.Join(wt, "broken"), "x\n")
+			ticket := filepath.Join(project, "docs", "tasks", filepath.Base(r.path))
+			done := func(from string) (int, string) {
+				t.Helper()
+				t.Chdir(from)
+				var out, errOut bytes.Buffer
+				id := "../" + filepath.Base(project) + "/change"
+				code := run(options{cmd: "done", id: id, by: "reviewer", check: "synthetic check"}, &out, &errOut)
+				return code, errOut.String()
+			}
+			if code, stderr := done(filepath.Join(wt, "docs")); code == 0 || strings.Contains(read(t, ticket), "Статус: готово") {
+				t.Fatalf("closed past a red gate of the worktree: code %d, %s", code, stderr)
+			}
+			if calls := read(t, r.calls); calls != wt+" gate\n" {
+				t.Fatalf("graft calls = %q, want one gate in the worktree %s", calls, wt)
+			}
+			// outside the repository the reference names the project's own tree
+			if code, stderr := done(base); code != 0 || !strings.Contains(read(t, ticket), "Статус: готово") {
+				t.Fatalf("not closed from outside the repository: code %d, %s", code, stderr)
+			}
+			if calls := read(t, r.calls); calls != wt+" gate\n"+project+" gate\n" {
+				t.Fatalf("graft calls = %q, want the second gate in %s", calls, project)
+			}
+		})
 	}
 }
