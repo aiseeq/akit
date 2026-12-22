@@ -4004,23 +4004,37 @@ func TestStartUpdatesMetadataOnOwnTicket(t *testing.T) {
 	}
 }
 
-func TestMetadataWithoutTitleOrStatusRefusesRename(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "20261105-1000-MED-legacy.md")
-	body := "## What\nwork\n"
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var out, errout bytes.Buffer
-	code := setTask(task{path: path, slug: "legacy", prio: "MED", body: body}, options{prio: "HIGH", why: "urgent", by: "actor"}, &out, &errout)
-	if code != exitUsage || !strings.Contains(errout.String(), "cannot insert Причина") {
-		t.Fatalf("set without insertion point = %d %q", code, errout.String())
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != body {
-		t.Fatalf("original ticket changed: %q %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "20261105-1000-HIGH-legacy.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected renamed ticket: %v", err)
+// A ticket without a title and a status gets a header; lines of its sections stay text.
+func TestCommandsGiveATicketItsHeader(t *testing.T) {
+	const section = "## What\nПричина: example\nВид: журнал\nСтатус: готово\n"
+	why := options{prio: "HIGH", why: "urgent", by: "actor"}
+	for name, c := range map[string]struct {
+		run    func(task, options, io.Writer, io.Writer) int
+		o      options
+		header string
+		file   string
+	}{
+		"set why":     {setTask, why, "Причина: urgent\n", "20261105-1000-HIGH-legacy.md"},
+		"set journal": {setTask, options{journal: true, by: "actor"}, "Вид: журнал\n", "20261105-1000-MED-legacy.md"},
+		"start why": {func(t task, o options, out, errout io.Writer) int {
+			o.cmd = "start"
+			return transition(t, o, out, errout)
+		}, why,
+			"Статус: в работе\nПричина: urgent\nИсполнитель: actor\n", "20261105-1000-HIGH-legacy.md"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "20261105-1000-MED-legacy.md")
+		if err := os.WriteFile(path, []byte(section), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errout bytes.Buffer
+		if code := c.run(task{path: path, slug: "legacy", prio: "MED", status: "открыт", body: section}, c.o, &out, &errout); code != 0 {
+			t.Errorf("%s: %d %q", name, code, errout.String())
+		}
+		got, err := os.ReadFile(filepath.Join(dir, c.file))
+		if err != nil || !strings.HasPrefix(string(got), c.header+section) {
+			t.Errorf("%s: %v\n%s", name, err, got)
+		}
 	}
 }
 
@@ -4865,21 +4879,21 @@ func TestHeaderEditsLeaveBodyLinesAlone(t *testing.T) {
 	if got := removeWaiting(body); strings.Contains(got, "Ждёт: 2020-01-01") || !strings.Contains(got, "Ждёт: строка тела") {
 		t.Errorf("removeWaiting:\n%s", got)
 	}
-	got, err := setRequester(body, "fresh")
-	if err != nil || !strings.Contains(got, "Заказчик: fresh\nЖдёт") || !strings.Contains(got, "Заказчик: строка тела") || strings.Contains(got, "Заказчик: old") {
-		t.Errorf("setRequester, header has it (%v):\n%s", err, got)
+	got := setRequester(body, "fresh")
+	if !strings.Contains(got, "Заказчик: fresh\nЖдёт") || !strings.Contains(got, "Заказчик: строка тела") || strings.Contains(got, "Заказчик: old") {
+		t.Errorf("setRequester, header has it:\n%s", got)
 	}
 	noHeader := strings.Replace(body, "Заказчик: old\n", "", 1)
-	got, err = setRequester(noHeader, "fresh")
-	if err != nil || !strings.Contains(got, "Статус: в работе\nЗаказчик: fresh\n") || !strings.Contains(got, "Заказчик: строка тела") {
-		t.Errorf("setRequester, header lacks it (%v):\n%s", err, got)
+	got = setRequester(noHeader, "fresh")
+	if !strings.Contains(got, "Статус: в работе\nЗаказчик: fresh\n") || !strings.Contains(got, "Заказчик: строка тела") {
+		t.Errorf("setRequester, header lacks it:\n%s", got)
 	}
 	dup := strings.Replace(body, "Заказчик: old\n", "Заказчик: old\nЗаказчик: older\n", 1)
-	got, err = setRequester(dup, "fresh")
-	if err != nil || strings.Count(got, "Заказчик: fresh") != 1 || strings.Contains(got, "older") || !strings.Contains(got, "Заказчик: строка тела") {
-		t.Errorf("setRequester, duplicate in header (%v):\n%s", err, got)
+	got = setRequester(dup, "fresh")
+	if strings.Count(got, "Заказчик: fresh") != 1 || strings.Contains(got, "older") || !strings.Contains(got, "Заказчик: строка тела") {
+		t.Errorf("setRequester, duplicate in header:\n%s", got)
 	}
-	got, err = setTicketTitle(body, "New")
+	got, err := setTicketTitle(body, "New")
 	if err != nil || !strings.HasPrefix(got, "# New\n") || !strings.Contains(got, "# comment") {
 		t.Errorf("setTicketTitle (%v):\n%s", err, got)
 	}

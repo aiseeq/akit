@@ -30,15 +30,15 @@ func headerLinks(body, prefix string) []string {
 	return out
 }
 
-func addHeaderLink(body, prefix, value string) (string, error) {
+func addHeaderLink(body, prefix, value string) string {
 	if slices.Contains(headerLinks(body, prefix), value) {
-		return body, nil
+		return body
 	}
 	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
 	for i, line := range slices.Backward(lines) {
 		if strings.HasPrefix(line, prefix) {
-			return strings.Join(slices.Insert(lines, i+1, prefix+value), "\n") + rest, nil
+			return strings.Join(slices.Insert(lines, i+1, prefix+value), "\n") + rest
 		}
 	}
 	return setHeaderValue(body, prefix, value)
@@ -358,10 +358,7 @@ func attachBlocks(t task, o options, out, errout io.Writer, targets []string) in
 			}
 			body := current.body
 			if !slices.Contains(headerLinks(body, blockedPrefix), target.back) {
-				body, err = addHeaderLink(body, blockedPrefix, target.back)
-				if err != nil {
-					return "", err
-				}
+				body = addHeaderLink(body, blockedPrefix, target.back)
 				body = journal(body, fmt.Sprintf("- %s note — %s: блокирует %s", timeStamp(), o.by, target.back))
 			}
 			return body, nil
@@ -372,10 +369,7 @@ func attachBlocks(t task, o options, out, errout io.Writer, targets []string) in
 		_, err = mutateTask(filepath.Dir(t.path), fresh.slug, func(current task) (string, error) {
 			body := current.body
 			if !slices.Contains(headerLinks(body, blocksPrefix), target.ref) {
-				body, err = addHeaderLink(body, blocksPrefix, target.ref)
-				if err != nil {
-					return "", err
-				}
+				body = addHeaderLink(body, blocksPrefix, target.ref)
 				body = journal(body, fmt.Sprintf("- %s note — %s: заблокирован %s", timeStamp(), o.by, target.ref))
 			}
 			return body, nil
@@ -416,12 +410,6 @@ func validateBlockAttachments(t task, o options, targets []string, errout io.Wri
 		target.back, err = ticketRef(target.root, sourceProject, t.slug)
 		if err != nil {
 			return nil, fail(errout, err)
-		}
-		if _, err = addHeaderLink(target.body, blockedPrefix, target.back); err != nil {
-			return nil, fail(errout, fmt.Errorf("target %s: %w", raw, err))
-		}
-		if _, err = addHeaderLink(t.body, blocksPrefix, target.ref); err != nil {
-			return nil, fail(errout, fmt.Errorf("source %s: %w", t.slug, err))
 		}
 		fresh, err := readTaskLocked(filepath.Dir(t.path), t.slug)
 		if err != nil {
@@ -661,11 +649,7 @@ func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, re
 	}
 	updated := neighbor.body
 	if blockPrioRank(source.prio) <= 1 && headerValue(updated, "Причина: ") == "" {
-		updated, err = setHeaderValue(updated, "Причина: ", "блокирует "+blockedRef)
-		if err != nil {
-			fmt.Fprintf(errout, "tk: warning: raise %s: %v\n", ref, err)
-			return "", err
-		}
+		updated = setHeaderValue(updated, "Причина: ", "блокирует "+blockedRef)
 	}
 	updated = journal(updated, fmt.Sprintf("- %s note — %s: приоритет %s → %s: блокирует %s", timeStamp(), o.by, normalizePrio(neighbor.prio), normalizePrio(source.prio), blockedRef))
 	if newPath != neighbor.path {

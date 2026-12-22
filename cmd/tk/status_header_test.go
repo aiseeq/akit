@@ -23,25 +23,19 @@ func TestHeaderFieldsStayInTheHeader(t *testing.T) {
 		}
 		return st + "|в работе"
 	}
-	must := func(body string, err error) string {
-		if err != nil {
-			t.Error(err)
-		}
-		return body
-	}
 	for name, c := range map[string]struct {
 		write func(string) string
 		read  func(string) string
 	}{
 		"status":   {func(s string) string { return setStatus(s, "в работе") }, status},
 		"executor": {func(s string) string { return setExecutor(s, "one") }, field("Исполнитель: ", "one")},
-		"reason":   {func(s string) string { return must(setHeaderValue(s, "Причина: ", "why")) }, field("Причина: ", "why")},
+		"reason":   {func(s string) string { return setHeaderValue(s, "Причина: ", "why") }, field("Причина: ", "why")},
 		"waiting":  {func(s string) string { return setWaiting(setStatus(s, "ждёт"), "reply") }, field("Ждёт: ", "reply")},
-		"kind":     {func(s string) string { return must(setJournalKind(setStatus(s, "открыт"))) }, field("Вид: ", "журнал")},
-		"link": {func(s string) string { return must(addHeaderLink(s, blocksPrefix, "other")) },
+		"kind":     {func(s string) string { return setHeaderValue(s, "Вид: ", "журнал") }, field("Вид: ", "журнал")},
+		"link": {func(s string) string { return addHeaderLink(s, blocksPrefix, "other") },
 			func(s string) string { return strings.Join(headerLinks(s, blocksPrefix), ",") + "|other" }},
 	} {
-		for _, header := range []string{"# T\n", "# T\n\nСтатус: открыт\n", "# T\n\nСтатус: открыт\nИсполнитель: two\nЖдёт: old\nПричина: old\n"} {
+		for _, header := range []string{"", "Без заголовка\n", "# T\n", "# T\n\nСтатус: открыт\n", "# T\n\nСтатус: открыт\nИсполнитель: two\nЖдёт: old\nПричина: old\n"} {
 			got := c.write(header + quotedFields)
 			if !strings.HasSuffix(got, quotedFields) || strings.Count(got, "## Описание") != 1 {
 				t.Errorf("%s: the section changed:\n%s", name, got)

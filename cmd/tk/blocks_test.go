@@ -1103,7 +1103,7 @@ func TestAttachmentPreflightsReverseReferenceForSetAndNew(t *testing.T) {
 	}
 }
 
-func TestAttachBlocksPreflightsSourceHeaderBeforeWritingTarget(t *testing.T) {
+func TestAttachBlocksLinksASourceWithoutHeader(t *testing.T) {
 	root, dir := blockTestProject(t)
 	sourcePath := filepath.Join(dir, "20260101-0000-MED-x.md")
 	sourceBody := "plain legacy content\n"
@@ -1116,15 +1116,14 @@ func TestAttachBlocksPreflightsSourceHeaderBeforeWritingTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errout bytes.Buffer
-	if code := attachBlocks(source, options{baseRoot: root, by: "tester"}, &out, &errout, []string{"t"}); code == 0 {
-		t.Fatal("source without insertion point accepted")
+	if code := attachBlocks(source, options{baseRoot: root, by: "tester"}, &out, &errout, []string{"t"}); code != 0 {
+		t.Fatalf("attach = %d %q", code, errout.String())
 	}
-	got, err := os.ReadFile(target.path)
-	if err != nil || strings.Contains(string(got), blockedPrefix) || strings.Contains(string(got), "блокирует x") {
-		t.Fatalf("target changed despite source insertion preflight: %s err=%v", got, err)
+	if got, err := os.ReadFile(target.path); err != nil || !slices.Equal(headerLinks(string(got), blockedPrefix), []string{"x"}) {
+		t.Errorf("target: %s err=%v", got, err)
 	}
-	if got, err := os.ReadFile(sourcePath); err != nil || string(got) != sourceBody {
-		t.Fatalf("source changed: %s err=%v", got, err)
+	if got, err := os.ReadFile(sourcePath); err != nil || !strings.HasPrefix(string(got), blocksPrefix+"t\n"+sourceBody) {
+		t.Errorf("source: %s err=%v", got, err)
 	}
 }
 

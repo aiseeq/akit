@@ -1348,12 +1348,8 @@ func validateNewBlockTargets(root, main string, o options, errout io.Writer) int
 		if err != nil {
 			return fail(errout, err)
 		}
-		target.back, err = ticketRef(target.root, root, o.id)
-		if err != nil {
+		if _, err = ticketRef(target.root, root, o.id); err != nil {
 			return fail(errout, err)
-		}
-		if _, err := addHeaderLink(target.body, blockedPrefix, target.back); err != nil {
-			return fail(errout, fmt.Errorf("target %s: %w", ref, err))
 		}
 	}
 	return 0
@@ -2784,16 +2780,9 @@ func waitIsDateAlone(value string) bool {
 	return ok && end == len(value)
 }
 
-// setWaiting leaves one Ждёт field in the header, right under Статус, wherever the earlier ones stood; a ticket
-// without Статус is left as it is.
+// setWaiting leaves one Ждёт field in the header, right under Статус, wherever the earlier ones stood.
 func setWaiting(s, value string) string {
-	if _, _, ok := taskstate.StatusLine(s); !ok {
-		return s
-	}
-	if set, err := setHeaderValue(removeWaiting(s), "Ждёт: ", value); err == nil {
-		return set
-	}
-	return s
+	return setHeaderValue(removeWaiting(s), "Ждёт: ", value)
 }
 
 func removeWaiting(s string) string {
@@ -3025,11 +3014,9 @@ func removeHeaderLine(s, prefix string) string {
 }
 
 func setExecutor(s, n string) string {
-	if set, err := setHeaderValue(s, "Исполнитель: ", n); err == nil {
-		return set
-	}
-	return s
+	return setHeaderValue(s, "Исполнитель: ", n)
 }
+
 func setStatus(s, n string) string {
 	line := "Статус: " + n
 	head, rest := taskstate.Header(s)
@@ -4340,11 +4327,7 @@ func transitionBody(body string, o *options, next string, _ io.Writer) (string, 
 	}
 	if o.cmd == "start" {
 		body = removeWaiting(body)
-		var err error
-		body, err = applyMetadata(body, *o)
-		if err != nil {
-			return "", err
-		}
+		body = applyMetadata(body, *o)
 	}
 	return body, nil
 }
@@ -4533,40 +4516,27 @@ func retaggedName(base string, o options) (string, error) {
 	return name + parsed.slug + ".md", nil
 }
 
-func applyMetadata(body string, o options) (string, error) {
+func applyMetadata(body string, o options) string {
 	if o.why == "" {
-		return body, nil
+		return body
 	}
-	updated, err := setHeaderValue(body, "Причина: ", o.why)
-	if err == nil {
-		recordUnmarkedHeader(o, o.why)
-	}
-	return updated, err
+	recordUnmarkedHeader(o, o.why)
+	return setHeaderValue(body, "Причина: ", o.why)
 }
 
-func setJournalKind(body string) (string, error) {
-	if _, _, ok := taskstate.StatusLine(body); !ok && !journalFromBody(body) {
-		return "", errors.New("ticket has no Статус line")
-	}
-	return setHeaderValue(body, "Вид: ", "журнал")
-}
-
-// setHeaderValue writes a field in the header: over its line, or under Статус, or under the title.
-func setHeaderValue(body, prefix, value string) (string, error) {
+// setHeaderValue writes a field in the header: over its line, or under Статус, or under the title, or first.
+func setHeaderValue(body, prefix, value string) string {
 	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
 	if i := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, prefix) }); i >= 0 {
 		lines[i] = prefix + value
-		return strings.Join(lines, "\n") + rest, nil
+		return strings.Join(lines, "\n") + rest
 	}
 	at, _, ok := taskstate.StatusLine(head)
 	if !ok {
-		at = titleLine(lines)
+		at = titleLine(lines) // -1 without a title
 	}
-	if at < 0 {
-		return "", fmt.Errorf("cannot insert %s: ticket has no title or status", strings.TrimSuffix(prefix, ": "))
-	}
-	return strings.Join(slices.Insert(lines, at+1, prefix+value), "\n") + rest, nil
+	return strings.Join(slices.Insert(lines, at+1, prefix+value), "\n") + rest
 }
 
 func moveMetadataAfterStatus(body string) string {
@@ -4615,10 +4585,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+strings.Join(names, ", "))
 	}
 	if o.journal {
-		body, err = setJournalKind(body)
-		if err != nil {
-			return fail(errout, err)
-		}
+		body = setHeaderValue(body, "Вид: ", "журнал")
 	}
 	newName, err := retaggedName(filepath.Base(t.path), o)
 	if err != nil {
@@ -4650,11 +4617,9 @@ func setTask(t task, o options, out, errout io.Writer) int {
 }
 
 func applySetFields(t task, o options) (string, error) {
-	body, err := applyMetadata(t.body, o)
-	if err != nil {
-		return "", err
-	}
+	body := applyMetadata(t.body, o)
 	if o.title != "" {
+		var err error
 		body, err = setTicketTitle(body, o.title)
 		if err != nil {
 			return "", err
@@ -4662,10 +4627,7 @@ func applySetFields(t task, o options) (string, error) {
 		body = journal(body, fieldChangeJournal(o.by, "заголовок", t.title, o.title))
 	}
 	if o.back != "" {
-		body, err = setRequester(body, o.back)
-		if err != nil {
-			return "", err
-		}
+		body = setRequester(body, o.back)
 		body = journal(body, fieldChangeJournal(o.by, "заказчик", headerValue(t.body, "Заказчик: "), o.back))
 	}
 	return body, nil
@@ -4675,7 +4637,7 @@ func fieldChangeJournal(actor, field, oldValue, newValue string) string {
 	return fmt.Sprintf("- %s %s — %s: %s → %s", time.Now().Format("2006-01-02 15:04"), field, actor, oldValue, newValue)
 }
 
-func setRequester(body, name string) (string, error) {
+func setRequester(body, name string) string {
 	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
 	found := false
@@ -4691,10 +4653,9 @@ func setRequester(body, name string) (string, error) {
 		kept = append(kept, line)
 	}
 	if !found {
-		edited, err := setHeaderValue(strings.Join(kept, "\n"), "Заказчик: ", name)
-		return edited + rest, err
+		return setHeaderValue(strings.Join(kept, "\n"), "Заказчик: ", name) + rest
 	}
-	return strings.Join(kept, "\n") + rest, nil
+	return strings.Join(kept, "\n") + rest
 }
 
 func setTicketTitle(body, title string) (string, error) {
