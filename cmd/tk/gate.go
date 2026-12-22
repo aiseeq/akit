@@ -164,20 +164,29 @@ func runGraftGate(path, root string, out *gateOutput, timeout time.Duration) (os
 // (by default under ~/.local/state), overwritten by the next gate of that ticket in that tree. The project name and
 // a hash of the tree root keep the same slug in two projects or worktrees apart.
 func gateLogPath(root, slug string) (string, error) {
+	dir, err := stateDir("gate")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(dir, fmt.Sprintf("%s-%x-%s.log", filepath.Base(root), sum[:4], slug)), nil
+}
+
+// stateDir is a folder of tk under $XDG_STATE_HOME (by default ~/.local/state), created when absent.
+func stateDir(name string) (string, error) {
 	dir := os.Getenv("XDG_STATE_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("find graft gate output directory: %w", err)
+			return "", fmt.Errorf("find the state directory: %w", err)
 		}
 		dir = filepath.Join(home, ".local", "state")
 	}
-	dir = filepath.Join(dir, "tk", "gate")
+	dir = filepath.Join(dir, "tk", name)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return "", fmt.Errorf("create graft gate output directory: %w", err)
+		return "", fmt.Errorf("create the state directory: %w", err)
 	}
-	sum := sha256.Sum256([]byte(root))
-	return filepath.Join(dir, fmt.Sprintf("%s-%x-%s.log", filepath.Base(root), sum[:4], slug)), nil
+	return dir, nil
 }
 
 // gateFailNote journals a red gate under the folder lock: the ticket stays open, the check is still visible.

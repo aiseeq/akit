@@ -298,6 +298,7 @@ after an independent review.
     tk done fix-login --check 'graft gate' --by reviewer
     tk archive                         # closed tickets older than 14 days
     tk archive --root DIR              # archive tasks in DIR and its first-level repositories
+    tk checks --since 7d               # what the draft checks answered
 
 In a linked worktree of a repository whose main tree ignores `docs/tasks/`, `tk` uses the main tree's
 `docs/tasks/`, so every branch sees the same tickets; plan checks and glint still run in the current
@@ -331,6 +332,18 @@ project, and a project of its own named `docs` is a repository or has its own `d
 repository's exclude file when needed.
 
 `tk new` and `tk start` name the next step on stderr; stdout stays what scripts read.
+
+A draft can be judged before it becomes work. `$XDG_CONFIG_HOME/akit/draft-check.json` (by default under `~/.config`) names the command:
+`{"command": ["~/bin/judge"], "roots": ["~/git"], "since": "2026-01-01T00:00:00Z", "timeout": "5m"}`. `roots` are compared with the real
+path of the ticket folder; tickets created before `since` are left alone by `tk start`. Without the file nothing is checked, and a broken one gives a warning. The command gets
+`{"project", "slug", "title", "text", "previous": {"draft", "remarks"}}` on standard input and prints
+`{"verdict": "publish|fix|question|fix+question", "summary", "remarks": [{"kind": "fix|question", "reason", "place", "text", "source", "replacement", "options", "recommendation", "to": "master|admin|user|mgmt", "blocks"}], "model"}`;
+`previous` comes only with a draft it has returned before. On `fix` `tk new` creates nothing, `tk start` and `tk transfer` refuse, with exit code 5 and the remarks on stderr;
+the draft of `tk new` stays in `$XDG_STATE_HOME/tk/drafts`. A question goes to the journal: `tk start` repeats it and `tk transfer` refuses until a note that begins with `ответ`.
+`--despite 'NAME: WHY'` goes on with a returned draft by the decision of NAME, who is not the author. A command that fails, prints something else, exceeds the timeout or is interrupted
+does not hold the work: the journal gets `не проверена` with the reason. CRIT tickets go first and are checked after; journals, empty stubs and calls outside a session are not checked.
+`tk start` checks a ticket not yet begun when its statement has no verdict: every section but the plan and the journal counts. `tk checks [--since 7d] [--json]` counts the answers, the questions by
+recipient, the decisions against the check, the tickets that went without one and the time of an answer.
 
 Use `tk new --journal` or `tk set ID --journal` to mark a journal ticket; it stays out of `tk next`
 until a wait deadline is due or a ticket named by its wait condition or blocker is closed. Queue gates use `open_by_root` in `gate.json`, keyed by absolute project

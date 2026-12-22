@@ -95,6 +95,13 @@ func taskCommandPath(main, filename string) (string, bool, error) {
 func runBoundedCommand(path string, args []string, stdin []byte, timeout time.Duration) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	_, stdout, stderr, err := runContextCommand(ctx, path, args, stdin)
+	return stdout, stderr, err
+}
+
+// runContextCommand runs a command in its own process group until ctx ends; the command is returned for a caller that
+// also takes down what it left behind.
+func runContextCommand(ctx context.Context, path string, args []string, stdin []byte) (*exec.Cmd, []byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = filepath.Dir(path)
 	cmd.Stdin = bytes.NewReader(stdin)
@@ -102,7 +109,7 @@ func runBoundedCommand(path string, args []string, stdin []byte, timeout time.Du
 	cmd.WaitDelay = 500 * time.Millisecond
 	var cancelDegraded bool
 	if err := cancelByStopWithObserver(cmd, 0, syscall.SIGKILL, func(degraded bool, _ error) { cancelDegraded = degraded }); err != nil {
-		return nil, nil, err
+		return cmd, nil, nil, err
 	}
 	var stdout, stderr cappedBuffer
 	cmd.Stdout = &stdout
@@ -112,18 +119,18 @@ func runBoundedCommand(path string, args []string, stdin []byte, timeout time.Du
 		fmt.Fprintln(os.Stderr, degradedStopWarning)
 	}
 	if stdout.overflow || stderr.overflow {
-		return nil, stderr.Bytes(), errors.New("output over 1 MiB")
+		return cmd, nil, stderr.Bytes(), errors.New("output over 1 MiB")
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
-		return nil, stderr.Bytes(), commandFailure(errors.New("command did not exit"), stderr.String())
+		return cmd, nil, stderr.Bytes(), commandFailure(errors.New("command did not exit"), stderr.String())
 	}
 	if ctx.Err() != nil {
-		return nil, stderr.Bytes(), commandFailure(errors.New("command timed out"), stderr.String())
+		return cmd, nil, stderr.Bytes(), commandFailure(errors.New("command timed out"), stderr.String())
 	}
 	if err != nil {
-		return nil, stderr.Bytes(), commandFailure(fmt.Errorf("run command: %w", err), stderr.String())
+		return cmd, nil, stderr.Bytes(), commandFailure(fmt.Errorf("run command: %w", err), stderr.String())
 	}
-	return stdout.Bytes(), stderr.Bytes(), nil
+	return cmd, stdout.Bytes(), stderr.Bytes(), nil
 }
 
 func runTaskSource(path, project string) ([]externalTask, int, string, bool) {

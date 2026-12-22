@@ -56,6 +56,9 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if taskstate.ClosedStatus(t.status) || isJournal(t) {
 		return transferError(errout, t.path, "ticket status or kind does not allow transfer")
 	}
+	if code := refuseChangedDraft(t, o, errout); code != 0 {
+		return code
+	}
 	project := o.mainRoot
 	if project == "" {
 		project = o.baseRoot

@@ -1,5 +1,6 @@
 // tk — учёт задач в docs/tasks репозитория.
-// Коды выхода: 0 — успех, 1 — задача не найдена или действие отклонено, 2 — ошибка вызова или ввода-вывода.
+// Коды выхода: 0 — успех, 1 — задача не найдена или действие отклонено, 2 — ошибка вызова или ввода-вывода,
+// 5 — черновик возвращён на правку.
 package main
 
 import (
@@ -40,7 +41,7 @@ import (
 const usage = `tk — track repository tasks in docs/tasks.
 
 Usage:
-  tk new SLUG [--prio CRIT|HIGH|MED|MEDIUM|LOW] [--diff DO|HUNT|ARCH] [--why TEXT] [--to PROJECT] [--back SESSION] [--title TEXT] [--by NAME] [--journal] [--text FILE|-] [--blocks ID]
+  tk new SLUG [--prio CRIT|HIGH|MED|MEDIUM|LOW] [--diff DO|HUNT|ARCH] [--why TEXT] [--to PROJECT] [--back SESSION] [--title TEXT] [--by NAME] [--journal] [--text FILE|-] [--blocks ID] [--despite 'NAME: WHY']
   tk set ID [--prio P] [--diff D] [--why TEXT] [--title TEXT] [--back NAME] [--by NAME] [--journal] [--text FILE|-] [--blocks ID] [--unblocks ID]
   tk set JIRA-123 --unblocks ID
   tk ls [--all] [--status STATUS] [--slug PREFIX] [--root DIR] [--by NAME] [--due] [--json]
@@ -52,11 +53,11 @@ Usage:
   tk unskip ID NAME [--why TEXT] [--by NAME]   return a skipped plan item; its command stays as added
   tk check ID [--timeout D]
   tk lint [--root DIR]
-  tk start ID [--by NAME] [--prio P] [--diff D] [--why TEXT] [--take] [--reopen]
+  tk start ID [--by NAME] [--prio P] [--diff D] [--why TEXT] [--take] [--reopen] [--despite 'NAME: WHY']
   tk next [--by NAME] [--json]
   tk external --json   the project's whole task source, no gates and no local tickets
   tk guide             краткая справка по зависимостям и ожиданию
-  tk transfer ID --estimate TIME [--parent KEY] [--by NAME]
+  tk transfer ID --estimate TIME [--parent KEY] [--by NAME] [--despite 'NAME: WHY']
   tk wait ID --until TEXT [--by NAME]
   tk review ID [--by NAME] [--note TEXT]
   tk done ID [--check TEXT] [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
@@ -64,6 +65,7 @@ Usage:
   tk release ID [--why TEXT] [--by NAME]
   tk show ID [--json] [--section NAME ... | --tail N | --head]
   tk archive [--older DURATION] [--root DIR]
+  tk checks [--since DURATION] [--json]   what the draft checks answered and which tickets went without one
 
 Flags:
   --prio P       new/set/start: CRIT, HIGH, MED, MEDIUM, or LOW (new default MED)
@@ -85,7 +87,7 @@ Flags:
   --all          ls: include closed tickets
 
   --due          ls: show waits whose deadline passed or whose date is missing
-  --json         ls: output JSON array with can_take, actors, and next_rank; next_rank uses --by or project master; show: ticket and journal JSON; next: top ticket JSON
+  --json         ls: output JSON array with can_take, actors, and next_rank; next_rank uses --by or project master; show: ticket and journal JSON; next: top ticket JSON; checks: the counts as JSON
   --status S     ls: show only status S
   --slug PREFIX  ls: show only slugs starting with PREFIX (case-insensitive)
   --root DIR     ls/lint/archive: scan DIR and its first-level repositories
@@ -106,6 +108,9 @@ Flags:
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
+  --despite TEXT new/start/transfer: 'NAME: WHY', go on with a draft the check returned; NAME is who decided so (the
+                 project's master or the admin), not the author. Taken only after the check returned this very draft
+  --since D      checks: only the last D (default 7d; supports Go durations and d)
   --take         start: take a ticket assigned to another session
   --reopen       start: explicitly reopen a closed ticket
   --add TEXT     plan: add a named command to the ticket plan (required)
@@ -116,15 +121,20 @@ Flags:
   --timeout D    check, done: warn when each plan command has run this long, done: also graft gate (default 8m); keep waiting
                  Ctrl+C stops the current command and tk check/done.
 
+Draft check: with $XDG_CONFIG_HOME/akit/draft-check.json {"command": [...], "roots": [...], "since": "RFC3339",
+"timeout": "5m"} the command judges the draft of tk new, tk start and tk transfer called from a session, in ticket
+folders under roots; tk guide tells the rules. The file is absent: nothing is checked.
+
 show wraps lines longer than 150 characters at spaces (continuation indented
 by two more spaces, ` + "```" + ` blocks as is); the ticket file keeps them whole.
 
 Statuses: открыт, в работе, ждёт, на проверке, готово, отклонён.
-Exit: 0 success, 1 not found or declined, 2 usage or I/O error.
+Exit: 0 success, 1 not found or declined, 2 usage or I/O error, 5 the draft is returned for rework.
 `
 const (
 	exitNone  = 1
 	exitUsage = 2
+	exitDraft = 5
 	dirMode   = 0755
 	fileMode  = 0644
 )
@@ -177,6 +187,10 @@ type options struct {
 	// noGate is the reason of tk done --no-gate; noGateSet tells an empty reason from an absent flag.
 	noGate    string
 	noGateSet bool
+	since     time.Duration
+	// despite is «NAME: WHY» of --despite; draftNote is the check's note for the journal of a new ticket; draftHash is
+	// the statement a start or a transfer was let through with.
+	despite, draftNote, draftHash string
 }
 
 // planLimit — предел пункта плана: --timeout или умолчание.
@@ -334,7 +348,7 @@ func parseArgs(a []string) (options, error) {
 
 // validateOneLine — текст для строки журнала или заголовка должен быть однострочным.
 func validateOneLine(o options) error {
-	for _, f := range []struct{ flag, value string }{{"note", o.note}, {"--title", o.title}, {"--check", o.check}, {"--no-gate", o.noGate}, {"--why", o.why}, {"--back", o.back}, {"--until", o.until}, {"--add", o.add}, {"--repin", o.repin}} {
+	for _, f := range []struct{ flag, value string }{{"note", o.note}, {"--title", o.title}, {"--check", o.check}, {"--no-gate", o.noGate}, {"--why", o.why}, {"--back", o.back}, {"--until", o.until}, {"--add", o.add}, {"--repin", o.repin}, {"--despite", o.despite}} {
 		if strings.ContainsFunc(f.value, notInLine) {
 			return fmt.Errorf("%s must be one line", f.flag)
 		}
@@ -572,10 +586,10 @@ func parseNoGateOption(args []string, i *int, o *options) error {
 }
 
 // ownParsers — options with their own value rules.
-var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption}
+var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption, "--since": parseSinceOption}
 
 func parseOptions(args []string, o *options) ([]string, error) {
-	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent}
+	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--despite": &o.despite}
 	flags := map[string]func(){"--all": func() { o.all = true }, "--due": func() { o.due = true }, "--json": func() { o.json = true }, "--required": func() { o.required = true }, "--take": func() { o.take = true }, "--reopen": func() { o.reopen = true }, "--journal": func() { o.journal = true }, "--head": func() { o.head = true }}
 	var pos []string
 	seen := map[string]bool{}
@@ -653,7 +667,7 @@ func validateCommand(o *options, pos []string) error {
 }
 
 func validateCommandFlags(o *options) error {
-	checks := []func(*options) error{validateTakeFlag, validateReopenFlag, validateDestinationFlags, validateJournalFlag, validateTextFlag, validatePriorityFlags, validateWhyFlag, validateJSONFlag}
+	checks := []func(*options) error{validateTakeFlag, validateReopenFlag, validateDestinationFlags, validateJournalFlag, validateTextFlag, validatePriorityFlags, validateWhyFlag, validateJSONFlag, validateDraftFlags}
 	for _, check := range checks {
 		if err := check(o); err != nil {
 			return err
@@ -746,8 +760,8 @@ func validateJSONFlag(o *options) error {
 	if err := validateShowFlags(o); err != nil {
 		return err
 	}
-	if o.json && o.cmd != "ls" && o.cmd != "show" && o.cmd != "next" && o.cmd != "external" {
-		return errors.New("--json: flag only for ls, show, next, or external")
+	if o.json && o.cmd != "ls" && o.cmd != "show" && o.cmd != "next" && o.cmd != "external" && o.cmd != "checks" {
+		return errors.New("--json: flag only for ls, show, next, external, or checks")
 	}
 	return nil
 }
@@ -808,9 +822,9 @@ func validateSimpleCommand(o *options, pos []string) error {
 		o.id = pos[0]
 	}
 	switch o.cmd {
-	case "guide":
+	case "guide", "checks":
 		if len(pos) != 0 {
-			return errors.New("guide takes no arguments")
+			return fmt.Errorf("%s takes no arguments", o.cmd)
 		}
 		return nil
 	case "new":
@@ -1050,10 +1064,23 @@ func duration(s string) (time.Duration, error) {
 	}
 	return d, nil
 }
-func run(o options, out, errout io.Writer) int {
-	if o.cmd == "guide" {
+
+// runWithoutTickets runs the commands that need neither a session nor a ticket folder.
+func runWithoutTickets(o options, out, errout io.Writer) (int, bool) {
+	switch o.cmd {
+	case "guide":
 		fmt.Fprint(out, guideText)
-		return 0
+		return 0, true
+	case "checks":
+		return printChecks(o, out, errout), true
+	default:
+		return 0, false
+	}
+}
+
+func run(o options, out, errout io.Writer) int {
+	if code, handled := runWithoutTickets(o, out, errout); handled {
+		return code
 	}
 	if code := prepareActor(&o, errout); code != 0 {
 		return code
@@ -1240,6 +1267,23 @@ const guideText = `Зависимости
   открытый заново, — до закрытия.
   tk start ID снимает ожидание; закрытый тикет требует явного tk start ID --reopen.
   Переоткрытие записывается в журнал; остальные переходы по закрытому тикету отказывают.
+
+Проверка черновика
+  Идёт, когда есть настройка ~/.config/akit/draft-check.json, а tk вызван из сессии: команда
+  из настройки читает постановку и отвечает «публиковать», «исправить» или «вопрос».
+  Журналы, пустые заготовки и папки тикетов вне корней настройки не проверяются.
+  Исправить: tk new не создаёт тикет, tk start его не начинает, tk transfer не переносит; код выхода 5,
+  в stderr — замечания. Черновик tk new лежит в $XDG_STATE_HOME/tk/drafts: поправь и повтори команду.
+  У готового тикета выходов три: tk set ID --text FILE, tk reject ID --why TEXT, --despite.
+  Не согласен — решает мастер проекта, а если автор он сам — админ; его решение передаёт
+  --despite "ИМЯ: причина", и только после ответа «исправить» на этот же черновик.
+  Вопрос: тикет создан, вопрос записан в журнал. Отнеси его, кому сказано; пункты, которые его ждут,
+  не делай до ответа. Ответ — tk note ID "ответ: …"; без него tk start повторяет вопрос,
+  а tk transfer отказывает.
+  tk start проверяет тикет без пометки о проверке и тот, чью постановку с тех пор изменили (План и журнал
+  не в счёт); начатую работу не останавливает. CRIT не ждёт: итог дописывается в журнал.
+  Проверяющий не ответил или вызов прервали — работа идёт, в журнале пометка «не проверена» с причиной.
+  tk checks — сколько черновиков проверено, с каким ответом и что вышло без проверки.
 `
 
 // externalAtBase needs no ticket folder: a project without docs/tasks can have
@@ -1276,7 +1320,7 @@ func runAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if code, handled := runBaseCommand(root, dir, o, out, errout); handled {
 		return code
 	}
-	return runLockedCommand(root, dir, o, out, errout)
+	return runWithDraftCheck(dir, o, errout, func(o options) int { return runLockedCommand(root, dir, o, out, errout) })
 }
 
 func runBaseCommand(root, dir string, o options, out, errout io.Writer) (int, bool) {
@@ -1336,7 +1380,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if err := prepareTaskDirectory(root, main); err != nil {
 		return fail(errout, err)
 	}
-	return createAtBaseTask(root, dir, main, o, out, errout)
+	return createWithDraftCheck(dir, main, o, errout, func(o options) int { return createAtBaseTask(root, dir, main, o, out, errout) })
 }
 
 // mainProject: a path in a repository leads to its main tree whatever the tickets are.
@@ -1567,6 +1611,9 @@ func finishLockedCommand(code int, dir string, t task, o options, out, errout, r
 	}
 	if code == 0 && (o.cmd == "done" || o.cmd == "reject") {
 		code = closeBlockRelations(t, o, out, errout, code)
+	}
+	if code == 0 && (o.cmd == "done" || o.cmd == "review") {
+		logUncheckedWork(t, o, errout)
 	}
 	if o.cmd == "done" && code == 0 {
 		hintNext(t, dir, o, out, errout)
@@ -2119,44 +2166,13 @@ func create(root, dir string, o options, out, errout io.Writer) int {
 		return fail(errout, e)
 	}
 	defer release()
-	ts, e := load(dir)
-	if e != nil {
-		return fail(errout, e)
-	}
-	for i := range ts {
-		t := ts[i]
-		if matchesID(t, o.id) {
-			fmt.Fprintf(errout, "tk: task %q already exists\n", o.id)
-			return exitNone
-		}
+	if code := refuseTakenName(dir, o.id, errout); code != 0 {
+		return code
 	}
 	now := time.Now()
-	title := o.title
-	if title == "" {
-		title = o.id
-	}
-	// Исполнителя ставит start: автор тикета часто его же и проверяет.
-	meta := ""
-	if o.why != "" {
-		meta += "Причина: " + o.why + "\n"
-	}
-	if o.back != "" {
-		meta += "Заказчик: " + o.back + "\n"
-	}
-	if o.journal {
-		meta += "Вид: журнал\n"
-	}
-	body := fmt.Sprintf("# %s\n\nСтатус: открыт\n%s\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- %s открыт — %s\n",
-		title, meta, now.Format("2006-01-02 15:04"), o.by)
-	missingWhy := requiresWhyForPromotion("LOW", o.prio) && strings.TrimSpace(o.why) == ""
-	if missingWhy {
-		body = journal(body, "- "+now.Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
-	}
-	if o.text != "" {
-		body = fillTicket(body, o.text)
-	}
-	if err := validatePlanSection(body); err != nil {
-		return fail(errout, err)
+	body, missingWhy, e := newTicketBody(o, now)
+	if e != nil {
+		return fail(errout, e)
 	}
 	name := now.Format("20060102-1504") + "-" + o.prio + "-"
 	if o.diff != "" {
@@ -2180,6 +2196,52 @@ func create(root, dir string, o options, out, errout io.Writer) int {
 	fmt.Fprintln(out, createdPath)
 	fmt.Fprintln(errout, hintAfterNew(o, createdPath, body))
 	return 0
+}
+
+func refuseTakenName(dir, id string, errout io.Writer) int {
+	ts, e := load(dir)
+	if e != nil {
+		return fail(errout, e)
+	}
+	for i := range ts {
+		if matchesID(ts[i], id) {
+			fmt.Fprintf(errout, "tk: task %q already exists\n", id)
+			return exitNone
+		}
+	}
+	return 0
+}
+
+// newTicketBody is the text of a ticket tk new writes; missingWhy tells that its priority needs a reason.
+func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err error) {
+	title := o.title
+	if title == "" {
+		title = o.id
+	}
+	// Исполнителя ставит start: автор тикета часто его же и проверяет.
+	meta := ""
+	if o.why != "" {
+		meta += "Причина: " + o.why + "\n"
+	}
+	if o.back != "" {
+		meta += "Заказчик: " + o.back + "\n"
+	}
+	if o.journal {
+		meta += "Вид: журнал\n"
+	}
+	body = fmt.Sprintf("# %s\n\nСтатус: открыт\n%s\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- %s открыт — %s\n",
+		title, meta, now.Format("2006-01-02 15:04"), o.by)
+	missingWhy = requiresWhyForPromotion("LOW", o.prio) && strings.TrimSpace(o.why) == ""
+	if missingWhy {
+		body = journal(body, "- "+now.Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
+	}
+	if o.draftNote != "" {
+		body = journal(body, journalNoteLine(now.Format("2006-01-02 15:04"), draftActor, o.draftNote))
+	}
+	if o.text != "" {
+		body = fillTicket(body, o.text)
+	}
+	return body, missingWhy, validatePlanSection(body)
 }
 
 // hintAfterNew and hintAfterStart name the next step on stderr: stdout of tk new
@@ -4117,6 +4179,9 @@ func transition(t task, o options, out, errout io.Writer) int {
 	if code, handled := guardStart(t, o, out, errout); handled {
 		return code
 	}
+	if code := refuseChangedDraft(t, o, errout); code != 0 {
+		return code
+	}
 	if o.cmd == "wait" {
 		if incompleteDatedMinute(o.until) {
 			fmt.Fprintln(errout, "tk: --until has an incomplete minute; use a complete time such as 12:30")
@@ -4261,6 +4326,7 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 	fmt.Fprintf(out, "%s %s\n", t.slug, next)
 	if o.cmd == "start" {
 		fmt.Fprintln(errout, hintAfterStart(t, body, newPath))
+		printOpenQuestions(t.slug, body, errout)
 	}
 	if missingAcceptance {
 		recordAdvice(o, "tk: нужен непустой раздел «Приёмка» или «Чем проверить»; добавь или заполни его через tk set "+t.slug+" --text FILE|-")
@@ -4279,6 +4345,7 @@ func guardStart(t task, o options, out, errout io.Writer) (int, bool) {
 	if strings.EqualFold(owner, o.by) && o.prio == "" && o.diff == "" && o.why == "" {
 		fmt.Fprintf(out, "%s %s\n", t.slug, t.status)
 		fmt.Fprintln(errout, hintAfterStart(t, t.body, t.path))
+		printOpenQuestions(t.slug, t.body, errout)
 		return 0, true
 	}
 	if owner != "" && !strings.EqualFold(owner, o.by) && !o.take {

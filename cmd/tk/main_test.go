@@ -28,7 +28,19 @@ func TestMain(m *testing.M) {
 	if err := proc.BecomeChildSubreaper(); err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	// The draft check of this machine must not judge the tickets of the tests.
+	config, err := os.MkdirTemp("", "tk-config-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", config); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(config); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
 }
 
 func TestTaskReposMissingRootIsError(t *testing.T) {
