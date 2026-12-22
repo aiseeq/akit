@@ -22,6 +22,25 @@ import (
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
+// TestMain gives every test an idle machine. With the real load average a busy machine leaves one SQL slot, the
+// queries of a call wait for each other, and tests that measure time fail.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "tl-idle-proc-")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "loadavg"), []byte("0.10 0.10 0.10 1/99 1"), 0o600)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
+		os.Exit(1)
+	}
+	dbProcRoot = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
+	}
+	os.Exit(code)
+}
+
 func slotEnv(t *testing.T, n int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,8 +53,9 @@ func slotEnv(t *testing.T, n int) {
 	if err := os.WriteFile(filepath.Join(dir, "akit", "pressure.yaml"), []byte("runnable: 7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	before := dbProcRoot
 	dbProcRoot = dir
-	t.Cleanup(func() { dbProcRoot = "/proc" })
+	t.Cleanup(func() { dbProcRoot = before })
 	setLoad(t, "1 2 3 2/99 1")
 }
 
