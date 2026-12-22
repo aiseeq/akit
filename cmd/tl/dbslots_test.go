@@ -25,9 +25,17 @@ import (
 // TestMain gives every test an idle machine. With the real load average a busy machine leaves one SQL slot, the
 // queries of a call wait for each other, and tests that measure time fail.
 func TestMain(m *testing.M) {
+	const shared = "TL_TEST_IDLE_PROC" // a test process started by a test may be killed: the directory is its parent's
+	if dir := os.Getenv(shared); dir != "" {
+		dbProcRoot = dir
+		os.Exit(m.Run())
+	}
 	dir, err := os.MkdirTemp("", "tl-idle-proc-")
 	if err == nil {
-		err = os.WriteFile(filepath.Join(dir, "loadavg"), []byte("0.10 0.10 0.10 1/99 1"), 0o600)
+		err = os.WriteFile(filepath.Join(dir, "loadavg"), []byte("0.10 0.10 0.10 0/99 1"), 0o600)
+	}
+	if err == nil {
+		err = os.Setenv(shared, dir)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
