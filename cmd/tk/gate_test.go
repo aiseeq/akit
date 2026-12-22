@@ -15,7 +15,7 @@ import (
 )
 
 // gateRepo — проект в git с .graft.yaml и тикетом на проверке; graft в PATH — заглушка, которая пишет каталог,
-// аргументы и GRAFT_MODULES_HOLD в calls и затем исполняет script.
+// аргументы в calls и затем исполняет script.
 type gateRepo struct {
 	root, dir, path, calls string
 }
@@ -43,7 +43,7 @@ func newGateRepo(t *testing.T, ticket, script string) gateRepo {
 	// The project predates the ticket (opened 2020-01-01 12:00): its first commit is not the ticket's work.
 	gitBefore(t, r.root, "commit", "-qm", "synthetic project")
 	bin := filepath.Join(base, "bin")
-	writeTestFile(t, filepath.Join(bin, "graft"), "#!/bin/sh\necho \"$PWD $* HOLD=$GRAFT_MODULES_HOLD\" >>'"+r.calls+"'\n"+script)
+	writeTestFile(t, filepath.Join(bin, "graft"), "#!/bin/sh\necho \"$PWD $*\" >>'"+r.calls+"'\n"+script)
 	if err := os.Chmod(filepath.Join(bin, "graft"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -85,15 +85,15 @@ func (r gateRepo) gateCalls(t *testing.T) string {
 	return string(b)
 }
 
-func TestDoneGreenGateClosesTicketWithoutModuleRaise(t *testing.T) {
+func TestDoneGreenGateClosesTicket(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 0\n")
 	writeTestFile(t, filepath.Join(r.root, "main.go"), "package main\n\nfunc main() {}\n")
 	code, stderr, body := r.done(t, options{})
 	if code != 0 || !strings.Contains(body, "Статус: готово") {
 		t.Fatalf("green gate: code=%d stderr=%q body=%q", code, stderr, body)
 	}
-	if calls := r.gateCalls(t); calls != r.root+" gate HOLD=1\n" {
-		t.Fatalf("graft calls = %q, want one gate in %s with GRAFT_MODULES_HOLD=1", calls, r.root)
+	if calls := r.gateCalls(t); calls != r.root+" gate\n" {
+		t.Fatalf("graft calls = %q, want one gate in %s", calls, r.root)
 	}
 	if !strings.Contains(body, "готово — reviewer: synthetic check; graft gate: ok, ") {
 		t.Fatalf("done line lacks the gate result: %s", body)
@@ -333,7 +333,10 @@ func TestHelpAndGuideDescribeDoneGate(t *testing.T) {
 	if code := runMain([]string{"guide"}, time.Now(), &guide, &errOut); code != 0 {
 		t.Fatalf("tk guide code=%d stderr=%q", code, errOut.String())
 	}
-	for _, want := range []string{"graft gate", "GRAFT_MODULES_HOLD=1", ".graft.yaml", "$XDG_STATE_HOME/tk/gate/", "SIGTERM", "--no-gate TEXT"} {
+	if !strings.Contains(help.String(), "cache in about a second") || !strings.Contains(guide.String(), "берёт из кэша") {
+		t.Errorf("tk -h and tk guide should both say that a tree already passed is answered from the cache")
+	}
+	for _, want := range []string{"graft gate", ".graft.yaml", "$XDG_STATE_HOME/tk/gate/", "SIGTERM", "--no-gate TEXT"} {
 		if !strings.Contains(help.String(), want) || !strings.Contains(guide.String(), want) {
 			t.Errorf("tk -h and tk guide should both mention %q", want)
 		}
@@ -378,5 +381,29 @@ func TestNoGateRejectsFlagAsReason(t *testing.T) {
 	o, err := parseArgs(args)
 	if err == nil || !strings.Contains(err.Error(), "--no-gate needs a reason") {
 		t.Fatalf("parseArgs(%q) = no-gate %q, error %v; want a --no-gate reason error", args, o.noGate, err)
+	}
+}
+
+// A full reference to the caller's own project closes the ticket there, but the gate checks the caller's worktree.
+func TestDoneByFullReferenceGatesCallerWorktree(t *testing.T) {
+	r := newGateRepo(t, gateTicket, "test ! -e broken\n")
+	wt := filepath.Join(filepath.Dir(r.root), "wt")
+	gitTest(t, r.root, "worktree", "add", "-q", wt, "-b", "feature")
+	writeTestFile(t, filepath.Join(wt, "broken"), "x\n")
+	done := func(from string) (int, string) {
+		t.Helper()
+		t.Chdir(from)
+		var out, errOut bytes.Buffer
+		code := run(options{cmd: "done", id: "../proj/change", by: "reviewer", check: "synthetic check"}, &out, &errOut)
+		return code, errOut.String()
+	}
+	if code, stderr := done(wt); code == 0 || strings.Contains(read(t, r.path), "Статус: готово") {
+		t.Fatalf("closed past a red gate of the worktree: code %d, %s", code, stderr)
+	}
+	if calls := read(t, r.calls); calls != wt+" gate\n" {
+		t.Fatalf("graft calls = %q, want one gate in the worktree %s", calls, wt)
+	}
+	if code, stderr := done(r.dir); code != 0 || !strings.Contains(read(t, r.path), "Статус: готово") {
+		t.Fatalf("not closed from the main tree: code %d, %s", code, stderr)
 	}
 }

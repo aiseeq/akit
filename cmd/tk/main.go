@@ -93,11 +93,12 @@ Flags:
   --check TEXT   done: describe independent verification (a missing check is reported)
   --doer NAME    done: specify the executor of an older ticket
   --glint-debt S done: link findings to an open ticket; .glint-baseline reports new findings
-                 done runs the plan, then graft gate (GRAFT_MODULES_HOLD=1, go.mod stays as is) when the
-                 project has .graft.yaml, then glint -s low. A red gate keeps the ticket open: stderr names
+                 done runs the plan, then graft gate when the project has .graft.yaml,
+                 then glint -s low, in the worktree tk is called from. A red gate keeps the ticket open: stderr names
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
                  "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate runs on
-                 every done in such a project; the done line gets "graft gate: ok" and its time.
+                 every done in such a project; on a clean tree that has already passed, graft answers from its
+                 cache in about a second. The done line gets "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
@@ -1040,7 +1041,12 @@ func run(o options, out, errout io.Writer) int {
 		return runRootScan(o, out, errout)
 	}
 	// show reads a ticket of another repository by its path, the archive too
+	var callerRoot, callerMain string // the code tree tk was called from and the main tree of its repository
 	if strings.Contains(o.id, "/") && (o.cmd != "show" || strings.Count(o.id, "/") < 2) {
+		var err error
+		if callerRoot, _, callerMain, _, err = resolveTaskBase(); err != nil {
+			return fail(errout, err)
+		}
 		id, err := enterProject(o.id)
 		if err != nil {
 			return fail(errout, err)
@@ -1069,6 +1075,11 @@ func run(o options, out, errout io.Writer) int {
 	// основное дерево не отслеживает, общие для всех его worktree.
 	o.baseRoot = root
 	o.mainRoot = main
+	if main != "" && callerMain == main && (o.cmd == "done" || o.cmd == "check") {
+		// A reference to the caller's own project names the ticket, not the code: the work under check is in
+		// the worktree the command was called from.
+		o.baseRoot = callerRoot
+	}
 	if shared, err := sharedTaskRoot(root, main); err != nil {
 		return fail(errout, err)
 	} else if shared != "" {
@@ -1124,8 +1135,9 @@ const guideText = `Зависимости
   tk check и tk done ждут выполнения пунктов плана без верхнего предела.
   --timeout задаёт срок предупреждения в stderr; команда продолжает работу. Если команда зависла,
   нажмите Ctrl+C: tk остановит её группу процессов и завершит текущий check/done.
-  tk done в проекте с .graft.yaml после плана запускает graft gate (GRAFT_MODULES_HOLD=1: go.mod
-  не меняется), затем glint. Очередь машины — не ошибка: tk done ждёт гейт так же без предела
+  tk done в проекте с .graft.yaml после плана запускает graft gate, затем glint —
+  в том рабочем дереве, откуда вызван. Чистое дерево, которое гейт уже прошло, graft берёт из кэша
+  примерно за секунду. Очередь машины — не ошибка: tk done ждёт гейт так же без предела
   и коротко повторяет в stderr строку graft о том, чего тот ждёт, когда меняется суть ожидания.
   Ctrl+C или SIGTERM останавливает всю группу процессов гейта. Красный гейт оставляет тикет
   открытым: в stderr итог и файл с выводом гейта $XDG_STATE_HOME/tk/gate/ПРОЕКТ-ХЕШ-SLUG.log,

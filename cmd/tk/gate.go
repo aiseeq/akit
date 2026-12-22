@@ -52,8 +52,7 @@ type doneChecks struct {
 
 // graftGate runs the project's full check before a ticket closes: graft gate in the code tree when its root has
 // .graft.yaml, on every done. Nothing guesses whether the ticket touched code: only an explicit --no-gate TEXT
-// skips it. Module raises are held (GRAFT_MODULES_HOLD=1), so closing a ticket leaves go.mod and go.sum as they
-// are. It returns the text for the done line; a red or interrupted gate returns a nonzero code and a short summary.
+// skips it. It returns the text for the done line; a red or interrupted gate returns a nonzero code and a short summary.
 func graftGate(root string, t *task, o options, errout io.Writer) (string, int) {
 	if root == "" {
 		return "", 0
@@ -119,7 +118,6 @@ func runGraftGate(path, root string, out *gateOutput, timeout time.Duration) (os
 	stopSignal := syscall.SIGTERM
 	cmd := exec.CommandContext(ctx, path, "gate")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GRAFT_MODULES_HOLD=1")
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = gateWaitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
