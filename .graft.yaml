@@ -20,22 +20,13 @@ tasks:
     run:
       - go test -timeout 0 -short -p {threads} -json {args} ./...
   test-heavy:
-    desc: медленные проверки защиты; запускать перед release, также выполняется при install
+    desc: все тесты вместе с медленными, которые гейт пропускает по -short; запускать перед release, также выполняется при install
     tests: go
     heavy: true
     remote: true
-    deps: [test-font-states]
+    # Одна команда — одно ожидание очереди; без списка имён новый медленный тест не остаётся незапущенным.
     run:
-      - go test -timeout 0 -p {threads} -skip '^TestPageShotChecksFontsInEveryCapturedState$' -json ./cmd/page-shot
-      - go test -timeout 0 -p {threads} -run '^(TestDirtyMainMatrix|TestMayRunProgramSkipsNoCall|TestWorktimeKeySearchProperty|TestInotifyOverflowRebuildsWatchForRenamedFile|TestInterruptRestores|TestTimeLimitIsNotKilled|TestGraftAdmitted|TestStoredSameAsFilesRandom|TestRushSetReplaceOffAndClosedStatus)$' -json ./cmd/tl ./cmd/wfor ./cmd/mut ./cmd/user-word ./cmd/busy
-      - go test -timeout 0 -p {threads} -run '^TestStopChildGroupCancelRaceStress$' -json ./proc
-  test-font-states:
-    desc: проверить шрифты во всех состояниях страницы в браузере
-    tests: go
-    heavy: true
-    remote: true
-    run:
-      - go test -timeout 0 -p {threads} -run '^TestPageShotChecksFontsInEveryCapturedState$' -json ./cmd/page-shot
+      - go test -timeout 0 -p {threads} -json ./...
   build:
     desc: собрать утилиты в bin/
     heavy: true
