@@ -382,11 +382,14 @@ func (d *dbPath) loadFiles() error {
 	if err != nil {
 		return err
 	}
+	// FINAL over the whole table reads every column of every version. Any version that matches makes the file a
+	// candidate, so the newest version that matches is always among them; the outer condition drops the rest.
+	from := " FROM files FINAL WHERE file_id IN (SELECT file_id FROM files WHERE " + where.sql + ") AND (" + where.sql + ")"
 	ask := func(starts string) ([][]string, error) {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
 			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, dirty, ingested, size, " + starts +
-			", agent_type, parent_agent_id, tool_use_id, is_fork FROM files FINAL WHERE " + where.sql,
+			", agent_type, parent_agent_id, tool_use_id, is_fork" + from,
 			Params: where.params})
 	}
 	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines")
@@ -763,7 +766,9 @@ func (d *dbPath) find(arg string) (string, error) {
 // must be unique across all indexed sessions.
 func (d *dbPath) linkNames() ([]string, error) {
 	// External Codex links use paths.
-	rows, err := d.query(chQuery{Name: "link_names", SQL: "SELECT path FROM files FINAL WHERE kind != '" + transcriptdb.KindCodexExt + "'"})
+	// One thread: more of them split the parts for FINAL, read more and take twice the CPU for the same time.
+	rows, err := d.query(chQuery{Name: "link_names", SQL: "SELECT path FROM files FINAL WHERE kind != '" + transcriptdb.KindCodexExt + "'",
+		Settings: url.Values{"max_threads": {"1"}}})
 	if err != nil {
 		return nil, err
 	}

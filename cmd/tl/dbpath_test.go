@@ -324,6 +324,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
+		if where := sql[strings.Index(sql, " WHERE ")+len(" WHERE "):]; !strings.HasPrefix(where, "file_id IN (SELECT file_id FROM files WHERE ") {
+			s.t.Errorf("files reads the whole table with FINAL: %s", sql)
+		}
 		for _, f := range s.files {
 			if !fakeFileMatches(q, sql, f) {
 				continue
@@ -375,6 +378,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "link_names":
 		if !strings.HasPrefix(sql, "SELECT path FROM files FINAL WHERE kind != 'codex-ext'") {
 			s.t.Errorf("link_names reads more than the paths, or other files: %s", sql)
+		}
+		if q.Get("max_threads") != "1" {
+			s.t.Errorf("link_names runs on %s threads, want 1", q.Get("max_threads"))
 		}
 		for _, f := range s.files {
 			if f.kind == transcriptdb.KindCodexExt && strings.Contains(sql, "WHERE kind != 'codex-ext'") {
