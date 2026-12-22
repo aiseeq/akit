@@ -59,6 +59,65 @@ func TestArgsModeMismatch(t *testing.T) {
 	}
 }
 
+func TestEmptyOldCreatesOneFile(t *testing.T) {
+	dir := t.TempDir()
+	for _, existing := range []bool{false, true} {
+		path := filepath.Join(dir, map[bool]string{false: "new.txt", true: "empty.txt"}[existing])
+		if existing {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, _, errOut := runSub(t, "", "", "package main", path)
+		if code != 0 || content(t, path) != "package main" {
+			t.Fatalf("existing=%v: code %d, err %q", existing, code, errOut)
+		}
+	}
+	path := filepath.Join(dir, "dry.txt")
+	code, _, _ := runSub(t, "", "--dry-run", "", "content", path)
+	if code != 0 {
+		t.Fatalf("dry run code %d", code)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("dry run created file: %v", err)
+	}
+}
+
+func TestEmptyOldRefusals(t *testing.T) {
+	dir := t.TempDir()
+	nonempty := tempFile(t, "occupied")
+	linkTarget := filepath.Join(dir, "target")
+	if err := os.WriteFile(linkTarget, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(dir, "link")
+	if err := os.Symlink(linkTarget, symlink); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"nonempty":       {"", "new", nonempty},
+		"directory":      {"", "new", dir},
+		"symlink":        {"", "new", symlink},
+		"parent missing": {"", "new", filepath.Join(dir, "missing", "file")},
+		"multiple files": {"", "new", filepath.Join(dir, "a"), filepath.Join(dir, "b")},
+		"count":          {"", "new", filepath.Join(dir, "count"), "-n", "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := ""
+			if args[len(args)-1] == nonempty {
+				before = content(t, nonempty)
+			}
+			code, _, _ := runSub(t, "", args...)
+			if code == 0 {
+				t.Fatal("invalid create succeeded")
+			}
+			if name == "nonempty" && content(t, nonempty) != before {
+				t.Fatal("nonempty file changed")
+			}
+		})
+	}
+}
+
 func TestSpecModeDryRun(t *testing.T) {
 	f := tempFile(t, "hello\n")
 	spec := f + "\n<<<<<<< SEARCH\nhello\n=======\nbye\n>>>>>>> REPLACE\n"

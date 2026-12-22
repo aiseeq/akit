@@ -21,11 +21,14 @@ const usage = `sub — exact-text replace with an expected match count; all or n
 Usage:
   sub [-n N] [--dry-run] OLD NEW FILE...   replace OLD with NEW; exactly N matches
                                            in all FILEs together (default 1)
+  sub '' NEW FILE                          create FILE from NEW if missing or empty
   sub [--dry-run] [-F SPEC]                many edits from SPEC file or stdin
   sub [--dry-run] [-F SPEC] FILE           same, every block edits FILE;
                                            no path line needed in the spec
 Some unambiguous foreign edit forms are accepted; SEARCH/REPLACE is preferred.
 
+An empty OLD creates one missing or empty regular file; it refuses a nonempty
+file, a link or a non-file target. --dry-run only checks and never creates it.
 If any edit finds a different number of matches, no file is changed and the
 answer says where: expected/found counts and line numbers, or near-misses
 that differ only in indentation. File ownership and extended attributes (including ACLs) are kept;
@@ -52,10 +55,11 @@ const (
 )
 
 type options struct {
-	want   int
-	spec   string
-	dryRun bool
-	args   []string
+	want    int
+	wantSet bool
+	spec    string
+	dryRun  bool
+	args    []string
 }
 
 func main() {
@@ -122,6 +126,7 @@ func parseArgs(args []string) (options, error) {
 				return opts, err
 			}
 			opts.want = n
+			opts.wantSet = true
 			continue
 		}
 		if looksLikeFlag(a) {
@@ -206,7 +211,7 @@ func collect(opts options, stdin io.Reader) ([]edit.Edit, error) {
 			return nil, fmt.Errorf("need OLD NEW FILE..., got %d arguments", len(opts.args))
 		}
 		if opts.args[0] == "" {
-			return nil, errors.New("OLD is empty")
+			return collectCreate(opts)
 		}
 		want := opts.want
 		if want == 0 {
@@ -237,4 +242,17 @@ func collect(opts options, stdin io.Reader) ([]edit.Edit, error) {
 		return edit.ParseSpecFor(r, file)
 	}
 	return edit.ParseSpec(r)
+}
+
+func collectCreate(opts options) ([]edit.Edit, error) {
+	if opts.wantSet {
+		return nil, errors.New("-n cannot be used when creating a file")
+	}
+	if len(opts.args) != 3 {
+		return nil, errors.New("empty OLD needs exactly one FILE")
+	}
+	if opts.args[2] == "" {
+		return nil, errors.New("FILE is empty")
+	}
+	return []edit.Edit{{Files: opts.args[2:], New: opts.args[1], Want: 1, Origin: "create", Create: true}}, nil
 }

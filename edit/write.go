@@ -3,6 +3,7 @@ package edit
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +39,13 @@ func (p *Plan) Write() ([]string, error) {
 		temps = append(temps, tmp)
 	}
 	for i, f := range changed {
-		if err := os.Rename(temps[i], f.path); err != nil {
+		var err error
+		if f.exists {
+			err = os.Rename(temps[i], f.path)
+		} else {
+			err = unix.Renameat2(unix.AT_FDCWD, temps[i], unix.AT_FDCWD, f.path, unix.RENAME_NOREPLACE)
+		}
+		if err != nil {
 			temps = temps[i:]
 			return names[:i], cleanup(fmt.Errorf("replace %s: %w; already written: %s", names[i], err, strings.Join(names[:i], ", ")))
 		}
@@ -62,15 +69,24 @@ func (p *Plan) check() ([]*file, []string, error) {
 	var names []string
 	for _, name := range p.order {
 		f := p.files[name]
-		if f.cur != f.orig {
+		if !f.exists || f.cur != f.orig {
 			changed = append(changed, f)
 			names = append(names, name)
 		}
 	}
 	for i, f := range changed {
-		st, err := os.Stat(f.path)
+		st, err := os.Lstat(f.path)
+		if !f.exists && os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("stat %s: %w", names[i], err)
+		}
+		if !f.exists {
+			return nil, nil, fmt.Errorf("%s appeared on disk while editing, nothing written", names[i])
+		}
+		if !st.Mode().IsRegular() {
+			return nil, nil, fmt.Errorf("%s is no longer a regular file, nothing written", names[i])
 		}
 		if st.Size() != f.size || !st.ModTime().Equal(f.modTime) {
 			return nil, nil, fmt.Errorf("%s changed on disk while editing, nothing written", names[i])
@@ -87,13 +103,13 @@ func (p *Plan) check() ([]*file, []string, error) {
 }
 
 func writeTemp(f *file) (string, error) {
-	t, err := os.CreateTemp(filepath.Dir(f.path), "."+filepath.Base(f.path)+".sub-*")
+	t, err := createTemp(f)
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
 	name := t.Name()
 	_, werr := t.WriteString(f.cur)
-	if werr == nil {
+	if werr == nil && f.exists {
 		st, err := t.Stat()
 		if err != nil {
 			werr = err
@@ -103,10 +119,10 @@ func writeTemp(f *file) (string, error) {
 			werr = unix.Fchown(int(t.Fd()), f.uid, f.gid)
 		}
 	}
-	if werr == nil {
+	if werr == nil && f.exists {
 		werr = t.Chmod(f.mode)
 	}
-	if werr == nil {
+	if werr == nil && f.exists {
 		werr = copyXattrs(f.path, name)
 	}
 	if werr == nil {
@@ -180,4 +196,14 @@ func listXattrs(path string) ([]string, error) {
 		}
 	}
 	return attrs, nil
+}
+
+// createTemp создаёт временный файл рядом с целью. Права нового файла задаёт система по umask и ACL папки, как у
+// любого созданного; os.CreateTemp дал бы 0600.
+func createTemp(f *file) (*os.File, error) {
+	dir, name := filepath.Dir(f.path), "."+filepath.Base(f.path)+".sub-"
+	if f.exists {
+		return os.CreateTemp(dir, name+"*")
+	}
+	return os.OpenFile(filepath.Join(dir, fmt.Sprintf("%s%x", name, rand.Uint64())), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 }

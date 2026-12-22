@@ -233,6 +233,7 @@ and ownership; files with hard links are refused because replacing them would br
 written, 1 mismatch, 2 usage/IO error.
 
     sub OLD NEW FILE... [-n N]         # exactly N matches across all FILEs (default 1)
+    sub '' NEW FILE                    # create FILE if it is missing or empty
     sub [--dry-run] <<'EOF'            # many edits, files and lines in one call
     path/to/file.go
     <<<<<<< SEARCH

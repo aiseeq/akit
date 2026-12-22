@@ -33,6 +33,7 @@ func (r Result) OK() bool { return r.Found == r.Edit.Want }
 // file — содержимое файла в памяти и его снимок на момент чтения, чтобы не затереть чужую правку.
 type file struct {
 	path    string // куда писать: путь после разворота симлинков
+	exists  bool   // был на диске при чтении; иначе Write создаёт его
 	orig    string
 	cur     string
 	mode    fs.FileMode
@@ -65,10 +66,25 @@ func Build(edits []Edit) (*Plan, error) {
 	p := &Plan{files: map[string]*file{}}
 	for _, e := range edits {
 		res := Result{Edit: e}
+		if e.Create && (e.Old != "" || len(e.Files) != 1 || e.Want != 1) {
+			return nil, fmt.Errorf("create edit needs empty OLD, one FILE, and one match")
+		}
 		for _, name := range e.Files {
-			f, err := p.load(name)
+			var f *file
+			var err error
+			if e.Create {
+				f, err = p.loadForCreate(name)
+			} else {
+				f, err = p.load(name)
+			}
 			if err != nil {
 				return nil, err
+			}
+			if e.Create {
+				f.cur = e.New
+				res.Found = 1
+				res.Hits = append(res.Hits, Hit{File: name, Lines: []int{1}})
+				continue
 			}
 			out, lines := replaceAll(f.cur, e.Old, e.New)
 			if len(lines) > 0 {
@@ -109,7 +125,7 @@ func (p *Plan) load(name string) (*file, error) {
 		return nil, fmt.Errorf("stat %s: unexpected file metadata", name)
 	}
 	f := &file{
-		path: path, orig: string(data), cur: string(data), mode: st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
+		path: path, orig: string(data), cur: string(data), exists: true, mode: st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
 		size: st.Size(), modTime: st.ModTime(), uid: int(sys.Uid), gid: int(sys.Gid),
 	}
 	// Один файл под двумя именами (симлинк и цель) — одно содержимое, иначе вторая запись затрёт первую.
@@ -118,6 +134,45 @@ func (p *Plan) load(name string) (*file, error) {
 			p.files[name] = other
 			return other, nil
 		}
+	}
+	p.files[name] = f
+	p.order = append(p.order, name)
+	return f, nil
+}
+
+// loadForCreate accepts only a missing path or an existing zero-byte regular file.
+func (p *Plan) loadForCreate(name string) (*file, error) {
+	path, err := filepath.Abs(name)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	if f, ok := p.files[name]; ok {
+		return f, nil
+	}
+	st, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat %s: %w", name, err)
+	}
+	f := &file{path: path}
+	if err == nil {
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s: not a regular file", name)
+		}
+		if st.Size() != 0 {
+			return nil, fmt.Errorf("%s: OLD is empty", name)
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if !ok {
+			return nil, fmt.Errorf("stat %s: unexpected file metadata", name)
+		}
+		f.exists = true
+		f.mode = st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+		f.size, f.modTime, f.uid, f.gid = st.Size(), st.ModTime(), int(sys.Uid), int(sys.Gid)
+	}
+	if parent, err := os.Stat(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("parent of %s: %w", name, err)
+	} else if !parent.IsDir() {
+		return nil, fmt.Errorf("parent of %s: not a directory", name)
 	}
 	p.files[name] = f
 	p.order = append(p.order, name)

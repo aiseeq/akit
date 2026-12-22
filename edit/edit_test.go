@@ -32,6 +32,93 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestBuildCreateMissingOrEmpty(t *testing.T) {
+	dir := t.TempDir()
+	for _, existing := range []bool{false, true} {
+		path := filepath.Join(dir, map[bool]string{false: "missing", true: "empty"}[existing])
+		if existing {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plan, err := Build([]Edit{{Files: []string{path}, New: "without newline", Want: 1, Create: true}})
+		if err != nil || !plan.OK() {
+			t.Fatalf("existing=%v: plan=%v, err=%v", existing, plan, err)
+		}
+		if err := plan.Check(); err != nil {
+			t.Fatalf("existing=%v: check: %v", existing, err)
+		}
+		if !existing {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatalf("build or check created missing file: %v", err)
+			}
+		}
+		if _, err := plan.Write(); err != nil {
+			t.Fatalf("existing=%v: write: %v", existing, err)
+		}
+		if got := readFile(t, path); got != "without newline" {
+			t.Fatalf("existing=%v: got %q", existing, got)
+		}
+	}
+}
+
+func TestCreatedFileTakesUmask(t *testing.T) {
+	old := unix.Umask(0o027)
+	defer unix.Umask(old)
+	path := filepath.Join(t.TempDir(), "new")
+	plan, err := Build([]Edit{{Files: []string{path}, New: "x", Want: 1, Create: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Write(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Mode() != 0o640 {
+		t.Errorf("mode %v, %v", st.Mode(), err)
+	}
+}
+
+func TestBuildCreateRefusals(t *testing.T) {
+	dir := t.TempDir()
+	nonempty := filepath.Join(dir, "nonempty")
+	if err := os.WriteFile(nonempty, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(nonempty, link); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"nonempty":         nonempty,
+		"directory":        dir,
+		"symlink":          link,
+		"device-like fifo": fifo,
+		"parent missing":   filepath.Join(dir, "missing", "file"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Build([]Edit{{Files: []string{path}, New: "value", Want: 1, Create: true}}); err == nil {
+				t.Fatal("create unexpectedly accepted target")
+			}
+		})
+	}
+	for name, edit := range map[string]Edit{
+		"old is nonempty": {Files: []string{filepath.Join(dir, "x")}, Old: "old", New: "new", Want: 1, Create: true},
+		"multiple files":  {Files: []string{filepath.Join(dir, "x"), filepath.Join(dir, "y")}, New: "new", Want: 1, Create: true},
+		"count":           {Files: []string{filepath.Join(dir, "x")}, New: "new", Want: 2, Create: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Build([]Edit{edit}); err == nil {
+				t.Fatal("invalid create unexpectedly accepted")
+			}
+		})
+	}
+}
+
 func TestParseSpec(t *testing.T) {
 	spec := `a.go
 <<<<<<< SEARCH
