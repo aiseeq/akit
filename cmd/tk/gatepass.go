@@ -23,9 +23,6 @@ import (
 // passDepth is how many former tips of the branch are compared with HEAD.
 const passDepth = 50
 
-// passClockSlack is the allowed difference between git's whole-second reflog time and graft's record.
-const passClockSlack = time.Second
-
 // mergeReflogRE matches the reflog line of graft merge moving the trunk to the commit it has checked.
 var mergeReflogRE = regexp.MustCompile(`^merge ([0-9a-f]{40,64}): Fast-forward$`)
 
@@ -55,7 +52,7 @@ func passedCheck(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, t := range tips {
+	for i, t := range tips[:min(passDepth, len(tips))] {
 		same, err := sameCode(root, t.commit, head)
 		if err != nil || !same {
 			return "", err
@@ -67,7 +64,11 @@ func passedCheck(root string) (string, error) {
 		if m == nil || m[1] != t.commit {
 			continue
 		}
-		merged, err := greenMerge(root, t.at)
+		var before time.Time
+		if i+1 < len(tips) {
+			before = tips[i+1].at
+		}
+		merged, err := greenMerge(root, trunkMove{at: t.at, before: before})
 		if err != nil {
 			return "", err
 		}
@@ -117,9 +118,14 @@ func sameCode(root, a, b string) (bool, error) {
 	return true, nil
 }
 
-// formerTips lists the reflog of HEAD, newest first.
+// trunkMove is when the trunk came to a commit and when it had moved the time before, zero for its first move.
+type trunkMove struct {
+	at, before time.Time
+}
+
+// formerTips lists the reflog of HEAD, newest first: the tips compared with HEAD and one more, the move before them.
 func formerTips(root string) ([]tip, error) {
-	out, err := gitOutput(root, "reflog", "show", "-n", strconv.Itoa(passDepth), "--date=unix", "--format=%H%x00%gd%x00%gs", "HEAD")
+	out, err := gitOutput(root, "reflog", "show", "-n", strconv.Itoa(passDepth+1), "--date=unix", "--format=%H%x00%gd%x00%gs", "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -161,10 +167,10 @@ type graftRun struct {
 	Run     string    `json:"run"`
 }
 
-// greenMerge reports whether graft recorded a graft merge in root that moved the trunk at the given time after its own
-// green gate: a trunk moved by hand while a graft merge waits or finds nothing to do is not checked by it. The journal
-// is rotated: stats.jsonl is the newest file, then .1, .2 and so on.
-func greenMerge(root string, at time.Time) (bool, error) {
+// greenMerge reports whether graft recorded a graft merge in root that made the move: the first one after its own green
+// gate and before its end. A trunk moved by hand while a graft merge waits, finds nothing to do or finishes is not
+// checked by it. The journal is rotated: stats.jsonl is the newest file, then .1, .2 and so on.
+func greenMerge(root string, move trunkMove) (bool, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return false, fmt.Errorf("find graft stats: %w", err)
@@ -175,7 +181,7 @@ func greenMerge(root string, at time.Time) (bool, error) {
 		if i > 0 {
 			path += "." + strconv.Itoa(i)
 		}
-		found, older, err := mergeInStats(path, root, at)
+		found, older, err := mergeInStats(path, root, move)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
@@ -187,7 +193,7 @@ func greenMerge(root string, at time.Time) (bool, error) {
 
 // mergeInStats looks for the merge in one file; older says that the file begins before the merge ended, so the files
 // rotated earlier cannot hold it.
-func mergeInStats(path, root string, at time.Time) (found, older bool, err error) {
+func mergeInStats(path, root string, move trunkMove) (found, older bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, false, fmt.Errorf("read graft stats: %w", err)
@@ -200,11 +206,11 @@ func mergeInStats(path, root string, at time.Time) (found, older bool, err error
 		if first || bytes.Contains(line, []byte(`"top":"merge`)) {
 			var run graftRun
 			// A torn or foreign line proves nothing: the gate runs if the merge is not found.
-			if json.Unmarshal(line, &run) == nil && gates.moved(run, root, at) {
+			if json.Unmarshal(line, &run) == nil && gates.made(run, root, move) {
 				return true, false, nil
 			}
 			if first {
-				older = !run.Time.IsZero() && run.Time.Before(at)
+				older = !run.Time.IsZero() && run.Time.Before(move.at)
 				first = false
 			}
 		}
@@ -220,19 +226,20 @@ func mergeInStats(path, root string, at time.Time) (found, older bool, err error
 // mergeGates holds when the green gate of each graft merge ended, by run.
 type mergeGates map[string]time.Time
 
-// moved takes the next record and reports whether it is the green end of a graft merge in root that moved the trunk at
-// the given time, after its own gate.
-func (g mergeGates) moved(run graftRun, root string, at time.Time) bool {
+// made takes the next record and reports whether it is the green end of a graft merge in root that made the move. The
+// reflog keeps whole seconds: a move before it within the second of the gate's end could be the merge's own, so it
+// does not count.
+func (g mergeGates) made(run graftRun, root string, move trunkMove) bool {
 	if run.Exit == nil || *run.Exit != 0 {
 		return false
 	}
 	if run.Kind == "task" && run.Task == "gate" && run.Top == "merge" {
-		g[run.Run] = run.Time
+		g[run.Run] = run.Time.Truncate(time.Second)
 		return false
 	}
 	gate, ok := g[run.Run]
 	return ok && run.Kind == "command" && run.Project == root &&
-		!at.Before(gate.Add(-passClockSlack)) && !at.After(run.Time.Add(passClockSlack))
+		move.before.Before(gate) && !move.at.Before(gate) && !move.at.After(run.Time)
 }
 
 // gatePassPath is where done keeps the last commit its own gate passed on in a tree.

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +19,20 @@ func (r gateRepo) commitFile(t *testing.T, name, text string) {
 	gitTest(t, r.root, "commit", "-qm", "change "+name)
 }
 
-// merge moves the trunk to a commit made on a branch the way graft merge does, and writes the rows graft leaves in
-// its stats: the gate of the run, when gated, and the command itself with the exit code.
-func (r gateRepo) merge(t *testing.T, name string, gated bool, exit int) string {
+// graftMerge is a run of graft merge as its records in graft's stats show it.
+type graftMerge struct {
+	gateRun string        // the run of the green gate, "" when there was none
+	exit    int           // of the command
+	project string        // the project of the command, the test's own when empty
+	gate    time.Duration // from the trunk's move to the end of the gate
+	end     time.Duration // from the trunk's move to the end of the command
+}
+
+var greenGraftMerge = graftMerge{gateRun: "r", end: time.Second}
+
+// move brings the trunk to a new commit with the file name, made on a branch, as graft merge does.
+func (r gateRepo) move(t *testing.T, name string) (string, time.Time) {
 	t.Helper()
-	cache := filepath.Join(filepath.Dir(r.root), "cache")
-	t.Setenv("XDG_CACHE_HOME", cache)
 	gitTest(t, r.root, "switch", "-qc", "w/"+name)
 	r.commitFile(t, name, "package main\n")
 	commit, err := cleanHead(r.root)
@@ -30,26 +40,58 @@ func (r gateRepo) merge(t *testing.T, name string, gated bool, exit int) string 
 		t.Fatalf("head of the branch: %q, %v", commit, err)
 	}
 	gitTest(t, r.root, "switch", "-q", "main")
-	stats := ""
-	if gated {
-		stats = fmt.Sprintf(`{"time":%q,"kind":"task","project":"/tmp/graft-merge-1/proj","task":"gate","top":"merge","exit":0,"run":"r-%s"}`+"\n",
-			time.Now().Format(time.RFC3339Nano), name)
-	}
 	gitTest(t, r.root, "merge", "-q", "--ff-only", commit)
-	stats += fmt.Sprintf(`{"time":%q,"kind":"command","command":"-C %s merge w/%s","project":%q,"task":"","top":"merge w/%s","wall_s":60,"exit":%d,"run":"r-%s"}`+"\n",
-		time.Now().Format(time.RFC3339Nano), r.root, name, r.root, name, exit, name)
-	path := filepath.Join(cache, "graft", "stats.jsonl")
-	old, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+	tips, err := formerTips(r.root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, path, string(old)+stats)
+	return commit, tips[0].at
+}
+
+// merge moves the trunk and writes the records of the graft merge that did it. The moves before it are put a minute
+// back: the reflog keeps whole seconds, and the test makes them all in one.
+func (r gateRepo) merge(t *testing.T, name string, m graftMerge) string {
+	t.Helper()
+	commit, at := r.move(t, name)
+	r.ageReflog(t)
+	if m.project == "" {
+		m.project = r.root
+	}
+	stats := ""
+	if m.gateRun != "" {
+		stats = fmt.Sprintf(`{"time":%q,"kind":"task","project":"/tmp/graft-merge-1/proj","task":"gate","top":"merge","exit":0,"run":%q}`+"\n",
+			at.Add(m.gate).Format(time.RFC3339Nano), m.gateRun)
+	}
+	stats += fmt.Sprintf(`{"time":%q,"kind":"command","command":"-C %s merge w/%s","project":%q,"task":"","top":"merge w/%s","wall_s":60,"exit":%d,"run":"r"}`+"\n",
+		at.Add(m.end).Format(time.RFC3339Nano), m.project, name, m.project, name, m.exit)
+	cache := filepath.Join(filepath.Dir(r.root), "cache")
+	t.Setenv("XDG_CACHE_HOME", cache)
+	writeTestFile(t, filepath.Join(cache, "graft", "stats.jsonl"), stats)
 	return commit
+}
+
+var reflogTimeRE = regexp.MustCompile(`> (\d+) `)
+
+// ageReflog puts every move of HEAD but the last a minute back.
+func (r gateRepo) ageReflog(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(r.root, ".git", "logs", "HEAD")
+	lines := strings.SplitAfter(read(t, path), "\n")
+	for i := range lines[:len(lines)-2] {
+		lines[i] = reflogTimeRE.ReplaceAllStringFunc(lines[i], func(s string) string {
+			seconds, err := strconv.ParseInt(strings.Trim(s, "> "), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprintf("> %d ", seconds-60)
+		})
+	}
+	writeTestFile(t, path, strings.Join(lines, ""))
 }
 
 func TestDoneCountsGraftMerge(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 1\n")
-	commit := r.merge(t, "a.go", true, 0)
+	commit := r.merge(t, "a.go", greenGraftMerge)
 	// Ticket files change all the time and do not bring the gate back, committed or not.
 	r.commitFile(t, "docs/tasks/20200101-1300-LOW-other.md", "# Other\n")
 	writeTestFile(t, filepath.Join(r.dir, "20200101-1400-LOW-new.md"), "# New\n")
@@ -64,7 +106,7 @@ func TestDoneCountsGraftMerge(t *testing.T) {
 
 func TestDoneCountsGraftMergeFromRotatedStats(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 1\n")
-	r.merge(t, "a.go", true, 0)
+	r.merge(t, "a.go", greenGraftMerge)
 	stats := filepath.Join(filepath.Dir(r.root), "cache", "graft", "stats.jsonl")
 	if err := os.Rename(stats, stats+".2"); err != nil {
 		t.Fatal(err)
@@ -86,19 +128,49 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 	}{
 		{"direct commit", func(t *testing.T, r gateRepo) { r.commitFile(t, "b.go", "package main\n") }},
 		{"commit after the merge", func(t *testing.T, r gateRepo) {
-			r.merge(t, "a.go", true, 0)
+			r.merge(t, "a.go", greenGraftMerge)
 			r.commitFile(t, "b.go", "package main\n")
 		}},
 		{"uncommitted edit after the merge", func(t *testing.T, r gateRepo) {
-			r.merge(t, "a.go", true, 0)
+			r.merge(t, "a.go", greenGraftMerge)
 			writeTestFile(t, filepath.Join(r.root, "main.go"), "package main\n\nfunc main() {}\n")
 		}},
 		{"new file after the merge", func(t *testing.T, r gateRepo) {
-			r.merge(t, "a.go", true, 0)
+			r.merge(t, "a.go", greenGraftMerge)
 			writeTestFile(t, filepath.Join(r.root, "b.go"), "package main\n")
 		}},
-		{"trunk moved by hand while a graft merge finds nothing to do", func(t *testing.T, r gateRepo) { r.merge(t, "a.go", false, 0) }},
-		{"failed graft merge", func(t *testing.T, r gateRepo) { r.merge(t, "a.go", true, 1) }},
+		{"graft merge without a gate", func(t *testing.T, r gateRepo) { r.merge(t, "a.go", graftMerge{end: time.Second}) }},
+		{"gate of another run", func(t *testing.T, r gateRepo) { r.merge(t, "a.go", graftMerge{gateRun: "other", end: time.Second}) }},
+		{"failed graft merge", func(t *testing.T, r gateRepo) {
+			r.merge(t, "a.go", graftMerge{gateRun: "r", exit: 1, end: time.Second})
+		}},
+		{"graft merge of another project", func(t *testing.T, r gateRepo) {
+			r.merge(t, "a.go", graftMerge{gateRun: "r", project: "/other", end: time.Second})
+		}},
+		{"trunk moved by hand before the gate ended", func(t *testing.T, r gateRepo) {
+			r.merge(t, "a.go", graftMerge{gateRun: "r", gate: 2 * time.Second, end: 3 * time.Second})
+		}},
+		{"trunk moved by hand after the command", func(t *testing.T, r gateRepo) {
+			r.merge(t, "a.go", graftMerge{gateRun: "r", gate: -9 * time.Second, end: -5 * time.Second})
+		}},
+		{"second move before the command ended", func(t *testing.T, r gateRepo) {
+			r.move(t, "a.go")
+			// Both moves are after the gate: the first is the checked one.
+			r.merge(t, "b.go", graftMerge{gateRun: "r", gate: -90 * time.Second, end: time.Second})
+		}},
+		{"direct commit after done's own gate", func(t *testing.T, r gateRepo) {
+			head, err := cleanHead(r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeGatePass(r.root, head, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if passed, err := passedCheck(r.root); err != nil || passed == "" {
+				t.Fatalf("own gate does not count: %q, %v", passed, err)
+			}
+			r.commitFile(t, "b.go", "package main\n")
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newGateRepo(t, gateTicket, "exit 1\n")
@@ -108,6 +180,20 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 				t.Fatalf("unchecked code closed the ticket: code=%d stderr=%q calls=%q body=%q", code, stderr, r.gateCalls(t), body)
 			}
 		})
+	}
+}
+
+// A commit made while done's gate runs is not what the gate has checked.
+func TestDoneForgetsGateOfMovedHead(t *testing.T) {
+	r := newGateRepo(t, gateTicket, "echo 'package main' >late.go && git add late.go && git commit -qm late\n")
+	if code, stderr, _ := r.done(t, options{}); code != 0 {
+		t.Fatalf("done: code=%d stderr=%q", code, stderr)
+	}
+	if passed, err := passedCheck(r.root); err != nil || passed != "" {
+		t.Fatalf("the gate of a moved HEAD counts: %q, %v", passed, err)
+	}
+	if pass, err := readGatePass(r.root); err != nil || pass.Commit != "" {
+		t.Fatalf("the gate of a moved HEAD is kept: %+v, %v", pass, err)
 	}
 }
 
