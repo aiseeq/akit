@@ -1,7 +1,6 @@
 package hookstate
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,13 +46,10 @@ func TestReadBackground(t *testing.T) {
 	dir := t.TempDir()
 	want := Background{Crons: 2, Schedules: 1, Tasks: []Task{
 		{ID: "a", Type: "shell", Description: "wait", Since: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}, {ID: "b", Type: "subagent"}}}
-	data, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "one.tasks"), string(data))
+	const data = `{"tasks":[{"id":"a","type":"shell","description":"wait","since":"2026-12-01T10:00:00Z"},{"id":"b","type":"subagent","description":"","since":"0001-01-01T00:00:00Z"}],"crons":2,"schedules":1}`
+	write(t, filepath.Join(dir, "one.tasks"), data)
 	write(t, filepath.Join(dir, "none.tasks"), "{}")
-	write(t, filepath.Join(dir, "cut.tasks"), string(data[:len(data)/2]))
+	write(t, filepath.Join(dir, "cut.tasks"), data[:len(data)/2])
 	if got, ok, err := ReadBackground(dir, "one"); err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadBackground = %+v, %t, %v; want %+v", got, ok, err, want)
 	}
