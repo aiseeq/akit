@@ -62,7 +62,7 @@ var draftMarkRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — 
 	strings.Join([]string{markPublish, markQuestion, markFix, markUnchecked, markDespite}, "|") + `) \[([0-9a-f]+)\]`)
 
 // questionAnswerRE is a note that answers the questions asked before it.
-var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: ответ:`)
+var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: [*_ ]*ответ[*_ ]*:`)
 
 var startedRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} в работе — `)
 
@@ -202,13 +202,16 @@ type draft struct {
 	seen                 string // of all the check gets
 	empty                bool
 	folder               string
+	root                 string // of the project, may be empty
 	taskDir              string
+	// file keeps the text of a new ticket for its author; written is what this run has put or read there.
+	file, written string
 }
 
 func newDraft(dir, main, slug, body string) draft {
 	folder := realFolder(dir)
 	d := draft{project: draftProject(folder, main), slug: slug, title: title(body), why: headerValue(body, "Причина: "),
-		hash: draftHash(body), empty: emptyStatement(body), folder: folder, taskDir: dir}
+		hash: draftHash(body), empty: emptyStatement(body), folder: folder, root: main, taskDir: dir}
 	var parts []string
 	for _, section := range draftSections(body) {
 		parts = append(parts, section.heading+"\n"+strings.Join(section.lines, "\n")+"\n")
@@ -582,6 +585,37 @@ func despiteNote(d draft, o options, asked []string, errout io.Writer, authors .
 	return strings.Join(slices.Concat([]string{markDespite + " [" + d.hash + "] " + o.despite}, asked), "\n"), 0
 }
 
+// decidesForSelf refuses the one who starts the work and names himself, unless he is the master of the project.
+func decidesForSelf(d draft, o options, errout io.Writer) bool {
+	name, _, _ := strings.Cut(o.despite, ":")
+	if !strings.EqualFold(name, session()) && !strings.EqualFold(name, o.by) {
+		return true
+	}
+	master := projectMaster(d, errout)
+	if strings.EqualFold(name, master) {
+		return true
+	}
+	fmt.Fprintf(errout, "tk: --despite: %s сам начинает работу; спор решает мастер проекта %s или админ\n", name, master)
+	return false
+}
+
+func projectMaster(d draft, errout io.Writer) string {
+	if d.root == "" {
+		return d.project + "-master"
+	}
+	files, err := readFrozenFiles()
+	if err == nil {
+		var want, master string
+		if want, err = normalizedRoot(d.root); err == nil {
+			if master, err = files.masterName(want, errout); err == nil {
+				return master
+			}
+		}
+	}
+	fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
+	return filepath.Base(d.root) + "-master"
+}
+
 func logDespite(d draft, o options, errout io.Writer) {
 	logCheck(checkRow{Project: d.project, Slug: d.slug, Stage: stageOf(o.cmd), Verdict: verdictDespite, Despite: o.despite}, errout)
 }
@@ -600,8 +634,9 @@ type returnedDraft struct {
 	previousDraft
 }
 
-// draftPath is where the draft is kept, without the extension: .md is for the author, .json is the returned version.
-// Two sessions can write a ticket of one name, each has its own draft.
+// draftPath is where the drafts of the session for one ticket are kept, without the ending: .json is the returned
+// version, .HASH.md a text for the author. Several agents of the session can write a ticket of one name: a text of its
+// own has a file of its own.
 func draftPath(d draft) (string, error) {
 	dir, err := stateDir("drafts")
 	if err != nil {
@@ -612,13 +647,37 @@ func draftPath(d draft) (string, error) {
 	return filepath.Join(dir, name), nil
 }
 
-func saveDraft(d draft) (string, error) {
-	path, err := draftPath(d)
-	if err != nil {
-		return "", err
+// useDraftFile takes the kept draft that --text has named as the file of this run, so that an edit does not leave a
+// copy at each check. A folder that cannot be used is reported by save.
+func (d *draft) useDraftFile(o options) {
+	if o.textPath == "" {
+		return
 	}
-	path += ".md"
-	return path, writeTask(path, "# "+d.title+"\n\n"+d.sections)
+	dir, err := stateDir("drafts")
+	if err != nil {
+		return
+	}
+	if path, err := filepath.Abs(o.textPath); err == nil && filepath.Dir(path) == dir {
+		d.file, d.written = path, o.text
+	}
+}
+
+// save puts the text into its file; a file that is there has this text or a newer edit of the author.
+func (d *draft) save() error {
+	if d.file == "" {
+		path, err := draftPath(*d)
+		if err != nil {
+			return err
+		}
+		d.written = "# " + d.title + "\n\n" + d.sections
+		d.file = path + "." + shortHash(d.written)[:8] + ".md"
+	}
+	_, err := os.Stat(d.file)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	d.written = "# " + d.title + "\n\n" + d.sections
+	return writeTask(d.file, d.written)
 }
 
 // removeOldDrafts drops what nobody came back for.
@@ -672,19 +731,34 @@ func saveReturned(d draft, answer draftAnswer, open []string, errout io.Writer) 
 	}
 }
 
-// dropDraft removes both files of a draft that has become a ticket.
+// dropDraft removes the files of a draft that has become a ticket. A text changed since this run read it stays: it is
+// in no ticket.
 func dropDraft(d draft, errout io.Writer) {
 	path, err := draftPath(d)
 	if err == nil {
-		for _, ext := range []string{".md", ".json"} {
-			if rerr := os.Remove(path + ext); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				err = errors.Join(err, rerr)
-			}
+		err = removeFile(path + ".json")
+	}
+	if d.file != "" {
+		data, rerr := os.ReadFile(d.file)
+		switch {
+		case rerr == nil && string(data) == d.written:
+			err = errors.Join(err, removeFile(d.file))
+		case rerr == nil:
+			fmt.Fprintf(errout, "tk: черновик %s изменён после проверки и оставлен: в тикете прежний текст\n", d.file)
+		case !errors.Is(rerr, os.ErrNotExist):
+			err = errors.Join(err, rerr)
 		}
 	}
 	if err != nil {
 		fmt.Fprintf(errout, "tk: черновик не убран: %v\n", err)
 	}
+}
+
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // consult asks the check with the version it has returned before, records the answer among the checks and keeps a
@@ -734,6 +808,7 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		return fail(errout, err)
 	}
 	d := newDraft(dir, main, o.id, body)
+	d.useDraftFile(o)
 	if o.despite != "" {
 		return createDespite(d, o, errout, create)
 	}
@@ -748,8 +823,7 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 	ctx, stop := holdSignals()
 	defer stop()
 	// The draft is on disk before the call: a killed tk does not lose a text that came on standard input.
-	path, err := saveDraft(d)
-	if err != nil {
+	if err := d.save(); err != nil {
 		answer := draftAnswer{failure: "черновик не сохранён: " + oneLine(err.Error())}
 		fmt.Fprintf(errout, "tk: черновик не проверен: %s\n", answer.failure)
 		logCheck(answerRow(d, o.cmd, answer), errout)
@@ -757,21 +831,21 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		_, code := create(o)
 		return code
 	}
-	removeOldDrafts(filepath.Dir(path), errout)
+	removeOldDrafts(filepath.Dir(d.file), errout)
 	if code := refuseTakenNameLocked(dir, o.id, errout); code != 0 {
-		fmt.Fprintf(errout, "tk: черновик остался в %s\n", path)
+		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
 	}
-	fmt.Fprintf(errout, "tk: черновик на время проверки — %s\n", path)
+	fmt.Fprintf(errout, "tk: черновик на время проверки — %s\n", d.file)
 	answer := judge.consult(ctx, d, o.cmd, errout)
 	if answer.returned() {
-		// Written anew: another run of the session could have removed the named file meanwhile.
-		if _, err := saveDraft(d); err != nil {
+		// Another run with the same text could have removed the named file meanwhile.
+		if err := d.save(); err != nil {
 			fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
 		}
 		fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
 		printLines(errout, slices.Concat(answer.lines(false), answer.lines(true)))
-		fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами; заголовок меняет --title\n", path, d.slug)
+		fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, d.slug)
 		printDisagreement(errout)
 		return exitDraft
 	}
@@ -822,17 +896,17 @@ func createDespite(d draft, o options, errout io.Writer, create func(options) (b
 	return code
 }
 
-// createFromDraft creates the ticket. A name taken during the check leaves the draft, written anew: the other tk
-// new of the same session has removed it.
+// createFromDraft creates the ticket. A name taken during the check leaves the draft, also when the other tk new had
+// the same text and has removed it.
 func createFromDraft(d draft, o options, errout io.Writer, create func(options) (bool, int)) (bool, int) {
 	created, code := create(o)
 	if created {
 		dropDraft(d, errout)
 		printOpenQuestions(d.slug, journal("", checkNoteLine(timeStamp(), o.draftNote)), errout)
-	} else if path, err := saveDraft(d); err != nil {
+	} else if err := d.save(); err != nil {
 		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
 	} else {
-		fmt.Fprintf(errout, "tk: черновик остался в %s\n", path)
+		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 	}
 	return created, code
 }
@@ -988,6 +1062,9 @@ func (j *draftJudge) pass(t task, d draft, o options, errout io.Writer) int {
 		authors := []string{opener(t.body)}
 		if authors[0] == "" {
 			authors = []string{o.by, session()}
+		}
+		if o.cmd == "start" && !decidesForSelf(d, o, errout) {
+			return exitNone
 		}
 		note, code := despiteNote(d, o, openQuestions(t.body), errout, authors...)
 		if code != 0 {

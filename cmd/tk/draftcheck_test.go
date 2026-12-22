@@ -266,13 +266,17 @@ func TestDraftCheckOfSameNameAtTheSameTime(t *testing.T) {
 	w := newDraftWorld(t)
 	// Each call waits for the other, so both drafts are past the check of a taken name.
 	w.hook("while [ \"$(wc -l <\"$JUDGE/calls\")\" -lt 2 ]; do sleep 0.02; done\n")
-	path := w.text("do twice")
+	paths := make([]string, 2)
+	for i := range paths {
+		paths[i] = filepath.Join(w.home, fmt.Sprintf("text%d.md", i))
+		w.write(paths[i], fmt.Sprintf("## Что сделать\ndo twice, agent %d\n\n## Приёмка\ncheck\n", i))
+	}
 	codes, errs := make([]int, 2), make([]bytes.Buffer, 2)
 	var wg sync.WaitGroup
 	for i := range codes {
 		wg.Go(func() {
 			var out bytes.Buffer
-			codes[i] = runMain([]string{"new", "twice", "--text", path}, time.Now(), &out, &errs[i])
+			codes[i] = runMain([]string{"new", "twice", "--text", paths[i]}, time.Now(), &out, &errs[i])
 		})
 	}
 	wg.Wait()
@@ -286,6 +290,13 @@ func TestDraftCheckOfSameNameAtTheSameTime(t *testing.T) {
 	w.must(err)
 	if len(drafts) != 1 {
 		t.Fatalf("drafts left: %q", drafts)
+	}
+	kept, err := os.ReadFile(drafts[0])
+	w.must(err)
+	for _, agent := range []string{"agent 0", "agent 1"} {
+		if strings.Contains(w.ticket("twice"), agent) == strings.Contains(string(kept), agent) {
+			t.Fatalf("the text of %s is not in one of the two places: ticket %s, draft %s", agent, w.ticket("twice"), kept)
+		}
 	}
 }
 
@@ -595,7 +606,7 @@ func TestDraftsOfTwoSessionsWithOneName(t *testing.T) {
 	if len(mine) != 2 {
 		t.Fatalf("drafts of a returned ticket: %q, stderr: %s", mine, w.err)
 	}
-	w.wantIn(w.err, mine[1])
+	w.wantIn(w.err, mine[0])
 	w.session("second")
 	w.hook("")
 	w.answer(publishAnswer)
@@ -606,9 +617,70 @@ func TestDraftsOfTwoSessionsWithOneName(t *testing.T) {
 	if left := w.drafts("*"); !slices.Equal(left, mine) {
 		t.Fatalf("drafts left %q, want %q", left, mine)
 	}
-	kept, err := os.ReadFile(mine[1])
+	kept, err := os.ReadFile(mine[0])
 	w.must(err)
 	w.wantIn(string(kept), "# of the first")
+}
+
+func TestDraftBeingEditedOutlivesATicketOfTheSameSession(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.create(exitDraft, "task", "--title", "of the first")
+	mine := w.drafts("*.md")[0]
+	w.write(mine, "# of the first\n\n## Что сделать\nEDITED\n\n## Приёмка\ncheck\n")
+	// Another agent of the session is refused with its own text, then creates the ticket.
+	w.run(exitDraft, "new", "task", "--text", w.text("of the second"))
+	w.answer(publishAnswer)
+	w.run(0, "new", "task", "--text", w.text("of the second"))
+	kept, err := os.ReadFile(mine)
+	w.must(err)
+	w.wantIn(string(kept), "EDITED")
+	if left := w.drafts("*"); len(left) != 1 {
+		t.Fatalf("files left: %q", left)
+	}
+}
+
+func TestReturnedDraftIsCorrectedInItsFile(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.create(exitDraft, "task")
+	mine := w.drafts("*.md")[0]
+	for _, statement := range []string{"second", "third"} {
+		w.write(mine, "# task\n\n## Что сделать\n"+statement+"\n\n## Приёмка\ncheck\n")
+		w.run(exitDraft, "new", "task", "--text", mine)
+		w.wantIn(w.err, "поправь "+mine+" ")
+		if left := w.drafts("*.md"); len(left) != 1 {
+			t.Fatalf("copies of a corrected draft: %q", left)
+		}
+	}
+	// An edit made while the check runs is in no ticket: it stays.
+	w.answer(publishAnswer)
+	w.hook("echo LATE >>'" + mine + "'\n")
+	w.run(0, "new", "task", "--text", mine)
+	w.wantIn(w.err, mine, "изменён после проверки")
+	kept, err := os.ReadFile(mine)
+	w.must(err)
+	w.wantIn(string(kept), "third", "LATE")
+
+	w.hook("")
+	w.write(mine, "# next\n\n## Что сделать\nfourth\n\n## Приёмка\ncheck\n")
+	w.run(0, "new", "next", "--text", mine)
+	if left := w.drafts("*"); len(left) != 0 {
+		t.Fatalf("files left of the created tickets: %q", left)
+	}
+}
+
+func TestSpellingsOfAnAnswer(t *testing.T) {
+	for note, closes := range map[string]bool{
+		"ответ: blue": true, "Ответ : blue": true, "**ответ:** blue": true, "**Ответ**: blue": true,
+		"ответ на вопрос 1: blue": false, // the others would close with it
+		"ответ ещё не пришёл, жду": false, "ответ жду завтра: спросил": false, "в ответ: blue": false, "ответственный: author": false,
+	} {
+		body := "- 2026-01-01 10:01 note — tk: " + markQuestion + " [000000000000] — s\n      вопрос админу: Q\n- 2026-01-01 10:02 note — author: " + note + "\n"
+		if got := len(openQuestions("# t\n\n## Журнал\n"+body)) == 0; got != closes {
+			t.Errorf("%q closes the question: %v, want %v", note, got, closes)
+		}
+	}
 }
 
 func TestDraftNotSavedIsNotChecked(t *testing.T) {
@@ -688,7 +760,12 @@ func TestAnyoneButTheOpenerDecidesAtStart(t *testing.T) {
 		w.run(exitDraft, "start", slug)
 	}
 	w.run(exitNone, "start", "task", "--despite", "opener: I think so")
-	w.run(0, "start", "task", "--despite", "author: the master of the project takes the ticket itself")
+	w.run(exitNone, "start", "task", "--despite", "author: the one who does the work")
+	w.wantIn(w.err, "demo-master")
+	w.run(exitNone, "start", "task", "--by", "worker", "--despite", "worker: the one who does the work")
+	w.session("demo-master")
+	w.run(0, "start", "task", "--despite", "demo-master: the master of the project takes the ticket itself")
+	w.session("author")
 	for _, args := range [][]string{{"--despite", "author: mine"}, {"--by", "worker", "--despite", "worker: mine"}} {
 		w.run(exitNone, append([]string{"start", "nobody"}, args...)...)
 	}
@@ -731,7 +808,7 @@ func TestTakenNameIsReadUnderTheLock(t *testing.T) {
 		done <- runMain([]string{"new", "later", "--text", path}, time.Now(), &out, &errout)
 	}()
 	// The draft is saved before the name is read; the other ticket appears before the lock is released.
-	for deadline := time.Now().Add(20 * time.Second); len(w.drafts("*-later.md")) == 0; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); len(w.drafts("*-later.*.md")) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the draft is not saved while the folder is locked")
 		}

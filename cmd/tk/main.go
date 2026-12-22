@@ -109,7 +109,8 @@ Flags:
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
   --despite TEXT new/start/transfer: 'NAME: WHY', go on with a draft the check returned; NAME is who decided so (the
-                 project's master or the admin), not the author. Taken only after the check returned this very draft
+                 project's master or the admin), not the author and not the one who starts the work.
+                 Taken only after the check returned this very draft
   --since D      checks: only the last D (default 7d; supports Go durations and d)
   --take         start: take a ticket assigned to another session
   --reopen       start: explicitly reopen a closed ticket
@@ -191,6 +192,7 @@ type options struct {
 	// despite is «NAME: WHY» of --despite; draftNote is the check's note for the journal of a new ticket; draftHash is
 	// the statement a start or a transfer was let through with.
 	despite, draftNote, draftHash string
+	textPath                      string // the file of --text, whose content o.text becomes
 }
 
 // planLimit — предел пункта плана: --timeout или умолчание.
@@ -1273,14 +1275,15 @@ const guideText = `Зависимости
   из настройки читает постановку и отвечает «публиковать», «исправить» или «вопрос».
   Журналы, пустые заготовки и папки тикетов вне корней настройки не проверяются.
   Исправить: tk new не создаёт тикет, tk start его не начинает, tk transfer не переносит; код выхода 5,
-  в stderr — замечания. Черновик tk new лежит в $XDG_STATE_HOME/tk/drafts (свой у каждой сессии, 30 дней):
-  поправь и повтори команду; заголовок меняет --title.
+  в stderr — замечания. Черновик tk new лежит в $XDG_STATE_HOME/tk/drafts 30 дней, путь назван в ответе:
+  поправь этот файл и повтори команду с --text ФАЙЛ; заголовок меняет --title. Файл, изменённый во время проверки, остаётся.
   У готового тикета выходов три: tk set ID --text FILE, tk reject ID --why TEXT, --despite.
   Не согласен — решает мастер проекта, а если автор он сам — админ; его решение передаёт
-  --despite "ИМЯ: причина", и только после ответа «исправить» на этот же черновик. Правка любого раздела,
+  --despite "ИМЯ: причина", и только после ответа «исправить» на этот же черновик. Кто сам начинает работу
+  (tk start), себя назвать не может, если он не мастер проекта. Правка любого раздела,
   заголовка или причины снимает «исправить»: черновик проверят заново.
   Вопрос: тикет создан, вопрос записан в журнал. Отнеси его, кому сказано; пункты, которые его ждут,
-  не делай до ответа. Ответ — tk note ID "ответ: …", с двоеточием; без него tk start повторяет вопрос,
+  не делай до ответа. Ответ — tk note ID "ответ: …", с двоеточием, на все вопросы сразу; без него tk start повторяет вопрос,
   а tk transfer отказывает.
   tk start проверяет тикет без пометки о проверке и тот, чью постановку с тех пор изменили (План и журнал
   не в счёт); начатую работу не останавливает. CRIT не ждёт: итог дописывается в журнал.
@@ -2118,6 +2121,7 @@ func readTicketText(o *options, errout io.Writer) int {
 	if o.text == "-" {
 		b, err = io.ReadAll(os.Stdin)
 	} else {
+		o.textPath = o.text
 		b, err = os.ReadFile(o.text)
 	}
 	if err != nil {
