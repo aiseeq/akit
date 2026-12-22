@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/akit/v2/price"
 	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // Request — что и какой модели отдать.
@@ -74,7 +75,7 @@ type Result struct {
 // Refusal — отказ модели или её CLI, названный в stdout: кредиты, квота, темп, вход, запрос.
 type Refusal struct {
 	CLI     string // claude или codex
-	Message string // полный текст отказа
+	Message string // полный текст отказа, секреты в нём не скрыты: в журнал пишут Error()
 	Err     error  // ошибка выхода CLI; nil — код 0
 	why     string // причина для Error, уже сокращённая
 }
@@ -495,8 +496,10 @@ func cliError(name string, err error, why string) error {
 	return fmt.Errorf("oneshot: %s: %w: %s", name, err, why)
 }
 
-// short — хвост сообщения не длиннее 300 рун.
+// short — хвост сообщения CLI не длиннее 300 рун, без секретов: ошибку вызывающий пишет в журнал. Маска идёт до среза:
+// остаток ключа, разрезанного срезом, она бы не узнала.
 func short(s string) string {
+	s, _ = secretmask.Mask(s)
 	r := []rune(s)
 	if len(r) <= 300 {
 		return s

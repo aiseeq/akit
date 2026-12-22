@@ -343,3 +343,53 @@ not json
 		break
 	}
 }
+
+// The caller logs the error: a key that the CLI printed is hidden in it, also where the cut to the tail falls inside the key.
+func TestErrorHidesAKeyOfTheCLI(t *testing.T) {
+	const tail = "Zk83mQpT5vRw2LxB"
+	key := "sk-" + "ant-" + "api03-7Hq9sD4fGj6K" + tail
+	turnFailed := func(m string) string { return `{"type":"turn.failed","error":{"message":"` + m + `"}}` }
+	result := func(m string) string { return `{"type":"result","is_error":true,"result":"` + m + `"}` }
+	sources := []struct {
+		name, model, cli string
+		stdout           func(string) string // nil: the text goes to stderr
+		fail             bool
+	}{
+		{"claude stderr", "opus", "claude", nil, true},
+		{"codex stderr", "sol", "codex", nil, true},
+		{"codex turn.failed, code 0", "sol", "codex", turnFailed, false},
+		{"codex turn.failed, code 1", "sol", "codex", turnFailed, true},
+		{"claude result, code 0", "opus", "claude", result, false},
+		{"claude result, code 1", "opus", "claude", result, true},
+	}
+	messages := map[string]string{
+		"whole":      "Invalid key: " + key,
+		"on the cut": "Invalid key: " + key + " " + strings.Repeat("x", 299-len(tail)),
+	}
+	for _, src := range sources {
+		for where, message := range messages {
+			t.Run(src.name+", "+where, func(t *testing.T) {
+				stdout, stderr := "", message
+				if src.stdout != nil {
+					stdout, stderr = src.stdout(message), ""
+				}
+				if src.fail {
+					fakeFailing(t, src.cli, stdout, stderr)
+				} else {
+					fakeCLI(t, src.cli, stdout)
+				}
+				_, err := Ask(context.Background(), Request{Model: src.model, Input: "x", Approved: approved(t)})
+				if err == nil {
+					t.Fatal("no error")
+				}
+				if text := err.Error(); strings.Contains(text, tail) || !strings.Contains(text, message[len(message)-4:]) && where == "on the cut" {
+					t.Errorf("error %q", text)
+				}
+				var refusal *Refusal
+				if isRefusal := errors.As(err, &refusal); isRefusal != (src.stdout != nil) || isRefusal && refusal.Message != message {
+					t.Errorf("refusal %+v, want the message in full", refusal)
+				}
+			})
+		}
+	}
+}
