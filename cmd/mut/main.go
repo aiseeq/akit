@@ -553,13 +553,19 @@ func baselineCheck(result verdict, graft []string, args []string, baseline **ver
 	return verdictOf("error: fails without the mutant: "+b.text, 2, false)
 }
 
-// failureNames lists the failed tests with their packages; a package that failed outside a test goes by its name.
+// failureNames lists the failed tests with their packages; a package without a failed test goes by its name.
 func failureNames(failures []failure) string {
-	names := make([]string, len(failures))
-	for i, f := range failures {
-		names[i] = f.packageName
-		if f.testName != "" {
-			names[i] = fmt.Sprintf("%s (%s)", f.testName, f.packageName)
+	tested := map[string]bool{}
+	for _, f := range failures {
+		tested[f.packageName] = tested[f.packageName] || f.testName != ""
+	}
+	var names []string
+	for _, f := range failures {
+		switch {
+		case f.testName != "":
+			names = append(names, fmt.Sprintf("%s (%s)", f.testName, f.packageName))
+		case !tested[f.packageName]:
+			names = append(names, f.packageName)
 		}
 	}
 	return strings.Join(names, ", ")

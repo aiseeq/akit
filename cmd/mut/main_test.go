@@ -396,6 +396,13 @@ func TestFailsWithoutMutant(t *testing.T) {
 	}
 	f.unchanged(t)
 }
+func TestFailureNames(t *testing.T) {
+	got := failureNames([]failure{{packageName: "a", testName: "TestOne"}, {packageName: "a"}, {packageName: "b"}, {packageName: "a", testName: "TestTwo"}})
+	if want := "TestOne (a), b, TestTwo (a)"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
 func TestKilledBesideRedTest(t *testing.T) {
 	f := newFixture(t, goodTest)
 	red := "package calc\nimport \"testing\"\nfunc TestAARed(t *testing.T) { t.Fatal(\"baseline red\") }\n"
