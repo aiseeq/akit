@@ -257,10 +257,12 @@ func TestStderrErrorIsNotARefusal(t *testing.T) {
 	broken := errors.New("no space left")
 	for _, code := range []string{"0", "1"} {
 		cli := script(t, `echo "bwrap: no such file" >&2; echo '{"type":"result","is_error":true,"result":"limit"}'; exit `+code)
-		_, err := Ask(context.Background(), Request{Model: "opus", CLI: cli, Input: "x", Stderr: failingWriter{broken}, Approved: approved(t)})
-		var refusal *Refusal
-		if !errors.Is(err, broken) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "write to Stderr") {
-			t.Errorf("code %s: err %v", code, err)
+		for name, stream := range map[string]io.Writer{"alone": nil, "beside Stream": io.Discard} {
+			_, err := Ask(context.Background(), Request{Model: "opus", CLI: cli, Input: "x", Stream: stream, Stderr: failingWriter{broken}, Approved: approved(t)})
+			var refusal *Refusal
+			if !errors.Is(err, broken) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "write to Stderr") {
+				t.Errorf("%s, code %s: err %v", name, code, err)
+			}
 		}
 	}
 }
