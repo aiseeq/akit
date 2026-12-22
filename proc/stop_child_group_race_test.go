@@ -339,3 +339,51 @@ func TestDiscoverCommandTargetsFindsMemberWhoseLeaderExitedDuringScan(t *testing
 		t.Fatalf("discoverCommandTargets = (%v, %v); want [%d]", targets, err, member)
 	}
 }
+
+// The leader dies of the first signal and its child is reparented to init before the child's turn comes. The child
+// was ours when the stop began, so it gets the signal too.
+func TestStopChildGroupReachesTheChildOfALeaderThatDiesFirst(t *testing.T) {
+	if os.Getenv("PROC_DISABLE_TEST_SUBREAPER") != "1" { // the tests adopt orphans, an ordinary caller does not
+		caller := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		caller.Env = append(os.Environ(), "PROC_DISABLE_TEST_SUBREAPER=1")
+		if out, err := caller.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := startGroupLeader(t, "sh", "-c", "sleep 20 & echo $! > "+pidFile+".new; mv "+pidFile+".new "+pidFile+"; wait")
+	if err := waitFile(pidFile, 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	leader, child := cmd.Process.Pid, readPID(t, pidFile)
+	waited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(waited) }()
+	realRead := readCommandAncestryStat
+	var once sync.Once
+	readCommandAncestryStat = func(root string, pid int) (Stat, error) {
+		if pid == child {
+			once.Do(func() { // the leader, if it has been signaled already, is gone by now
+				select {
+				case <-waited:
+				case <-time.After(300 * time.Millisecond):
+				}
+			})
+		}
+		return realRead(root, pid)
+	}
+	t.Cleanup(func() { readCommandAncestryStat = realRead })
+	if _, err := StopChildGroup(cmd, 0, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-waited
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		stat, err := ReadStat("/proc", child)
+		if Gone(err) || err == nil && stat.State == "Z" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d of the dead leader %d still runs: %+v, %v", child, leader, stat, err)
+		}
+	}
+}

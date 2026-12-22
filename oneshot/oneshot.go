@@ -4,21 +4,24 @@
 package oneshot
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // Request — что и какой модели отдать.
@@ -38,6 +41,14 @@ type Request struct {
 	Dir string
 	// Timeout — потолок вызова; 0 — только ctx.
 	Timeout time.Duration
+	// Env — окружение вместо окружения процесса («ИМЯ=значение»), например запроса хука; nil — окружение процесса.
+	// Признаки сессии-родителя из него убираются.
+	Env []string
+	// CLI — путь к исполняемому файлу claude или codex; пусто — поиск по PATH процесса, не по Env.
+	CLI string
+	// Stream — куда писать stdout CLI по мере появления; claude при этом пишет события stream-json. nil — никуда.
+	// Ошибка записи обрывает вызов.
+	Stream io.Writer
 	// Approved — файл одобренных моделей; пусто — models.ApprovedPath.
 	Approved string
 	// CodexHome — абсолютный путь, CODEX_HOME дочернего codex: так вызывающий выбирает учётку; пусто — окружение
@@ -54,8 +65,30 @@ type Result struct {
 	Usage price.Usage
 }
 
-// Ask отдаёт запрос модели и ждёт её последний ответ. Ошибка CLI при ненулевом коде несёт текст отказа со stdout,
-// если он там есть, иначе хвост stderr; у codex при одних событиях error — и то и другое.
+// Refusal — отказ модели или её CLI, названный в stdout: кредиты, квота, темп, вход, запрос.
+type Refusal struct {
+	CLI     string // claude или codex
+	Message string // полный текст отказа
+	Err     error  // ошибка выхода CLI; nil — код 0
+	why     string // причина для Error, уже сокращённая
+}
+
+func (e *Refusal) Error() string {
+	why := e.why
+	if why == "" {
+		why = short(e.Message)
+	}
+	if e.Err != nil {
+		return cliError(e.CLI, e.Err, why).Error()
+	}
+	return "oneshot: " + e.CLI + " failed: " + why
+}
+
+func (e *Refusal) Unwrap() error { return e.Err }
+
+// Ask отдаёт запрос модели и ждёт её последний ответ. Отказ, названный в stdout, — *Refusal, с расходом в Result.
+// Ошибка CLI при ненулевом коде несёт текст отказа, если он есть, иначе хвост stderr; у codex при одних событиях
+// error — и то и другое. CLI идёт своей группой процессов: отмена ctx и срок убивают её целиком.
 func Ask(ctx context.Context, req Request) (Result, error) {
 	path := req.Approved
 	if path == "" {
@@ -76,7 +109,7 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("oneshot: model %q is not in %s", req.Model, path)
 	}
 	id := model.ID
-	if req.Effort, err = effort(req.Effort); err != nil {
+	if req.Effort, err = Effort(req.Effort); err != nil {
 		return Result{}, err
 	}
 	if req.Timeout > 0 {
@@ -104,24 +137,36 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 	return res, err
 }
 
-// effort — усилие вызова: пусто — high; допустимы high и xhigh. Ниже high и выше xhigh — ошибка, незнакомое
-// значение — тоже: CLI мог бы заменить его своим умолчанием.
-func effort(e string) (string, error) {
-	switch v := strings.ToLower(strings.TrimSpace(e)); v {
-	case "":
+// Effort приводит усилие к виду для CLI: пусто — high, регистр и пробелы по краям не важны. Допустимы high и xhigh.
+// Ниже high и выше xhigh — ошибка, незнакомое значение — тоже: CLI мог бы заменить его своим умолчанием.
+func Effort(e string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(e))
+	if v == "" {
 		return "high", nil
+	}
+	return v, CheckEffort(v)
+}
+
+// CheckEffort принимает только точные high и xhigh: для значений, которые человек записал в настройку.
+func CheckEffort(e string) error {
+	switch e {
 	case "high", "xhigh":
-		return v, nil
+		return nil
 	case "none", "minimal", "low", "medium":
-		return "", fmt.Errorf("oneshot: effort %q is below high, allowed high, xhigh", e)
+		return fmt.Errorf("oneshot: effort %q is below high, allowed high, xhigh", e)
 	default:
-		return "", fmt.Errorf("oneshot: effort %q is not allowed, allowed high, xhigh", e)
+		return fmt.Errorf("oneshot: effort %q is not allowed, allowed high, xhigh", e)
 	}
 }
 
 func askClaude(ctx context.Context, req Request, id string) (string, price.Usage, error) {
 	args := []string{"-p", "--model", id, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-		"--no-session-persistence", "--disable-slash-commands", "--output-format", "json"}
+		"--no-session-persistence", "--disable-slash-commands"}
+	if req.Stream != nil {
+		args = append(args, "--output-format", "stream-json", "--verbose")
+	} else {
+		args = append(args, "--output-format", "json")
+	}
 	if req.System != "" {
 		args = append(args, "--system-prompt", req.System)
 	}
@@ -131,28 +176,43 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 	if req.Schema != "" {
 		args = append(args, "--json-schema", req.Schema)
 	}
-	out, stderr, err := run(ctx, exec.CommandContext(ctx, "claude", args...), req.Dir, req.Input)
+	out, stderr, err := run(ctx, req, "claude", args)
+	if req.Stream != nil {
+		out = lastResult(out)
+	}
 	var r claudeOutput
 	parseErr := json.Unmarshal(out, &r)
 	u := price.NewUsage(r.Usage.Input, r.Usage.Output, r.Usage.CacheRead, r.Usage.CacheWrite, 0, 0, false, "")
 	if err != nil {
 		// Отказ («исчерпан бюджет») claude пишет в JSON на stdout с кодом 1, stderr при этом пуст.
-		why := r.reason()
-		if !r.IsError || why == "" {
-			why = stderr
+		if why := r.reason(); r.IsError && why != "" && ctx.Err() == nil {
+			return "", u, &Refusal{CLI: "claude", Message: why, Err: err}
 		}
-		return "", u, cliError("claude", err, short(why))
+		return "", u, cliError("claude", err, short(stderr))
 	}
 	if parseErr != nil {
 		return "", price.Usage{}, fmt.Errorf("oneshot: claude output is not JSON: %w", parseErr)
 	}
 	if r.IsError {
-		return "", u, fmt.Errorf("oneshot: claude returned an error: %s", short(r.reason()))
+		return "", u, &Refusal{CLI: "claude", Message: r.reason()}
 	}
 	if len(r.StructuredOutput) > 0 && string(r.StructuredOutput) != "null" {
 		return string(r.StructuredOutput), u, nil
 	}
 	return r.Result, u, nil
+}
+
+// lastResult — последняя строка result потока stream-json: тот же объект, что пишет `--output-format json`.
+func lastResult(out []byte) (result []byte) {
+	for line := range bytes.Lines(out) {
+		var e struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &e) == nil && e.Type == "result" {
+			result = line
+		}
+	}
+	return result
 }
 
 // claudeOutput — ответ `claude -p --output-format json`, нужные поля.
@@ -214,41 +274,23 @@ func askCodex(ctx context.Context, req Request, id, tmp string) (string, price.U
 		}
 		args = append(args, "--output-schema", p)
 	}
-	cmd := exec.CommandContext(ctx, "codex", append(args, "-")...)
-	if req.CodexHome != "" {
-		cmd.Env = []string{"CODEX_HOME=" + req.CodexHome}
-	}
-	out, stderr, err := run(ctx, cmd, req.Dir, req.Input)
+	out, stderr, err := run(ctx, req, "codex", append(args, "-"))
+	events, parseErr := parseCodex(out)
 	if err != nil {
-		events, parseErr := parseCodex(out)
-		return "", events.usage, cliError("codex", err, events.exitReason(stderr, parseErr))
+		why := events.exitReason(stderr, parseErr)
+		if refusal := events.refusal(); refusal != "" && ctx.Err() == nil {
+			return "", events.usage, &Refusal{CLI: "codex", Message: refusal, Err: err, why: why}
+		}
+		return "", events.usage, cliError("codex", err, why)
 	}
-	return codexAnswer(out)
-}
-
-// codexEvent — строка `codex exec --json`, нужные поля.
-type codexEvent struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Item    struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"item"`
-	Error struct {
-		Message string `json:"message"`
-	} `json:"error"`
-	Usage struct {
-		Input       int64 `json:"input_tokens"`
-		CachedInput int64 `json:"cached_input_tokens"`
-		Output      int64 `json:"output_tokens"`
-	} `json:"usage"`
+	return events.answer(parseErr)
 }
 
 // codexEvents — что вынесено из событий codex одного вызова.
 type codexEvents struct {
 	msg    string // последнее сообщение агента
 	usage  price.Usage
-	failed []string // turn.failed — ход не удался
+	failed []string // turn.failed — ход не удался; удачный ход после него отказ снимает
 	errs   []string // error — и переподключения, после которых ответ бывает
 }
 
@@ -257,6 +299,14 @@ type codexEvents struct {
 func (e codexEvents) reasons() []string {
 	all := slices.DeleteFunc(slices.Concat(e.errs, e.failed), func(s string) bool { return s == "" })
 	return slices.Compact(all)
+}
+
+// refusal — полный текст отказа: turn.failed, а без него события error.
+func (e codexEvents) refusal() string {
+	if n := len(e.failed); n > 0 && e.failed[n-1] != "" {
+		return e.failed[n-1]
+	}
+	return strings.Join(e.reasons(), "; ")
 }
 
 // exitReason — причина ненулевого кода. Отказ («кончились кредиты») codex пишет событием в stdout, stderr при этом
@@ -276,15 +326,12 @@ func (e codexEvents) exitReason(stderr string, parseErr error) string {
 	return strings.Join(why, "; ")
 }
 
-// parseCodex разбирает вывод `codex exec --json`. Кэш codex входит в input_tokens, reasoning — в output_tokens.
+// parseCodex сводит события вызова.
 func parseCodex(out []byte) (codexEvents, error) {
 	var ev codexEvents
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		var e codexEvent
-		if json.Unmarshal(sc.Bytes(), &e) != nil {
-			continue
+	for e, err := range CodexEvents(bytes.NewReader(out)) {
+		if err != nil {
+			return ev, err
 		}
 		switch e.Type {
 		case "item.completed":
@@ -292,40 +339,38 @@ func parseCodex(out []byte) (codexEvents, error) {
 				ev.msg = e.Item.Text
 			}
 		case "turn.completed":
-			ev.usage.Input += e.Usage.Input - e.Usage.CachedInput
-			ev.usage.CacheRead += e.Usage.CachedInput
-			ev.usage.Output += e.Usage.Output
+			u := e.Usage.Price()
+			ev.usage.Input += u.Input
+			ev.usage.CacheRead += u.CacheRead
+			ev.usage.Output += u.Output
+			ev.failed = nil
 		case "turn.failed":
 			ev.failed = append(ev.failed, e.Error.Message)
 		case "error":
 			ev.errs = append(ev.errs, e.Message)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return ev, fmt.Errorf("oneshot: read codex output: %w", err)
-	}
 	return ev, nil
 }
 
-// codexAnswer — ответ вызова с кодом 0: последнее сообщение агента и расход, или отказ из событий.
-func codexAnswer(out []byte) (string, price.Usage, error) {
-	ev, err := parseCodex(out)
-	if err != nil {
-		return "", ev.usage, err
+// answer — ответ вызова с кодом 0: последнее сообщение агента и расход, или отказ из событий.
+func (e codexEvents) answer(parseErr error) (string, price.Usage, error) {
+	if len(e.failed) > 0 || e.msg == "" && len(e.errs) > 0 {
+		return "", e.usage, &Refusal{CLI: "codex", Message: e.refusal(), why: e.exitReason("", parseErr)}
 	}
-	if len(ev.failed) > 0 || ev.msg == "" && len(ev.errs) > 0 {
-		return "", ev.usage, fmt.Errorf("oneshot: codex failed: %s", short(strings.Join(ev.reasons(), "; ")))
+	if parseErr != nil {
+		return "", e.usage, parseErr
 	}
-	if ev.msg == "" {
-		return "", ev.usage, errors.New("oneshot: codex gave no agent message")
+	if e.msg == "" {
+		return "", e.usage, errors.New("oneshot: codex gave no agent message")
 	}
-	return ev.msg, ev.usage, nil
+	return e.msg, e.usage, nil
 }
 
 // env — окружение без признаков сессии-родителя: вложенный claude иначе принял бы чужое имя сессии и CLAUDE_PID.
-func env() []string {
-	var out []string
-	for _, kv := range os.Environ() {
+func env(source []string) []string {
+	out := make([]string, 0, len(source)+1)
+	for _, kv := range source {
 		name, _, _ := strings.Cut(kv, "=")
 		switch name {
 		case "CLAUDE_CODE_SESSION_NAME", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE":
@@ -336,22 +381,36 @@ func env() []string {
 	return out
 }
 
-// run запускает CLI с текстом на stdin и отдаёт stdout и stderr и при сбое: причина бывает в любом из них. cmd.Env
-// дополняет окружение env(), при повторе имени верх берёт дополнение.
-func run(ctx context.Context, cmd *exec.Cmd, dir, stdin string) (out []byte, stderrText string, err error) {
-	cmd.Dir = dir
-	cmd.Env = append(env(), cmd.Env...)
-	// По таймауту контекст убивает сам CLI, а его потомки держат stdout: без WaitDelay вызов ждал бы их.
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdin = strings.NewReader(stdin)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err = cmd.Output()
-	stderrText = strings.TrimSpace(stderr.String())
-	if err != nil && ctx.Err() != nil {
-		return out, stderrText, ctx.Err() // срыв по сроку важнее кода, с которым убитый CLI вышел
+// run запускает CLI запроса и отдаёт stdout и stderr и при сбое: причина бывает в любом из них.
+func run(ctx context.Context, req Request, name string, args []string) (out []byte, stderrText string, err error) {
+	cmd := exec.CommandContext(ctx, cmp.Or(req.CLI, name), args...)
+	cmd.Args[0] = name
+	cmd.Dir = req.Dir
+	source := req.Env
+	if source == nil {
+		source = os.Environ()
 	}
-	return out, stderrText, err
+	cmd.Env = env(source)
+	if req.CodexHome != "" {
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+req.CodexHome) // при повторе имени верх берёт последнее
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := proc.CancelByStop(cmd, 0, syscall.SIGKILL); err != nil {
+		return nil, "", fmt.Errorf("prepare the stop: %w", err)
+	}
+	// Потомок вне группы мог бы держать stdout: без WaitDelay вызов ждал бы его.
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdin = strings.NewReader(req.Input)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if req.Stream != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, req.Stream)
+	}
+	err = cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err() // срыв по сроку важнее кода, с которым убитый CLI вышел
+	}
+	return stdout.Bytes(), strings.TrimSpace(stderr.String()), err
 }
 
 // cliError — сбой запуска CLI с его причиной, уже сокращённой вызывающим.

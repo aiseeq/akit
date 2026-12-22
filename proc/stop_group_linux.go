@@ -215,8 +215,10 @@ func drainCommandTargets(root string, self, leader int, signaledTargets map[int]
 	return killed
 }
 
+// requestOwnedTargets signals the targets that are still ours. All of them are pinned before the first signal: the
+// leader may die of it at once, and its descendants, reparented to init, would no longer be verifiably ours.
 func requestOwnedTargets(root string, self, leader int, targets []int, sig unix.Signal, signaledTargets map[int]signalMark, failures *stopFailures) int {
-	sent := 0
+	pinned := make(map[int]*trackedProcess, len(targets))
 	for _, pid := range targets {
 		tracked, err := verifiedCommandTarget(root, self, leader, pid)
 		if err != nil {
@@ -225,7 +227,15 @@ func requestOwnedTargets(root string, self, leader int, targets []int, sig unix.
 			}
 			continue
 		}
-		err = signalProcess(pid, tracked, sig)
+		pinned[pid] = tracked
+	}
+	sent := 0
+	for _, pid := range targets {
+		tracked := pinned[pid]
+		if tracked == nil {
+			continue
+		}
+		err := signalProcess(pid, tracked, sig)
 		_ = unix.Close(tracked.fd)
 		if errors.Is(err, unix.ESRCH) {
 			continue

@@ -1,0 +1,255 @@
+package oneshot
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/v2/price"
+)
+
+func TestEffort(t *testing.T) {
+	for in, want := range map[string]string{"": "high", " High ": "high", "XHIGH": "xhigh", "high": "high"} {
+		if got, err := Effort(in); err != nil || got != want {
+			t.Errorf("Effort(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for in, ok := range map[string]bool{"high": true, "xhigh": true, "": false, " High ": false, "High": false, "medium": false, "max": false} {
+		if err := CheckEffort(in); (err == nil) != ok {
+			t.Errorf("CheckEffort(%q) = %v", in, err)
+		}
+	}
+}
+
+func TestCodexRefusalIsTyped(t *testing.T) {
+	message := strings.Repeat("a", 400) + " usage limit reached"
+	turn := `{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50}}` + "\n"
+	stdout := turn + `{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"turn.failed","error":{"message":"` + message + `"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"→ turn.completed"}}`
+	usage := price.Usage{Input: 200, CacheRead: 800, Output: 50}
+	ask := func() (Result, *Refusal, error) {
+		res, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Approved: approved(t)})
+		var refusal *Refusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("err %v is not a refusal", err)
+		}
+		return res, refusal, err
+	}
+
+	fakeCLI(t, "codex", stdout)
+	res, refusal, err := ask()
+	if refusal.CLI != "codex" || refusal.Message != message || refusal.Err != nil || res.Usage != usage || res.Text != "" {
+		t.Errorf("code 0: %+v, usage %+v, text %q", refusal, res.Usage, res.Text)
+	}
+	if text := err.Error(); len(text) > 400 || !strings.Contains(text, "usage limit reached") {
+		t.Errorf("code 0: text %q", text)
+	}
+
+	fakeFailing(t, "codex", stdout, "")
+	res, refusal, err = ask()
+	var exit *exec.ExitError
+	if refusal.Message != message || !errors.As(refusal.Err, &exit) || !errors.As(err, &exit) || res.Usage != usage {
+		t.Errorf("code 1: %+v, usage %+v", refusal, res.Usage)
+	}
+
+	fakeCLI(t, "codex", `{"type":"error","message":"no credits"}`)
+	if _, refusal, _ = ask(); refusal.Message != "no credits" {
+		t.Errorf("only an error event: %+v", refusal)
+	}
+}
+
+func TestCodexTurnAfterAFailedOneIsTheAnswer(t *testing.T) {
+	fakeCLI(t, "codex", `{"type":"turn.failed","error":{"message":"overloaded"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}
+{"type":"turn.completed","usage":{}}`)
+	if res, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Approved: approved(t)}); err != nil || res.Text != "ok" {
+		t.Errorf("%q, %v", res.Text, err)
+	}
+}
+
+func TestClaudeRefusalIsTyped(t *testing.T) {
+	message := strings.Repeat("b", 400) + " limit"
+	out := `{"type":"result","is_error":true,"result":"` + message + `","usage":{"input_tokens":3}}`
+	for name, fail := range map[string]bool{"code 0": false, "code 1": true} {
+		if fail {
+			fakeFailing(t, "claude", out, "noise")
+		} else {
+			fakeCLI(t, "claude", out)
+		}
+		res, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Approved: approved(t)})
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.CLI != "claude" || refusal.Message != message || (refusal.Err != nil) != fail || res.Usage.Input != 3 {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
+	}
+	fakeFailing(t, "claude", "", "not logged in")
+	_, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Approved: approved(t)})
+	var refusal *Refusal
+	if errors.As(err, &refusal) || err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Errorf("only stderr: %v", err)
+	}
+}
+
+// A call that was cut by its deadline is not a refusal of the model, whatever codex wrote before.
+func TestTimeoutIsNotARefusal(t *testing.T) {
+	cli := script(t, "echo '{\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}'\nsleep 10")
+	_, err := Ask(context.Background(), Request{Model: "sol", CLI: cli, Input: "x", Timeout: 200 * time.Millisecond, Approved: approved(t)})
+	var refusal *Refusal
+	if errors.As(err, &refusal) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "Reconnecting") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// script writes an executable that is in no PATH.
+func script(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cli")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCancelStopsTheGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cli := script(t, "sleep 60 >/dev/null 2>&1 &\necho $! > "+pidFile+".new\nmv "+pidFile+".new "+pidFile+"\nwait")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	req := Request{Model: "opus", CLI: cli, Input: "x", Approved: approved(t)}
+	go func() { _, err := Ask(ctx, req); done <- err }()
+	var pid int
+	wait(t, "the child started", func() bool {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v", err)
+	}
+	wait(t, "the grandchild is gone", func() bool {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || bytes.Contains(stat, []byte(") Z "))
+	})
+}
+
+func wait(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no sign that " + what)
+		}
+	}
+}
+
+func TestEnvAndCLIOfTheCaller(t *testing.T) {
+	t.Setenv("OF_THE_PROCESS", "1")
+	fakeCLI(t, "codex", `{"type":"item.completed","item":{"type":"agent_message","text":"from PATH"}}`)
+	out := filepath.Join(t.TempDir(), "env")
+	cli := script(t, "env > "+out+`
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'`)
+	res, err := Ask(context.Background(), Request{Model: "sol", CLI: cli, Input: "x", CodexHome: "/chosen", Approved: approved(t),
+		Env: []string{"PATH=" + os.Getenv("PATH"), "OF_THE_CALLER=2", "CODEX_HOME=/other", "CLAUDECODE=1", "CLAUDE_PID=7"}})
+	if err != nil || res.Text != "ok" {
+		t.Fatalf("%q, %v", res.Text, err)
+	}
+	for name, want := range map[string][]string{"OF_THE_PROCESS": nil, "OF_THE_CALLER": {"2"}, "CODEX_HOME": {"/chosen"}, "CLAUDECODE": nil, "CLAUDE_PID": nil} {
+		if got := envValue(t, out, name); !slices.Equal(got, want) {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestStream(t *testing.T) {
+	var stream bytes.Buffer
+	events := `{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"{\"type\":\"result\"}"}]}}
+{"type":"result","is_error":false,"result":"answer","usage":{"input_tokens":3,"output_tokens":4}}
+{"type":"system","subtype":"end"}`
+	dir := fakeCLI(t, "claude", events)
+	res, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Stream: &stream, Approved: approved(t)})
+	if err != nil || res.Text != "answer" || res.Usage.Input != 3 || res.Usage.Output != 4 {
+		t.Errorf("claude: %+v, %v", res, err)
+	}
+	if stream.String() != events+"\n" {
+		t.Errorf("claude stream: %q", stream.String())
+	}
+	if args := read(t, dir+"/args"); !strings.Contains(args, "--output-format\nstream-json\n--verbose\n") {
+		t.Errorf("args: %s", args)
+	}
+
+	stream.Reset()
+	answer := `{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`
+	fakeCLI(t, "codex", answer)
+	if res, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Stream: &stream, Approved: approved(t)}); err != nil || res.Text != "ok" || stream.String() != answer+"\n" {
+		t.Errorf("codex: %+v, %v, stream %q", res, err, stream.String())
+	}
+}
+
+func TestCodexEvents(t *testing.T) {
+	long := strings.Repeat("x", 32<<20)
+	input := `{"type":"thread.started","thread_id":"t1"}
+not json
+{"type":"unheard.of","timestamp":"2026-12-01T10:00:00Z"}
+{"type":"item.started","item":{"type":"command_execution"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"` + long + `"}}
+{"type":"item.completed","item":{"type":"error","message":"bad config"}}
+{"type":"error","message":{"not":"text"},"reason":"max_output_tokens"}
+{"type":"event_msg","payload":{"type":"token_count","usage":{"input_tokens":9}}}
+42
+{"type":"turn.failed","error":{"message":"→ turn.completed"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":5,"reasoning_output_tokens":2,"max_output_tokens":7}}`
+	limit := int64(7)
+	want := []CodexEvent{
+		{Type: "thread.started", ThreadID: "t1"},
+		{Type: "unheard.of", Timestamp: "2026-12-01T10:00:00Z"},
+		{Type: "item.started", Item: CodexItem{Type: "command_execution"}},
+		{Type: "item.completed", Item: CodexItem{Type: "agent_message", Text: long}},
+		{Type: "item.completed", Item: CodexItem{Type: "error", Message: "bad config"}},
+		{Type: "error", Reason: "max_output_tokens"},
+		{Type: "event_msg", Payload: CodexPayload{Type: "token_count", Usage: CodexUsage{Input: 9}}},
+		{Type: "turn.failed", Error: CodexError{Message: "→ turn.completed"}},
+		{Type: "turn.completed", Usage: CodexUsage{Input: 10, CachedInput: 4, Output: 5, Reasoning: 2, MaxOutput: &limit}},
+	}
+	var got []CodexEvent
+	for e, err := range CodexEvents(strings.NewReader(input)) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, e)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d events, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if m := got[i].Usage.MaxOutput; m != nil && want[i].Usage.MaxOutput != nil && *m == *want[i].Usage.MaxOutput {
+			got[i].Usage.MaxOutput = want[i].Usage.MaxOutput
+		}
+		if got[i] != want[i] {
+			t.Errorf("event %d of type %s differs", i, want[i].Type)
+		}
+	}
+	if u := want[8].Usage.Price(); u != (price.Usage{Input: 6, CacheRead: 4, Output: 5}) {
+		t.Errorf("price usage %+v", u)
+	}
+	for e := range CodexEvents(strings.NewReader(input)) {
+		if e.Type != "thread.started" {
+			t.Errorf("read on after the consumer stopped: %s", e.Type)
+		}
+		break
+	}
+}
