@@ -197,6 +197,32 @@ func TestDoneForgetsGateOfMovedHead(t *testing.T) {
 	}
 }
 
+// The reflog keeps whole seconds: a move in the second the gate ended may be the merge's own, so the next one does not
+// count.
+func TestMergeGateCountsWholeSeconds(t *testing.T) {
+	at := func(seconds float64) time.Time {
+		return time.Unix(1000, 0).Add(time.Duration(seconds * float64(time.Second)))
+	}
+	ok := 0
+	for _, c := range []struct {
+		name string
+		move trunkMove
+		want bool
+	}{
+		{"first move, in the second of the gate's end", trunkMove{at: at(0), before: at(-1)}, true},
+		{"first move of the reflog", trunkMove{at: at(1)}, true},
+		{"move after one in the second of the gate's end", trunkMove{at: at(1), before: at(0)}, false},
+	} {
+		gates := mergeGates{}
+		if gates.made(graftRun{Time: at(0.7), Kind: "task", Task: "gate", Top: "merge", Exit: &ok, Run: "r"}, "/p", c.move) {
+			t.Fatalf("%s: the gate alone counts as the merge", c.name)
+		}
+		if got := gates.made(graftRun{Time: at(2), Kind: "command", Project: "/p", Exit: &ok, Run: "r"}, "/p", c.move); got != c.want {
+			t.Errorf("%s: counted %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // One gate of done serves the tickets closed after it on the same code.
 func TestDoneCountsItsOwnGate(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 0\n")
