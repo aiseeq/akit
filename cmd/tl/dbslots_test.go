@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -489,4 +490,23 @@ func TestDBSlotSlowBody(t *testing.T) {
 			t.Errorf("slow but active stream: %v, %v", rows, err)
 		}
 	})
+}
+
+func TestDBSlotsAdmitKeepsFewerThreads(t *testing.T) {
+	limit := strconv.Itoa(runtime.NumCPU())
+	for asked, want := range map[string]string{"": limit, "1": "1", "0": limit, "x": limit, "100000": limit} {
+		s := &dbSlots{dir: t.TempDir(), count: 1}
+		params := url.Values{}
+		if asked != "" {
+			params.Set("max_threads", asked)
+		}
+		_, release, err := s.admit(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if got := params.Get("max_threads"); got != want {
+			t.Errorf("asked %q: max_threads = %s, want %s", asked, got, want)
+		}
+	}
 }

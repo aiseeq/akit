@@ -376,15 +376,30 @@ func (d *dbPath) queryIn(ctx context.Context, q chQuery) ([][]string, error) {
 	return rows, err
 }
 
+// candidateWindow and candidateSQL bound the lookup by candidates: on longer periods it reads most of the table twice
+// and costs more CPU than FINAL alone, and a condition written twice must stay far below max_query_size (256 KiB).
+const (
+	candidateWindow = 14 * 24 * time.Hour
+	candidateSQL    = 64 << 10
+)
+
+// filesFrom is the FROM and WHERE of the files under w. FINAL over the whole table reads every column of every
+// version, so a narrow condition finds its candidates first. Any version that matches makes the file a candidate: the
+// newest version that matches is always among them, and the outer condition drops the rest.
+func filesFrom(w where) string {
+	if w.wide || len(w.sql) > candidateSQL {
+		return " FROM files FINAL WHERE " + w.sql
+	}
+	return " FROM files FINAL WHERE file_id IN (SELECT file_id FROM files WHERE " + w.sql + ") AND (" + w.sql + ")"
+}
+
 func (d *dbPath) loadFiles() error {
 	ctx := withDBTimeout(d.ctx, filesTimeout)
 	where, err := d.filePredicate()
 	if err != nil {
 		return err
 	}
-	// FINAL over the whole table reads every column of every version. Any version that matches makes the file a
-	// candidate, so the newest version that matches is always among them; the outer condition drops the rest.
-	from := " FROM files FINAL WHERE file_id IN (SELECT file_id FROM files WHERE " + where.sql + ") AND (" + where.sql + ")"
+	from := filesFrom(where)
 	ask := func(starts string) ([][]string, error) {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
@@ -535,6 +550,7 @@ func (d *dbPath) allFilePredicate() where {
 		since = d.e.now.Add(-sinceDefault)
 	}
 	w.params["file_since"] = chTime(since)
+	w.wide = d.e.now.Sub(since) > candidateWindow
 	conds := []string{"mtime >= {file_since:DateTime64(3, 'UTC')}"}
 	if !d.opts.codex {
 		conds = append(conds, "kind != 'codex'")
@@ -805,6 +821,7 @@ type where struct {
 	params   map[string]string
 	settings url.Values
 	table    *transcriptdb.Table
+	wide     bool // a period that covers a large part of the files
 }
 
 func (d *dbPath) where(ids []uint64, kinds []string) (where, error) {

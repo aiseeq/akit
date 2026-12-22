@@ -143,8 +143,9 @@ func (s *dbSlots) admit(ctx context.Context, params url.Values) (context.Context
 	if err != nil {
 		return nil, nil, err
 	}
-	if !params.Has("max_threads") {
-		params.Set("max_threads", strconv.Itoa(max(1, runtime.NumCPU()/s.count)))
+	limit := max(1, runtime.NumCPU()/s.count)
+	if n, err := strconv.Atoi(params.Get("max_threads")); err != nil || n < 1 || n > limit {
+		params.Set("max_threads", strconv.Itoa(limit)) // a query may ask for fewer threads, not for more
 	}
 	params.Set("cancel_http_readonly_queries_on_client_close", "1")
 	var cancel context.CancelFunc

@@ -324,8 +324,10 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
-		if where := sql[strings.Index(sql, " WHERE ")+len(" WHERE "):]; !strings.HasPrefix(where, "file_id IN (SELECT file_id FROM files WHERE ") {
-			s.t.Errorf("files reads the whole table with FINAL: %s", sql)
+		if _, cond, ok := strings.Cut(strings.TrimSuffix(sql, " FORMAT TabSeparated"), " WHERE file_id IN (SELECT file_id FROM files WHERE "); ok {
+			if half := (len(cond) - len(") AND ()")) / 2; cond[:half]+") AND ("+cond[:half]+")" != cond {
+				s.t.Errorf("files: candidates and result differ in their condition: %s", sql)
+			}
 		}
 		for _, f := range s.files {
 			if !fakeFileMatches(q, sql, f) {
