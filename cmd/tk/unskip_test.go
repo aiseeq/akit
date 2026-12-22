@@ -99,7 +99,6 @@ func TestUnskipRefusesUnknownRequiredAndForgedLines(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"unskip", "ticket", "valid", "--by", "worker"},
 		{"unskip", "ticket", "valid", "--why", "a\nb"},
 		{"unskip", "ticket", "--why", "x"},
 		{"unskip", "ticket", "Bad_Name", "--why", "x"},
@@ -109,7 +108,7 @@ func TestUnskipRefusesUnknownRequiredAndForgedLines(t *testing.T) {
 			t.Errorf("parseArgs(%q) accepted", args)
 		}
 	}
-	if o, err := parseArgs([]string{"unskip", "ticket", "valid", "--why", "reopened", "--by", "worker"}); err != nil || o.id != "ticket" || o.item != "valid" {
+	if o, err := parseArgs([]string{"unskip", "ticket", "valid", "--by", "worker"}); err != nil || o.id != "ticket" || o.item != "valid" {
 		t.Errorf("valid unskip args: %#v %v", o, err)
 	}
 }

@@ -48,7 +48,7 @@ Usage:
   tk plan ID --add 'NAME: COMMAND' [--required] [--by NAME]
   tk plan ID --repin 'NAME: COMMAND' [--why TEXT] [--by NAME]
   tk skip ID NAME [--why TEXT] [--by NAME]
-  tk unskip ID NAME --why TEXT [--by NAME]   return a skipped plan item; its command stays as added
+  tk unskip ID NAME [--why TEXT] [--by NAME]   return a skipped plan item; its command stays as added
   tk check ID [--timeout D]
   tk lint [--root DIR]
   tk start ID [--by NAME] [--prio P] [--diff D] [--why TEXT] [--take] [--reopen]
@@ -100,7 +100,7 @@ Flags:
                  every done in such a project; the done line gets "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
-  --why TEXT     reject/release/skip/repin: record the reason (a missing reason is reported)
+  --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
   --take         start: take a ticket assigned to another session
   --reopen       start: explicitly reopen a closed ticket
   --add TEXT     plan: add a named command to the ticket plan (required)
@@ -847,9 +847,6 @@ func validateSkipCommand(o *options, pos []string) error {
 	o.id, o.item = pos[0], pos[1]
 	if !planNameRE.MatchString(o.item) {
 		return fmt.Errorf("%s needs a valid plan name", o.cmd)
-	}
-	if o.cmd == "unskip" && strings.TrimSpace(o.why) == "" {
-		return errors.New("unskip requires --why")
 	}
 	return validateActorFlag(o)
 }
@@ -3643,6 +3640,10 @@ func unskipPlanItem(t task, o options, out, errout io.Writer) int {
 		if !item.Skipped {
 			fmt.Fprintf(errout, "tk: plan item %q is not skipped; nothing to return\n", o.item)
 			return exitUsage
+		}
+		if strings.TrimSpace(o.why) == "" {
+			fmt.Fprintln(errout, "tk: unskip has no --why reason; pass --why TEXT to record why the plan item was returned")
+			o.why = "без причины"
 		}
 		line := fmt.Sprintf("- %s план — %s: возвращён: %s — %s", time.Now().Format("2006-01-02 15:04"), o.by, o.item, markedJournalTextFor(o, "--why", o.why))
 		if err := writeTask(t.path, journal(t.body, line)); err != nil {

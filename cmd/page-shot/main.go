@@ -62,7 +62,7 @@ var viewports = []viewport{
 }
 
 // Коды выхода: 1 - съёмка не удалась, 2 - кадры сняты, но есть горизонтальный
-// скролл, наложение подписей, неверное выравнивание значков или нет разметки Gazette.
+// скролл, наложение подписей, неверное выравнивание значков или шрифт вне набора страницы.
 const (
 	exitError  = 1
 	exitLayout = 2
@@ -75,7 +75,6 @@ var (
 	errOverlap  = errors.New("наложение подписей")
 	errAlign    = errors.New("значки не выровнены с текстом")
 	errFonts    = errors.New("шрифты вне набора страницы")
-	errGazette  = errors.New("нет разметки Gazette (скилл web-page, gazette.js)")
 	errUsage    = errors.New("ошибка использования page-shot")
 )
 
@@ -100,7 +99,7 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if errors.Is(err, errUsage) || errors.Is(err, errOverflow) || errors.Is(err, errOverlap) || errors.Is(err, errAlign) || errors.Is(err, errFonts) || errors.Is(err, errGazette) {
+	if errors.Is(err, errUsage) || errors.Is(err, errOverflow) || errors.Is(err, errOverlap) || errors.Is(err, errAlign) || errors.Is(err, errFonts) {
 		return exitLayout
 	}
 	return exitError
@@ -385,6 +384,9 @@ func reportWindowsTo(shots []windowShot, stdout, stderr io.Writer) error {
 		}
 		gazetteMissing = gazetteMissing || lay.gazetteMissing
 	}
+	if gazetteMissing {
+		fmt.Fprintln(stderr, "page-shot: предупреждение: нет разметки Gazette (gazette.js)")
+	}
 	if len(failed) > 0 {
 		return errors.Join(failed...)
 	}
@@ -400,9 +402,6 @@ func reportWindowsTo(shots []windowShot, stdout, stderr io.Writer) error {
 	}
 	if len(badFonts) > 0 {
 		errs = append(errs, fmt.Errorf("%w на окнах %s", errFonts, strings.Join(badFonts, ", ")))
-	}
-	if gazetteMissing {
-		errs = append(errs, errGazette)
 	}
 	return errors.Join(errs...)
 }
@@ -1049,11 +1048,11 @@ func (o *overflow) report(name string) string {
 func printUsage(fs *flag.FlagSet) {
 	fmt.Fprintln(fs.Output(), "usage: page-shot [--at 2s,6s] [--out DIR] [--element CSS] <file.html|URL>")
 	fmt.Fprintln(fs.Output(), "       page-shot --polished N --by ИМЯ <file.html|URL> — записать итог полировки и подсказать, можно ли пропустить следующую.")
-	fmt.Fprintln(fs.Output(), "Проверяет разметку Gazette; с --element проверки раскладки и Gazette не выполняются.")
+	fmt.Fprintln(fs.Output(), "Без разметки Gazette - предупреждение, код выхода не меняет; с --element проверки раскладки и Gazette не выполняются.")
 	fs.PrintDefaults()
 	fmt.Fprintln(fs.Output(), windowsHelp())
 	fmt.Fprintf(fs.Output(), "--element: только окно %s, каждый элемент целиком в <id>.png (без id - el-<n>.png), без проверок раскладки.\n", elementViewport.name())
-	fmt.Fprintln(fs.Output(), "Код выхода 2 - на каком-то окне горизонтальный скролл, наложение подписей, неверное выравнивание значка, неподходящий шрифт или нет разметки Gazette; подробности в stderr.")
+	fmt.Fprintln(fs.Output(), "Код выхода 2 - на каком-то окне горизонтальный скролл, наложение подписей, неверное выравнивание значка или неподходящий шрифт; подробности в stderr.")
 	fmt.Fprintln(fs.Output(), "Подсказки title= (и <title> в SVG) - предупреждение в stderr с числом и первыми 5, код выхода не меняют: их рисует браузер цветами системы.")
 	fmt.Fprintf(fs.Output(), "Тёмные кадры снимаются при признаках тёмной темы; пузыри проверяются только в выбранной теме (до %d наведений на окно), предупреждения не меняют код выхода.\n", maxHoverCandidates)
 	fmt.Fprintln(fs.Output(), "Открытые shadowRoot проверяются; iframe и закрытые shadowRoot не обходятся.")
