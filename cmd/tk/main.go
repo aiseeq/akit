@@ -1042,20 +1042,9 @@ func run(o options, out, errout io.Writer) int {
 	if (o.cmd == "ls" || o.cmd == "lint" || o.cmd == "archive") && o.root != "" {
 		return runRootScan(o, out, errout)
 	}
-	// show reads a ticket of another repository by its path, the archive too
-	var caller string // where done by a full reference was called from
-	if strings.Contains(o.id, "/") && (o.cmd != "show" || strings.Count(o.id, "/") < 2) {
-		if o.cmd == "done" {
-			var err error
-			if caller, err = os.Getwd(); err != nil {
-				return fail(errout, fmt.Errorf("get current directory: %w", err))
-			}
-		}
-		id, err := enterProject(o.id)
-		if err != nil {
-			return fail(errout, err)
-		}
-		o.id = id
+	caller, err := enterReferredProject(&o)
+	if err != nil {
+		return fail(errout, err)
 	}
 	root, dir, main, found, err := resolveTaskBase()
 	if err != nil {
@@ -1092,6 +1081,21 @@ func run(o options, out, errout io.Writer) int {
 		root, dir = shared, filepath.Join(shared, "docs/tasks")
 	}
 	return runAtBase(root, dir, o, out, errout)
+}
+
+// enterReferredProject goes to the project of a full reference in o.id and leaves the ticket's ID there; caller is
+// where done was called from, empty otherwise. show reads a ticket of another repository by its path, the archive too.
+func enterReferredProject(o *options) (caller string, err error) {
+	if !strings.Contains(o.id, "/") || o.cmd == "show" && strings.Count(o.id, "/") >= 2 {
+		return "", nil
+	}
+	if o.cmd == "done" {
+		if caller, err = os.Getwd(); err != nil {
+			return "", fmt.Errorf("get current directory: %w", err)
+		}
+	}
+	o.id, err = enterProject(o.id)
+	return caller, err
 }
 
 // treeOfSameRepository returns the worktree dir is in when it belongs to the repository of root, a bare one too;
