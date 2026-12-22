@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,13 +177,19 @@ func rushRepository(dir string) (common, markerRoot string, err error) {
 		marker := filepath.Join(current, ".git")
 		_, err := os.Lstat(marker)
 		if err == nil {
-			_, common, err := readGitDirs(marker)
+			empty, err := emptyDir(marker)
 			if err != nil {
 				return "", "", fmt.Errorf("git metadata %s: %w", marker, err)
 			}
-			return common, current, nil
+			if !empty {
+				_, common, err := readGitDirs(marker)
+				if err != nil {
+					return "", "", fmt.Errorf("git metadata %s: %w", marker, err)
+				}
+				return common, current, nil
+			}
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", "", fmt.Errorf("inspect git marker %s: %w", marker, err)
 		}
 		parent := filepath.Dir(current)
@@ -191,6 +198,31 @@ func rushRepository(dir string) (common, markerRoot string, err error) {
 		}
 	}
 	return "", "", fmt.Errorf("%s: %w", abs, ErrNotRepository)
+}
+
+// emptyDir reports whether path is a directory with nothing in it. Git takes an empty .git for no repository and looks
+// further up; a sandbox leaves such a directory in a shared temporary directory while it runs.
+func emptyDir(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("stat marker: %w", err)
+	}
+	if !info.IsDir() {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("open marker: %w", err)
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read marker: %w", err)
+	}
+	return false, nil
 }
 
 func canonicalCommonDir(path string) (string, error) {

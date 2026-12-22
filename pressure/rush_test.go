@@ -257,6 +257,25 @@ func TestRushProjectBrokenNestedGitMarkerStopsParentSearch(t *testing.T) {
 	}
 }
 
+// Git takes an empty .git directory for no repository and looks further up.
+func TestRushProjectSkipsEmptyGitDirectory(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "parent")
+	initRepo(t, root)
+	nested, lone := filepath.Join(root, "nested"), filepath.Join(base, "lone")
+	for _, dir := range []string{nested, lone} {
+		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := RushProject(nested); err != nil || got != root {
+		t.Fatalf("repository above an empty .git: got %q, %v, want %q", got, err, root)
+	}
+	if _, err := RushProject(lone); !errors.Is(err, ErrNotRepository) {
+		t.Fatalf("empty .git with no repository above: %v, want ErrNotRepository", err)
+	}
+}
+
 func TestRushProjectRejectsGitMarkerWithJunkHEAD(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "parent")
 	initRepo(t, parent)
