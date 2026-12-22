@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 // Each schema must give the same window. Only missing starts need raw lines.
@@ -44,10 +46,7 @@ func TestLiveDBUntilStarts(t *testing.T) {
 		setMtime(t, p, c.mtime)
 	}
 
-	bin := filepath.Join(t.TempDir(), "tlfeed")
-	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
-		t.Fatalf("build tlfeed: %v\n%s", err, out)
-	}
+	bin := dbtest.BuildTlfeed(t)
 	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
 	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
 	feed := func(args ...string) {

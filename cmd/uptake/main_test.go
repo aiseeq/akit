@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waits"
@@ -61,10 +62,7 @@ func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
 	}
 	t.Cleanup(cleanupDB)
 
-	bin := filepath.Join(t.TempDir(), "tlfeed")
-	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
-		t.Fatalf("build tlfeed: %v\n%s", err, out)
-	}
+	bin := dbtest.BuildTlfeed(t)
 	state := t.TempDir()
 	cmd := exec.Command(bin, "--once", "--url", base, "--db", db, "--home", home, "--state", "")
 	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+state, "XDG_STATE_HOME="+state)
