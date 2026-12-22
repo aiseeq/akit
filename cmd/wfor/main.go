@@ -510,7 +510,7 @@ func since(start time.Time) string {
 // timearg's "N units ago" form, which a wait for a moment never takes.
 var (
 	clockArg = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?$`)
-	agoArg   = regexp.MustCompile(`^[0-9]+[smhd]$`)
+	agoArg   = regexp.MustCompile(`^[0-9]+(mo|[smhd])$`)
 )
 
 // waitUntil reads the time a time condition waits for. A clock time without a date

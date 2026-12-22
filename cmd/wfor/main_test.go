@@ -1900,6 +1900,7 @@ func TestWaitUntilClockTimeNearest(t *testing.T) {
 		{"07:00", at(2, 8, 0), "already past"},
 		{"02.11 00:03", at(2, 23, 56), "already past"},
 		{"5m", at(2, 23, 56), "ago"},
+		{"6mo", at(2, 23, 56), "ago"},
 		{"200000d", at(2, 23, 56), "ago"},
 		{"25:00", at(2, 23, 56), "25:00"},
 	} {

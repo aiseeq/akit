@@ -30,3 +30,26 @@ func TestParseTime(t *testing.T) {
 		t.Error("bad time accepted")
 	}
 }
+
+func TestParseMonthsAgo(t *testing.T) {
+	// The clocks change between the two dates: a calendar month keeps the local time.
+	loc, err := time.LoadLocation("Europe/Belgrade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 20, 12, 34, 0, 0, loc)
+	for in, want := range map[string]time.Time{
+		"6mo":  time.Date(2026, 6, 20, 12, 34, 0, 0, loc),
+		"12mo": time.Date(2025, 12, 20, 12, 34, 0, 0, loc),
+		"30m":  now.Add(-30 * time.Minute),
+	} {
+		if got, err := Parse(in, now); err != nil || !got.Equal(want) {
+			t.Errorf("%q: got %v %v, want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"mo", "6 mo", "6mon", "-6mo"} {
+		if got, err := Parse(in, now); err == nil {
+			t.Errorf("%q accepted as %v", in, got)
+		}
+	}
+}
