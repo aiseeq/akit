@@ -2964,7 +2964,13 @@ func (c *briefQuoteCollector) trackLateUser(l line) bool {
 
 func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) briefQuoteScanResult {
 	result, err := withTranscript(path, func(f transcriptFile) (briefQuoteScanResult, error) {
-		return scanBriefFile(path, f, filters, fragments, until, loc)
+		result, err := scanBriefFile(path, f, filters, fragments, until, loc)
+		var streamErr briefStreamError
+		if errors.As(err, &streamErr) {
+			f.sequential = nil
+			return scanBriefFile(path, f, filters, fragments, until, loc)
+		}
+		return result, err
 	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return briefQuoteScanResult{}
@@ -3238,7 +3244,7 @@ type briefReadOptions struct {
 
 func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 	path, f, size, from, until := options.path, options.file, options.file.size, options.from, options.until
-	keep, setDay, fastHints, parsed := options.keep, options.setDay, options.fastHints, options.parsed
+	keep, setDay := options.keep, options.setDay
 	var head [4 << 10]byte
 	n, err := f.ReadAt(head[:], 0)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -3280,13 +3286,41 @@ func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 			return nil, err
 		}
 	}
-	r := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), 1<<20)
+	return scanBriefSource(options, start)
+}
+
+// scanBriefSource разбирает строки с места start. Файл с начала — одним потоком, если он есть; его сбой —
+// briefStreamError.
+func scanBriefSource(options briefReadOptions, start int64) ([]line, error) {
+	f := options.file
+	var source io.Reader = io.NewSectionReader(f, start, f.size-start)
+	var stream io.ReadCloser
+	if start == 0 && f.sequential != nil {
+		var err error
+		if stream, err = f.sequential(); err != nil {
+			return nil, briefStreamError{err}
+		}
+		source = stream
+	}
+	r := bufio.NewReaderSize(source, 1<<20)
 	parser := transcript.NewParser()
 	// The line number of a malformed record counts from the file start; the
 	// lines before the seek point are counted only when a warning needs them.
-	scan := briefScan{path: path, linesBefore: func() (int, error) { return countLines(f, start) }, fastHints: fastHints}
-	return scan.lines(r, parser, until, keep, setDay, parsed)
+	scan := briefScan{path: options.path, linesBefore: func() (int, error) { return countLines(f, start) }, fastHints: options.fastHints}
+	lines, err := scan.lines(r, parser, options.until, options.keep, options.setDay, options.parsed)
+	if stream != nil {
+		if err = errors.Join(err, stream.Close()); err != nil {
+			return nil, briefStreamError{err}
+		}
+	}
+	return lines, err
 }
+
+// briefStreamError — чтение одним потоком не удалось: файл перечитывают блоками.
+type briefStreamError struct{ err error }
+
+func (e briefStreamError) Error() string { return e.err.Error() }
+func (e briefStreamError) Unwrap() error { return e.err }
 
 // countLines counts the line breaks in the first n bytes of f.
 func countLines(f io.ReaderAt, n int64) (int, error) {

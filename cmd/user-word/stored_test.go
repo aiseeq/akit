@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcriptdb"
@@ -992,7 +993,7 @@ func TestStoredRewrittenShorterBrief(t *testing.T) {
 func TestStoredLongBrief(t *testing.T) {
 	e := testEnv(t)
 	var ls []string
-	at := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
 	stamp := func() string { at = at.Add(2 * time.Minute); return at.Format(time.RFC3339) }
 	for i := range 4000 {
 		ls = append(ls, agent(stamp(), fmt.Sprintf("ответ %d %s", i, strings.Repeat("текст ", i%200))))
@@ -1006,7 +1007,140 @@ func TestStoredLongBrief(t *testing.T) {
 	p := writeTranscript(t, e.home, "-p", "a", ls...)
 	b := writeBrief(t, t.TempDir(), "X (пользователь 26.10: «реплика номер 700 подряд»), Y (пользователь 29.10: «реплика номер 2800 подряд»).\n"+
 		"Пользователь 28.10 на вопрос «ответ 2099» ответил «реплика номер 2100 подряд».\n")
-	noFileRead(t, e, func(c *fakeCorpus) { c.bad[p] = 1 }, []string{p}, "--brief", b, "--until", untilNoon)
+	args := []string{"--brief", b, "--until", untilNoon}
+	noFileRead(t, e, func(c *fakeCorpus) { c.bad[p] = 1 }, []string{p}, args...)
+	want := goneRun(t, e, p, args...)
+	if want.raw > 7 {
+		t.Errorf("raw queries for one transcript of several MiB gone from disk = %d, want at most 7", want.raw)
+	}
+}
+
+type goneAnswer struct {
+	code        int
+	out, stderr string
+	raw         int
+}
+
+// goneRun — команда через базу при удалённом файле p; ответ обязан совпасть с ответом по файлам.
+func goneRun(t *testing.T, e env, p string, args ...string) goneAnswer {
+	t.Helper()
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TL_BACKEND", "files")
+	codeFiles, outFiles, errFiles := runUW(t, e, args...)
+	queries := fakeCorpusDBAdjust(t, e, func(c *fakeCorpus) { c.bad[p] = 1 })
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := runUW(t, e, args...)
+	if code != codeFiles || out != outFiles || withoutFreshness(stderr) != errFiles {
+		t.Errorf("files code %d, database code %d\n--- files:\n%s%s--- database:\n%s%s", codeFiles, code, outFiles, errFiles, out, stderr)
+	}
+	return goneAnswer{code, out, stderr, queries["user-word:raw"]}
+}
+
+// Поток удалённого транскрипта оборван: файл перечитан блоками, ответ тот же и без предупреждений.
+func TestGoneBriefStreamCut(t *testing.T) {
+	for name, change := range brokenRaw {
+		if name == "aborted" || name == "error" { // отказ базы, а не потока: её больше не спрашивают
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			p := writeTranscript(t, e.home, "-p", "a", agent("2026-10-31T09:00:00Z", strings.Repeat("long ", 300_000)),
+				agent("2026-10-31T09:01:00Z", "question"), human("2026-10-31T09:02:00Z", "needle phrase"), agent("2026-10-31T09:03:00Z", "answer"))
+			b := writeBrief(t, t.TempDir(), "X (пользователь 31.10: «needle phrase»).\n")
+			fakeCorpusDBAdjust(t, e, func(c *fakeCorpus) { c.bad[p] = 1 })
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			broken := false
+			changedRaw(t, func(w http.ResponseWriter, body []byte) {
+				if !broken && bytes.Contains(body, []byte("long ")) && bytes.Contains(body, []byte("answer")) {
+					broken = true
+					change(w, body)
+					return
+				}
+				_, _ = w.Write(body)
+			})
+			code, out, stderr := runUW(t, e, "--brief", b, "--until", untilNoon)
+			if !broken {
+				t.Fatal("no answer held the whole transcript: it was not read in one stream")
+			}
+			if code != 0 || !strings.Contains(out, "1 found") || withoutFreshness(stderr) != "" {
+				t.Errorf("code %d\n%s%s", code, out, stderr)
+			}
+		})
+	}
+}
+
+// raw удалённого транскрипта перезаписан после чтения заголовка: цитата, которая есть в обеих версиях, не пропадает молча.
+func TestGoneBriefRewrittenAfterHeader(t *testing.T) {
+	const at, quote = "2026-10-31T09:00:00Z", "keep build cache"
+	for name, c := range map[string]struct {
+		old, new []string
+		twice    bool
+	}{
+		"line added":            {old: []string{agent(at, "before"), human(at, quote)}, new: []string{agent(at, "a longer start"), agent(at, "before"), human(at, quote)}},
+		"line added, two files": {old: []string{agent(at, "before"), human(at, quote)}, new: []string{agent(at, "a longer start"), agent(at, "before"), human(at, quote)}, twice: true},
+		"same length":           {old: []string{agent(at, "before"), human(at, quote)}, new: []string{agent(at, "before"), human(at, "drop build cache"), human(at, quote)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			if c.twice {
+				writeTranscript(t, e.home, "-p", "b", human("2026-10-31T09:18:00Z", quote))
+			}
+			p := writeTranscript(t, e.home, "-p", "a", c.old...)
+			b := writeBrief(t, t.TempDir(), "X (пользователь 31.10: «"+quote+"»).\n")
+			var stored *fakeCorpus
+			fakeCorpusDBAdjust(t, e, func(db *fakeCorpus) { stored = db; db.bad[p] = 1 })
+			writeTranscript(t, e.home, "-p", "a", c.new...)
+			next := loadFakeCorpus(t, e.home)
+			for path := range stored.ids {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			swapped := false
+			changedRaw(t, func(w http.ResponseWriter, body []byte) {
+				_, _ = w.Write(body)
+				if !swapped && bytes.Contains(body, []byte(at)) && !bytes.Contains(body, []byte("09:18")) { // первые строки, не их места
+					swapped = true
+					for i := range c.new {
+						key := [2]uint64{stored.ids[p], uint64(i + 1)}
+						stored.raw[key] = next.raw[key]
+					}
+				}
+			})
+			code, out, stderr := runUW(t, e, "--brief", b, "--until", untilNoon)
+			if !swapped {
+				t.Fatal("raw was not read")
+			}
+			want := "1 found"
+			if c.twice {
+				want = "ambiguous: 2 lines"
+			}
+			if !strings.Contains(out, want) && withoutFreshness(stderr) == "" {
+				t.Errorf("code %d: want %q or a warning\n%s%s", code, want, out, stderr)
+			}
+		})
+	}
+}
+
+func TestPlacedLines(t *testing.T) {
+	starts := []int64{0, 3, 5}
+	for text, whole := range map[string]bool{
+		"ab\nc\n": true, "a\nbc\n": false, "ab\n": false, "ab\nc\nd\n": false, "ab\nc": false, "": false, "ab\nc\nd": false,
+	} {
+		for name, r := range map[string]io.Reader{"whole": strings.NewReader(text), "by byte": iotest.OneByteReader(strings.NewReader(text)),
+			"with the end": iotest.DataErrReader(strings.NewReader(text))} {
+			got, err := io.ReadAll(&placedLines{Reader: r, starts: starts})
+			if whole && (err != nil || string(got) != text) || !whole && !errors.Is(err, errReadFile) {
+				t.Errorf("%q %s: %q, %v", text, name, got, err)
+			}
+		}
+	}
 }
 
 // Свойство: случайный транскрипт, загруженный частью, а потом выросший или усечённый, — база и файлы дают одинаковые

@@ -18,8 +18,9 @@ import (
 // ними. Читатели берут его и место не различают. ReadAt не для одновременных вызовов.
 type transcriptFile struct {
 	io.ReaderAt
-	size   int64
-	stream func() (io.ReadCloser, error) // байты с начала до size
+	size       int64
+	stream     func() (io.ReadCloser, error) // байты с начала до size
+	sequential func() (io.ReadCloser, error) // stream со сверкой мест строк; nil — читать через ReadAt
 }
 
 var openTranscript = os.Open
@@ -57,7 +58,11 @@ func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, 
 				return err
 			}
 			defer stored.disk.Close() // у невыросшего файла nil: ошибка ErrInvalid и только
-			if out, err = fn(transcriptFile{stored, stored.size, stored.stream}); err == nil && stored.disk != nil {
+			file := transcriptFile{ReaderAt: stored, size: stored.size, stream: stored.stream}
+			if stored.gone && stored.size > rawBlock { // меньший файл ReadAt держит в block целиком
+				file.sequential = stored.sequential
+			}
+			if out, err = fn(file); err == nil && stored.disk != nil {
 				err = tailStays(stored.file)
 			}
 			return err
@@ -78,7 +83,7 @@ func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, 
 	if err != nil {
 		return none, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
-	out, err := fn(transcriptFile{disk, st.Size(), func() (io.ReadCloser, error) {
+	out, err := fn(transcriptFile{ReaderAt: disk, size: st.Size(), stream: func() (io.ReadCloser, error) {
 		return io.NopCloser(io.NewSectionReader(disk, 0, st.Size())), nil
 	}})
 	return out, asTranscriptFileError(err)
@@ -90,6 +95,7 @@ type storedTranscript struct {
 	file   transcriptdb.File
 	size   int64
 	disk   *os.File // nil — файл не вырос
+	gone   bool     // файла на диске нет
 	starts []int64  // место каждой строки raw в файле; читаются перед первым ReadAt
 	block  []byte   // последние прочитанные строки raw
 	at     int64    // их место
@@ -103,7 +109,7 @@ func (d *wordDB) openStored(path string) (*storedTranscript, error) {
 	}
 	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return &storedTranscript{client: d.client, file: file, size: int64(file.Ingested)}, nil
+		return &storedTranscript{client: d.client, file: file, size: int64(file.Ingested), gone: true}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
@@ -127,6 +133,43 @@ func (s *storedTranscript) stream() (io.ReadCloser, error) {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(raw, tail), raw}, nil
+}
+
+// sequential — stream, строки которого стоят на местах, прочитанных для ReadAt; строка на другом месте — errReadFile:
+// raw перезаписан между чтениями.
+func (s *storedTranscript) sequential() (io.ReadCloser, error) {
+	raw, err := s.stream()
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{&placedLines{Reader: raw, starts: s.starts}, raw}, nil
+}
+
+// placedLines сверяет место каждой строки с starts; последнее в starts — конец файла.
+type placedLines struct {
+	io.Reader
+	starts []int64
+	at     int64
+	line   int
+}
+
+func (p *placedLines) Read(b []byte) (int, error) {
+	n, err := p.Reader.Read(b)
+	rest := b[:n]
+	for i := bytes.IndexByte(rest, '\n'); i >= 0; i = bytes.IndexByte(rest, '\n') {
+		p.line, p.at, rest = p.line+1, p.at+int64(i)+1, rest[i+1:]
+		if p.line >= len(p.starts) || p.starts[p.line] != p.at {
+			return 0, errReadFile
+		}
+	}
+	p.at += int64(len(rest))
+	if errors.Is(err, io.EOF) && (p.line != len(p.starts)-1 || p.at != p.starts[p.line]) {
+		return 0, errReadFile
+	}
+	return n, err
 }
 
 func (s *storedTranscript) ReadAt(p []byte, off int64) (int, error) {
