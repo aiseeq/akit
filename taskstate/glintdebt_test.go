@@ -22,6 +22,7 @@ func TestOpenGlintDebt(t *testing.T) {
 		"first open":     {files: map[string]string{"20261201-1000-LOW-DO-glint-debt.md": closed, "20261203-1000-LOW-DO-glint-debt-3.md": open, "20261202-1000-LOW-DO-glint-debt-2.md": open}, want: "glint-debt-2"},
 		"not a ticket":   {files: map[string]string{"glint-debt.md": open, "README.md": "# glint debt\n"}},
 		"unknown status": {files: map[string]string{"20261201-1000-LOW-DO-glint-debt.md": "# T\n\nСтатус: странный\n", "20261202-1000-LOW-DO-glint-debt-2.md": open}, want: "glint-debt-2", fails: true},
+		"unknown after":  {files: map[string]string{"20261201-1000-LOW-DO-glint-debt.md": open, "20261202-1000-LOW-DO-glint-debt-2.md": "# T\n\nСтатус: странный\n"}, want: "glint-debt", fails: true},
 	} {
 		dir := t.TempDir()
 		for file, text := range c.files {

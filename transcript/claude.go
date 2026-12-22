@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -114,7 +115,7 @@ type RecordAttachment struct {
 func (a *RecordAttachment) UnmarshalJSON(raw []byte) error {
 	type plain RecordAttachment
 	if err := json.Unmarshal(raw, (*plain)(a)); err != nil {
-		return err //nolint:wrapcheck // the caller names the record
+		return fmt.Errorf("attachment: %w", err)
 	}
 	if string(raw) != "null" {
 		a.Raw = bytes.Clone(raw)
@@ -137,11 +138,48 @@ type Block struct {
 	IsError   bool            `json:"is_error"`
 }
 
-// ParseRecord decodes the Claude Code fields exposed by Record. Other fields are ignored.
+// ParseRecord decodes the Claude Code fields exposed by Record. Other fields are ignored. A value of another type is
+// an error in the fields that tell what the record is, and an empty field in the rest: Cwd, IsSidechain, TaskID,
+// CompactMetadata, Message.Model.
 func ParseRecord(raw []byte) (Record, error) {
 	var rec Record
-	if err := decodeRecord(raw, &rec); err != nil {
+	err := decodeRecord(raw, &rec)
+	var wrongType *json.UnmarshalTypeError
+	if errors.As(err, &wrongType) {
+		rec, err = parseRecordLoosely(raw)
+	}
+	if err != nil {
 		return Record{}, fmt.Errorf("transcript: %w", err)
+	}
+	return rec, nil
+}
+
+// parseRecordLoosely takes the fields that may be of another type out of the decoding of Record: an outer field hides
+// the embedded one of the same name.
+func parseRecordLoosely(raw []byte) (Record, error) {
+	var loose struct {
+		Record
+		Cwd             json.RawMessage `json:"cwd"`
+		IsSidechain     json.RawMessage `json:"isSidechain"`
+		TaskID          json.RawMessage `json:"taskId"`
+		CompactMetadata json.RawMessage `json:"compactMetadata"`
+		Message         struct {
+			RecordMessage
+			Model json.RawMessage `json:"model"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &loose); err != nil {
+		return Record{}, fmt.Errorf("not a JSON record: %w", err)
+	}
+	rec := loose.Record
+	rec.Message = loose.Message.RecordMessage
+	rec.Cwd, rec.TaskID, rec.Message.Model = jsonText(loose.Cwd), jsonText(loose.TaskID), jsonText(loose.Message.Model)
+	rec.IsSidechain = string(loose.IsSidechain) == "true"
+	var compact struct {
+		Trigger json.RawMessage `json:"trigger"`
+	}
+	if json.Unmarshal(loose.CompactMetadata, &compact) == nil {
+		rec.CompactMetadata.Trigger = jsonText(compact.Trigger)
 	}
 	return rec, nil
 }
@@ -160,8 +198,7 @@ func parseBlocks[T any](raw json.RawMessage) ([]T, error) {
 	return blocks, nil
 }
 
-// decodeRecord decodes a line into a Record or into the record of events. The two differ: Record does not read
-// message.usage, events do not read is_error.
+// decodeRecord decodes a line into a Record or into the record of events.
 func decodeRecord[T Record | record](raw []byte, rec *T) error {
 	if err := json.Unmarshal(raw, rec); err != nil {
 		return fmt.Errorf("not a JSON record: %w", err)

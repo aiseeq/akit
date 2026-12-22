@@ -20,6 +20,7 @@ func OpenGlintDebt(dir string) (slug string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("ticket folder: %w", err)
 	}
+	var found string
 	var errs []error
 	for _, entry := range entries {
 		_, slug, err := ParseFilename(entry.Name())
@@ -39,11 +40,11 @@ func OpenGlintDebt(dir string) (slug string, err error) {
 			errs = append(errs, fmt.Errorf("ticket %s: %w", entry.Name(), err))
 			continue
 		}
-		if !ClosedStatus(status) {
-			return slug, errors.Join(errs...)
+		if found == "" && !ClosedStatus(status) {
+			found = slug
 		}
 	}
-	return "", errors.Join(errs...)
+	return found, errors.Join(errs...)
 }
 
 func titleNamesGlintDebt(body string) bool {

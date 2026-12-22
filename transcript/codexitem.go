@@ -11,8 +11,8 @@ import (
 type CodexItem struct {
 	Type      string // the payload type
 	Timestamp string // of the record, as written
-	Name      string // the tool; empty when the record does not name it
-	CallID    string
+	Name      string // the tool; empty when the record does not name it with a string
+	CallID    string // empty likewise
 }
 
 // Call tells whether the model called a tool. An unknown type of call is a call too.
@@ -27,10 +27,10 @@ func ParseCodexItem(raw []byte) (item CodexItem, ok bool, err error) {
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			Type   string `json:"type"`
-			Name   string `json:"name"`
-			ID     string `json:"id"`
-			CallID string `json:"call_id"`
+			Type   string          `json:"type"`
+			Name   json.RawMessage `json:"name"`
+			ID     json.RawMessage `json:"id"`
+			CallID json.RawMessage `json:"call_id"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
@@ -39,9 +39,18 @@ func ParseCodexItem(raw []byte) (item CodexItem, ok bool, err error) {
 	if rec.Type != "response_item" {
 		return CodexItem{}, false, nil
 	}
-	item = CodexItem{Type: rec.Payload.Type, Timestamp: rec.Timestamp, Name: rec.Payload.Name, CallID: rec.Payload.CallID}
+	item = CodexItem{Type: rec.Payload.Type, Timestamp: rec.Timestamp, Name: jsonText(rec.Payload.Name), CallID: jsonText(rec.Payload.CallID)}
 	if item.CallID == "" && item.Call() {
-		item.CallID = rec.Payload.ID // Codex pairs the output by id when the call has no call_id
+		item.CallID = jsonText(rec.Payload.ID) // Codex pairs the output by id when the call has no call_id
 	}
 	return item, true, nil
+}
+
+// jsonText is the string raw holds, empty for any other value.
+func jsonText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		return ""
+	}
+	return text
 }

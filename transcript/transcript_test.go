@@ -33,6 +33,44 @@ func TestParseRecord(t *testing.T) {
 	}
 }
 
+// A field that does not tell what the record is may be of any type: the record is read without it.
+func TestParseRecordFieldOfAnotherType(t *testing.T) {
+	const line = `{"type":"user","origin":{"kind":"human"},"cwd":"/p","isSidechain":true,"taskId":"t1","compactMetadata":{"trigger":"auto"},"message":{"role":"user","model":"m","content":"hello"}}`
+	whole, err := ParseRecord([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for from, c := range map[string]struct {
+		to    string
+		empty func(*Record)
+	}{
+		`"cwd":"/p"`:           {`"cwd":123`, func(r *Record) { r.Cwd = "" }},
+		`"isSidechain":true`:   {`"isSidechain":"yes"`, func(r *Record) { r.IsSidechain = false }},
+		`"taskId":"t1"`:        {`"taskId":1`, func(r *Record) { r.TaskID = "" }},
+		`{"trigger":"auto"}`:   {`"auto"`, func(r *Record) { r.CompactMetadata = CompactMetadata{} }},
+		`"trigger":"auto"`:     {`"trigger":1`, func(r *Record) { r.CompactMetadata = CompactMetadata{} }},
+		`"model":"m"`:          {`"model":{}`, func(r *Record) { r.Message.Model = "" }},
+		`"role":"user"`:        {`"role":1`, nil},
+		`"origin":{"kind":"hu`: {`"cwd":1,"origin":{"kind":7,"x":"hu`, nil},
+	} {
+		if !strings.Contains(line, from) {
+			t.Fatalf("the line has no %s", from)
+		}
+		got, err := ParseRecord([]byte(strings.Replace(line, from, c.to, 1)))
+		if c.empty == nil {
+			if err == nil {
+				t.Errorf("%s: no error", c.to)
+			}
+			continue
+		}
+		want := whole
+		c.empty(&want)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, %v; want %+v", c.to, got, err, want)
+		}
+	}
+}
+
 func TestParseRecordSessionFields(t *testing.T) {
 	const attachment = `{"type":"session_cron_carry", "tasks":[{"id":"a"}],"otherArmed":[{"id":"b"}],"other":1}`
 	rec, err := ParseRecord([]byte(`{"type":"assistant","cwd":"/p","isSidechain":true,"taskId":"t1","compactMetadata":{"trigger":"auto","preTokens":5},` +
