@@ -1,6 +1,7 @@
 package edit
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
@@ -109,74 +110,85 @@ func (p *Plan) load(name string) (*file, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", name, err)
 	}
+	// Один файл под двумя именами (симлинк и цель) — одно содержимое, иначе вторая запись затрёт первую.
+	if f := p.byPath(path); f != nil {
+		p.files[name] = f
+		return f, nil
+	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", name, err)
 	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", name)
+	f, err := existing(name, path, st)
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil, fmt.Errorf("stat %s: unexpected file metadata", name)
-	}
-	f := &file{
-		path: path, orig: string(data), cur: string(data), exists: true, mode: st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
-		size: st.Size(), modTime: st.ModTime(), uid: int(sys.Uid), gid: int(sys.Gid),
-	}
-	// Один файл под двумя именами (симлинк и цель) — одно содержимое, иначе вторая запись затрёт первую.
-	for _, other := range p.files {
-		if other.path == path {
-			p.files[name] = other
-			return other, nil
-		}
-	}
-	p.files[name] = f
-	p.order = append(p.order, name)
+	f.orig, f.cur = string(data), string(data)
+	p.add(name, f)
 	return f, nil
 }
 
-// loadForCreate accepts only a missing path or an existing zero-byte regular file.
+// loadForCreate берёт только отсутствующий путь или пустой обычный файл, которых в плане ещё нет.
 func (p *Plan) loadForCreate(name string) (*file, error) {
-	path, err := filepath.Abs(name)
+	dir, base := filepath.Split(name) // filepath.Dir свернул бы «ссылка/..» по тексту, а не по диску
+	if base == "" || base == "." || base == ".." {
+		return nil, fmt.Errorf("%s: not a regular file", name)
+	}
+	dir, err := filepath.EvalSymlinks(cmp.Or(dir, "."))
 	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", name, err)
+		return nil, fmt.Errorf("parent of %s: %w", name, err)
 	}
-	if f, ok := p.files[name]; ok {
-		return f, nil
-	}
-	st, err := os.Lstat(path)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("stat %s: %w", name, err)
+	path := filepath.Join(dir, base)
+	if p.byPath(path) != nil {
+		return nil, fmt.Errorf("%s: another edit already changes the file to create", name)
 	}
 	f := &file{path: path}
+	st, err := os.Lstat(path)
 	if err == nil {
-		if !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s: not a regular file", name)
+		if f, err = existing(name, path, st); err != nil {
+			return nil, err
 		}
 		if st.Size() != 0 {
 			return nil, fmt.Errorf("%s: OLD is empty", name)
 		}
-		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil, fmt.Errorf("stat %s: unexpected file metadata", name)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat %s: %w", name, err)
+	}
+	p.add(name, f)
+	return f, nil
+}
+
+// existing — снимок обычного файла без содержимого.
+func existing(name, path string, st fs.FileInfo) (*file, error) {
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", name)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, fmt.Errorf("stat %s: unexpected file metadata", name)
+	}
+	return &file{
+		path: path, exists: true, mode: st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
+		size: st.Size(), modTime: st.ModTime(), uid: int(sys.Uid), gid: int(sys.Gid),
+	}, nil
+}
+
+func (p *Plan) byPath(path string) *file {
+	for _, f := range p.files {
+		if f.path == path {
+			return f
 		}
-		f.exists = true
-		f.mode = st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
-		f.size, f.modTime, f.uid, f.gid = st.Size(), st.ModTime(), int(sys.Uid), int(sys.Gid)
 	}
-	if parent, err := os.Stat(filepath.Dir(path)); err != nil {
-		return nil, fmt.Errorf("parent of %s: %w", name, err)
-	} else if !parent.IsDir() {
-		return nil, fmt.Errorf("parent of %s: not a directory", name)
-	}
+	return nil
+}
+
+func (p *Plan) add(name string, f *file) {
 	p.files[name] = f
 	p.order = append(p.order, name)
-	return f, nil
 }
 
 // nearMisses — места, где Old сходится без учёта пробелов и отступов, кроме уже найденных точно: поиск идёт по

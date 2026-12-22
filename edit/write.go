@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var beforeRename = func() {} // место чужой записи в тестах
+
 // Write записывает изменённые файлы: сначала все во временные рядом с целью, затем переименованием поверх. Если файл
 // изменился на диске после чтения, или временный не записался — не меняется ни один файл. Возвращает имена
 // записанных файлов.
@@ -37,6 +39,16 @@ func (p *Plan) Write() ([]string, error) {
 			return nil, cleanup(fmt.Errorf("write %s: %w, nothing written", names[i], err))
 		}
 		temps = append(temps, tmp)
+	}
+	beforeRename()
+	// Временные файлы пишутся долго: чужая запись за это время не должна пропасть под переименованием.
+	for i, f := range changed {
+		if !f.exists {
+			continue // чужой новый файл не затрёт RENAME_NOREPLACE
+		}
+		if err := f.unchanged(names[i]); err != nil {
+			return nil, cleanup(err)
+		}
 	}
 	for i, f := range changed {
 		var err error
@@ -75,31 +87,42 @@ func (p *Plan) check() ([]*file, []string, error) {
 		}
 	}
 	for i, f := range changed {
-		st, err := os.Lstat(f.path)
-		if !f.exists && os.IsNotExist(err) {
+		if f.exists {
+			err := f.unchanged(names[i])
+			if err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("stat %s: %w", names[i], err)
-		}
-		if !f.exists {
+		if _, err := os.Lstat(f.path); err == nil {
 			return nil, nil, fmt.Errorf("%s appeared on disk while editing, nothing written", names[i])
-		}
-		if !st.Mode().IsRegular() {
-			return nil, nil, fmt.Errorf("%s is no longer a regular file, nothing written", names[i])
-		}
-		if st.Size() != f.size || !st.ModTime().Equal(f.modTime) {
-			return nil, nil, fmt.Errorf("%s changed on disk while editing, nothing written", names[i])
-		}
-		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil, nil, fmt.Errorf("stat %s: unexpected file metadata", names[i])
-		}
-		if sys.Nlink > 1 {
-			return nil, nil, fmt.Errorf("%s has %d hard links; sub replaces the file and would break them, nothing written", names[i], sys.Nlink)
+		} else if !os.IsNotExist(err) {
+			return nil, nil, fmt.Errorf("stat %s: %w", names[i], err)
 		}
 	}
 	return changed, names, nil
+}
+
+// unchanged отказывает, если файл сменился после чтения или его нельзя заменить.
+func (f *file) unchanged(name string) error {
+	st, err := os.Lstat(f.path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", name, err)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is no longer a regular file, nothing written", name)
+	}
+	if st.Size() != f.size || !st.ModTime().Equal(f.modTime) {
+		return fmt.Errorf("%s changed on disk while editing, nothing written", name)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("stat %s: unexpected file metadata", name)
+	}
+	if sys.Nlink > 1 {
+		return fmt.Errorf("%s has %d hard links; sub replaces the file and would break them, nothing written", name, sys.Nlink)
+	}
+	return nil
 }
 
 func writeTemp(f *file) (string, error) {

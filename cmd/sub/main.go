@@ -55,11 +55,10 @@ const (
 )
 
 type options struct {
-	want    int
-	wantSet bool
-	spec    string
-	dryRun  bool
-	args    []string
+	want   int
+	spec   string
+	dryRun bool
+	args   []string
 }
 
 func main() {
@@ -126,7 +125,6 @@ func parseArgs(args []string) (options, error) {
 				return opts, err
 			}
 			opts.want = n
-			opts.wantSet = true
 			continue
 		}
 		if looksLikeFlag(a) {
@@ -245,7 +243,7 @@ func collect(opts options, stdin io.Reader) ([]edit.Edit, error) {
 }
 
 func collectCreate(opts options) ([]edit.Edit, error) {
-	if opts.wantSet {
+	if opts.want != 0 {
 		return nil, errors.New("-n cannot be used when creating a file")
 	}
 	if len(opts.args) != 3 {

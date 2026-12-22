@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,7 +21,7 @@ type Edit struct {
 	New    string
 	Want   int
 	Origin string // откуда правка, для ответа: «аргументы» или «блок 2 (строка 7)»
-	Create bool   // создать один отсутствующий или пустой обычный файл
+	Create bool   // New — всё содержимое одного отсутствующего или пустого обычного файла; Old пуст
 }
 
 // Маркеры блока — как в SEARCH/REPLACE-блоках aider: этот вид агентам привычен.
@@ -174,11 +175,35 @@ func (p *specParser) searchLine(line, mark string) error {
 		p.section = inReplace
 		return nil
 	}
+	if mark == markReplace && p.splitGlued() {
+		return p.closeBlock()
+	}
 	if mark == markReplace || strings.HasPrefix(mark, markSearch) {
 		return fmt.Errorf("line %d: %q before %q in %s", p.lineNo, mark, markDivider, p.cur.Origin)
 	}
 	p.oldBuf = append(p.oldBuf, line)
 	return nil
+}
+
+// splitGlued делит блок без строки ======= там, где разделитель склеен с первой строкой нового текста:
+// «=======<код>». Такая строка должна быть одна; пробел или ещё один = после семи знаков — не она.
+func (p *specParser) splitGlued() bool {
+	at := -1
+	for i, line := range p.oldBuf {
+		if rest, ok := strings.CutPrefix(line, markDivider); ok && rest != "" && rest[0] != '=' && rest[0] != ' ' {
+			if at >= 0 {
+				return false
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	p.newBuf = slices.Clone(p.oldBuf[at:])
+	p.newBuf[0] = strings.TrimPrefix(p.newBuf[0], markDivider)
+	p.oldBuf = p.oldBuf[:at]
+	return true
 }
 
 func (p *specParser) dividerErr() error {
@@ -203,6 +228,10 @@ func (p *specParser) replaceLine(line, mark string) error {
 		p.newBuf = append(p.newBuf, line)
 		return nil
 	}
+	return p.closeBlock()
+}
+
+func (p *specParser) closeBlock() error {
 	p.cur.Old, p.cur.New = strings.Join(p.oldBuf, "\n"), strings.Join(p.newBuf, "\n")
 	if p.cur.Old == "" {
 		return fmt.Errorf("%s: empty SEARCH text", p.cur.Origin)

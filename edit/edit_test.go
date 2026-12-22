@@ -79,6 +79,145 @@ func TestCreatedFileTakesUmask(t *testing.T) {
 	}
 }
 
+func TestCreateKeepsTheModeOfAnEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Build([]Edit{{Files: []string{path}, New: "x", Want: 1, Create: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Write(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode() != 0o600 {
+		t.Errorf("mode %v, %v", st, err)
+	}
+}
+
+// Another process writes the file while the temporary one is being written: its text stays.
+func TestWriteKeepsAnotherWriters(t *testing.T) {
+	for name, c := range map[string]struct {
+		before *string
+		edit   Edit
+	}{
+		"missing": {nil, Edit{New: "mine", Want: 1, Create: true}},
+		"empty":   {new(string), Edit{New: "mine", Want: 1, Create: true}},
+		"edited":  {ptr("old"), Edit{Old: "old", New: "mine", Want: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "f")
+			if c.before != nil {
+				if err := os.WriteFile(path, []byte(*c.before), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.edit.Files = []string{path}
+			plan, err := Build([]Edit{c.edit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { beforeRename = func() {} })
+			beforeRename = func() {
+				if err := os.WriteFile(path, []byte("of another"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			if names, err := plan.Write(); err == nil || len(names) != 0 {
+				t.Errorf("written %q, %v", names, err)
+			}
+			if got := readFile(t, path); got != "of another" {
+				t.Errorf("the file holds %q", got)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Errorf("left beside the file: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// A path is followed on the disk: ".." after a link is the parent of its target.
+func TestCreatePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("real/dir", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real/dir", "l"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"l/../z": "real/z", "l/in": "real/dir/in", "./here": "here", "plain": "plain"} {
+		plan, err := Build([]Edit{{Files: []string{name}, New: name, Want: 1, Create: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plan.Write(); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, want); got != name {
+			t.Errorf("%s: %s holds %q", name, want, got)
+		}
+	}
+	if err := os.WriteFile("file", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"missing/../f", "file/f", "real/", "real/.", "real/dir/..", ""} {
+		if _, err := Build([]Edit{{Files: []string{name}, New: "x", Want: 1, Create: true}}); err == nil {
+			t.Errorf("%q accepted", name)
+		}
+	}
+}
+
+// A file is created once and only from nothing, also beside other edits of one plan.
+func TestCreateBesideOtherEdits(t *testing.T) {
+	t.Chdir(t.TempDir())
+	create := func(name, text string) Edit { return Edit{Files: []string{name}, New: text, Want: 1, Create: true} }
+	if err := os.WriteFile("f", []byte("old tail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, edits := range map[string][]Edit{
+		"after an edit":  {{Files: []string{"f"}, Old: "old tail", New: "", Want: 1}, create("f", "Y")},
+		"twice":          {create("new", "one"), create("./new", "two")},
+		"twice, by name": {create("new", "one"), create("new", "two")},
+	} {
+		if _, err := Build(edits); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	plan, err := Build([]Edit{create("new", "one two"), {Files: []string{"new"}, Old: "two", New: "three", Want: 1}, {Files: []string{"f"}, Old: "old", New: "new", Want: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Write(); err != nil || readFile(t, "new") != "one three" || readFile(t, "f") != "new tail" {
+		t.Errorf("%v: %q, %q", err, readFile(t, "new"), readFile(t, "f"))
+	}
+}
+
+func TestParseSpecGluedDivider(t *testing.T) {
+	block := func(body string) string { return "a.go\n<<<<<<< SEARCH\n" + body + ">>>>>>> REPLACE\n" }
+	for body, want := range map[string][2]string{
+		"old\n=======\tnew\nmore\n": {"old", "\tnew\nmore"},
+		"old\n=======new\n":         {"old", "new"},
+	} {
+		edits, err := ParseSpec(strings.NewReader(block(body) + "\n" + block("x\n=======\ny\n")))
+		if err != nil || len(edits) != 2 || edits[0].Old != want[0] || edits[0].New != want[1] || edits[1].Old != "x" || edits[1].New != "y" {
+			t.Errorf("%q: %+v, %v", body, edits, err)
+		}
+	}
+	// a divider of its own wins, and then the glued line is text
+	if edits, err := ParseSpec(strings.NewReader(block("=======a\n=======\nb\n"))); err != nil || edits[0].Old != "=======a" || edits[0].New != "b" {
+		t.Errorf("both: %+v, %v", edits, err)
+	}
+	for _, body := range []string{"old\n=======a\n=======b\n", "old\n======= new\n", "old\n==========\nnew\n", "=======new\n", "old\nnew\n"} {
+		if edits, err := ParseSpec(strings.NewReader(block(body))); err == nil {
+			t.Errorf("%q accepted: %+v", body, edits)
+		}
+	}
+}
+
 func TestBuildCreateRefusals(t *testing.T) {
 	dir := t.TempDir()
 	nonempty := filepath.Join(dir, "nonempty")
