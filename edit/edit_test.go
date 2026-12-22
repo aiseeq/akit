@@ -104,7 +104,7 @@ func TestWriteKeepsAnotherWriters(t *testing.T) {
 	}{
 		"missing": {nil, Edit{New: "mine", Want: 1, Create: true}},
 		"empty":   {new(string), Edit{New: "mine", Want: 1, Create: true}},
-		"edited":  {ptr("old"), Edit{Old: "old", New: "mine", Want: 1}},
+		"edited":  {new("old"), Edit{Old: "old", New: "mine", Want: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -137,8 +137,6 @@ func TestWriteKeepsAnotherWriters(t *testing.T) {
 		})
 	}
 }
-
-func ptr(s string) *string { return &s }
 
 // A path is followed on the disk: ".." after a link is the parent of its target.
 func TestCreatePath(t *testing.T) {
