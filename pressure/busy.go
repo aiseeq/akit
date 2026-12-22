@@ -640,48 +640,55 @@ func (m *Meter) readIO() (ioRead, error) {
 	if err != nil {
 		return ioRead{}, fmt.Errorf("IO pressure: %w", err)
 	}
-	var total int64
-	var some float64
-	var hasTotal, hasSome bool
-	var totalErr, someErr error
+	var f ioFields
 	rowValid := false
 	ScanPSI(data, func(r ProcRecord) {
 		if r.Row {
 			rowValid = r.State == Valid
-			return
-		}
-		if !rowValid || !r.HasValue {
-			return
-		}
-		if string(r.Kind) == "full" && string(r.Key) == "total" && !hasTotal {
-			hasTotal = true
-			if !r.IntOK || r.Int < 0 {
-				totalErr = fmt.Errorf("invalid total %q", r.Raw)
-			} else {
-				total = r.Int
-			}
-		}
-		if string(r.Kind) == "some" && string(r.Key) == "avg10" && !hasSome {
-			hasSome = true
-			if r.FloatOK {
-				if math.IsNaN(r.Float) || math.IsInf(r.Float, 0) || r.Float < 0 {
-					someErr = fmt.Errorf("invalid avg10 %q", r.Raw)
-				} else {
-					some = r.Float
-				}
-			}
+		} else if rowValid && r.HasValue {
+			f.set(r)
 		}
 	})
-	if totalErr != nil {
-		return ioRead{}, fmt.Errorf("IO pressure: PSI full total: %w", totalErr)
+	if f.totalErr != nil {
+		return ioRead{}, fmt.Errorf("IO pressure: PSI full total: %w", f.totalErr)
 	}
-	if someErr != nil {
-		return ioRead{}, fmt.Errorf("IO pressure: PSI some avg10: %w", someErr)
+	if f.someErr != nil {
+		return ioRead{}, fmt.Errorf("IO pressure: PSI some avg10: %w", f.someErr)
 	}
-	if !hasTotal {
+	if !f.hasTotal {
 		return ioRead{}, errors.New("IO pressure: PSI: нет строки full с total")
 	}
-	return ioRead{total: total, some: some, valid: true}, nil
+	return ioRead{total: f.total, some: f.some, valid: true}, nil
+}
+
+// ioFields собирает поля /proc/pressure/io; повтор поля не читается — берётся первое.
+type ioFields struct {
+	total             int64
+	some              float64
+	hasTotal, hasSome bool
+	totalErr, someErr error
+}
+
+func (f *ioFields) set(r ProcRecord) {
+	switch {
+	case !f.hasTotal && string(r.Kind) == "full" && string(r.Key) == "total":
+		f.hasTotal = true
+		if !r.IntOK || r.Int < 0 {
+			f.totalErr = fmt.Errorf("invalid total %q", r.Raw)
+			return
+		}
+		f.total = r.Int
+	case !f.hasSome && string(r.Kind) == "some" && string(r.Key) == "avg10":
+		f.hasSome = true
+		if !r.FloatOK {
+			return
+		}
+		if math.IsNaN(r.Float) || math.IsInf(r.Float, 0) || r.Float < 0 {
+			f.someErr = fmt.Errorf("invalid avg10 %q", r.Raw)
+			return
+		}
+		f.some = r.Float
+	}
 }
 
 func (m *Meter) readSwap() error {
@@ -805,53 +812,52 @@ type LoadAvg struct {
 // ParseLoadAvg разбирает текст /proc/loadavg.
 func ParseLoadAvg(s string) (LoadAvg, error) {
 	var la LoadAvg
-	var parseErr error
+	var err error
 	count := 0
 	ScanLoadAvg([]byte(s), func(r ProcRecord) {
-		if parseErr != nil {
-			return
-		}
 		count++
-		switch string(r.Key) {
-		case "avg1", "avg5", "avg15":
-			if !r.FloatOK {
-				parseErr = fmt.Errorf("loadavg %q: invalid number", r.Raw)
-				return
-			}
-			v := r.Float
-			switch string(r.Key) {
-			case "avg1":
-				la.Avg1 = v
-			case "avg5":
-				la.Avg5 = v
-			case "avg15":
-				la.Avg15 = v
-			}
-		case "running":
-			if r.State == Invalid && len(r.Raw) == 0 {
-				parseErr = errors.New("loadavg: want running/total")
-				return
-			}
-			if !r.IntOK || int64(int(r.Int)) != r.Int {
-				parseErr = fmt.Errorf("loadavg running %q: invalid number", r.Raw)
-				return
-			}
-			la.Running = int(r.Int)
-		case "total":
-			if !r.IntOK || int64(int(r.Int)) != r.Int {
-				parseErr = fmt.Errorf("loadavg total %q: invalid number", r.Raw)
-				return
-			}
-			la.Total = int(r.Int)
+		if err == nil {
+			err = la.set(r)
 		}
 	})
-	if parseErr != nil {
-		return la, parseErr
+	if err != nil {
+		return la, err
 	}
 	if count < 5 {
 		return la, fmt.Errorf("loadavg %q: want at least 4 fields", strings.TrimSpace(s))
 	}
 	return la, nil
+}
+
+func (la *LoadAvg) set(r ProcRecord) error {
+	switch key := string(r.Key); key {
+	case "avg1", "avg5", "avg15":
+		if !r.FloatOK {
+			return fmt.Errorf("loadavg %q: invalid number", r.Raw)
+		}
+		switch key {
+		case "avg1":
+			la.Avg1 = r.Float
+		case "avg5":
+			la.Avg5 = r.Float
+		default:
+			la.Avg15 = r.Float
+		}
+	case "running", "total":
+		if key == "running" && r.State == Invalid && len(r.Raw) == 0 {
+			return errors.New("loadavg: want running/total")
+		}
+		n := int(r.Int)
+		if !r.IntOK || int64(n) != r.Int {
+			return fmt.Errorf("loadavg %s %q: invalid number", key, r.Raw)
+		}
+		if key == "running" {
+			la.Running = n
+		} else {
+			la.Total = n
+		}
+	}
+	return nil
 }
 
 // ReadLoadAvg читает procRoot/loadavg; файла нет — ErrNoLoadAvg.

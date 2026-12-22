@@ -4,6 +4,7 @@
 package pressure
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -51,44 +52,46 @@ func psiField(s, kind, key string) (float64, error) {
 
 // ParseSwapUsedPct считает занятый своп в процентах по /proc/meminfo; свопа нет — 0.
 func ParseSwapUsedPct(meminfo string) (float64, error) {
-	var total, free float64
-	var totalKB, freeKB uint64
-	var parseErr error
+	var swap swapFields
+	var err error
 	ScanMeminfo([]byte(meminfo), func(r ProcRecord) {
-		if parseErr != nil {
-			return
-		}
-		if r.LineLen >= 65536 {
-			parseErr = fmt.Errorf("meminfo: line too long")
-			return
-		}
-		name := string(r.Key)
-		if name != "SwapTotal" && name != "SwapFree" {
-			return
-		}
-		if len(r.Raw) == 0 {
-			return
-		}
-		if r.State != Valid || !r.FloatOK {
-			parseErr = fmt.Errorf("meminfo %s: invalid value %q %q", name, r.Raw, r.Unit)
-			return
-		}
-		v := r.Float
-		if name == "SwapTotal" {
-			total = v
-			totalKB = r.Uint
-		} else {
-			free = v
-			freeKB = r.Uint
+		if err == nil {
+			err = swap.set(r)
 		}
 	})
-	if parseErr != nil {
-		return 0, parseErr
+	if err != nil {
+		return 0, err
 	}
-	if freeKB >= totalKB { // no swap, all of it free, or counters read at different moments
+	if swap.free.Uint >= swap.total.Uint { // no swap, all of it free, or counters read at different moments
 		return 0, nil
 	}
-	return (total - free) / total * 100, nil
+	return (swap.total.Float - swap.free.Float) / swap.total.Float * 100, nil
+}
+
+// swapFields holds the last SwapTotal and SwapFree records of /proc/meminfo; a missing one stays zero.
+type swapFields struct{ total, free ProcRecord }
+
+func (s *swapFields) set(r ProcRecord) error {
+	if r.LineLen >= 65536 {
+		return errors.New("meminfo: line too long")
+	}
+	var field *ProcRecord
+	switch string(r.Key) {
+	case "SwapTotal":
+		field = &s.total
+	case "SwapFree":
+		field = &s.free
+	default:
+		return nil
+	}
+	if len(r.Raw) == 0 {
+		return nil
+	}
+	if r.State != Valid || !r.FloatOK {
+		return fmt.Errorf("meminfo %s: invalid value %q %q", r.Key, r.Raw, r.Unit)
+	}
+	*field = r
+	return nil
 }
 
 // ReadMemory читает давление памяти из procRoot (/proc). При ошибке отдаёт

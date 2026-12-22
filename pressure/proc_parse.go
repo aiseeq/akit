@@ -11,8 +11,11 @@ import (
 type FieldState uint8
 
 const (
+	// Absent is the zero state: the field was not in the input.
 	Absent FieldState = iota
+	// Invalid means the field is present, but its value or unit is malformed.
 	Invalid
+	// Valid means the value has the form the kernel writes.
 	Valid
 )
 
@@ -91,10 +94,11 @@ func uintRecord(r *ProcRecord) {
 func floatRecord(r *ProcRecord) {
 	r.State = Invalid
 	v, err := strconv.ParseFloat(string(r.Raw), 64)
-	if err != nil {
+	r.FloatOK = err == nil
+	if !r.FloatOK {
 		return
 	}
-	r.Float, r.FloatOK = v, true
+	r.Float = v
 	// Kernel averages are unsigned decimals with two fractional digits.
 	p := bytes.IndexByte(r.Raw, '.')
 	if p <= 0 || len(r.Raw)-p != 3 {
