@@ -836,6 +836,27 @@ func jsonStringEnd(raw []byte, start int) int {
 	return 0
 }
 
+// KeepValues returns a line filter for Read and ReadReader: it keeps the records that may hold one of the values as a
+// JSON string, a type or a kind, in any field and at any depth. It never drops such a record, however its JSON is
+// spaced or escaped, and may keep others: the parser decides. Give it the type of the results together with the type
+// of their calls, or a result is read without its call.
+func KeepValues(values ...string) func(raw []byte) bool {
+	quoted := make([][]byte, len(values))
+	for i, value := range values {
+		quoted[i] = []byte(`"` + value + `"`)
+	}
+	return func(raw []byte) bool {
+		for _, value := range quoted {
+			if bytes.Contains(raw, value) {
+				return true
+			}
+		}
+		return MayHideType(raw)
+	}
+}
+
+var keepToolUse = KeepValues("tool_use")
+
 // MayHideType замечает JSON-экранирование ASCII-символов, которые могут входить в имена полей и типов.
 func MayHideType(raw []byte) bool {
 	for offset := 0; offset < len(raw); {
@@ -873,7 +894,7 @@ func escapedTypeRune(encoded []byte) bool {
 
 // rememberTools использует тот же разбор, что и чтение событий, включая повторные поля JSON.
 func (rd *reader) rememberTools(raw []byte) {
-	if !bytes.Contains(raw, []byte(`"tool_use"`)) && !MayHideType(raw) {
+	if !keepToolUse(raw) {
 		return
 	}
 	var rec record

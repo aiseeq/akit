@@ -719,13 +719,11 @@ func replies(w io.Writer, q query, s paths) {
 		if len(files) != 1 {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, m[1])
+		_, needle, err := replyNeedle(m[1])
 		if err != nil {
 			logCacheError(err)
 			continue
 		}
-		stamp := at.UTC().Format("2006-01-02T15:04:05.000Z")
-		needle := `"timestamp":"` + stamp + `"`
 		if needlesByPath[files[0]] == nil {
 			needlesByPath[files[0]] = make(map[string]struct{})
 		}
@@ -893,6 +891,17 @@ func replyPrewarmIdentityValid(path string, source *os.File, cache replyPrewarmC
 	return err == nil && bytes.Equal(prefix, cache.PrefixHash)
 }
 
+// replyNeedle — время реплики из заголовка журнала, как его пишет транскрипт (UTC, миллисекунды), и поле с ним, по
+// которому ищется строка транскрипта.
+func replyNeedle(head string) (stamp, needle string, err error) {
+	at, err := time.Parse(time.RFC3339Nano, head)
+	if err != nil {
+		return "", "", fmt.Errorf("время %s не разобралось: %w", head, err)
+	}
+	stamp = at.UTC().Format("2006-01-02T15:04:05.000Z")
+	return stamp, `"timestamp":"` + stamp + `"`, nil
+}
+
 func replyTranscriptNeedles(segment string, transcripts transcriptIndex) map[string]map[string]struct{} {
 	needlesByPath := make(map[string]map[string]struct{})
 	for _, match := range replyHeader.FindAllStringSubmatch(segment, -1) {
@@ -900,13 +909,11 @@ func replyTranscriptNeedles(segment string, transcripts transcriptIndex) map[str
 		if len(files) != 1 {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, match[1])
+		_, needle, err := replyNeedle(match[1])
 		if err != nil {
 			logCacheError(err)
 			continue
 		}
-		stamp := at.UTC().Format("2006-01-02T15:04:05.000Z")
-		needle := `"timestamp":"` + stamp + `"`
 		if needlesByPath[files[0]] == nil {
 			needlesByPath[files[0]] = make(map[string]struct{})
 		}
@@ -950,11 +957,10 @@ func replyRefFromLines(head string, transcripts transcriptIndex, needles map[str
 	if len(files) != 1 {
 		return "", fmt.Errorf("транскриптов сессии %s найдено %d", m[2], len(files))
 	}
-	at, err := time.Parse(time.RFC3339Nano, m[1])
+	stamp, _, err := replyNeedle(m[1])
 	if err != nil {
-		return "", fmt.Errorf("время %s не разобралось: %w", m[1], err)
+		return "", err
 	}
-	stamp := at.UTC().Format("2006-01-02T15:04:05.000Z")
 	needle, ok := needles[head]
 	if !ok {
 		return "", fmt.Errorf("строки с %s в транскрипте нет", stamp)
