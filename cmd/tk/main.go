@@ -56,7 +56,7 @@ Usage:
   tk next [--by NAME] [--json]
   tk external --json   the project's whole task source, no gates and no local tickets
   tk guide             краткая справка по зависимостям и ожиданию
-  tk transfer ID [--parent KEY] [--by NAME]
+  tk transfer ID --estimate TIME [--parent KEY] [--by NAME]
   tk wait ID --until TEXT [--by NAME]
   tk review ID [--by NAME] [--note TEXT]
   tk done ID [--check TEXT] [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
@@ -71,6 +71,7 @@ Flags:
   --why TEXT     new: record a reason for CRIT/HIGH; set/start: record one when promoting to CRIT/HIGH; reject/release: reason
   --to PROJECT   new: create in PROJECT/docs/tasks; absolute path or project name; PROJECT/docs means PROJECT
   --journal      new/set: mark the ticket as a journal entry, hidden from next unless a wait is due
+  --estimate T   transfer: time estimate of the new item (required) in weeks, days, hours, and minutes: 2h, "1d 4h"
   --parent KEY   transfer: parent item key passed to the transfer command
   --blocks ID    new/set: ticket this ticket blocks (repeatable)
   --unblocks ID  set: remove the relation from this blocker to ID (repeatable)
@@ -165,13 +166,13 @@ var session = currentSession
 var planTimeout = 8 * time.Minute
 
 type options struct {
-	cmd, id, prio, diff, title, by, note, check, doer, why, status, slug, root, until, text, glintDebt, baseRoot, mainRoot, add, repin, item, to, back, parent string
-	timeNow                                                                                                                                                    time.Time
-	all, due, json, required, take, reopen, journal, head, tailSet                                                                                             bool
-	older, timeout                                                                                                                                             time.Duration
-	tail                                                                                                                                                       int
-	sections, blocks, unblocks                                                                                                                                 []string
-	hintFacts                                                                                                                                                  *timeHintFacts
+	cmd, id, prio, diff, title, by, note, check, doer, why, status, slug, root, until, text, glintDebt, baseRoot, mainRoot, add, repin, item, to, back, parent, estimate string
+	timeNow                                                                                                                                                              time.Time
+	all, due, json, required, take, reopen, journal, head, tailSet                                                                                                       bool
+	older, timeout                                                                                                                                                       time.Duration
+	tail                                                                                                                                                                 int
+	sections, blocks, unblocks                                                                                                                                           []string
+	hintFacts                                                                                                                                                            *timeHintFacts
 	// noGate is the reason of tk done --no-gate; noGateSet tells an empty reason from an absent flag.
 	noGate    string
 	noGateSet bool
@@ -573,7 +574,7 @@ func parseNoGateOption(args []string, i *int, o *options) error {
 var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption}
 
 func parseOptions(args []string, o *options) ([]string, error) {
-	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent}
+	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--estimate": &o.estimate}
 	flags := map[string]func(){"--all": func() { o.all = true }, "--due": func() { o.due = true }, "--json": func() { o.json = true }, "--required": func() { o.required = true }, "--take": func() { o.take = true }, "--reopen": func() { o.reopen = true }, "--journal": func() { o.journal = true }, "--head": func() { o.head = true }}
 	var pos []string
 	seen := map[string]bool{}
@@ -704,6 +705,9 @@ func validateJournalFlag(o *options) error {
 	if o.parent != "" && o.cmd != "transfer" {
 		return errors.New("--parent: flag only for transfer")
 	}
+	if o.estimate != "" && o.cmd != "transfer" {
+		return errors.New("--estimate: flag only for transfer")
+	}
 	return nil
 }
 
@@ -770,9 +774,14 @@ func validateNoteCommand(o *options, pos []string) error {
 	return validateActorFlag(o)
 }
 
+var estimatePattern = regexp.MustCompile(`^[1-9][0-9]*[wdhm]( [1-9][0-9]*[wdhm])*$`)
+
 func validateTransfer(o *options, pos []string) error {
 	if len(pos) != 1 || !validID(pos[0]) {
 		return errors.New("transfer needs a ticket ID")
+	}
+	if !estimatePattern.MatchString(o.estimate) {
+		return fmt.Errorf("transfer needs --estimate with the time estimate of the new item, such as 2h or \"1d 4h\"; got %q", o.estimate)
 	}
 	o.id = pos[0]
 	return validateActorFlag(o)

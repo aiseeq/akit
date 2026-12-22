@@ -393,7 +393,7 @@ func TestUnblocksTransferredJiraKeyAndMakesBlockedTicketAvailable(t *testing.T) 
 	blockTestWrite(t, dir, "b", "MED", "# b\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
 	blockTestWrite(t, dir, "c", "MED", "# c\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
 	run("set", "a", "--blocks", "b")
-	run("transfer", "a")
+	run("transfer", "a", "--estimate", "2h")
 	listing, _ := run("ls")
 	line := guideLineForSlug(listing, "b")
 	if !strings.Contains(line, "заблокирован: ABC-123") || !strings.Contains(line, "tk set ABC-123 --unblocks b") {

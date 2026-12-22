@@ -74,11 +74,7 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 		return transferError(errout, commandPath, err.Error())
 	}
 	stem := strings.TrimSuffix(filepath.Base(t.path), ".md")
-	args := []string{filepath.Base(project), stem}
-	if o.parent != "" {
-		args = append(args, o.parent)
-	}
-	stdout, _, runErr := runBoundedCommand(commandPath, args, []byte(t.body), 30*time.Second)
+	stdout, _, runErr := runBoundedCommand(commandPath, []string{filepath.Base(project), stem, o.parent, o.estimate}, []byte(t.body), 30*time.Second)
 	if runErr != nil {
 		return transferError(errout, commandPath, runErr.Error())
 	}

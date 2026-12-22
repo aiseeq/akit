@@ -21,7 +21,7 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 	input := filepath.Join(home, "input")
 	t.Setenv("TRANSFER_MARKER", marker)
 	t.Setenv("TRANSFER_INPUT", input)
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TRANSFER_MARKER\"\ncat > \"$TRANSFER_INPUT\"\nprintf '%s' '{\"key\":\"EXT-7\",\"url\":\"https://example.test/EXT-7\"}'\n"
+	script := "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$TRANSFER_MARKER\"\ncat > \"$TRANSFER_INPUT\"\nprintf '%s' '{\"key\":\"EXT-7\",\"url\":\"https://example.test/EXT-7\"}'\n"
 	command := filepath.Join(home, "git", ".tk-transfer")
 	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 	if err := os.WriteFile(ticketPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o := options{cmd: "transfer", id: "task", parent: "PARENT-1", baseRoot: project, mainRoot: project, by: "tester"}
+	o := options{cmd: "transfer", id: "task", parent: "PARENT-1", estimate: "1d 4h", baseRoot: project, mainRoot: project, by: "tester"}
 	var out, errOut bytes.Buffer
 	if code := runLockedCommand(project, dir, o, &out, &errOut); code != 0 {
 		t.Fatalf("transfer exit %d; stdout %q stderr %q", code, out.String(), errOut.String())
@@ -48,7 +48,7 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 		t.Fatalf("command stdin = %q, %v", gotInput, err)
 	}
 	gotCalls, err := os.ReadFile(marker)
-	if err != nil || string(gotCalls) != "sample 20261104-1200-MED-DO-task PARENT-1\n" {
+	if err != nil || string(gotCalls) != "sample|20261104-1200-MED-DO-task|PARENT-1|1d 4h|" {
 		t.Fatalf("command args = %q, %v", gotCalls, err)
 	}
 	ledger, err := os.ReadFile(filepath.Join(dir, ".transferred.jsonl"))
@@ -77,8 +77,30 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 		t.Fatalf("repeat transfer by file name = %d %q %q", code, out.String(), errOut.String())
 	}
 	gotCalls, _ = os.ReadFile(marker)
-	if strings.Count(string(gotCalls), "sample ") != 1 {
+	if strings.Count(string(gotCalls), "sample|") != 1 {
 		t.Fatalf("transfer command called repeatedly: %q", gotCalls)
+	}
+}
+
+func TestTransferNeedsAnEstimate(t *testing.T) {
+	for estimate, ok := range map[string]bool{
+		"2h": true, "1d 4h": true, "1w 2d 3h 30m": true,
+		"": false, "2": false, "h": false, "0h": false, "2h ": false, "1d4h": false, "2 hours": false, "-2h": false,
+	} {
+		args := []string{"transfer", "task", "--by", "tester", "--estimate", estimate}
+		if estimate == "" {
+			args = args[:4]
+		}
+		o, err := parseArgs(args)
+		if (err == nil) != ok || ok && o.estimate != estimate {
+			t.Errorf("--estimate %q: %q, %v", estimate, o.estimate, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "--estimate") {
+			t.Errorf("--estimate %q: the refusal does not name the flag: %v", estimate, err)
+		}
+	}
+	if _, err := parseArgs([]string{"note", "task", "text", "--by", "tester", "--estimate", "2h"}); err == nil || !strings.Contains(err.Error(), "only for transfer") {
+		t.Errorf("note took --estimate: %v", err)
 	}
 }
 
