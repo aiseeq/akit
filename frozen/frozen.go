@@ -58,6 +58,30 @@ func NewList(content, home, path string) List {
 	return List{content: content, home: home, path: path}
 }
 
+// Row is a line of the list that names a project. An incomplete line, one with fewer fields than a row has, names it
+// with its first word and freezes it too.
+type Row struct {
+	Number   int
+	Text     string // the line without the spaces around it
+	Path     string // the project as written
+	Complete bool
+}
+
+// Rows returns every line of the list except empty ones and comments, in order; no path is resolved.
+func (l List) Rows() []Row {
+	var rows []Row
+	number := 0
+	for raw := range strings.SplitSeq(l.content, "\n") {
+		number++
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		rows = append(rows, Row{Number: number, Text: line, Path: LinePath(line), Complete: strings.Count(line, "\t") >= fields-1})
+	}
+	return rows
+}
+
 // Path returns the path of the list held by l.
 func (l List) Path() string { return l.path }
 
@@ -69,24 +93,19 @@ func (l List) Frozen(project string) (Result, error) {
 		return Result{}, fmt.Errorf("resolve project %s: %w", project, err)
 	}
 	var result Result
-	for number, raw := range strings.Split(l.content, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+	for _, row := range l.Rows() {
+		if row.Path == "" {
 			continue
 		}
-		listed := LinePath(line)
-		if listed == "" {
-			continue
-		}
-		matches, lineErr := ListedPathIs(listed, l.home, want)
+		matches, lineErr := ListedPathIs(row.Path, l.home, want)
 		if lineErr != nil {
-			result.Problems = append(result.Problems, LineError{Number: number + 1, Text: line, Err: lineErr})
+			result.Problems = append(result.Problems, LineError{Number: row.Number, Text: row.Text, Err: lineErr})
 			continue
 		}
 		if !matches || result.Frozen {
 			continue
 		}
-		result = frozenResult(line, number+1, result.Problems)
+		result = frozenResult(row.Text, row.Number, result.Problems)
 	}
 	return result, nil
 }

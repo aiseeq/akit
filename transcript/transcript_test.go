@@ -33,6 +33,29 @@ func TestParseRecord(t *testing.T) {
 	}
 }
 
+func TestParseRecordSessionFields(t *testing.T) {
+	const attachment = `{"type":"session_cron_carry", "tasks":[{"id":"a"}],"otherArmed":[{"id":"b"}],"other":1}`
+	rec, err := ParseRecord([]byte(`{"type":"assistant","cwd":"/p","isSidechain":true,"taskId":"t1","compactMetadata":{"trigger":"auto","preTokens":5},` +
+		`"message":{"role":"assistant","model":"m","usage":{"input_tokens":3,"output_tokens":4}},"attachment":` + attachment + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Cwd != "/p" || !rec.IsSidechain || rec.TaskID != "t1" || rec.CompactMetadata.Trigger != "auto" || rec.Message.Model != "m" {
+		t.Errorf("record: %+v", rec)
+	}
+	if a := rec.Attachment; string(a.Raw) != attachment || string(a.Tasks) != `[{"id":"a"}]` || string(a.OtherArmed) != `[{"id":"b"}]` {
+		t.Errorf("attachment: raw %s, tasks %s, otherArmed %s", a.Raw, a.Tasks, a.OtherArmed)
+	}
+	if usage, err := ParseUsage(rec.Message.Usage); err != nil || usage == nil || usage.Input != 3 || usage.Output != 4 {
+		t.Errorf("usage: %+v, %v", usage, err)
+	}
+	for _, raw := range []string{`{"type":"user"}`, `{"type":"user","attachment":null}`} {
+		if rec, err := ParseRecord([]byte(raw)); err != nil || rec.Attachment.Raw != nil || rec.Message.Usage != nil {
+			t.Errorf("ParseRecord(%s) = %+v, %v", raw, rec, err)
+		}
+	}
+}
+
 func TestParseBlocks(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, json.RawMessage(`"text"`), json.RawMessage(`{}`), json.RawMessage(`null`)} {
 		got, err := ParseBlocks(raw)

@@ -3,6 +3,7 @@ package frozen
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -265,5 +266,21 @@ func TestLineNamesSkipsComment(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
 	if matches, err := LineNames("#"+project+"\towner\tdate\treason", home, project); err != nil || matches {
 		t.Fatalf("LineNames(comment) = %v, %v", matches, err)
+	}
+}
+
+func TestRows(t *testing.T) {
+	list := NewList("# comment\n\n~/a\tuser\t2026-12-01\twhy\n  ~/b half a line  \n#~/c\tuser\t2026-12-01\twhy\n\tuser\t2026-12-01\twhy\n~/d\tuser\t2026-12-01", "/h", "list")
+	want := []Row{
+		{Number: 3, Text: "~/a\tuser\t2026-12-01\twhy", Path: "~/a", Complete: true},
+		{Number: 4, Text: "~/b half a line", Path: "~/b"},
+		{Number: 6, Text: "user\t2026-12-01\twhy", Path: "user"},
+		{Number: 7, Text: "~/d\tuser\t2026-12-01", Path: "~/d"},
+	}
+	if got := list.Rows(); !slices.Equal(got, want) {
+		t.Errorf("rows:\n%+v\nwant:\n%+v", got, want)
+	}
+	if got := NewList("", "/h", "list").Rows(); len(got) != 0 {
+		t.Errorf("rows of an empty list: %+v", got)
 	}
 }

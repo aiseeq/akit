@@ -1,0 +1,47 @@
+package transcript
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// CodexItem is a response item of a Codex rollout as it is written: one item for one line, also for a call whose
+// commands are several events and for a type the event parser does not know.
+type CodexItem struct {
+	Type      string // the payload type
+	Timestamp string // of the record, as written
+	Name      string // the tool; empty when the record does not name it
+	CallID    string
+}
+
+// Call tells whether the model called a tool. An unknown type of call is a call too.
+func (i CodexItem) Call() bool { return strings.HasSuffix(i.Type, "_call") }
+
+// Output tells whether the item is the output of a call.
+func (i CodexItem) Output() bool { return strings.HasSuffix(i.Type, "_output") }
+
+// ParseCodexItem reads a rollout line. A record of another kind is ok=false without an error.
+func ParseCodexItem(raw []byte) (item CodexItem, ok bool, err error) {
+	var rec struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Payload   struct {
+			Type   string `json:"type"`
+			Name   string `json:"name"`
+			ID     string `json:"id"`
+			CallID string `json:"call_id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return CodexItem{}, false, fmt.Errorf("transcript: not a JSON record: %w", err)
+	}
+	if rec.Type != "response_item" {
+		return CodexItem{}, false, nil
+	}
+	item = CodexItem{Type: rec.Payload.Type, Timestamp: rec.Timestamp, Name: rec.Payload.Name, CallID: rec.Payload.CallID}
+	if item.CallID == "" && item.Call() {
+		item.CallID = rec.Payload.ID // Codex pairs the output by id when the call has no call_id
+	}
+	return item, true, nil
+}

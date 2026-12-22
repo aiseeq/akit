@@ -67,6 +67,8 @@ type Record struct {
 	Type             string           `json:"type"`
 	Subtype          string           `json:"subtype"`
 	Timestamp        string           `json:"timestamp"`
+	Cwd              string           `json:"cwd"`
+	IsSidechain      bool             `json:"isSidechain"`
 	IsCompactSummary bool             `json:"isCompactSummary"`
 	IsMeta           bool             `json:"isMeta"`
 	Origin           RecordOrigin     `json:"origin"`
@@ -74,6 +76,13 @@ type Record struct {
 	Attachment       RecordAttachment `json:"attachment"`
 	ToolUseResult    json.RawMessage  `json:"toolUseResult"`
 	IsError          bool             `json:"is_error"`
+	TaskID           string           `json:"taskId"`          // the timer whose prompt the record is
+	CompactMetadata  CompactMetadata  `json:"compactMetadata"` // of a system record of subtype compact_boundary
+}
+
+// CompactMetadata describes a compaction of the conversation.
+type CompactMetadata struct {
+	Trigger string `json:"trigger"` // auto or manual
 }
 
 // RecordOrigin is the origin field of a Claude Code record.
@@ -81,18 +90,36 @@ type RecordOrigin struct {
 	Kind string `json:"kind"`
 }
 
-// RecordMessage contains the role and original content of a Claude Code message.
+// RecordMessage contains the role and original content of a Claude Code message. ParseUsage reads Usage.
 type RecordMessage struct {
 	Role    string          `json:"role"`
+	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
+	Usage   json.RawMessage `json:"usage"`
 }
 
-// RecordAttachment contains the fields used by queued Claude Code records.
+// RecordAttachment contains the fields used by queued Claude Code records and by the timers a new conversation takes
+// over (session_cron_carry). Raw is the whole attachment as written.
 type RecordAttachment struct {
+	Raw         json.RawMessage `json:"-"`
 	Type        string          `json:"type"`
 	CommandMode string          `json:"commandMode"`
 	Origin      RecordOrigin    `json:"origin"`
 	Prompt      json.RawMessage `json:"prompt"`
+	Tasks       json.RawMessage `json:"tasks"`      // the session's own timers
+	OtherArmed  json.RawMessage `json:"otherArmed"` // timers of the earlier conversation
+}
+
+// UnmarshalJSON decodes the fields and keeps the original value.
+func (a *RecordAttachment) UnmarshalJSON(raw []byte) error {
+	type plain RecordAttachment
+	if err := json.Unmarshal(raw, (*plain)(a)); err != nil {
+		return err //nolint:wrapcheck // the caller names the record
+	}
+	if string(raw) != "null" {
+		a.Raw = bytes.Clone(raw)
+	}
+	return nil
 }
 
 // Block is one content block from a Claude Code message, attachment, or tool result.
