@@ -506,23 +506,24 @@ func (m *Meter) socketPath() string {
 // meminfoKB — поля names из текста /proc/meminfo, kB. Нет поля, поле дважды или не целое число kB — ошибка.
 func meminfoKB(meminfo string, names ...string) (map[string]uint64, error) {
 	kb := map[string]uint64{}
-	for line := range strings.SplitSeq(meminfo, "\n") {
-		name, rest, ok := strings.Cut(line, ":")
-		if !ok || !slices.Contains(names, name) {
-			continue
+	var parseErr error
+	ScanMeminfo([]byte(meminfo), func(r ProcRecord) {
+		name := string(r.Key)
+		if parseErr != nil || !slices.Contains(names, name) {
+			return
 		}
-		fields := strings.Fields(rest)
-		if len(fields) != 2 || fields[1] != "kB" {
-			return nil, fmt.Errorf("meminfo %s: want `<number> kB`, got %q", name, strings.TrimSpace(rest))
+		if r.State != Valid || string(r.Unit) != "kB" {
+			parseErr = fmt.Errorf("meminfo %s: invalid kB value %q", name, r.Raw)
+			return
 		}
-		if _, twice := kb[name]; twice {
-			return nil, fmt.Errorf("meminfo: %s twice", name)
+		if _, ok := kb[name]; ok {
+			parseErr = fmt.Errorf("meminfo: %s twice", name)
+			return
 		}
-		v, err := strconv.ParseUint(fields[0], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("meminfo %s: %w", name, err)
-		}
-		kb[name] = v
+		kb[name] = r.Uint
+	})
+	if parseErr != nil {
+		return nil, parseErr
 	}
 	for _, name := range names {
 		if _, ok := kb[name]; !ok {
@@ -639,16 +640,48 @@ func (m *Meter) readIO() (ioRead, error) {
 	if err != nil {
 		return ioRead{}, fmt.Errorf("IO pressure: %w", err)
 	}
-	total, err := psiTotal(string(data), "full")
-	if err != nil {
-		return ioRead{}, fmt.Errorf("IO pressure: %w", err)
+	var total int64
+	var some float64
+	var hasTotal, hasSome bool
+	var totalErr, someErr error
+	rowValid := false
+	ScanPSI(data, func(r ProcRecord) {
+		if r.Row {
+			rowValid = r.State == Valid
+			return
+		}
+		if !rowValid || !r.HasValue {
+			return
+		}
+		if string(r.Kind) == "full" && string(r.Key) == "total" && !hasTotal {
+			hasTotal = true
+			if !r.IntOK || r.Int < 0 {
+				totalErr = fmt.Errorf("invalid total %q", r.Raw)
+			} else {
+				total = r.Int
+			}
+		}
+		if string(r.Kind) == "some" && string(r.Key) == "avg10" && !hasSome {
+			hasSome = true
+			if r.FloatOK {
+				if math.IsNaN(r.Float) || math.IsInf(r.Float, 0) || r.Float < 0 {
+					someErr = fmt.Errorf("invalid avg10 %q", r.Raw)
+				} else {
+					some = r.Float
+				}
+			}
+		}
+	})
+	if totalErr != nil {
+		return ioRead{}, fmt.Errorf("IO pressure: PSI full total: %w", totalErr)
 	}
-	r := ioRead{total: total, valid: true}
-	// some avg10 — только для записи: без строки some замер и вердикт прежние, поле 0.
-	if some, err := psiField(string(data), "some", "avg10"); err == nil {
-		r.some = some
+	if someErr != nil {
+		return ioRead{}, fmt.Errorf("IO pressure: PSI some avg10: %w", someErr)
 	}
-	return r, nil
+	if !hasTotal {
+		return ioRead{}, errors.New("IO pressure: PSI: нет строки full с total")
+	}
+	return ioRead{total: total, some: some, valid: true}, nil
 }
 
 func (m *Meter) readSwap() error {
@@ -662,20 +695,6 @@ func (m *Meter) readSwap() error {
 	}
 	m.pages, m.at = pages, m.now()
 	return nil
-}
-
-func psiTotal(s, kind string) (int64, error) {
-	for line := range strings.SplitSeq(s, "\n") {
-		if !strings.HasPrefix(line, kind+" ") {
-			continue
-		}
-		for field := range strings.FieldsSeq(line) {
-			if value, ok := strings.CutPrefix(field, "total="); ok {
-				return strconv.ParseInt(value, 10, 64)
-			}
-		}
-	}
-	return 0, fmt.Errorf("PSI: нет строки %s с total", kind)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -745,18 +764,27 @@ func parseStat(s string) (statCounts, error) {
 // ParseSwapPages — страниц, ушедших в своп и вернувшихся с загрузки: pswpin + pswpout из /proc/vmstat.
 func ParseSwapPages(s string) (int64, error) {
 	var pages int64
+	var parseErr error
 	seen := 0
-	for line := range strings.SplitSeq(s, "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || (name != "pswpin" && name != "pswpout") {
-			continue
+	ScanVMStat([]byte(s), func(r ProcRecord) {
+		name := string(r.Key)
+		if parseErr != nil || (name != "pswpin" && name != "pswpout") {
+			return
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("vmstat %s %q: %w", name, value, err)
+		if r.State != Valid || !r.IntOK {
+			parseErr = fmt.Errorf("vmstat %s %q: invalid number", name, r.Raw)
+			return
 		}
-		pages += n
+		v := r.Int
+		if (v > 0 && pages > math.MaxInt64-v) || (v < 0 && pages < math.MinInt64-v) {
+			parseErr = errors.New("vmstat: swap sum overflow")
+			return
+		}
+		pages += v
 		seen++
+	})
+	if parseErr != nil {
+		return 0, parseErr
 	}
 	if seen != 2 {
 		return 0, errors.New("vmstat: no pswpin and pswpout")
@@ -777,27 +805,51 @@ type LoadAvg struct {
 // ParseLoadAvg разбирает текст /proc/loadavg.
 func ParseLoadAvg(s string) (LoadAvg, error) {
 	var la LoadAvg
-	f := strings.Fields(s)
-	if len(f) < 4 {
-		return la, fmt.Errorf("loadavg %q: want at least 4 fields", strings.TrimSpace(s))
-	}
-	for i, p := range []*float64{&la.Avg1, &la.Avg5, &la.Avg15} {
-		v, err := strconv.ParseFloat(f[i], 64)
-		if err != nil {
-			return la, fmt.Errorf("loadavg %q: %w", f[i], err)
+	var parseErr error
+	count := 0
+	ScanLoadAvg([]byte(s), func(r ProcRecord) {
+		if parseErr != nil {
+			return
 		}
-		*p = v
+		count++
+		switch string(r.Key) {
+		case "avg1", "avg5", "avg15":
+			if !r.FloatOK {
+				parseErr = fmt.Errorf("loadavg %q: invalid number", r.Raw)
+				return
+			}
+			v := r.Float
+			switch string(r.Key) {
+			case "avg1":
+				la.Avg1 = v
+			case "avg5":
+				la.Avg5 = v
+			case "avg15":
+				la.Avg15 = v
+			}
+		case "running":
+			if r.State == Invalid && len(r.Raw) == 0 {
+				parseErr = errors.New("loadavg: want running/total")
+				return
+			}
+			if !r.IntOK || int64(int(r.Int)) != r.Int {
+				parseErr = fmt.Errorf("loadavg running %q: invalid number", r.Raw)
+				return
+			}
+			la.Running = int(r.Int)
+		case "total":
+			if !r.IntOK || int64(int(r.Int)) != r.Int {
+				parseErr = fmt.Errorf("loadavg total %q: invalid number", r.Raw)
+				return
+			}
+			la.Total = int(r.Int)
+		}
+	})
+	if parseErr != nil {
+		return la, parseErr
 	}
-	running, total, ok := strings.Cut(f[3], "/")
-	if !ok {
-		return la, fmt.Errorf("loadavg %q: want running/total", f[3])
-	}
-	var err error
-	if la.Running, err = strconv.Atoi(running); err != nil {
-		return la, fmt.Errorf("loadavg running %q: %w", running, err)
-	}
-	if la.Total, err = strconv.Atoi(total); err != nil {
-		return la, fmt.Errorf("loadavg total %q: %w", total, err)
+	if count < 5 {
+		return la, fmt.Errorf("loadavg %q: want at least 4 fields", strings.TrimSpace(s))
 	}
 	return la, nil
 }
