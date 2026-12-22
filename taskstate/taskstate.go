@@ -198,10 +198,28 @@ func FindByCreationStamp(project, stamp, savedSlug string) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
+	key := stampKey{project: project, stamp: stamp, slug: savedSlug}
+	before := statDirs(dirs)
+	if path, ok := rememberedStamp(key, before); ok {
+		candidate, err := readStampCandidate(path, stamp)
+		if err == nil {
+			return resolveStampCandidates([]stampCandidate{candidate}, stamp, savedSlug)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return Ticket{}, err
+		}
+	}
 	candidates, err := readStampCandidates(dirs, stamp)
 	if err != nil {
 		return Ticket{}, err
 	}
+	if len(candidates) == 1 {
+		rememberStamp(key, candidates[0].ticket.Path, before)
+	}
+	return resolveStampCandidates(candidates, stamp, savedSlug)
+}
+
+func resolveStampCandidates(candidates []stampCandidate, stamp, savedSlug string) (Ticket, error) {
 	if len(candidates) == 0 {
 		return Ticket{}, fmt.Errorf("ticket %s (%s): %w", savedSlug, stamp, os.ErrNotExist)
 	}
@@ -234,32 +252,41 @@ func readStampCandidates(dirs []string, stamp string) ([]stampCandidate, error) 
 			if entry.IsDir() || !strings.HasPrefix(entry.Name(), stamp+"-") || !strings.HasSuffix(entry.Name(), ".md") {
 				continue
 			}
-			fileStamp, slug, parseErr := ParseFilename(entry.Name())
-			if errors.Is(parseErr, ErrInvalidTaskDate) {
-				return nil, fmt.Errorf("invalid task filename %s: %w", entry.Name(), parseErr)
-			}
-			if errors.Is(parseErr, ErrInvalidFilename) {
+			candidate, err := readStampCandidate(filepath.Join(dir, entry.Name()), stamp)
+			if errors.Is(err, ErrInvalidFilename) {
 				continue
 			}
-			if parseErr != nil {
-				return nil, fmt.Errorf("parse task filename %s: %w", entry.Name(), parseErr)
-			}
-			if fileStamp != stamp {
-				continue
-			}
-			path := filepath.Join(dir, entry.Name())
-			body, err := os.ReadFile(path)
 			if err != nil {
-				return nil, fmt.Errorf("read task %s: %w", path, err)
+				return nil, err
 			}
-			status, err := Status(string(body))
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
-			}
-			candidates = append(candidates, stampCandidate{ticket: Ticket{Path: path, Slug: slug, Stamp: stamp, Status: status}, body: string(body)})
+			candidates = append(candidates, candidate)
 		}
 	}
 	return candidates, nil
+}
+
+// readStampCandidate returns ErrInvalidFilename for a file that is no task of this stamp.
+func readStampCandidate(path, stamp string) (stampCandidate, error) {
+	name := filepath.Base(path)
+	fileStamp, slug, err := ParseFilename(name)
+	if errors.Is(err, ErrInvalidTaskDate) {
+		return stampCandidate{}, fmt.Errorf("invalid task filename %s: %w", name, err)
+	}
+	if err != nil {
+		return stampCandidate{}, fmt.Errorf("parse task filename %s: %w", name, err)
+	}
+	if fileStamp != stamp {
+		return stampCandidate{}, fmt.Errorf("task %s has another stamp: %w", name, ErrInvalidFilename)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return stampCandidate{}, fmt.Errorf("read task %s: %w", path, err)
+	}
+	status, err := Status(string(body))
+	if err != nil {
+		return stampCandidate{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return stampCandidate{ticket: Ticket{Path: path, Slug: slug, Stamp: stamp, Status: status}, body: string(body)}, nil
 }
 
 func disambiguateStampCandidates(candidates []stampCandidate, stamp, savedSlug string) (Ticket, error) {
