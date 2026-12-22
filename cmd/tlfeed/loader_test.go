@@ -24,9 +24,10 @@ const (
 	testSession = "11111111-2222-4333-8444-555555555555"
 )
 
+// passWatcher gives the events in the queue at each drain; during runs at the first one, as a write in that moment does.
 type passWatcher struct {
 	drains   int
-	events   []watchEvent
+	queue    [][]watchEvent
 	overflow bool
 	during   func()
 }
@@ -35,13 +36,13 @@ func (*passWatcher) add(string)    {}
 func (*passWatcher) remove(string) {}
 func (w *passWatcher) drain() ([]watchEvent, bool) {
 	w.drains++
-	if w.drains == 2 {
-		if w.during != nil {
-			w.during()
-		}
-		return w.events, w.overflow
+	if w.drains == 1 && w.during != nil {
+		w.during()
 	}
-	return nil, false
+	if w.drains > len(w.queue) {
+		return nil, w.overflow
+	}
+	return w.queue[w.drains-1], w.overflow
 }
 func (*passWatcher) active() bool   { return true }
 func (*passWatcher) complete() bool { return true }
@@ -1103,48 +1104,86 @@ func TestLoadKnownSummarizesMissingCodexRollouts(t *testing.T) {
 	}
 }
 
-func TestPassDrainsEventsArrivingDuringVisit(t *testing.T) {
+// What arrives while a pass works is taken by the next one, and the boundary of the pass is not later than its drain.
+func TestPassLeavesLaterEventsToTheNext(t *testing.T) {
 	h := newHarness(t)
 	l := h.loader(nil)
-	path := filepath.Join(h.home, ".claude", "projects", testProject, "new-session.jsonl")
-	write(t, path, sample(t, "claude.jsonl"))
+	first, second := claudePath(h.home), filepath.Join(h.home, ".claude", "projects", testProject, "new-session.jsonl")
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	clock := base
 	l.now = func() time.Time { return clock }
 	l.st.completedPass(base.Add(-time.Hour), 0)
-	l.dirs.w = &passWatcher{events: []watchEvent{{dir: filepath.Dir(path), name: filepath.Base(path)}}, during: func() { clock = base.Add(time.Second) }}
-	if err := l.pass(false); err != nil {
-		t.Fatal(err)
+	event := func(path string) []watchEvent {
+		return []watchEvent{{dir: filepath.Dir(path), name: filepath.Base(path)}}
 	}
-	if l.files[path] == nil {
-		t.Fatal("file announced during the pass was not visited")
+	watcher := &passWatcher{queue: [][]watchEvent{event(first), event(second)}, during: func() { clock = base.Add(time.Second) }}
+	l.dirs.w = watcher
+	write(t, first, sample(t, "claude.jsonl"))
+	write(t, second, sample(t, "claude.jsonl"))
+	for pass, want := range []time.Time{base, base.Add(time.Second)} {
+		if err := l.pass(false); err != nil {
+			t.Fatal(err)
+		}
+		if watcher.drains != pass+1 {
+			t.Fatalf("pass %d: %d drains, want one a pass", pass+1, watcher.drains)
+		}
+		l.st.mu.Lock()
+		through := l.st.dbThrough
+		l.st.mu.Unlock()
+		if !through.Equal(want) {
+			t.Fatalf("pass %d: freshness boundary %v, want %v, before the drain", pass+1, through, want)
+		}
 	}
-	l.st.mu.Lock()
-	through := l.st.dbThrough
-	l.st.mu.Unlock()
-	if !through.Equal(base) {
-		t.Fatalf("freshness boundary %v, want pre-drain boundary %v", through, base)
+	if l.files[first] == nil || l.files[second] == nil {
+		t.Fatal("a file announced to a pass was not visited")
 	}
 }
 
-func TestPassOverflowForcesListingAndKeepsBoundary(t *testing.T) {
+// A file removed and made again at its path while a pass works: the next pass loads the lines of the new one.
+func TestPassTakesFileMadeAnewDuringThePass(t *testing.T) {
+	h := newHarness(t)
+	l := h.loader(nil)
+	path := claudePath(h.home)
+	data := sample(t, "claude.jsonl")
+	write(t, path, data)
+	event := []watchEvent{{dir: filepath.Dir(path), name: filepath.Base(path)}}
+	l.dirs.w = &passWatcher{queue: [][]watchEvent{event, event}}
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fresh := bytes.SplitAfterN(data, []byte("\n"), 3)
+	write(t, path, slices.Concat(fresh[0], fresh[1]))
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if f := l.files[path]; f == nil || f.evLines != 2 {
+		t.Fatalf("the file made anew is not loaded: %+v", f)
+	}
+}
+
+func TestPassOverflowListsInTheSamePass(t *testing.T) {
 	h := newHarness(t)
 	l := h.loader(nil)
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return base }
 	l.st.completedPass(base.Add(-time.Hour), 0)
+	path := claudePath(h.home)
+	write(t, path, sample(t, "claude.jsonl"))
 	l.dirs.w = &passWatcher{overflow: true}
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
-	if !l.needsFullList {
-		t.Fatal("watcher overflow did not require a full listing")
+	if l.files[path] == nil {
+		t.Fatal("watcher overflow did not cause a full listing")
 	}
 	l.st.mu.Lock()
 	through := l.st.dbThrough
 	l.st.mu.Unlock()
-	if !through.Equal(base.Add(-time.Hour)) {
-		t.Fatalf("overflow advanced freshness boundary to %v", through)
+	if !through.Equal(base) {
+		t.Fatalf("freshness boundary %v after a full listing, want %v", through, base)
 	}
 }
 

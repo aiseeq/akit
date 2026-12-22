@@ -199,7 +199,10 @@ const recentDirs = 15 * time.Minute
 
 // pass looks at what may have changed: watched and recently changed folders, files with a parser, a slice of the
 // rest (the sweep) and, when full, the whole listing; then it releases the parsers of files that went quiet.
+// The queue of the watched folders is read once: what is written while the pass sends its batch waits in the kernel for
+// the next one. A second visit for it would cost a second send, as busy sessions write all the time.
 func (l *loader) pass(full bool) error {
+	// The boundary of freshness: what was written before it is in the kernel queue when drain reads that.
 	now := l.now()
 	want := map[string]bool{}
 	events, lost := l.dirs.w.drain()
@@ -227,28 +230,8 @@ func (l *loader) pass(full bool) error {
 		}
 	}
 	l.report()
-	// The boundary is taken before a synchronous drain: writes that happened before it are already
-	// in the kernel queue and are visited before the boundary is recorded.
-	boundary := l.now()
-	queued, overflow := l.dirs.w.drain()
-	if overflow {
-		l.needsFullList = true
-		complete = false
-	}
-	queuedPaths := map[string]bool{}
-	for _, e := range queued {
-		for _, p := range l.dirs.event(e, boundary) {
-			want[p] = true
-			queuedPaths[p] = true
-		}
-	}
-	if len(queued) > 0 {
-		if err := l.visitAll(slices.Sorted(maps.Keys(queuedPaths))); err != nil {
-			return err
-		}
-	}
 	if complete && !l.needsFullList {
-		l.completePass(boundary)
+		l.completePass(now)
 	}
 	if err := l.adoptWaits(adoptBudget); err != nil {
 		return err
@@ -279,7 +262,7 @@ func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
 }
 
 // completePass records a conservative freshness boundary. Changes to watched folders arrive through inotify;
-// the pass takes the boundary before synchronously draining the nonblocking fd, then visits those events,
+// the pass takes the boundary before it synchronously drains the nonblocking fd, then visits those events,
 // so complete lines written before the boundary are confirmed when lag is zero. Worker task folders outside inotify's recent 48-hour window are found
 // only by the sweep, so this timestamp does not guarantee freshness for them (up to --sweep late).
 func (l *loader) completePass(start time.Time) {

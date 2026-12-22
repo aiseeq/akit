@@ -21,8 +21,9 @@ const (
 	// looks up; a file with more lines goes alone.
 	logFiles = 500
 	logLines = 50000
-	// logEvery — the least time between two reconciles of the loader that follows the files.
-	logEvery = 15 * time.Second
+	// logEvery — the least time between two reconciles of the loader that follows the files. A reconcile costs about the
+	// same for two files and for ten, and the readers of usage_log come every few minutes.
+	logEvery = 2 * time.Minute
 	// logDays — the keys of replies older than this are left alone: usage_log keeps its rows 100 days from when
 	// they were written, and a reply older than that may have none left to take back.
 	logDays = 99
