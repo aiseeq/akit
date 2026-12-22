@@ -17,6 +17,9 @@ tasks:
     # -timeout 0: умолчание go (10 минут на пакет) сняло бы тестовый бинарь вместе со сделанным, а зависшее видно по строкам graft.
     # Тесты читают только своё дерево и временные папки: при занятой машине гейт отдаёт их PC (кеш Go там постоянный).
     remote: true
+    env:
+      # Тест на PC graft запускает без -trimpath; с ним путь дерева не входит в ключ кеша, и влитие берёт готовые итоги.
+      GOFLAGS: -trimpath
     run:
       - go test -timeout 0 -short -p {threads} -json {args} ./...
   test-heavy:
@@ -24,6 +27,7 @@ tasks:
     tests: go
     heavy: true
     remote: true
+    env: {GOFLAGS: -trimpath} # см. test
     # Одна команда — одно ожидание очереди; без списка имён новый медленный тест не остаётся незапущенным.
     run:
       - go test -timeout 0 -p {threads} -json ./...
