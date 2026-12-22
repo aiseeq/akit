@@ -99,9 +99,10 @@ Flags:
                  then glint -s low, in the worktree tk is called from (another project's ticket: in that
                  project). A red gate keeps the ticket open: stderr names
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
-                 "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate runs on
-                 every done in such a project; on a clean tree that has already passed, graft answers from its
-                 cache in about a second. The done line gets "graft gate: ok" and its time.
+                 "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate does not
+                 run again for code that has passed: HEAD came from a green graft merge or an earlier done
+                 has gated it, and nothing but docs/tasks changed since. The done line gets the check that
+                 counted, or "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
@@ -1190,13 +1191,17 @@ const guideText = `Зависимости
   --timeout задаёт срок предупреждения в stderr; команда продолжает работу. Если команда зависла,
   нажмите Ctrl+C: tk остановит её группу процессов и завершит текущий check/done.
   tk done в проекте с .graft.yaml после плана запускает graft gate, затем glint —
-  в том рабочем дереве, откуда вызван; по тикету другого проекта — в том проекте. Чистое дерево, которое гейт уже прошло, graft берёт из кэша
-  примерно за секунду. Очередь машины — не ошибка: tk done ждёт гейт так же без предела
+  в том рабочем дереве, откуда вызван; по тикету другого проекта — в том проекте.
+  Уже проверенный код гейт второй раз не проходит: tk done засчитывает зелёный graft merge,
+  поставивший HEAD, или гейт прошлого tk done на том же коммите, если с тех пор менялись только
+  файлы docs/tasks. Коммит прямо в main, незакоммиченная правка и новый файл — гейт идёт.
+  Очередь машины — не ошибка: tk done ждёт гейт так же без предела
   и коротко повторяет в stderr строку graft о том, чего тот ждёт, когда меняется суть ожидания.
   Ctrl+C или SIGTERM останавливает всю группу процессов гейта. Красный гейт оставляет тикет
   открытым: в stderr итог и файл с выводом гейта $XDG_STATE_HOME/tk/gate/ПРОЕКТ-ХЕШ-SLUG.log,
-  в журнале — запись «graft gate: fail». Гейт идёт при каждом tk done в таком проекте; строка
-  «готово» получает «graft gate: ok» и время гейта. Пропустить гейт можно только явно и только
+  в журнале — запись «graft gate: fail». Строка «готово» получает засчитанную проверку
+  («graft gate: зачтён graft merge, КОММИТ, ВРЕМЯ») или «graft gate: ok» и время гейта.
+  Пропустить гейт на непроверенном коде можно только явно и только
   у тикета без правки кода (вопрос, разбор): tk done ID --no-gate TEXT, причина обязательна,
   в журнал пишется «гейт пропущен: TEXT».
   tk wait ID --until "ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём" переводит задачу в «ждёт».
@@ -3974,7 +3979,7 @@ func prepareDone(t *task, o options, errout io.Writer) int {
 }
 
 // glintStep — шаг glint в done: находки любого уровня закрытие держат, пока их не связали с тикетом долга.
-// Идёт после graft gate: тот уже прогрел кэш glint.
+// Идёт и тогда, когда graft gate засчитан: влитие пропускает находки low и medium.
 // С тикетом долга новые против .glint-baseline находки только называются: закрытие они не держат.
 func glintStep(o options, errout io.Writer) (findings, added, code int) {
 	if o.baseRoot == "" {

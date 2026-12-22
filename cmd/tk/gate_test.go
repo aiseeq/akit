@@ -258,8 +258,8 @@ func TestDoneGateOnlyWithGraftConfig(t *testing.T) {
 	}
 }
 
-// With .graft.yaml the gate runs on every done: nothing guesses whether the ticket touched code.
-func TestDoneGateRunsAlways(t *testing.T) {
+// Without a passed check the gate runs on a clean tree too: nothing guesses whether the ticket touched code.
+func TestDoneGateRunsWithoutPassedCheck(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 0\n")
 	// The tree is clean and every commit predates the ticket; only docs/ changed since it opened.
 	writeTestFile(t, filepath.Join(r.root, "docs", "analysis.md"), "analysis\n")
@@ -333,8 +333,8 @@ func TestHelpAndGuideDescribeDoneGate(t *testing.T) {
 	if code := runMain([]string{"guide"}, time.Now(), &guide, &errOut); code != 0 {
 		t.Fatalf("tk guide code=%d stderr=%q", code, errOut.String())
 	}
-	if !strings.Contains(help.String(), "cache in about a second") || !strings.Contains(guide.String(), "берёт из кэша") {
-		t.Errorf("tk -h and tk guide should both say that a tree already passed is answered from the cache")
+	if !strings.Contains(help.String(), "run again for code that has passed") || !strings.Contains(guide.String(), "засчитывает зелёный graft merge") {
+		t.Errorf("tk -h and tk guide should both say that code already checked does not go through the gate again")
 	}
 	for _, want := range []string{"graft gate", ".graft.yaml", "$XDG_STATE_HOME/tk/gate/", "SIGTERM", "--no-gate TEXT"} {
 		if !strings.Contains(help.String(), want) || !strings.Contains(guide.String(), want) {

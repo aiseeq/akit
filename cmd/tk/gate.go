@@ -51,8 +51,8 @@ type doneChecks struct {
 }
 
 // graftGate runs the project's full check before a ticket closes: graft gate in the code tree when its root has
-// .graft.yaml, on every done. Nothing guesses whether the ticket touched code: only an explicit --no-gate TEXT
-// skips it. It returns the text for the done line; a red or interrupted gate returns a nonzero code and a short summary.
+// .graft.yaml, unless everything in the tree has already passed one (passedCheck). Nothing guesses whether the ticket
+// touched code: only an explicit --no-gate TEXT skips the check of a tree that has not passed. It returns the text for the done line; a red or interrupted gate returns a nonzero code and a short summary.
 func graftGate(root string, t *task, o options, errout io.Writer) (string, int) {
 	if root == "" {
 		return "", 0
@@ -64,6 +64,12 @@ func graftGate(root string, t *task, o options, errout io.Writer) (string, int) 
 	}
 	if o.noGateSet {
 		return "гейт пропущен: " + markedJournalTextFor(o, "--no-gate", o.noGate), 0
+	}
+	passed, err := passedCheck(root)
+	if err != nil {
+		fmt.Fprintf(errout, "tk: cannot tell whether this code has already passed a check, running graft gate: %v\n", err)
+	} else if passed != "" {
+		return passed, 0
 	}
 	path, err := exec.LookPath("graft")
 	if err != nil {
@@ -80,6 +86,7 @@ func graftGate(root string, t *task, o options, errout io.Writer) (string, int) 
 	}
 	defer log.Close()
 	out := &gateOutput{log: log, errout: errout}
+	head, headErr := cleanHead(root)
 	started := time.Now()
 	stopped, err := runGraftGate(path, root, out, timeout)
 	elapsed := time.Since(started).Round(time.Second)
@@ -89,6 +96,9 @@ func graftGate(root string, t *task, o options, errout io.Writer) (string, int) 
 		return "", exitNone
 	}
 	if err == nil {
+		if err := errors.Join(headErr, writeGatePass(root, head, started)); err != nil {
+			fmt.Fprintf(errout, "tk: this green graft gate will not count for the next tickets: %v\n", err)
+		}
 		return fmt.Sprintf("graft gate: ok, %s", elapsed), 0
 	}
 	code := 1
