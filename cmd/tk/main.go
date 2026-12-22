@@ -571,10 +571,10 @@ func parseNoGateOption(args []string, i *int, o *options) error {
 }
 
 // ownParsers — options with their own value rules.
-var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption}
+var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption}
 
 func parseOptions(args []string, o *options) ([]string, error) {
-	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--estimate": &o.estimate}
+	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent}
 	flags := map[string]func(){"--all": func() { o.all = true }, "--due": func() { o.due = true }, "--json": func() { o.json = true }, "--required": func() { o.required = true }, "--take": func() { o.take = true }, "--reopen": func() { o.reopen = true }, "--journal": func() { o.journal = true }, "--head": func() { o.head = true }}
 	var pos []string
 	seen := map[string]bool{}
@@ -776,12 +776,24 @@ func validateNoteCommand(o *options, pos []string) error {
 
 var estimatePattern = regexp.MustCompile(`^[1-9][0-9]*[wdhm]( [1-9][0-9]*[wdhm])*$`)
 
+func parseEstimateOption(args []string, i *int, o *options) error {
+	if o.estimate != "" || *i+1 == len(args) {
+		return errors.New("--estimate needs one value")
+	}
+	*i++
+	if !estimatePattern.MatchString(args[*i]) {
+		return fmt.Errorf("--estimate takes a time such as 2h or \"1d 4h\"; got %q", args[*i])
+	}
+	o.estimate = args[*i]
+	return nil
+}
+
 func validateTransfer(o *options, pos []string) error {
 	if len(pos) != 1 || !validID(pos[0]) {
 		return errors.New("transfer needs a ticket ID")
 	}
-	if !estimatePattern.MatchString(o.estimate) {
-		return fmt.Errorf("transfer needs --estimate with the time estimate of the new item, such as 2h or \"1d 4h\"; got %q", o.estimate)
+	if o.estimate == "" {
+		return errors.New("transfer needs --estimate with the time estimate of the new item, such as 2h or \"1d 4h\"")
 	}
 	o.id = pos[0]
 	return validateActorFlag(o)

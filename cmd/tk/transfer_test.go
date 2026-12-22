@@ -99,6 +99,16 @@ func TestTransferNeedsAnEstimate(t *testing.T) {
 			t.Errorf("--estimate %q: the refusal does not name the flag: %v", estimate, err)
 		}
 	}
+	for _, args := range [][]string{
+		{"note", "task", "text", "--by", "tester", "--estimate", ""},
+		{"ls", "--estimate", ""},
+		{"transfer", "task", "--by", "tester", "--estimate", "2h", "--estimate", "3h"},
+		{"transfer", "task", "--by", "tester", "--estimate"},
+	} {
+		if _, err := parseArgs(args); err == nil || !strings.Contains(err.Error(), "--estimate") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
 	if _, err := parseArgs([]string{"note", "task", "text", "--by", "tester", "--estimate", "2h"}); err == nil || !strings.Contains(err.Error(), "only for transfer") {
 		t.Errorf("note took --estimate: %v", err)
 	}
