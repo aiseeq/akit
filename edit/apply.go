@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // maxLines — сколько номеров строк показывать в ответе на одно место, остальное — «…».
@@ -34,7 +36,8 @@ func (r Result) OK() bool { return r.Found == r.Edit.Want }
 // file — содержимое файла в памяти и его снимок на момент чтения, чтобы не затереть чужую правку.
 type file struct {
 	path    string // куда писать: путь после разворота симлинков
-	exists  bool   // был на диске при чтении; иначе Write создаёт его
+	place   place
+	exists  bool // был на диске при чтении; иначе Write создаёт его
 	orig    string
 	cur     string
 	mode    fs.FileMode
@@ -42,6 +45,20 @@ type file struct {
 	modTime time.Time
 	uid     int
 	gid     int
+}
+
+// place узнаёт файл, как бы его ни назвали и есть ли он на диске: папка на диске и имя в ней.
+type place struct {
+	dev, ino uint64
+	name     string
+}
+
+func placeOf(path string) (place, error) {
+	var st unix.Stat_t
+	if err := unix.Stat(filepath.Dir(path), &st); err != nil {
+		return place{}, fmt.Errorf("stat the directory of %s: %w", path, err)
+	}
+	return place{dev: st.Dev, ino: st.Ino, name: filepath.Base(path)}, nil
 }
 
 // Plan — все правки, посчитанные в памяти. Файлы не тронуты, пока не вызван Write.
@@ -106,12 +123,16 @@ func (p *Plan) load(name string) (*file, error) {
 	if f, ok := p.files[name]; ok {
 		return f, nil
 	}
-	path, err := onDisk(name)
+	path, err := filepath.EvalSymlinks(name)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", name, err)
 	}
+	at, err := placeOf(path)
+	if err != nil {
+		return nil, err
+	}
 	// Один файл под двумя именами (симлинк и цель) — одно содержимое, иначе вторая запись затрёт первую.
-	if f := p.byPath(path); f != nil {
+	if f := p.byPlace(at); f != nil {
 		p.files[name] = f
 		return f, nil
 	}
@@ -127,7 +148,7 @@ func (p *Plan) load(name string) (*file, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
-	f.orig, f.cur = string(data), string(data)
+	f.place, f.orig, f.cur = at, string(data), string(data)
 	p.add(name, f)
 	return f, nil
 }
@@ -138,12 +159,16 @@ func (p *Plan) loadForCreate(name string) (*file, error) {
 	if base == "" || base == "." || base == ".." {
 		return nil, fmt.Errorf("%s: not a regular file", name)
 	}
-	dir, err := onDisk(cmp.Or(dir, "."))
+	dir, err := filepath.EvalSymlinks(cmp.Or(dir, "."))
 	if err != nil {
 		return nil, fmt.Errorf("parent of %s: %w", name, err)
 	}
 	path := filepath.Join(dir, base)
-	if p.byPath(path) != nil {
+	at, err := placeOf(path)
+	if err != nil {
+		return nil, err
+	}
+	if p.byPlace(at) != nil {
 		return nil, fmt.Errorf("%s: another edit already changes the file to create", name)
 	}
 	f := &file{path: path}
@@ -158,25 +183,9 @@ func (p *Plan) loadForCreate(name string) (*file, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("stat %s: %w", name, err)
 	}
+	f.place = at
 	p.add(name, f)
 	return f, nil
-}
-
-// onDisk — единственный путь существующего файла или папки: абсолютный и без ссылок. filepath.Abs тут не годится:
-// текущую папку он берёт из $PWD, где может стоять ссылка.
-func onDisk(name string) (string, error) {
-	path, err := filepath.EvalSymlinks(name)
-	if err != nil || filepath.IsAbs(path) {
-		return path, err
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	if wd, err = filepath.EvalSymlinks(wd); err != nil {
-		return "", err
-	}
-	return filepath.Join(wd, path), nil
 }
 
 // existing — снимок обычного файла без содержимого.
@@ -194,9 +203,9 @@ func existing(name, path string, st fs.FileInfo) (*file, error) {
 	}, nil
 }
 
-func (p *Plan) byPath(path string) *file {
+func (p *Plan) byPlace(at place) *file {
 	for _, f := range p.files {
-		if f.path == path {
+		if f.place == at {
 			return f
 		}
 	}

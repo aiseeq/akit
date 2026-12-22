@@ -234,6 +234,36 @@ func TestCreateTwiceByAnotherPath(t *testing.T) {
 	}
 }
 
+// The path is used as given: a closed directory above the current one does not matter.
+func TestRelativePathBelowAClosedDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a closed directory")
+	}
+	base := filepath.Join(t.TempDir(), "base")
+	if err := os.MkdirAll(filepath.Join(base, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(base, "work"))
+	if err := os.WriteFile("f", []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(base, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	plan, err := Build([]Edit{{Files: []string{"f"}, Old: "a", New: "b", Want: 1}, {Files: []string{"new"}, New: "n", Want: 1, Create: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Write(); err != nil || readFile(t, "f") != "b" || readFile(t, "new") != "n" {
+		t.Errorf("%v: %q, %q", err, readFile(t, "f"), readFile(t, "new"))
+	}
+}
+
 func TestParseSpecGluedDivider(t *testing.T) {
 	block := func(body string) string { return "a.go\n<<<<<<< SEARCH\n" + body + ">>>>>>> REPLACE\n" }
 	for body, want := range map[string][2]string{
@@ -250,7 +280,7 @@ func TestParseSpecGluedDivider(t *testing.T) {
 	if edits, err := ParseSpec(strings.NewReader(block("=======a\n=======\nb\n"))); err != nil || edits[0].Old != "=======a" || edits[0].New != "b" {
 		t.Errorf("both: %+v, %v", edits, err)
 	}
-	for _, body := range []string{"old\n=======a\n=======b\n", "old\n======= new\n", "old\n==========\nnew\n", "name value\n=======+=======\nfoo bar\n========\nname,value\n", "name\tvalue\n=======\t=====\nfoo\tbar\n", "=======new\n", "old\nnew\n"} {
+	for _, body := range []string{"old\n=======a\n=======b\n", "old\n======= new\n", "old\n==========\nnew\n", "name value\n=======+=======\nfoo bar\n========\nname,value\n", "name\tvalue\n=======\t=====\nfoo\tbar\n", "name:value\n=======:=======\nfoo:bar\n", "name│value\n=======╪=======\nfoo│bar\n", "=======new\n", "old\nnew\n"} {
 		if edits, err := ParseSpec(strings.NewReader(block(body))); err == nil {
 			t.Errorf("%q accepted: %+v", body, edits)
 		}
