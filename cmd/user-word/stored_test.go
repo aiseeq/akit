@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -989,11 +992,10 @@ func TestStoredRewrittenShorterBrief(t *testing.T) {
 	mustHave(t, "цитата", out, "needle two words")
 }
 
-// Длинный транскрипт: поиск места по времени и чтение блоками raw дают то же, что файл.
-func TestStoredLongBrief(t *testing.T) {
-	e := testEnv(t)
+// longDialog — 4000 ответов и реплика на каждый седьмой, запись каждые две минуты с начала дня октября, несколько МиБ.
+func longDialog(day int) []string {
 	var ls []string
-	at := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 10, day, 0, 0, 0, 0, time.UTC)
 	stamp := func() string { at = at.Add(2 * time.Minute); return at.Format(time.RFC3339) }
 	for i := range 4000 {
 		ls = append(ls, agent(stamp(), fmt.Sprintf("ответ %d %s", i, strings.Repeat("текст ", i%200))))
@@ -1004,14 +1006,30 @@ func TestStoredLongBrief(t *testing.T) {
 			ls = append(ls, agent(stamp(), strings.Repeat("длинный ответ ", 100_000)))
 		}
 	}
-	p := writeTranscript(t, e.home, "-p", "a", ls...)
+	return ls
+}
+
+// Длинный транскрипт: поиск места по времени и чтение блоками raw дают то же, что файл.
+func TestStoredLongBrief(t *testing.T) {
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-p", "a", longDialog(25)...)
 	b := writeBrief(t, t.TempDir(), "X (пользователь 26.10: «реплика номер 700 подряд»), Y (пользователь 29.10: «реплика номер 2800 подряд»).\n"+
 		"Пользователь 28.10 на вопрос «ответ 2099» ответил «реплика номер 2100 подряд».\n")
-	args := []string{"--brief", b, "--until", untilNoon}
-	noFileRead(t, e, func(c *fakeCorpus) { c.bad[p] = 1 }, []string{p}, args...)
-	want := goneRun(t, e, p, args...)
-	if want.raw > 7 {
-		t.Errorf("raw queries for one transcript of several MiB gone from disk = %d, want at most 7", want.raw)
+	noFileRead(t, e, func(c *fakeCorpus) { c.bad[p] = 1 }, []string{p}, "--brief", b, "--until", untilNoon)
+}
+
+// Удалённый с диска транскрипт, нужный с первого дня, читается одним потоком, а не блоками.
+func TestGoneLongBrief(t *testing.T) {
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-p", "a", longDialog(26)...)
+	b := writeBrief(t, t.TempDir(), "X (пользователь 26.10: «реплика номер 70 подряд»), Y (пользователь 30.10: «реплика номер 2800 подряд»).\n"+
+		"Пользователь 29.10 на вопрос «ответ 2099» ответил «реплика номер 2100 подряд».\n")
+	got := goneRun(t, e, p, "--brief", b, "--until", untilNoon)
+	if got.code != 0 || !strings.Contains(got.out, "3 found") {
+		t.Errorf("code %d\n%s%s", got.code, got.out, got.stderr)
+	}
+	if got.raw > 17 { // блоками — 24
+		t.Errorf("raw queries for one transcript of several MiB gone from disk = %d, want at most 17", got.raw)
 	}
 }
 
@@ -1125,6 +1143,52 @@ func TestGoneBriefRewrittenAfterHeader(t *testing.T) {
 				t.Errorf("code %d: want %q or a warning\n%s%s", code, want, out, stderr)
 			}
 		})
+	}
+}
+
+// Поток отдал строки другой версии транскрипта: по местам строк это видно, и файл перечитан блоками.
+func TestGoneBriefStreamOfAnotherVersion(t *testing.T) {
+	const at = "2026-10-31T09:00:00Z"
+	e := testEnv(t)
+	long := agent(at, strings.Repeat("long ", 300_000))
+	p := writeTranscript(t, e.home, "-p", "a", long, agent(at, "before"), human(at, "needle phrase"))
+	b := writeBrief(t, t.TempDir(), "X (пользователь 31.10: «needle phrase»).\n")
+	var stored *fakeCorpus
+	fakeCorpusDBAdjust(t, e, func(db *fakeCorpus) { stored = db; db.bad[p] = 1 })
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	own := maps.Clone(stored.raw)
+	other := maps.Clone(stored.raw)
+	for i, raw := range []string{long, agent(at, "one more"), agent(at, "before")} {
+		other[[2]uint64{stored.ids[p], uint64(i + 1)}] = raw
+	}
+	streamed := false
+	changedRaw(t, func(w http.ResponseWriter, body []byte) {
+		_, _ = w.Write(body)
+		switch {
+		case bytes.Contains(body, []byte("one more")):
+			streamed, stored.raw = true, own
+		case !streamed && bytes.Contains(body, []byte("long ")): // заголовок прочитан, следующий — поток
+			stored.raw = other
+		}
+	})
+	code, out, stderr := runUW(t, e, "--brief", b, "--until", untilNoon)
+	if !streamed {
+		t.Fatal("the other version was not read")
+	}
+	if code != 0 || !strings.Contains(out, "1 found") || withoutFreshness(stderr) != "" {
+		t.Errorf("code %d\n%s%s", code, out, stderr)
+	}
+}
+
+// Запись, оборванная сбоем чтения, не решает, что транскрипт дошёл до --until.
+func TestBriefRecordCutByReadError(t *testing.T) {
+	cut := io.MultiReader(strings.NewReader(`{"type":"assistant","timestamp":"2026-10-31T13:00:00Z","message":{`), iotest.ErrReader(errReadFile))
+	until := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	scan := briefScan{}
+	if lines, err := scan.lines(bufio.NewReader(cut), transcript.NewParser(), until, nil, nil, nil); !errors.Is(err, errReadFile) {
+		t.Errorf("%d line(s), %v", len(lines), err)
 	}
 }
 

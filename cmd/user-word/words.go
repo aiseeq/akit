@@ -3360,6 +3360,10 @@ func (s *briefScan) lines(r *bufio.Reader, parser *transcript.Parser, until time
 		if consumed {
 			lineNo++
 		}
+		last := errors.Is(readErr, io.EOF)
+		if readErr != nil && !last { // раньше разбора: оборванная запись может сойти за позднюю
+			return nil, fmt.Errorf("read transcript record: %w", readErr)
+		}
 		if len(raw) > 0 {
 			rawDay, past, err := briefRecordPast(raw, hints, untilDate, until)
 			if err != nil {
@@ -3381,11 +3385,8 @@ func (s *briefScan) lines(r *bufio.Reader, parser *transcript.Parser, until time
 				}
 			}
 		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				return s.finish(out)
-			}
-			return nil, fmt.Errorf("read transcript record: %w", readErr)
+		if last {
+			return s.finish(out)
 		}
 	}
 }
