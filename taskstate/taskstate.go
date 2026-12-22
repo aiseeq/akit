@@ -341,15 +341,22 @@ func Status(body string) (string, error) {
 	return value, nil
 }
 
-// StatusLine finds the status line in the header, the lines before the first "## " section: its index among the lines
-// of body and its value. The same words in a section quote or describe a status. Spaces around the line, around a
-// section title and the \r of CRLF do not count.
+// Header cuts a task before its first "## " section. The fields of a task are the lines above it; a line of the same
+// form in a section quotes or describes a field.
+func Header(body string) (head, rest string) {
+	if strings.HasPrefix(body, "## ") {
+		return "", body
+	}
+	if at := strings.Index(body, "\n## "); at >= 0 {
+		return body[:at], body[at:]
+	}
+	return body, ""
+}
+
+// StatusLine finds the status in the header: the index of its line among the lines of body and its value.
 func StatusLine(body string) (index int, value string, ok bool) {
-	for line := range strings.SplitSeq(body, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "## ") {
-			break
-		}
+	head, _ := Header(body)
+	for line := range strings.SplitSeq(head, "\n") {
 		if value, ok := strings.CutPrefix(line, "Статус:"); ok {
 			return index, strings.TrimSpace(value), true
 		}

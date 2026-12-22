@@ -212,7 +212,7 @@ func factsFromBody(body string) *taskFacts {
 	closedBlockers, unlinked := blockersGoneSinceWait(body)
 	waited, closed := waitAndCloseStamps(body)
 	return &taskFacts{
-		Back: headerValue(body, "Заказчик: "), Why: lineValue(body, "Причина: "),
+		Back: headerValue(body, "Заказчик: "), Why: headerValue(body, "Причина: "),
 		Executor: executor(body), Opener: opener(body), Waits: waiting(body),
 		NoCheck: noCheck(body), Journal: journalFromBody(body),
 		Checker: checker, Check: check, CheckerSession: checkerSession,
@@ -237,7 +237,7 @@ func renamedFrom(body string) []string {
 }
 
 func journalFromBody(body string) bool {
-	return lineValue(body, "Вид: ") == "журнал"
+	return headerValue(body, "Вид: ") == "журнал"
 }
 
 func factsForTask(t task) *taskFacts {
@@ -2687,7 +2687,7 @@ func printTask(out io.Writer, t task, label string, errout io.Writer) {
 }
 
 func waiting(s string) string {
-	return lineValue(s, "Ждёт: ")
+	return headerValue(s, "Ждёт: ")
 }
 
 // datedWait записывает год у ожидания ДД.ММ, чтобы срок не сдвигался после Нового года.
@@ -2784,29 +2784,16 @@ func waitIsDateAlone(value string) bool {
 	return ok && end == len(value)
 }
 
-// setWaiting leaves one Ждёт field in the header (the lines before the first section), right under Статус,
-// wherever the earlier ones stood; a ticket without Статус is left as it is.
+// setWaiting leaves one Ждёт field in the header, right under Статус, wherever the earlier ones stood; a ticket
+// without Статус is left as it is.
 func setWaiting(s, value string) string {
-	ls := strings.Split(s, "\n")
-	out := make([]string, 0, len(ls)+1)
-	header, status := true, false
-	for _, line := range ls {
-		if strings.HasPrefix(line, "## ") {
-			header = false
-		}
-		if header && strings.HasPrefix(line, "Ждёт: ") {
-			continue
-		}
-		out = append(out, line)
-		if header && strings.HasPrefix(line, "Статус: ") {
-			status = true
-			out = append(out, "Ждёт: "+value)
-		}
-	}
-	if !status {
+	if _, _, ok := taskstate.StatusLine(s); !ok {
 		return s
 	}
-	return strings.Join(out, "\n")
+	if set, err := setHeaderValue(removeWaiting(s), "Ждёт: ", value); err == nil {
+		return set
+	}
+	return s
 }
 
 func removeWaiting(s string) string {
@@ -3018,7 +3005,7 @@ func executor(s string) string {
 }
 
 func headerValue(s, prefix string) string {
-	head, _ := splitHeader(s)
+	head, _ := taskstate.Header(s)
 	return lineValue(head, prefix)
 }
 func removeExecutor(s string) string {
@@ -3026,7 +3013,7 @@ func removeExecutor(s string) string {
 }
 
 func removeHeaderLine(s, prefix string) string {
-	head, rest := splitHeader(s)
+	head, rest := taskstate.Header(s)
 	lines := strings.Split(head, "\n")
 	kept := lines[:0]
 	for _, line := range lines {
@@ -3037,55 +3024,30 @@ func removeHeaderLine(s, prefix string) string {
 	return strings.Join(kept, "\n") + rest
 }
 
-// splitHeader cuts a ticket before its first section: header fields live above
-// it, and a body line of the same form is the ticket's text.
-func splitHeader(s string) (head, rest string) {
-	if strings.HasPrefix(s, "## ") {
-		return "", s
-	}
-	if at := strings.Index(s, "\n## "); at >= 0 {
-		return s[:at], s[at:]
-	}
-	return s, ""
-}
-
 func setExecutor(s, n string) string {
-	head, rest := splitHeader(s)
-	ls := strings.Split(head, "\n")
-	for i, l := range ls {
-		if strings.HasPrefix(l, "Исполнитель: ") {
-			ls[i] = "Исполнитель: " + n
-			return strings.Join(ls, "\n") + rest
-		}
-	}
-	for i, l := range ls {
-		if strings.HasPrefix(l, "Статус: ") {
-			ls = append(ls[:i+1], append([]string{"Исполнитель: " + n}, ls[i+1:]...)...)
-			return strings.Join(ls, "\n") + rest
-		}
-	}
-	for i, l := range ls {
-		if strings.HasPrefix(l, "# ") {
-			ls = append(ls[:i+1], append([]string{"Исполнитель: " + n}, ls[i+1:]...)...)
-			return strings.Join(ls, "\n") + rest
-		}
+	if set, err := setHeaderValue(s, "Исполнитель: ", n); err == nil {
+		return set
 	}
 	return s
 }
 func setStatus(s, n string) string {
-	ls := strings.Split(s, "\n")
+	line := "Статус: " + n
+	head, rest := taskstate.Header(s)
+	ls := strings.Split(head, "\n")
 	if i, _, ok := taskstate.StatusLine(s); ok {
-		ls[i] = "Статус: " + n
-		return strings.Join(ls, "\n")
+		ls[i] = line
+		return strings.Join(ls, "\n") + rest
 	}
-	for i, l := range ls {
-		if strings.HasPrefix(l, "# ") {
-			ls = append(ls[:i+1], append([]string{"", "Статус: " + n}, ls[i+1:]...)...)
-			return strings.Join(ls, "\n")
-		}
+	if i := titleLine(ls); i >= 0 {
+		return strings.Join(slices.Insert(ls, i+1, "", line), "\n") + rest
 	}
-	return "Статус: " + n + "\n" + s
+	return line + "\n" + s
 }
+
+func titleLine(header []string) int {
+	return slices.IndexFunc(header, func(line string) bool { return strings.HasPrefix(line, "# ") })
+}
+
 func journal(s, line string) string {
 	ls := strings.Split(s, "\n")
 	idx := -1
@@ -4258,7 +4220,7 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 	entry := transitionJournal(o, next, checks)
 	_, acceptanceFilled := checkSections(t.body)
 	missingAcceptance := o.cmd == "start" && !isJournal(t) && !acceptanceFilled
-	missingWhy := o.cmd == "start" && o.prio != "" && requiresWhyForPromotion(t.prio, o.prio) && strings.TrimSpace(o.why) == "" && lineValue(t.body, "Причина: ") == ""
+	missingWhy := o.cmd == "start" && o.prio != "" && requiresWhyForPromotion(t.prio, o.prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, "Причина: ") == ""
 	if missingAcceptance {
 		entry += " — старт без приёмки"
 	}
@@ -4583,63 +4545,45 @@ func applyMetadata(body string, o options) (string, error) {
 }
 
 func setJournalKind(body string) (string, error) {
-	lines := strings.Split(body, "\n")
-	if slices.Contains(lines, "Вид: журнал") {
-		return body, nil
+	if _, _, ok := taskstate.StatusLine(body); !ok && !journalFromBody(body) {
+		return "", errors.New("ticket has no Статус line")
 	}
-	for i, line := range lines {
-		if strings.HasPrefix(line, "Статус: ") {
-			lines = append(lines[:i+1], append([]string{"Вид: журнал"}, lines[i+1:]...)...)
-			return strings.Join(lines, "\n"), nil
-		}
-	}
-	return "", errors.New("ticket has no Статус line")
+	return setHeaderValue(body, "Вид: ", "журнал")
 }
 
+// setHeaderValue writes a field in the header: over its line, or under Статус, or under the title.
 func setHeaderValue(body, prefix, value string) (string, error) {
-	lines := strings.Split(body, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, prefix) {
-			lines[i] = prefix + value
-			return strings.Join(lines, "\n"), nil
-		}
+	head, rest := taskstate.Header(body)
+	lines := strings.Split(head, "\n")
+	if i := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, prefix) }); i >= 0 {
+		lines[i] = prefix + value
+		return strings.Join(lines, "\n") + rest, nil
 	}
-	for i, line := range lines {
-		if strings.HasPrefix(line, "Статус: ") {
-			lines = append(lines[:i+1], append([]string{prefix + value}, lines[i+1:]...)...)
-			return strings.Join(lines, "\n"), nil
-		}
+	at, _, ok := taskstate.StatusLine(head)
+	if !ok {
+		at = titleLine(lines)
 	}
-	for i, line := range lines {
-		if strings.HasPrefix(line, "# ") {
-			lines = append(lines[:i+1], append([]string{prefix + value}, lines[i+1:]...)...)
-			return strings.Join(lines, "\n"), nil
-		}
+	if at < 0 {
+		return "", fmt.Errorf("cannot insert %s: ticket has no title or status", strings.TrimSuffix(prefix, ": "))
 	}
-	return "", fmt.Errorf("cannot insert %s: ticket has no title or status", strings.TrimSuffix(prefix, ": "))
+	return strings.Join(slices.Insert(lines, at+1, prefix+value), "\n") + rest, nil
 }
 
 func moveMetadataAfterStatus(body string) string {
-	lines := strings.Split(body, "\n")
-	metadata := make([]string, 0, 2)
-	kept := lines[:0]
-	for _, line := range lines {
+	head, rest := taskstate.Header(body)
+	var metadata, kept []string
+	for line := range strings.SplitSeq(head, "\n") {
 		if strings.HasPrefix(line, "Причина: ") || strings.HasPrefix(line, "Заказчик: ") {
 			metadata = append(metadata, line)
-			continue
+		} else {
+			kept = append(kept, line)
 		}
-		kept = append(kept, line)
 	}
-	if len(metadata) == 0 {
+	i, _, ok := taskstate.StatusLine(strings.Join(kept, "\n"))
+	if !ok {
 		return body
 	}
-	for i, line := range kept {
-		if strings.HasPrefix(line, "Статус: ") {
-			kept = append(kept[:i+1], append(metadata, kept[i+1:]...)...)
-			return strings.Join(kept, "\n")
-		}
-	}
-	return body
+	return strings.Join(slices.Insert(kept, i+1, metadata...), "\n") + rest
 }
 
 func setTask(t task, o options, out, errout io.Writer) int {
@@ -4647,7 +4591,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 	if o.prio != "" {
 		prio = o.prio
 	}
-	missingWhy := requiresWhyForPromotion(t.prio, prio) && strings.TrimSpace(o.why) == "" && lineValue(t.body, "Причина: ") == ""
+	missingWhy := requiresWhyForPromotion(t.prio, prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, "Причина: ") == ""
 	body, err := applySetFields(t, o)
 	if err != nil {
 		return fail(errout, err)
@@ -4732,7 +4676,7 @@ func fieldChangeJournal(actor, field, oldValue, newValue string) string {
 }
 
 func setRequester(body, name string) (string, error) {
-	head, rest := splitHeader(body)
+	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
 	found := false
 	kept := lines[:0]
@@ -4754,7 +4698,7 @@ func setRequester(body, name string) (string, error) {
 }
 
 func setTicketTitle(body, title string) (string, error) {
-	head, rest := splitHeader(body)
+	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
 	for i, line := range lines {
 		if strings.HasPrefix(line, "# ") {
@@ -6395,7 +6339,7 @@ func lintTicket(path, shown string) ([]string, error) {
 	name, validName := parseTaskName(filepath.Base(path))
 	if !validName {
 		issues = append(issues, shown+": invalid file name")
-	} else if (name.prio == "CRIT" || name.prio == "HIGH") && name.date+"-"+name.clock >= mandatoryWhySince && lineValue(body, "Причина: ") == "" {
+	} else if (name.prio == "CRIT" || name.prio == "HIGH") && name.date+"-"+name.clock >= mandatoryWhySince && headerValue(body, "Причина: ") == "" {
 		issues = append(issues, shown+": "+name.prio+" without Причина")
 	}
 	return append(issues, lintTicketBody(body, shown)...), nil

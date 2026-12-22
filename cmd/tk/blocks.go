@@ -20,8 +20,9 @@ const blocksPrefix = "Блокирует: "
 var jiraKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*-[0-9]+$`)
 
 func headerLinks(body, prefix string) []string {
+	head, _ := taskstate.Header(body)
 	var out []string
-	for line := range strings.SplitSeq(body, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		if v, ok := strings.CutPrefix(line, prefix); ok && !slices.Contains(out, v) {
 			out = append(out, v)
 		}
@@ -33,25 +34,20 @@ func addHeaderLink(body, prefix, value string) (string, error) {
 	if slices.Contains(headerLinks(body, prefix), value) {
 		return body, nil
 	}
-	lines := strings.Split(body, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], prefix) {
-			lines = append(lines[:i+1], append([]string{prefix + value}, lines[i+1:]...)...)
-			return strings.Join(lines, "\n"), nil
+	head, rest := taskstate.Header(body)
+	lines := strings.Split(head, "\n")
+	for i, line := range slices.Backward(lines) {
+		if strings.HasPrefix(line, prefix) {
+			return strings.Join(slices.Insert(lines, i+1, prefix+value), "\n") + rest, nil
 		}
 	}
 	return setHeaderValue(body, prefix, value)
 }
 
 func removeHeaderLink(body, prefix, value string) string {
-	lines := strings.Split(body, "\n")
-	kept := lines[:0]
-	for _, line := range lines {
-		if line != prefix+value {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "\n")
+	head, rest := taskstate.Header(body)
+	lines := slices.DeleteFunc(strings.Split(head, "\n"), func(line string) bool { return line == prefix+value })
+	return strings.Join(lines, "\n") + rest
 }
 
 type blockTarget struct{ root, dir, id, ref, back, status, body string }
@@ -664,7 +660,7 @@ func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, re
 		return "", err
 	}
 	updated := neighbor.body
-	if blockPrioRank(source.prio) <= 1 && lineValue(updated, "Причина: ") == "" {
+	if blockPrioRank(source.prio) <= 1 && headerValue(updated, "Причина: ") == "" {
 		updated, err = setHeaderValue(updated, "Причина: ", "блокирует "+blockedRef)
 		if err != nil {
 			fmt.Fprintf(errout, "tk: warning: raise %s: %v\n", ref, err)
