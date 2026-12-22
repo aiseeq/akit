@@ -437,7 +437,7 @@ const (
 	RushInactive RushDecision = iota
 	// RushEligible means the rush applies to this project's repository.
 	RushEligible
-	// RushQuiet means quiet mode takes precedence over rush.
+	// RushQuiet means this project has the rush, but quiet mode takes precedence over it.
 	RushQuiet
 	// RushOtherProject means the active rush belongs to another repository.
 	RushOtherProject
@@ -464,7 +464,8 @@ func CurrentRush(_ time.Time) (Rush, bool, error) {
 	return rush, true, nil
 }
 
-// InRush distinguishes quiet override and a different common dir from an applicable rush.
+// InRush distinguishes quiet override and a different common dir from an applicable rush. Rush concerns only its own
+// project: any other directory gets RushOtherProject in quiet mode too, and obeys quiet by its own admission.
 func InRush(dir string, now time.Time) (RushDecision, Rush, error) {
 	rush, active, err := CurrentRush(now)
 	if err != nil {
@@ -472,6 +473,16 @@ func InRush(dir string, now time.Time) (RushDecision, Rush, error) {
 	}
 	if !active {
 		return RushInactive, rush, nil
+	}
+	common, err := RushCommonDir(dir)
+	if errors.Is(err, ErrNotRepository) {
+		return RushOtherProject, rush, nil
+	}
+	if err != nil {
+		return RushInactive, rush, err
+	}
+	if common != rush.Project {
+		return RushOtherProject, rush, nil
 	}
 	quietPath, err := QuietPath()
 	if err != nil {
@@ -483,16 +494,6 @@ func InRush(dir string, now time.Time) (RushDecision, Rush, error) {
 	}
 	if now.Before(quietUntil) {
 		return RushQuiet, rush, nil
-	}
-	common, err := RushCommonDir(dir)
-	if errors.Is(err, ErrNotRepository) {
-		return RushOtherProject, rush, nil
-	}
-	if err != nil {
-		return RushInactive, rush, err
-	}
-	if common != rush.Project {
-		return RushOtherProject, rush, nil
 	}
 	return RushEligible, rush, nil
 }

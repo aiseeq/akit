@@ -423,6 +423,11 @@ func TestRushEligibilityQuietAndOtherProject(t *testing.T) {
 	if err != nil || decision != RushQuiet {
 		t.Fatalf("quiet override decision = %v, %v", decision, err)
 	}
+	for name, dir := range map[string]string{"other project": other, "not a repository": t.TempDir()} {
+		if decision, _, err = InRush(dir, now); err != nil || decision != RushOtherProject {
+			t.Fatalf("%s in quiet mode: decision = %v, %v; want RushOtherProject", name, decision, err)
+		}
+	}
 	if err := ClearRush(path); err != nil {
 		t.Fatal(err)
 	}
