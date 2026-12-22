@@ -28,6 +28,35 @@ func TestKeepValues(t *testing.T) {
 	}
 }
 
+// JSON may write any character of a value with an escape, and some it must.
+func TestKeepValuesOfAnyCharacters(t *testing.T) {
+	for _, c := range []struct {
+		value, raw string
+		want       bool
+	}{
+		{"agent-name", `{"type":"agent-name"}`, true},
+		{"agent-name", `{"type":"agent\u002dname"}`, true},
+		{"agent-name", `{"type":"user","text":"a\nb"}`, false},
+		{"turn.completed", `{"type":"turn\u002ecompleted"}`, true},
+		{"а", `{"type":"\u0430"}`, true},
+		{"a/b", `{"type":"a\/b"}`, true},
+		{"a/b", `{"type":"other"}`, false},
+		{`a"b`, `{"type":"a\"b"}`, true},
+		{`a\b`, `{"type":"a\\b"}`, true},
+		{"a\nb", `{"type":"a\nb"}`, true},
+		{"a\nb", `{"type":"other"}`, false},
+	} {
+		if got := KeepValues(c.value)([]byte(c.raw)); got != c.want {
+			t.Errorf("KeepValues(%q) of %s = %t", c.value, c.raw, got)
+		}
+	}
+	for _, value := range []string{"a\nб", "б\na"} {
+		if !KeepValues(value)([]byte(`{"type":"a\nb"}`)) {
+			t.Errorf("KeepValues(%q) is less careful for the other character", value)
+		}
+	}
+}
+
 func TestReadReaderKeepsWhatTheValuesSelect(t *testing.T) {
 	const input = `{"type":"user","origin": {"kind": "human"},"uuid":"u1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"typed"}}
 {"type":"user","uuid":"u2","timestamp":"2026-12-01T10:00:01Z","message":{"role":"user","content":"from a machine"}}

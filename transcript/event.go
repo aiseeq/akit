@@ -842,12 +842,34 @@ func jsonStringEnd(raw []byte, start int) int {
 // of their calls, or a result is read without its call.
 func KeepValues(values ...string) func(raw []byte) bool {
 	quoted := make([][]byte, len(values))
+	other, escaped := false, false // characters MayHideType does not look for; characters JSON always escapes
 	for i, value := range values {
 		quoted[i] = []byte(`"` + value + `"`)
+		for _, char := range value {
+			switch {
+			case typeRune(char):
+			case char < ' ' || char == '"' || char == '\\':
+				escaped = true
+			default:
+				other = true
+			}
+		}
+	}
+	var marks [][]byte // of an escape that may write such a character
+	switch {
+	case escaped:
+		marks = [][]byte{[]byte(`\`)}
+	case other:
+		marks = [][]byte{[]byte(`\u`), []byte(`\/`)}
 	}
 	return func(raw []byte) bool {
 		for _, value := range quoted {
 			if bytes.Contains(raw, value) {
+				return true
+			}
+		}
+		for _, mark := range marks {
+			if bytes.Contains(raw, mark) {
 				return true
 			}
 		}
@@ -888,8 +910,12 @@ func escapedTypeRune(encoded []byte) bool {
 			return true
 		}
 	}
-	return value == '_' || value >= '0' && value <= '9' ||
-		value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z'
+	return typeRune(value)
+}
+
+// typeRune tells the characters of the field and type names that the parser reads.
+func typeRune(char rune) bool {
+	return char == '_' || char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z'
 }
 
 // rememberTools использует тот же разбор, что и чтение событий, включая повторные поля JSON.
