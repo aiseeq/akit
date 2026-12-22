@@ -167,3 +167,23 @@ func TestFilenamePartsTakesADateThatDoesNotExist(t *testing.T) {
 		t.Fatalf("ParseFilename(%q) takes a date that does not exist", name)
 	}
 }
+
+func TestStatusReadsOnlyTheHeader(t *testing.T) {
+	for body, want := range map[string]string{
+		"# T\n\nСтатус: готово\n\n## Журнал\n":                 "готово",
+		"# T\r\n\r\nСтатус: готово\r\n\r\n## Журнал\r\n":       "готово",
+		"# T\n Статус:  готово \n":                             "готово",
+		"# T\n  ## Описание\nСтатус: готово\n## Журнал\n":      "открыт",
+		"# T\n## Описание\nСтатус: выдумано\n":                 "открыт",
+		"# T\nСтатус: в работе\n## Описание\nСтатус: готово\n": "в работе",
+		"# T\n## \nСтатус: готово\n":                           "готово", // "##" alone is no section title
+		"":                                                     "открыт",
+	} {
+		if got, err := Status(body); err != nil || got != want {
+			t.Errorf("Status(%q) = %q, %v; want %q", body, got, err, want)
+		}
+	}
+	if _, err := Status("# T\nСтатус: \n"); err == nil {
+		t.Error("an empty status accepted")
+	}
+}

@@ -2443,7 +2443,7 @@ func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
 			if !tolerateUnknownStatus {
 				return nil, fmt.Errorf("%s: %w", p, err)
 			}
-			st, _ = explicitStatus(s)
+			_, st, _ = taskstate.StatusLine(s)
 		}
 		ts = append(ts, task{path: p, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(s), body: s, created: created, changed: lastChange(s, info.ModTime()), statusErr: err != nil})
 	}
@@ -3074,11 +3074,9 @@ func setExecutor(s, n string) string {
 }
 func setStatus(s, n string) string {
 	ls := strings.Split(s, "\n")
-	for i, l := range ls {
-		if strings.HasPrefix(l, "Статус: ") {
-			ls[i] = "Статус: " + n
-			return strings.Join(ls, "\n")
-		}
+	if i, _, ok := taskstate.StatusLine(s); ok {
+		ls[i] = "Статус: " + n
+		return strings.Join(ls, "\n")
 	}
 	for i, l := range ls {
 		if strings.HasPrefix(l, "# ") {
@@ -4169,7 +4167,7 @@ func transition(t task, o options, out, errout io.Writer) int {
 		t.body = journal(t.body, checks.notes)
 	}
 	next := transitionStatus(o.cmd)
-	_, hadStatus := explicitStatus(t.body)
+	_, _, hadStatus := taskstate.StatusLine(t.body)
 	body, err := transitionBody(t.body, &o, next, errout)
 	if err != nil {
 		return fail(errout, err)
@@ -6358,8 +6356,8 @@ func lintTicket(path, shown string) ([]string, error) {
 	}
 	body := string(bodyBytes)
 	var issues []string
-	subjectStatus := lineValue(body, "Статус: ")
-	subjectActive := subjectStatus != "готово" && subjectStatus != "отклонён"
+	subjectStatus, err := taskstate.Status(body)
+	subjectActive := err != nil || !taskstate.ClosedStatus(subjectStatus)
 	project := filepath.Dir(filepath.Dir(filepath.Dir(path)))
 	for _, ref := range headerLinks(body, blockedPrefix) {
 		dir, neighbor, err := linkedPath(project, ref)
@@ -6405,7 +6403,7 @@ func lintTicket(path, shown string) ([]string, error) {
 
 func lintTicketBody(body, shown string) []string {
 	var issues []string
-	statusValue, hasStatus := explicitStatus(body)
+	_, statusValue, hasStatus := taskstate.StatusLine(body)
 	if hasStatus && !taskstate.ValidStatus(statusValue) {
 		issues = append(issues, shown+": unknown status "+statusValue)
 	}
@@ -6466,15 +6464,6 @@ func lintCompletion(body, shown string) []string {
 		return []string{shown + ": checker equals executor"}
 	}
 	return nil
-}
-
-func explicitStatus(s string) (string, bool) {
-	for line := range strings.SplitSeq(s, "\n") {
-		if value, ok := strings.CutPrefix(line, "Статус:"); ok {
-			return strings.TrimSpace(value), true
-		}
-	}
-	return "", false
 }
 
 // archiveDir — куда tk archive переносит закрытые тикеты репо. docs/tasks-симлинк

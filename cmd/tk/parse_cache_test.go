@@ -711,7 +711,7 @@ func TestParseCacheNoteRefreshesNextList(t *testing.T) {
 	}
 }
 
-func TestParseCacheBlockStatusPreservesCRLFBehavior(t *testing.T) {
+func TestParseCacheReadsCRLFBlockerStatus(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root, dir := testRunMainRoot(t)
 	blocker := filepath.Join(dir, "20200101-0900-MED-cache-blocker.md")
@@ -727,10 +727,9 @@ func TestParseCacheBlockStatusPreservesCRLFBehavior(t *testing.T) {
 	if code := list(root, options{all: true}, &out, &errout); code != 0 {
 		t.Fatalf("list: %d %s", code, errout.String())
 	}
-	if !bytes.Contains(out.Bytes(), []byte("cache-parent")) || bytes.Contains(out.Bytes(), []byte("заблокирован: cache-blocker")) {
-		t.Fatalf("fast status changed CRLF list behavior: %s", out.String())
+	if !bytes.Contains(out.Bytes(), []byte("cache-parent")) || !bytes.Contains(out.Bytes(), []byte("заблокирован: cache-blocker")) {
+		t.Fatalf("a CRLF blocker does not block: %s", out.String())
 	}
-
 }
 
 func TestParseCacheBlockStatusDefaultsMissingStatusToOpen(t *testing.T) {
@@ -822,10 +821,10 @@ func TestParseCacheCrossProjectRanksUseExpectedBlockState(t *testing.T) {
 		{name: "project-not-loaded", blockerStatus: "открыт", omitProject: true, wantOne: 2, wantTwo: 1, wantMark: " заблокирован: git/b/blk-open"},
 		{name: "unknown-status", blockerStatus: "странный", wantOne: 1, wantTwo: 2},
 		{name: "unknown-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус: странный", wantOne: 1, wantTwo: 2},
-		{name: "carriage-return-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус: готово\r", wantOne: 1, wantTwo: 2},
-		{name: "trailing-space-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус: готово ", wantOne: 1, wantTwo: 2},
-		{name: "double-space-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус:  готово", wantOne: 1, wantTwo: 2},
-		{name: "carriage-return-status-on-blocker", blockerLine: "Статус: открыт\r", wantOne: 1, wantTwo: 2},
+		{name: "carriage-return-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус: готово\r", wantOne: 2, wantTwo: 1, wantMark: " заблокирован: git/b/blk-open"},
+		{name: "trailing-space-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус: готово ", wantOne: 2, wantTwo: 1, wantMark: " заблокирован: git/b/blk-open"},
+		{name: "double-space-status-elsewhere-in-blocker-project", blockerStatus: "открыт", strayStatus: "Статус:  готово", wantOne: 2, wantTwo: 1, wantMark: " заблокирован: git/b/blk-open"},
+		{name: "carriage-return-status-on-blocker", blockerLine: "Статус: открыт\r", wantOne: 2, wantTwo: 1, wantMark: " заблокирован: git/b/blk-open"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

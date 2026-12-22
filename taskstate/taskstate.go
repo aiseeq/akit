@@ -331,13 +331,29 @@ func historyFilenames(body string) []string {
 // Status extracts and validates a task status. A task without a status line predates tk and is open: hiding
 // unfinished work is worse than a longer list.
 func Status(body string) (string, error) {
-	for line := range strings.SplitSeq(body, "\n") {
-		if value, ok := strings.CutPrefix(line, "Статус: "); ok {
-			if !ValidStatus(value) {
-				return "", fmt.Errorf("unknown status %q", value)
-			}
-			return value, nil
-		}
+	_, value, ok := StatusLine(body)
+	if !ok {
+		return "открыт", nil
 	}
-	return "открыт", nil
+	if !ValidStatus(value) {
+		return "", fmt.Errorf("unknown status %q", value)
+	}
+	return value, nil
+}
+
+// StatusLine finds the status line in the header, the lines before the first "## " section: its index among the lines
+// of body and its value. The same words in a section quote or describe a status. Spaces around the line, around a
+// section title and the \r of CRLF do not count.
+func StatusLine(body string) (index int, value string, ok bool) {
+	for line := range strings.SplitSeq(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if value, ok := strings.CutPrefix(line, "Статус:"); ok {
+			return index, strings.TrimSpace(value), true
+		}
+		index++
+	}
+	return 0, "", false
 }

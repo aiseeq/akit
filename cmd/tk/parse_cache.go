@@ -210,7 +210,7 @@ func parseCachedBody(path, body string, info os.FileInfo, tolerateUnknownStatus 
 		if !tolerateUnknownStatus {
 			return task{}, fmt.Errorf("%s: %w", path, err)
 		}
-		st, _ = explicitStatus(body)
+		_, st, _ = taskstate.StatusLine(body)
 	}
 	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, created: created, changed: lastChange(body, info.ModTime()), statusErr: err != nil}, nil
 }
