@@ -12,6 +12,7 @@ func TestParseCodexItem(t *testing.T) {
 		`{"type":"response_item","timestamp":"` + at + `","payload":{"type":"function_call_output","call_id":"c1","output":"ok"}}`:                  {Type: "function_call_output", Timestamp: at, CallID: "c1"},
 		`{"type":"response_item","timestamp":"` + at + `","payload":{"type":"message","id":"m1","role":"assistant","content":[{"text":"a_call"}]}}`: {Type: "message", Timestamp: at},
 		`{"type":"response_item","timestamp":"` + at + `","payload":{"type":"new_call","id":42,"name":{"tool":"x"},"call_id":[1]}}`:                 {Type: "new_call", Timestamp: at},
+		`{"type":"response_item","timestamp":1730000000,"payload":{"type":"new_call"}}`:                                                             {Type: "new_call"},
 	} {
 		got, ok, err := ParseCodexItem([]byte(raw))
 		if err != nil || !ok || got != want {

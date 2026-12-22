@@ -10,7 +10,7 @@ import (
 // commands are several events and for a type the event parser does not know.
 type CodexItem struct {
 	Type      string // the payload type
-	Timestamp string // of the record, as written
+	Timestamp string // of the record, as written; empty when it is not a string
 	Name      string // the tool; empty when the record does not name it with a string
 	CallID    string // empty likewise
 }
@@ -24,8 +24,8 @@ func (i CodexItem) Output() bool { return strings.HasSuffix(i.Type, "_output") }
 // ParseCodexItem reads a rollout line. A record of another kind is ok=false without an error.
 func ParseCodexItem(raw []byte) (item CodexItem, ok bool, err error) {
 	var rec struct {
-		Type      string `json:"type"`
-		Timestamp string `json:"timestamp"`
+		Type      string          `json:"type"`
+		Timestamp json.RawMessage `json:"timestamp"`
 		Payload   struct {
 			Type   string          `json:"type"`
 			Name   json.RawMessage `json:"name"`
@@ -39,7 +39,7 @@ func ParseCodexItem(raw []byte) (item CodexItem, ok bool, err error) {
 	if rec.Type != "response_item" {
 		return CodexItem{}, false, nil
 	}
-	item = CodexItem{Type: rec.Payload.Type, Timestamp: rec.Timestamp, Name: jsonText(rec.Payload.Name), CallID: jsonText(rec.Payload.CallID)}
+	item = CodexItem{Type: rec.Payload.Type, Timestamp: jsonText(rec.Timestamp), Name: jsonText(rec.Payload.Name), CallID: jsonText(rec.Payload.CallID)}
 	if item.CallID == "" && item.Call() {
 		item.CallID = jsonText(rec.Payload.ID) // Codex pairs the output by id when the call has no call_id
 	}
