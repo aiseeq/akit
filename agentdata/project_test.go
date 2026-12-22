@@ -86,10 +86,15 @@ func TestTicketWriteDir(t *testing.T) {
 // Whatever root gets a name, the tickets of that name are searched in this root.
 func TestTicketRootsFindEveryNamedRoot(t *testing.T) {
 	home := t.TempDir()
-	for _, rel := range []string{".", "git", "work", "git/p", "work/p", "git/tasks", "git/a/b", "git/lead", "work/lead"} {
+	for rel, named := range map[string]bool{".": true, "git": true, "work": true, "git/p": true, "work/p": true, "git/tasks": true,
+		"git/a/b": false, "git/lead": false, "work/lead": false} {
 		root := filepath.Join(home, rel)
 		name, err := ProjectName(home, root)
+		if (err == nil) != named {
+			t.Errorf("%s is named %q, %v; named %t expected", rel, name, err, named)
+		}
 		if err != nil {
+			t.Logf("%s has no name: %v", rel, err)
 			continue
 		}
 		if want := filepath.Join(root, "docs", "tasks"); !slices.Contains(TicketRoots(home, name), want) {
