@@ -13,6 +13,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/session"
 )
 
 // Envelope — конверт межсессионного сообщения от отправителя from. from-mode="bypass" совпадает
@@ -64,6 +66,22 @@ func NewUUID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// ToSession пишет сообщение от from в сессию to из реестра reg. auth — сперва кадр auth с ключом сессии; ключа нет —
+// только сообщение, ключ не прочитан — ошибка, и сообщение не уходит. Без auth ключ не читается.
+func ToSession(reg session.Registry, to session.Info, from, body string, auth bool) error {
+	if to.SocketPath == "" {
+		return fmt.Errorf("у сессии %s (pid %d) нет сокета", to.Name, to.Pid)
+	}
+	token := ""
+	if auth {
+		var err error
+		if token, err = reg.Token(to.Pid); err != nil {
+			return err
+		}
+	}
+	return Send(from, to.SocketPath, token, body)
 }
 
 // Send пишет сообщение от from в сокет и закрывает запись. token — peerToken
