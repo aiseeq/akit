@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,19 @@ func TestCodexTurnAfterAFailedOneIsTheAnswer(t *testing.T) {
 {"type":"turn.completed","usage":{}}`)
 	if res, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Approved: approved(t)}); err != nil || res.Text != "ok" {
 		t.Errorf("%q, %v", res.Text, err)
+	}
+}
+
+// An error before a turn that succeeded is not the reason of a later failure.
+func TestCodexErrorBeforeASuccessfulTurnIsNoRefusal(t *testing.T) {
+	fakeFailing(t, "codex", `{"type":"error","message":"out of credits"}
+{"type":"turn.failed","error":{"message":"out of credits"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}
+{"type":"turn.completed","usage":{}}`, "disk error")
+	_, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Approved: approved(t)})
+	var refusal *Refusal
+	if errors.As(err, &refusal) || err == nil || strings.Contains(err.Error(), "credits") || !strings.Contains(err.Error(), "disk error") {
+		t.Errorf("err %v", err)
 	}
 }
 
@@ -197,6 +211,67 @@ func TestStream(t *testing.T) {
 	fakeCLI(t, "codex", answer)
 	if res, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Stream: &stream, Approved: approved(t)}); err != nil || res.Text != "ok" || stream.String() != answer+"\n" {
 		t.Errorf("codex: %+v, %v, stream %q", res, err, stream.String())
+	}
+}
+
+// A call that waited for background work writes a result for each part: the answer and the usage are in all of them.
+func TestStreamOfSeveralResults(t *testing.T) {
+	const first = `{"type":"result","is_error":false,"result":"answer","usage":{"input_tokens":74,"output_tokens":18348,"cache_creation_input_tokens":5,"cache_read_input_tokens":7}}` + "\n"
+	ask := func(last string) (Result, error) {
+		fakeCLI(t, "claude", first+last)
+		return Ask(context.Background(), Request{Model: "opus", Input: "x", Stream: io.Discard, Approved: approved(t)})
+	}
+	want := price.Usage{Input: 80, Output: 18882, CacheWrite: 15, CacheRead: 27}
+	const usage = `"usage":{"input_tokens":6,"output_tokens":534,"cache_creation_input_tokens":10,"cache_read_input_tokens":20}}`
+	if res, err := ask(`{"type":"result","is_error":false,"result":"done",` + usage); err != nil || res.Text != "answer\n\ndone" || res.Usage != want {
+		t.Errorf("%+v, %v", res, err)
+	}
+	res, err := ask(`{"type":"result","is_error":true,"result":"limit",` + usage)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Message != "limit" || res.Usage != want {
+		t.Errorf("refused at the end: %+v, %v", res, err)
+	}
+	fakeCLI(t, "claude", `{"type":"system"}`)
+	if _, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Stream: io.Discard, Approved: approved(t)}); err == nil {
+		t.Error("a stream without a result is no error")
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// The deadline only bounds a broken test: the call ends by the error of the writer.
+func TestStreamErrorStopsTheCall(t *testing.T) {
+	broken := errors.New("broken pipe of the reader")
+	cli := script(t, "echo '{\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}'\nsleep 60")
+	_, err := Ask(context.Background(), Request{Model: "sol", CLI: cli, Input: "x", Timeout: 20 * time.Second, Stream: failingWriter{broken}, Approved: approved(t)})
+	var refusal *Refusal
+	if !errors.Is(err, broken) || errors.As(err, &refusal) || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err %v", err)
+	}
+}
+
+func TestRunAndStderrOfTheCaller(t *testing.T) {
+	fakeFailing(t, "codex", "", "bwrap: no such file")
+	var stderr bytes.Buffer
+	group := 0
+	_, err := Ask(context.Background(), Request{Model: "sol", Input: "x", Stderr: &stderr, Approved: approved(t), Run: func(cmd *exec.Cmd) error {
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		var groupErr error
+		if group, groupErr = syscall.Getpgid(cmd.Process.Pid); groupErr != nil || group != cmd.Process.Pid {
+			t.Errorf("group %d of process %d, %v", group, cmd.Process.Pid, groupErr)
+		}
+		return cmd.Wait()
+	}})
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !strings.Contains(err.Error(), "bwrap: no such file") {
+		t.Errorf("err %v", err)
+	}
+	if group == 0 || !strings.Contains(stderr.String(), "bwrap: no such file") {
+		t.Errorf("group %d, stderr %q", group, stderr.String())
 	}
 }
 

@@ -33,8 +33,9 @@ func StopChild(pid int, grace time.Duration, request func() error) (StopResult, 
 // group. cmd must have been started by the caller with Start or Run; a Cmd
 // assembled around an existing Process is unsupported. Each recipient is
 // checked through its parent chain, pinned by pidfd, then checked again before
-// each signal. Without BecomeChildSubreaper, descendants reparented to init
-// cease to be verifiably ours and are left alone. After signaling, zombies
+// each signal. Without BecomeChildSubreaper, descendants reparented to init before
+// they are pinned cease to be verifiably ours and are left alone; a pinned one
+// is signaled wherever it is reparented. After signaling, zombies
 // among this process's direct children in cmd's process group are reaped, except
 // cmd.Process, whose status belongs to cmd.Wait. A separate Cmd whose process
 // was placed in this group is outside this contract and may lose its Wait

@@ -47,8 +47,13 @@ type Request struct {
 	// CLI — путь к исполняемому файлу claude или codex; пусто — поиск по PATH процесса, не по Env.
 	CLI string
 	// Stream — куда писать stdout CLI по мере появления; claude при этом пишет события stream-json. nil — никуда.
-	// Ошибка записи обрывает вызов.
+	// Ошибка записи обрывает вызов, и Ask возвращает её.
 	Stream io.Writer
+	// Stderr — куда писать stderr CLI по мере появления; причина сбоя из него остаётся и в ошибке. nil — никуда.
+	Stderr io.Writer
+	// Run запускает готовую команду и ждёт её конца, как cmd.Run: вызывающий может записать процесс у себя до ожидания.
+	// Команда — лидер своей группы процессов; менять её поля нельзя. nil — cmd.Run.
+	Run func(cmd *exec.Cmd) error
 	// Approved — файл одобренных моделей; пусто — models.ApprovedPath.
 	Approved string
 	// CodexHome — абсолютный путь, CODEX_HOME дочернего codex: так вызывающий выбирает учётку; пусто — окружение
@@ -117,6 +122,12 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
 		defer cancel()
 	}
+	if req.Stream != nil {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		req.Stream = &stream{to: req.Stream, cancel: cancel}
+	}
 	tmp, err := os.MkdirTemp("", "oneshot-") // файлы вызова (инструкции, схема) и папка запуска по умолчанию
 	if err != nil {
 		return Result{}, fmt.Errorf("oneshot: %w", err)
@@ -177,11 +188,13 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 		args = append(args, "--json-schema", req.Schema)
 	}
 	out, stderr, err := run(ctx, req, "claude", args)
-	if req.Stream != nil {
-		out = lastResult(out)
-	}
 	var r claudeOutput
-	parseErr := json.Unmarshal(out, &r)
+	var parseErr error
+	if req.Stream != nil {
+		r, parseErr = mergeResults(out)
+	} else {
+		parseErr = json.Unmarshal(out, &r)
+	}
 	u := price.NewUsage(r.Usage.Input, r.Usage.Output, r.Usage.CacheRead, r.Usage.CacheWrite, 0, 0, false, "")
 	if err != nil {
 		// Отказ («исчерпан бюджет») claude пишет в JSON на stdout с кодом 1, stderr при этом пуст.
@@ -202,17 +215,41 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 	return r.Result, u, nil
 }
 
-// lastResult — последняя строка result потока stream-json: тот же объект, что пишет `--output-format json`.
-func lastResult(out []byte) (result []byte) {
+// mergeResults — итог потока stream-json. Строка result — тот же объект, что пишет `--output-format json`. Их бывает
+// несколько: вызов, который ушёл ждать фоновую работу, пишет result на каждом отрезке, со своим текстом и расходом.
+// Тексты и расход складываются, остальное — из последней строки.
+func mergeResults(out []byte) (claudeOutput, error) {
+	var all claudeOutput
+	var texts []string
+	found := false
 	for line := range bytes.Lines(out) {
 		var e struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(line, &e) == nil && e.Type == "result" {
-			result = line
+		if json.Unmarshal(line, &e) != nil || e.Type != "result" {
+			continue
 		}
+		var r claudeOutput
+		if err := json.Unmarshal(line, &r); err != nil {
+			return all, fmt.Errorf("result event: %w", err)
+		}
+		found = true
+		if strings.TrimSpace(r.Result) != "" {
+			texts = append(texts, r.Result)
+		}
+		r.Usage.Input += all.Usage.Input
+		r.Usage.Output += all.Usage.Output
+		r.Usage.CacheRead += all.Usage.CacheRead
+		r.Usage.CacheWrite += all.Usage.CacheWrite
+		all = r
 	}
-	return result
+	if !found {
+		return all, errors.New("no result event in the stream")
+	}
+	if !all.IsError { // причина отказа — только текст последней строки
+		all.Result = strings.Join(texts, "\n\n")
+	}
+	return all, nil
 }
 
 // claudeOutput — ответ `claude -p --output-format json`, нужные поля.
@@ -291,7 +328,7 @@ type codexEvents struct {
 	msg    string // последнее сообщение агента
 	usage  price.Usage
 	failed []string // turn.failed — ход не удался; удачный ход после него отказ снимает
-	errs   []string // error — и переподключения, после которых ответ бывает
+	errs   []string // error — и переподключения, после которых ответ бывает; удачный ход снимает и их
 }
 
 // reasons — тексты отказа из событий: сначала error, в конце turn.failed, потому что short оставляет хвост. Отказ
@@ -343,7 +380,7 @@ func parseCodex(out []byte) (codexEvents, error) {
 			ev.usage.Input += u.Input
 			ev.usage.CacheRead += u.CacheRead
 			ev.usage.Output += u.Output
-			ev.failed = nil
+			ev.failed, ev.errs = nil, nil
 		case "turn.failed":
 			ev.failed = append(ev.failed, e.Error.Message)
 		case "error":
@@ -406,12 +443,45 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	if req.Stream != nil {
 		cmd.Stdout = io.MultiWriter(&stdout, req.Stream)
 	}
-	err = cmd.Run()
+	if req.Stderr != nil {
+		cmd.Stderr = io.MultiWriter(&stderr, req.Stderr)
+	}
+	if req.Run != nil {
+		err = req.Run(cmd)
+	} else {
+		err = cmd.Run()
+	}
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err() // срыв по сроку важнее кода, с которым убитый CLI вышел
+		if broken := (*streamError)(nil); errors.As(context.Cause(ctx), &broken) {
+			err = broken
+		}
 	}
 	return stdout.Bytes(), strings.TrimSpace(stderr.String()), err
 }
+
+// stream пишет в Request.Stream и обрывает вызов на ошибке записи: сам CLI о ней не узнает, пока не напишет ещё.
+type stream struct {
+	to     io.Writer
+	cancel context.CancelCauseFunc
+}
+
+func (s *stream) Write(p []byte) (int, error) {
+	n, err := s.to.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		err = &streamError{err}
+		s.cancel(err)
+	}
+	return n, err
+}
+
+type streamError struct{ err error }
+
+func (e *streamError) Error() string { return "write to Stream: " + e.err.Error() }
+func (e *streamError) Unwrap() error { return e.err }
 
 // cliError — сбой запуска CLI с его причиной, уже сокращённой вызывающим.
 func cliError(name string, err error, why string) error {
