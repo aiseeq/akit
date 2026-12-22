@@ -1,6 +1,6 @@
 # Цены моделей по API, $ за миллион токенов. Одна таблица для всех потребителей akit.
 # checked: 2026-11-12
-# Anthropic — https://platform.claude.com/docs/en/about-claude/pricing, глобальная маршрутизация (us — ×1.1 в коде); claude-opus-5-6 — 2026-12-21.
+# Anthropic — https://platform.claude.com/docs/en/about-claude/pricing, глобальная маршрутизация (us — ×1.1 в коде); claude-opus-5-6 — 2026-12-21, claude-sonnet-5-6 — 2026-12-22.
 # OpenAI — https://developers.openai.com/api/docs/pricing, стандартный уровень, проверено 2026-10-17 (gpt-6.2-sol — 2026-11-21, gpt-6.3-astra — 2026-12-12); luna-fast — luna в режиме Fast.
 #   Вход сверх 272K токенов OpenAI считает вдвое, но лимит Codex этой надбавки не считает: здесь базовая цена.
 # DeepSeek — https://api-docs.deepseek.com/quick_start/pricing, пиковая цена (вне пика вдвое дешевле), бесплатный
@@ -19,6 +19,7 @@ claude-opus-5-5	base	4	5	8	0.20	20
 claude-opus-5-5	fast	8	10	16	0.40	40
 claude-opus-5	base	5	6.25	10	0.50	25
 claude-opus-4-8	base	5	6.25	10	0.50	25
+claude-sonnet-5-6	base	2	2.5	4	0.10	10
 claude-sonnet-5-5	base	2	2.5	4	0.10	10
 claude-sonnet-5	base	2	2.5	4	0.20	10
 claude-sonnet-4-6	base	3	3.75	6	0.30	15

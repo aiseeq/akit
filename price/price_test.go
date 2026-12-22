@@ -62,6 +62,10 @@ func TestCost(t *testing.T) {
 	if c, ok := Cost("claude-fable-5-2", fast); !ok || !near(c, 148.4) {
 		t.Errorf("fable 5.2 fast: %v %v", c, ok)
 	}
+	// sonnet 5.6: 2 + 10 + 0.10 + 2.5 + 4
+	if c, ok := Cost("claude-sonnet-5-6", u); !ok || !near(c, 18.6) {
+		t.Errorf("sonnet 5.6: %v %v", c, ok)
+	}
 	if _, ok := Cost("claude-sonnet-5-5", fast); ok {
 		t.Error("fast у модели без цены fast")
 	}
