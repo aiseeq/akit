@@ -59,6 +59,9 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if code := refuseChangedDraft(t, o, errout); code != 0 {
 		return code
 	}
+	if code := refuseOpenQuestions(t, errout); code != 0 {
+		return code
+	}
 	project := o.mainRoot
 	if project == "" {
 		project = o.baseRoot

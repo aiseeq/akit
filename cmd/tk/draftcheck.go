@@ -36,7 +36,8 @@ const (
 	verdictFixQuestion = "fix+question"
 )
 
-// The marks a check leaves in the journal; each is followed by the hash of the statement in brackets.
+// The marks a check leaves in the journal; each is followed by a hash in brackets: markFix by the one of all the check
+// has seen, so any edit of it lifts the mark, the others by the one of the statement.
 const (
 	markPublish   = "проверка: публиковать"
 	markQuestion  = "проверка: вопрос"
@@ -48,9 +49,12 @@ const (
 // uncheckedTries is how many failed checks of one statement let a start through without another call.
 const uncheckedTries = 2
 
-// previousDraftAge is how long a returned draft counts as the previous version of a tk new of the same name: a later
+// previousDraftAge is how long a returned draft counts as the previous version of the next one of the same name: a later
 // one may be another task.
 const previousDraftAge = 24 * time.Hour
+
+// keptDraftAge is how long an abandoned draft is kept.
+const keptDraftAge = 30 * 24 * time.Hour
 
 const defaultDraftTimeout = 5 * time.Minute
 
@@ -58,7 +62,7 @@ var draftMarkRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — 
 	strings.Join([]string{markPublish, markQuestion, markFix, markUnchecked, markDespite}, "|") + `) \[([0-9a-f]+)\]`)
 
 // questionAnswerRE is a note that answers the questions asked before it.
-var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: ответ(?:$|[^\p{L}])`)
+var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: ответ:`)
 
 var startedRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} в работе — `)
 
@@ -132,8 +136,8 @@ func loadDraftJudge() (*draftJudge, error) {
 }
 
 func expandHome(path string) (string, error) {
-	rest, ok := strings.CutPrefix(path, "~/")
-	if !ok {
+	rest, ok := strings.CutPrefix(path, "~")
+	if !ok || rest != "" && rest[0] != '/' {
 		return path, nil
 	}
 	home, err := os.UserHomeDir()
@@ -194,7 +198,8 @@ func draftProject(folder, main string) string {
 type draft struct {
 	project, slug, title string
 	why, sections        string
-	hash                 string
+	hash                 string // of the statement, see draftHash
+	seen                 string // of all the check gets
 	empty                bool
 	folder               string
 	taskDir              string
@@ -209,6 +214,7 @@ func newDraft(dir, main, slug, body string) draft {
 		parts = append(parts, section.heading+"\n"+strings.Join(section.lines, "\n")+"\n")
 	}
 	d.sections = strings.Join(parts, "\n")
+	d.seen = shortHash(d.title + "\n" + d.text())
 	return d
 }
 
@@ -236,19 +242,26 @@ func draftSections(body string) []ticketSection {
 
 // draftHash tells one statement from another. The plan is left out: the executor adds to it during the work.
 func draftHash(body string) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%s\n", title(body))
+	var statement strings.Builder
+	fmt.Fprintf(&statement, "%s\n", title(body))
 	for _, section := range draftSections(body) {
 		if section.heading != "## План" {
-			fmt.Fprintf(h, "%s\n%s\n", section.heading, strings.Join(section.lines, "\n"))
+			fmt.Fprintf(&statement, "%s\n%s\n", section.heading, strings.Join(section.lines, "\n"))
 		}
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)[:6])
+	return shortHash(statement.String())
 }
 
+func shortHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return fmt.Sprintf("%x", sum[:6])
+}
+
+// emptyStatement: an author may word the heading of the work a little differently.
 func emptyStatement(body string) bool {
 	return !slices.ContainsFunc(draftSections(body), func(section ticketSection) bool {
-		return section.heading == "## Что сделать"
+		heading := strings.ToLower(section.heading)
+		return heading == "## сделать" || strings.HasPrefix(heading, "## что сделать")
 	})
 }
 
@@ -340,9 +353,13 @@ func (a draftAnswer) lines(question bool) []string {
 }
 
 // note is the answer for the journal.
-func (a draftAnswer) note(hash string) string {
+func (a draftAnswer) note(d draft) string {
 	if a.failure != "" {
-		return markUnchecked + " [" + hash + "]: " + a.failure
+		return markUnchecked + " [" + d.hash + "]: " + a.failure
+	}
+	hash := d.hash
+	if a.returned() {
+		hash = d.seen
 	}
 	mark := map[string]string{verdictPublish: markPublish, verdictQuestion: markQuestion, verdictFix: markFix, verdictFixQuestion: markFix}[a.Verdict]
 	head := mark + " [" + hash + "]"
@@ -350,6 +367,12 @@ func (a draftAnswer) note(hash string) string {
 		head += " — " + summary
 	}
 	return strings.Join(slices.Concat([]string{head}, a.lines(false), a.lines(true)), "\n")
+}
+
+// checkNoteLine is a note of the check for the journal. The words of the check may quote a journal record that pins a
+// plan item, and that would break the plan of this ticket.
+func checkNoteLine(stamp, note string) string {
+	return journalNoteLine(stamp, draftActor, strings.ReplaceAll(note, "обязательный пункт", "обязательный «пункт»"))
 }
 
 type previousDraft struct {
@@ -380,7 +403,7 @@ func (j *draftJudge) ask(ctx context.Context, d draft, previous *previousDraft) 
 	}
 	answer := draftAnswer{}
 	switch {
-	case err == nil:
+	case err == nil || stdout != nil: // with an error: the command is done, and a process it has left holds the output
 		answer, err = parseDraftAnswer(stdout)
 		if err != nil {
 			answer = draftAnswer{failure: "непонятный ответ проверяющего: " + oneLine(err.Error())}
@@ -454,9 +477,13 @@ func (m draftMark) remarks(prefix string) []string {
 	return lines
 }
 
-// lastMark is the latest mark of a statement and the number of its failed checks.
-func lastMark(body, hash string) (last draftMark, failures int) {
+// lastMark is the latest mark of a draft and the number of the failed checks of its statement.
+func lastMark(body string, d draft) (last draftMark, failures int) {
 	for _, mark := range draftMarks(body) {
+		hash := d.hash
+		if mark.kind == markFix {
+			hash = d.seen
+		}
 		if mark.hash != hash {
 			continue
 		}
@@ -468,7 +495,8 @@ func lastMark(body, hash string) (last draftMark, failures int) {
 	return last, failures
 }
 
-// openQuestions are the questions of the latest verdict that no note has answered since.
+// openQuestions are the questions no note has answered. A verdict that lets the draft through replaces those before it:
+// the check has seen the text they were about; a returned draft only adds its own.
 func openQuestions(body string) []string {
 	if !strings.Contains(body, " note — "+draftActor+": ") {
 		return nil
@@ -480,12 +508,20 @@ func openQuestions(body string) []string {
 			continue
 		}
 		if m := draftMarkRE.FindStringSubmatch(record); m != nil {
-			if mark := (draftMark{kind: m[1], record: record}); mark.passed() {
-				open = mark.remarks(questionLine)
+			mark := draftMark{kind: m[1], record: record}
+			if mark.passed() {
+				open = nil
+			}
+			if mark.kind != markUnchecked {
+				open = addNew(open, mark.remarks(questionLine))
 			}
 		}
 	}
 	return open
+}
+
+func addNew(lines, more []string) []string {
+	return append(lines, slices.DeleteFunc(more, func(line string) bool { return slices.Contains(lines, line) })...)
 }
 
 func printOpenQuestions(slug, body string, errout io.Writer) {
@@ -535,16 +571,19 @@ func validateDraftFlags(o *options) error {
 	return nil
 }
 
-// decideDespite is the note of a decision against the check; asked are the questions of the returned draft, which the
-// ticket takes along. authors cannot overrule the check themselves.
-func decideDespite(d draft, o options, asked []string, errout io.Writer, authors ...string) (string, int) {
+// despiteNote is the note of a decision against the check; asked are the open questions, which the ticket takes along.
+// authors cannot overrule the check themselves.
+func despiteNote(d draft, o options, asked []string, errout io.Writer, authors ...string) (string, int) {
 	name, _, _ := strings.Cut(o.despite, ":")
 	if slices.ContainsFunc(authors, func(author string) bool { return strings.EqualFold(author, name) }) {
 		fmt.Fprintf(errout, "tk: --despite: %s — сам автор; спор решает мастер проекта, а если автор он — админ\n", name)
 		return "", exitNone
 	}
-	logCheck(checkRow{Project: d.project, Slug: d.slug, Stage: stageOf(o.cmd), Verdict: verdictDespite, Despite: o.despite}, errout)
 	return strings.Join(slices.Concat([]string{markDespite + " [" + d.hash + "] " + o.despite}, asked), "\n"), 0
+}
+
+func logDespite(d draft, o options, errout io.Writer) {
+	logCheck(checkRow{Project: d.project, Slug: d.slug, Stage: stageOf(o.cmd), Verdict: verdictDespite, Despite: o.despite}, errout)
 }
 
 func refuseDespite(o options, errout io.Writer) int {
@@ -555,31 +594,48 @@ func refuseDespite(o options, errout io.Writer) int {
 // returnedDraft is a draft the check sent back: its text and remarks go to the next check of the same ticket.
 type returnedDraft struct {
 	At   time.Time `json:"at"`
-	Hash string    `json:"hash"`
+	Hash string    `json:"hash"` // draft.seen
+	// Open are the questions of this check and of those before it: they go to the ticket with a decision against the check.
+	Open []string `json:"open,omitempty"`
 	previousDraft
 }
 
 // draftPath is where the draft is kept, without the extension: .md is for the author, .json is the returned version.
+// Two sessions can write a ticket of one name, each has its own draft.
 func draftPath(d draft) (string, error) {
 	dir, err := stateDir("drafts")
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(d.folder))
-	return filepath.Join(dir, fmt.Sprintf("%s-%x-%s", d.project, sum[:4], d.slug)), nil
+	owner := session()
+	name := fmt.Sprintf("%s-%s-%s-%s", d.project, shortHash(d.folder + "\n" + owner)[:8], owner, d.slug)
+	return filepath.Join(dir, name), nil
 }
 
-func saveDraft(d draft, errout io.Writer) string {
+func saveDraft(d draft) (string, error) {
 	path, err := draftPath(d)
-	if err == nil {
-		path += ".md"
-		err = writeTask(path, "# "+d.title+"\n\n"+d.sections)
+	if err != nil {
+		return "", err
+	}
+	path += ".md"
+	return path, writeTask(path, "# "+d.title+"\n\n"+d.sections)
+}
+
+// removeOldDrafts drops what nobody came back for.
+func removeOldDrafts(dir string, errout io.Writer) {
+	entries, err := os.ReadDir(dir)
+	for _, entry := range entries {
+		info, ierr := entry.Info()
+		if ierr == nil && time.Since(info.ModTime()) > keptDraftAge {
+			ierr = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+		if ierr != nil && !errors.Is(ierr, os.ErrNotExist) { // another tk may have removed it
+			err = errors.Join(err, ierr)
+		}
 	}
 	if err != nil {
-		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
-		return ""
+		fmt.Fprintf(errout, "tk: старые черновики не убраны: %v\n", err)
 	}
-	return path
 }
 
 // readReturned reads the returned version of a draft; ok is false when the check has not returned it.
@@ -601,21 +657,10 @@ func readReturned(d draft) (returned returnedDraft, ok bool, err error) {
 	return returned, true, nil
 }
 
-// previousVersion is what the next check of the draft is given; without it the check still works. A version older than
-// maxAge does not count, zero takes any.
-func previousVersion(d draft, maxAge time.Duration, errout io.Writer) *previousDraft {
-	returned, ok, err := readReturned(d)
-	if err != nil {
-		fmt.Fprintf(errout, "tk: прошлые замечания проверяющему не переданы: %v\n", err)
-	}
-	if !ok || maxAge > 0 && time.Since(returned.At) > maxAge {
-		return nil
-	}
-	return &returned.previousDraft
-}
-
-func saveReturned(d draft, answer draftAnswer, errout io.Writer) {
-	data, err := json.Marshal(returnedDraft{At: time.Now(), Hash: d.hash, previousDraft: previousDraft{Draft: d.text(), Remarks: answer.Remarks}})
+// saveReturned keeps a returned draft for the next check of the ticket.
+func saveReturned(d draft, answer draftAnswer, open []string, errout io.Writer) {
+	data, err := json.Marshal(returnedDraft{At: time.Now(), Hash: d.seen, Open: addNew(open, answer.lines(true)),
+		previousDraft: previousDraft{Draft: d.text(), Remarks: answer.Remarks}})
 	if err == nil {
 		var path string
 		if path, err = draftPath(d); err == nil {
@@ -642,126 +687,173 @@ func dropDraft(d draft, errout io.Writer) {
 	}
 }
 
-// consult asks the check, records the answer among the checks and keeps a returned draft for the next one.
-func (j *draftJudge) consult(ctx context.Context, d draft, cmd string, previous *previousDraft, errout io.Writer) draftAnswer {
+// consult asks the check with the version it has returned before, records the answer among the checks and keeps a
+// returned draft for the next one.
+func (j *draftJudge) consult(ctx context.Context, d draft, cmd string, errout io.Writer) draftAnswer {
+	returned, ok, err := readReturned(d)
+	if err != nil {
+		fmt.Fprintf(errout, "tk: прошлые замечания проверяющему не переданы: %v\n", err)
+	}
+	var previous *previousDraft
+	if ok && time.Since(returned.At) <= previousDraftAge {
+		previous = &returned.previousDraft
+	} else {
+		returned.Open = nil
+	}
 	answer := j.ask(ctx, d, previous)
 	logCheck(answerRow(d, cmd, answer), errout)
 	if answer.failure != "" {
 		fmt.Fprintf(errout, "tk: черновик не проверен: %s\n", answer.failure)
 	}
+	if answer.returned() {
+		saveReturned(d, answer, returned.Open, errout)
+	}
 	return answer
 }
 
-// createWithDraftCheck checks the draft of tk new between the cheap refusals and the locked write of create.
-func createWithDraftCheck(dir, main string, o options, errout io.Writer, create func(options) int) int {
+// holdSignals gives a context that ends when tk is told to stop: the ticket is still written then. A signal tk was
+// started to ignore, as under nohup, stays ignored.
+func holdSignals() (context.Context, context.CancelFunc) {
+	signals := slices.DeleteFunc([]os.Signal{os.Interrupt, syscall.SIGHUP}, signal.Ignored)
+	return signal.NotifyContext(context.Background(), append(signals, syscall.SIGTERM)...)
+}
+
+// createWithDraftCheck checks the draft of tk new between the cheap refusals and the locked write of create, which tells
+// whether the ticket is there: it is when only its links have failed.
+func createWithDraftCheck(dir, main string, o options, errout io.Writer, create func(options) (bool, int)) int {
 	judge := draftJudgeFor(dir, errout)
 	// Without a session, as from a timer, nobody reads a refusal: tk start checks such a ticket.
 	if judge == nil || session() == "" || time.Now().Before(judge.since) {
-		if o.despite != "" {
-			return refuseDespite(o, errout)
-		}
-		return create(o)
+		return runUnchecked(o, errout, func(o options) int {
+			_, code := create(o)
+			return code
+		})
 	}
 	body, _, err := newTicketBody(o, time.Now())
 	if err != nil {
 		return fail(errout, err)
 	}
-	if code := refuseTakenName(dir, o.id, errout); code != 0 {
-		return code
-	}
 	d := newDraft(dir, main, o.id, body)
 	if o.despite != "" {
 		return createDespite(d, o, errout, create)
 	}
-	if o.journal || d.empty {
-		return create(o)
-	}
-	if o.prio == "CRIT" {
-		code := create(o)
-		if code == 0 {
+	if o.journal || d.empty || o.prio == "CRIT" {
+		created, code := create(o)
+		if created && !o.journal && !d.empty {
 			judge.checkLate(d, o, errout)
 		}
 		return code
 	}
-	previous := previousVersion(d, previousDraftAge, errout)
-	// The draft is on disk before the call: a killed tk does not lose a text that came on standard input.
-	path := saveDraft(d, errout)
 	// Held until the ticket is written: an interrupted check still leaves the ticket.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := holdSignals()
 	defer stop()
-	answer := judge.consult(ctx, d, o.cmd, previous, errout)
+	// The draft is on disk before the call: a killed tk does not lose a text that came on standard input.
+	path, err := saveDraft(d)
+	if err != nil {
+		answer := draftAnswer{failure: "черновик не сохранён: " + oneLine(err.Error())}
+		fmt.Fprintf(errout, "tk: черновик не проверен: %s\n", answer.failure)
+		logCheck(answerRow(d, o.cmd, answer), errout)
+		o.draftNote = answer.note(d)
+		_, code := create(o)
+		return code
+	}
+	removeOldDrafts(filepath.Dir(path), errout)
+	if code := refuseTakenNameLocked(dir, o.id, errout); code != 0 {
+		fmt.Fprintf(errout, "tk: черновик остался в %s\n", path)
+		return code
+	}
+	fmt.Fprintf(errout, "tk: черновик на время проверки — %s\n", path)
+	answer := judge.consult(ctx, d, o.cmd, errout)
 	if answer.returned() {
-		saveReturned(d, answer, errout)
+		// Written anew: another run of the session could have removed the named file meanwhile.
+		if _, err := saveDraft(d); err != nil {
+			fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
+		}
 		fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
 		printLines(errout, slices.Concat(answer.lines(false), answer.lines(true)))
-		if path != "" {
-			fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами\n", path, d.slug)
-		}
+		fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами; заголовок меняет --title\n", path, d.slug)
 		printDisagreement(errout)
 		return exitDraft
 	}
-	o.draftNote = answer.note(d.hash)
-	code := createFromDraft(d, o, errout, create)
-	if code == 0 {
-		printQuestions(d.slug, answer.lines(true), errout)
-	}
+	printRemarks(answer, errout)
+	o.draftNote = answer.note(d)
+	_, code := createFromDraft(d, o, errout, create)
 	return code
+}
+
+func refuseTakenNameLocked(dir, id string, errout io.Writer) int {
+	release, err := lockForCommand(dir, "new")
+	if err != nil {
+		return fail(errout, err)
+	}
+	defer release()
+	return refuseTakenName(dir, id, errout)
+}
+
+// printRemarks shows the remarks of a check that has let the work go.
+func printRemarks(answer draftAnswer, errout io.Writer) {
+	if fixes := answer.lines(false); len(fixes) > 0 {
+		fmt.Fprintf(errout, "tk: замечания к постановке, работу не останавливают: %s\n", oneLine(answer.Summary))
+		printLines(errout, fixes)
+	}
 }
 
 func printDisagreement(errout io.Writer) {
 	fmt.Fprintln(errout, "tk: не согласен — решает мастер проекта, а если автор он сам — админ; решение передай той же командой с --despite \"ИМЯ: причина\"")
 }
 
-func createDespite(d draft, o options, errout io.Writer, create func(options) int) int {
+func createDespite(d draft, o options, errout io.Writer, create func(options) (bool, int)) int {
 	returned, ok, err := readReturned(d)
 	if err != nil {
 		return fail(errout, err)
 	}
-	if !ok || returned.Hash != d.hash {
+	if !ok || returned.Hash != d.seen {
 		return refuseDespite(o, errout)
 	}
-	note, code := decideDespite(d, o, draftAnswer{Remarks: returned.Remarks}.lines(true), errout, o.by, session())
+	note, code := despiteNote(d, o, returned.Open, errout, o.by, session())
 	if code != 0 {
 		return code
 	}
 	o.draftNote = note
-	if code = createFromDraft(d, o, errout, create); code == 0 {
-		printOpenQuestions(d.slug, journal("", journalNoteLine(timeStamp(), draftActor, note)), errout)
+	created, code := createFromDraft(d, o, errout, create)
+	if created {
+		logDespite(d, o, errout)
 	}
 	return code
 }
 
-// createFromDraft creates the ticket. A name taken during the check leaves the draft: the other tk new has removed it.
-func createFromDraft(d draft, o options, errout io.Writer, create func(options) int) int {
-	code := create(o)
-	if code == 0 {
+// createFromDraft creates the ticket. A name taken during the check leaves the draft, written anew: the other tk
+// new of the same session has removed it.
+func createFromDraft(d draft, o options, errout io.Writer, create func(options) (bool, int)) (bool, int) {
+	created, code := create(o)
+	if created {
 		dropDraft(d, errout)
-	} else if path := saveDraft(d, errout); path != "" {
+		printOpenQuestions(d.slug, journal("", checkNoteLine(timeStamp(), o.draftNote)), errout)
+	} else if path, err := saveDraft(d); err != nil {
+		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
+	} else {
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", path)
 	}
-	return code
+	return created, code
 }
 
 // checkLate checks a CRIT ticket that has already gone to work: the answer stops nothing and goes to the journal.
 func (j *draftJudge) checkLate(d draft, o options, errout io.Writer) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := holdSignals()
 	defer stop()
 	fmt.Fprintln(errout, "tk: CRIT не ждёт проверки постановки: работай, итог допишу в журнал")
-	answer := j.consult(ctx, d, o.cmd, nil, errout)
+	answer := j.consult(ctx, d, o.cmd, errout)
 	_, err := mutateTask(d.taskDir, o.id, func(current task) (string, error) {
 		// tk new and tk start of one CRIT ticket can check it at the same time: one verdict is enough.
-		if last, _ := lastMark(current.body, d.hash); last.passed() {
+		if last, _ := lastMark(current.body, d); last.passed() {
 			return current.body, nil
 		}
-		return journal(current.body, journalNoteLine(timeStamp(), draftActor, answer.note(d.hash))), nil
+		return journal(current.body, checkNoteLine(timeStamp(), answer.note(d))), nil
 	})
 	if err != nil {
 		fmt.Fprintf(errout, "tk: итог проверки не записан в журнал: %v\n", err)
 	}
-	if fixes := answer.lines(false); len(fixes) > 0 {
-		fmt.Fprintf(errout, "tk: замечания к постановке, работу не останавливают: %s\n", oneLine(answer.Summary))
-		printLines(errout, fixes)
-	}
+	printRemarks(answer, errout)
 	printQuestions(d.slug, answer.lines(true), errout)
 }
 
@@ -838,6 +930,7 @@ func refuseBeforeCheck(t *task, o options, errout io.Writer) int {
 		return 0
 	}
 	var said bytes.Buffer
+	o.hintFacts = nil
 	code := func() int {
 		if code, handled := guardClosedTransition(*t, o, &said); handled {
 			return code
@@ -863,11 +956,8 @@ func refuseBeforeCheck(t *task, o options, errout io.Writer) int {
 
 // runCritical lets a CRIT ticket go first and checks it after.
 func (j *draftJudge) runCritical(t task, d draft, o options, errout io.Writer, run func(options) int) int {
-	last, failures := lastMark(t.body, d.hash)
+	last, failures := lastMark(t.body, d)
 	if o.cmd == "transfer" {
-		if code := refuseOpenQuestions(t.slug, openQuestions(t.body), errout); code != 0 {
-			return code
-		}
 		code := runUnchecked(o, errout, run)
 		if code == 0 && !last.passed() {
 			logCheck(checkRow{Project: d.project, Slug: d.slug, Stage: stageOf(o.cmd), Verdict: verdictUnchecked, Reason: "перенос CRIT"}, errout)
@@ -889,16 +979,24 @@ func (j *draftJudge) runCritical(t task, d draft, o options, errout io.Writer, r
 
 // pass decides whether a start or a transfer may go on: 0 lets it.
 func (j *draftJudge) pass(t task, d draft, o options, errout io.Writer) int {
-	last, failures := lastMark(t.body, d.hash)
+	last, failures := lastMark(t.body, d)
 	if o.despite != "" {
 		if last.kind != markFix {
 			return refuseDespite(o, errout)
 		}
-		note, code := decideDespite(d, o, last.remarks(questionLine), errout, o.by, session(), opener(t.body))
+		// The caller may be the master who decides on a ticket of another; only an unknown opener makes him the author.
+		authors := []string{opener(t.body)}
+		if authors[0] == "" {
+			authors = []string{o.by, session()}
+		}
+		note, code := despiteNote(d, o, openQuestions(t.body), errout, authors...)
 		if code != 0 {
 			return code
 		}
-		return j.record(d, o, note, errout)
+		if code = j.record(d, o, note, errout); code == 0 {
+			logDespite(d, o, errout)
+		}
+		return code
 	}
 	switch {
 	case last.kind == markFix:
@@ -906,33 +1004,23 @@ func (j *draftJudge) pass(t task, d draft, o options, errout io.Writer) int {
 	case d.empty:
 		fmt.Fprintf(errout, "tk: %s: раздел «Что сделать» пуст: заполни, потом tk %s %s\n", t.slug, o.cmd, t.slug)
 		return exitDraft
-	case last.passed():
-		if o.cmd == "transfer" {
-			return refuseOpenQuestions(t.slug, openQuestions(t.body), errout)
-		}
-		return 0
-	case failures >= uncheckedTries:
+	case last.passed() || failures >= uncheckedTries:
 		return 0
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := holdSignals()
 	defer stop()
-	answer := j.consult(ctx, d, o.cmd, previousVersion(d, 0, errout), errout)
-	if answer.returned() {
-		saveReturned(d, answer, errout)
-	}
-	note := answer.note(d.hash)
+	answer := j.consult(ctx, d, o.cmd, errout)
+	note := answer.note(d)
 	if code := j.record(d, o, note, errout); code != 0 {
 		return code
 	}
 	if answer.returned() {
 		return printReturned(t.slug, o, note, errout)
 	}
-	if o.cmd == "transfer" {
-		if answer.interrupted {
-			fmt.Fprintf(errout, "tk: перенос %s прерван, тикет на месте\n", t.slug)
-			return exitNone
-		}
-		return refuseOpenQuestions(t.slug, answer.lines(true), errout)
+	printRemarks(answer, errout)
+	if o.cmd == "transfer" && answer.interrupted {
+		fmt.Fprintf(errout, "tk: перенос %s прерван, тикет на месте\n", t.slug)
+		return exitNone
 	}
 	return 0
 }
@@ -943,7 +1031,7 @@ func (j *draftJudge) record(d draft, o options, note string, errout io.Writer) i
 		if draftHash(current.body) != d.hash {
 			return "", errDraftChanged
 		}
-		return journal(current.body, journalNoteLine(timeStamp(), draftActor, note)), nil
+		return journal(current.body, checkNoteLine(timeStamp(), note)), nil
 	})
 	if errors.Is(err, errDraftChanged) {
 		fmt.Fprintf(errout, "tk: %s: %v\n", d.slug, err)
@@ -959,7 +1047,8 @@ func (j *draftJudge) record(d draft, o options, note string, errout io.Writer) i
 }
 
 // refuseOpenQuestions keeps a ticket from a transfer that would lose its questions with the journal.
-func refuseOpenQuestions(slug string, questions []string, errout io.Writer) int {
+func refuseOpenQuestions(t task, errout io.Writer) int {
+	slug, questions := t.slug, openQuestions(t.body)
 	if len(questions) == 0 {
 		return 0
 	}
@@ -974,7 +1063,7 @@ func printReturned(slug string, o options, record string, errout io.Writer) int 
 	_, summary, _ := strings.Cut(head, "] — ")
 	fmt.Fprintf(errout, "tk: %s возвращён на правку: %s\n", slug, summary)
 	printLines(errout, draftMark{record: record}.remarks(""))
-	fmt.Fprintf(errout, "tk: поправь постановку: tk set %s --text FILE, потом tk %s %s; или откажись: tk reject %s --why TEXT\n", slug, o.cmd, slug, slug)
+	fmt.Fprintf(errout, "tk: поправь постановку: tk set %[1]s --text FILE, заголовок — tk set %[1]s --title TEXT, потом tk %[2]s %[1]s; или откажись: tk reject %[1]s --why TEXT\n", slug, o.cmd)
 	printDisagreement(errout)
 	return exitDraft
 }

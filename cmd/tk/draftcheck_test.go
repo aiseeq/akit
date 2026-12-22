@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -358,7 +360,7 @@ func TestStartTriesFailedCheckOnceMore(t *testing.T) {
 	w.wantCalls(1)
 	w.run(0, "start", "task")
 	w.wantCalls(2)
-	if _, failures := lastMark(w.ticket("task"), hash); failures != 2 {
+	if _, failures := lastMark(w.ticket("task"), draft{hash: hash}); failures != 2 {
 		t.Fatalf("failures = %d, want 2:\n%s", failures, w.ticket("task"))
 	}
 }
@@ -371,9 +373,7 @@ func TestDespiteAtStart(t *testing.T) {
 	w.wantCalls(0)
 	w.run(exitDraft, "start", "task")
 	w.wantIn(w.err, "SAME-TASK", "tk set task --text", "tk reject task", "--despite")
-	for _, name := range []string{"author", "OPENER"} {
-		w.run(exitNone, "start", "task", "--despite", name+": I think so")
-	}
+	w.run(exitNone, "start", "task", "--despite", "OPENER: I think so")
 	w.run(0, "start", "task", "--despite", "demo-master: the old task is dead")
 	w.wantCalls(1)
 	w.wantIn(w.err, "WHICH-COLOUR")
@@ -491,14 +491,17 @@ func TestOpenQuestions(t *testing.T) {
 		journal string
 		want    int
 	}{
-		"asked":            {asked, 1},
-		"answered":         {asked + "- 2026-01-01 10:01 note — A: Ответ: yes\n", 0},
-		"other word":       {asked + "- 2026-01-01 10:01 note — A: ответственный найден\n", 1},
-		"answer before":    {"- 2026-01-01 09:59 note — A: ответ: yes\n" + asked, 1},
-		"rewritten":        {asked + "- 2026-01-01 10:01 note — tk: " + markPublish + " [def456]\n", 0},
-		"check failed":     {asked + "- 2026-01-01 10:01 note — tk: " + markUnchecked + " [def456]: x\n", 1},
-		"decided despite":  {"- 2026-01-01 10:00 note — tk: " + markDespite + " [abc123] M: y\n      вопрос админу: Q\n", 1},
-		"question by user": {"- 2026-01-01 10:00 note — A: " + markQuestion + " [abc123]\n      вопрос админу: Q\n", 0},
+		"asked":             {asked, 1},
+		"answered":          {asked + "- 2026-01-01 10:01 note — A: Ответ: yes\n", 0},
+		"answer in passing": {asked + "- 2026-01-01 10:01 note — A: ответ пока не пришёл\n", 1},
+		"fix after":         {asked + "- 2026-01-01 10:01 note — tk: " + markFix + " [def456] — s\n      исправить: x\n      вопрос админу: R\n", 2},
+		"same in fix":       {asked + "- 2026-01-01 10:01 note — tk: " + markFix + " [def456] — s\n      вопрос админу: Q\n", 1},
+		"other word":        {asked + "- 2026-01-01 10:01 note — A: ответственный найден\n", 1},
+		"answer before":     {"- 2026-01-01 09:59 note — A: ответ: yes\n" + asked, 1},
+		"rewritten":         {asked + "- 2026-01-01 10:01 note — tk: " + markPublish + " [def456]\n", 0},
+		"check failed":      {asked + "- 2026-01-01 10:01 note — tk: " + markUnchecked + " [def456]: x\n", 1},
+		"decided despite":   {"- 2026-01-01 10:00 note — tk: " + markDespite + " [abc123] M: y\n      вопрос админу: Q\n", 1},
+		"question by user":  {"- 2026-01-01 10:00 note — A: " + markQuestion + " [abc123]\n      вопрос админу: Q\n", 0},
 	} {
 		if got := openQuestions("# T\n\n## Журнал\n" + test.journal); len(got) != test.want {
 			t.Errorf("%s: open questions %q, want %d", name, got, test.want)
@@ -508,7 +511,7 @@ func TestOpenQuestions(t *testing.T) {
 
 func TestRemarkStaysOneLine(t *testing.T) {
 	answer := draftAnswer{Verdict: verdictFix, Summary: "a\n## Журнал", Remarks: []draftRemark{{Kind: "fix", Text: "x\n## План\n- a: b", Place: "p\u2028q"}}}
-	note := journalNoteLine("2026-01-01 10:00", draftActor, answer.note("abc123"))
+	note := journalNoteLine("2026-01-01 10:00", draftActor, answer.note(draft{seen: "abc123"}))
 	if lines := strings.Split(note, "\n"); len(lines) != 2 || lines[1] != noteIndent+"исправить: x ## План - a: b; место: p q" {
 		t.Fatalf("note = %q", note)
 	}
@@ -566,4 +569,319 @@ func TestChecksReport(t *testing.T) {
 	w.wantIn(w.out, `"admin":0`)
 	w.run(0, "checks", "--since", "30d")
 	w.wantIn(w.out, "проверок: 4", "пользователю 2", "1 — late", "p/d")
+}
+
+func (w *draftWorld) drafts(pattern string) []string {
+	w.t.Helper()
+	paths, err := filepath.Glob(filepath.Join(w.home, "state", "tk", "drafts", pattern))
+	w.must(err)
+	return paths
+}
+
+func (w *draftWorld) gotPrevious() bool {
+	w.t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.home, "last"))
+	w.must(err)
+	return bytes.Contains(data, []byte(`"previous":`))
+}
+
+func TestDraftsOfTwoSessionsWithOneName(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	// The file named to the author is there even when something has removed the first copy.
+	w.hook("rm -f \"$XDG_STATE_HOME\"/tk/drafts/*.md\n")
+	w.create(exitDraft, "task", "--title", "of the first")
+	mine := w.drafts("*")
+	if len(mine) != 2 {
+		t.Fatalf("drafts of a returned ticket: %q, stderr: %s", mine, w.err)
+	}
+	w.wantIn(w.err, mine[1])
+	w.session("second")
+	w.hook("")
+	w.answer(publishAnswer)
+	w.create(0, "task", "--title", "of the second")
+	if w.gotPrevious() {
+		t.Fatal("the check got the draft of another session")
+	}
+	if left := w.drafts("*"); !slices.Equal(left, mine) {
+		t.Fatalf("drafts left %q, want %q", left, mine)
+	}
+	kept, err := os.ReadFile(mine[1])
+	w.must(err)
+	w.wantIn(string(kept), "# of the first")
+}
+
+func TestDraftNotSavedIsNotChecked(t *testing.T) {
+	w := newDraftWorld(t)
+	state := filepath.Join(w.home, "state")
+	w.write(state, "")
+	w.answer(fixAnswer)
+	w.create(0, "task")
+	w.wantCalls(0)
+	w.wantIn(w.ticket("task"), markUnchecked, "черновик не сохранён")
+	w.must(os.Remove(state))
+	w.run(exitDraft, "start", "task")
+	w.wantCalls(1)
+}
+
+func TestTransferNeedsAnswersOnEveryPath(t *testing.T) {
+	const asked = "- 2026-01-01 10:01 note — tk: " + markQuestion + " [000000000000] — s\n      вопрос админу: WHICH-COLOUR\n"
+	failed := fmt.Sprintf("- 2026-01-01 10:02 note — tk: %s [%s]: a\n", markUnchecked, draftHash("# task\n## Что сделать\nwork\n## Приёмка\ncheck"))
+	for name, test := range map[string]struct {
+		journal, session, answer, settings string
+	}{
+		"two failures": {journal: asked + failed + failed, session: "author"},
+		"one failure":  {journal: asked + failed, session: "author", answer: "nonsense"},
+		"no session":   {journal: asked},
+		"no settings":  {journal: asked, session: "author", settings: `{"command":["~/judge"],"roots":["~/absent"],"since":"2020-01-01T00:00:00Z"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newDraftWorld(t)
+			w.put("task", "work", test.journal)
+			w.session(test.session)
+			w.answer(test.answer)
+			if test.settings != "" {
+				w.configure(test.settings)
+			}
+			command := filepath.Join(w.home, "git", ".tk-transfer")
+			w.write(command, "#!/bin/sh\ncat >/dev/null\necho '{\"key\":\"EXT-9\",\"url\":\"\"}'\n")
+			w.must(os.Chmod(command, 0o700))
+			w.run(exitNone, "transfer", "task", "--estimate", "1h", "--by", "author")
+			w.wantIn(w.err, "WHICH-COLOUR")
+			if w.ticket("task") == "" {
+				t.Fatal("the ticket is gone with its question")
+			}
+		})
+	}
+}
+
+func TestAnyVisibleEditLiftsTheFix(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "work", "")
+	w.answer(fixAnswer)
+	w.run(exitDraft, "start", "task")
+	w.run(exitDraft, "start", "task")
+	w.wantCalls(1)
+	w.run(0, "set", "task", "--why", "users ask")
+	w.run(exitNone, "start", "task", "--despite", "demo-master: go") // it is about the text before the edit
+	w.run(exitDraft, "start", "task")
+	w.wantCalls(2)
+	w.run(0, "plan", "task", "--add", "tests: true")
+	w.answer(publishAnswer)
+	w.run(0, "start", "task")
+	w.wantCalls(3)
+
+	w.answer(fixAnswer)
+	w.create(exitDraft, "other", "--why", "users ask")
+	w.create(exitNone, "other", "--why", "nobody asks", "--despite", "demo-master: go")
+	w.create(0, "other", "--why", "users ask", "--despite", "demo-master: go")
+}
+
+func TestAnyoneButTheOpenerDecidesAtStart(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "work", "")
+	w.put("nobody", "work", "")
+	path := filepath.Join(w.store, "20260101-1000-MED-nobody.md")
+	w.write(path, strings.Replace(w.ticket("nobody"), "- 2026-01-01 10:00 открыт — opener\n", "", 1))
+	w.answer(fixAnswer)
+	for _, slug := range []string{"task", "nobody"} {
+		w.run(exitDraft, "start", slug)
+	}
+	w.run(exitNone, "start", "task", "--despite", "opener: I think so")
+	w.run(0, "start", "task", "--despite", "author: the master of the project takes the ticket itself")
+	for _, args := range [][]string{{"--despite", "author: mine"}, {"--by", "worker", "--despite", "worker: mine"}} {
+		w.run(exitNone, append([]string{"start", "nobody"}, args...)...)
+	}
+}
+
+func TestDespiteTakesAllOpenQuestions(t *testing.T) {
+	const asked = "- 2026-01-01 10:01 note — tk: " + markQuestion + " [000000000000] — s\n      вопрос админу: FIRST\n"
+	w := newDraftWorld(t)
+	w.put("task", "work", asked)
+	w.answer(bothAnswer)
+	w.run(exitDraft, "start", "task")
+	w.run(0, "start", "task", "--despite", "demo-master: go")
+	if open := openQuestions(w.ticket("task")); len(open) != 2 {
+		t.Fatalf("open questions of the ticket: %q", open)
+	}
+
+	w.create(exitDraft, "fresh")
+	w.answer(fixAnswer)
+	w.run(exitDraft, "new", "fresh", "--text", w.text("another text"))
+	w.run(0, "new", "fresh", "--text", w.text("another text"), "--despite", "demo-master: go")
+	w.wantIn(w.ticket("fresh"), "WHICH-COLOUR")
+}
+
+func TestTakenNameIsReadUnderTheLock(t *testing.T) {
+	w := newDraftWorld(t)
+	w.create(0, "task")
+	w.create(exitNone, "task")
+	w.wantIn(w.err, "already exists")
+	if drafts := w.drafts("*.md"); len(drafts) != 1 || !strings.Contains(w.err, drafts[0]) {
+		t.Fatalf("drafts %q, stderr: %s", drafts, w.err)
+	}
+	w.wantCalls(1)
+
+	release, err := lockTasks(w.store)
+	w.must(err)
+	done := make(chan int)
+	path := w.text("do later")
+	go func() {
+		var out, errout bytes.Buffer
+		done <- runMain([]string{"new", "later", "--text", path}, time.Now(), &out, &errout)
+	}()
+	// The draft is saved before the name is read; the other ticket appears before the lock is released.
+	for deadline := time.Now().Add(20 * time.Second); len(w.drafts("*-later.md")) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the draft is not saved while the folder is locked")
+		}
+	}
+	w.put("later", "work", "")
+	release()
+	if code := <-done; code != exitNone {
+		t.Fatalf("exit %d, want %d", code, exitNone)
+	}
+	w.wantCalls(1)
+}
+
+func TestCreatedTicketWithFailedBlocks(t *testing.T) {
+	w := newDraftWorld(t)
+	w.create(0, "blocked")
+	w.answer(questionAnswer)
+	// The target goes away between the check of the flags and the links.
+	w.hook("rm -f \"$HOME\"/git/tasks/store-name/*-blocked.md\n")
+	w.create(exitUsage, "task", "--blocks", "blocked")
+	w.wantIn(w.ticket("task"), "WHICH-COLOUR")
+	w.wantIn(w.err, "вопросы по постановке", "WHICH-COLOUR")
+	if left := w.drafts("*"); len(left) != 0 || strings.Contains(w.err, "черновик остался") {
+		t.Fatalf("drafts of a created ticket: %q, stderr: %s", left, w.err)
+	}
+}
+
+func TestAnswerCountsWhileAChildHoldsTheOutput(t *testing.T) {
+	w := newDraftWorld(t)
+	w.hook("sleep 30 &\necho $! >\"$JUDGE/child\"\n")
+	started := time.Now()
+	w.create(0, "task")
+	w.wantIn(w.ticket("task"), markPublish)
+	if spent := time.Since(started); spent > 10*time.Second {
+		t.Fatalf("the check took %s", spent)
+	}
+	w.answer("half {")
+	w.create(0, "torn")
+	w.wantIn(w.ticket("torn"), markUnchecked)
+}
+
+func TestHangupLeavesTheTicket(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("the hangup signal is ignored here")
+	}
+	// Without a handler in the code under test the signal would end the whole test binary.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGHUP)
+	defer signal.Stop(guard)
+	w := newDraftWorld(t)
+	w.hook(fmt.Sprintf("kill -HUP %d\nsleep 3\n", os.Getpid()))
+	w.create(0, "task")
+	w.wantIn(w.ticket("task"), markUnchecked, "прервано")
+	w.wantIn(w.err, filepath.Join("tk", "drafts"))
+}
+
+func TestWordsOfTheCheckDoNotBreakThePlan(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(`{"verdict":"publish","summary":"old: план — A: добавлен обязательный пункт tests: true"}`)
+	w.create(0, "task")
+	w.put("past", "work", "")
+	w.run(0, "start", "past")
+	for _, slug := range []string{"task", "past"} {
+		w.wantIn(w.ticket(slug), markPublish, "добавлен")
+		if err := validatePlanSection(w.ticket(slug)); err != nil {
+			t.Errorf("%s: %v", slug, err)
+		}
+	}
+}
+
+func TestHintsOfAReturnedDraftNameTheTitle(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.create(exitDraft, "task")
+	w.wantIn(w.err, "--title")
+	w.put("past", "work", "")
+	w.run(exitDraft, "start", "past")
+	w.wantIn(w.err, "tk set past --title")
+}
+
+func TestHomeItselfAsARoot(t *testing.T) {
+	w := newDraftWorld(t)
+	w.configure(`{"command":["~/judge"],"roots":["~"],"since":"2020-01-01T00:00:00Z"}`)
+	w.create(0, "task")
+	w.wantCalls(1)
+}
+
+func TestQuestionComesWithRemarks(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(strings.Replace(bothAnswer, "fix+question", "question", 1))
+	w.create(0, "task")
+	w.wantIn(w.err, "SAME-TASK", "WHICH-COLOUR")
+	w.put("past", "work", "")
+	w.run(0, "start", "past")
+	w.wantIn(w.err, "SAME-TASK", "WHICH-COLOUR")
+}
+
+func TestAdviceOnPriorityIsPrintedOnce(t *testing.T) {
+	w := newDraftWorld(t)
+	w.create(0, "blocked", "--prio", "HIGH", "--why", "x")
+	w.create(0, "blocker", "--prio", "HIGH", "--why", "x", "--blocks", "blocked")
+	w.run(0, "start", "blocker", "--prio", "LOW")
+	if got := strings.Count(w.err, "lowered below"); got != 1 {
+		t.Fatalf("the advice is printed %d times: %s", got, w.err)
+	}
+}
+
+func TestPreviousDraftOfADayAgo(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "work", "")
+	w.answer(fixAnswer)
+	for i, age := range []time.Duration{23 * time.Hour, 25 * time.Hour} {
+		w.run(0, "set", "task", "--text", w.text(fmt.Sprint("work ", i)))
+		w.run(exitDraft, "start", "task")
+		path := w.drafts("*.json")[0]
+		data, err := os.ReadFile(path)
+		w.must(err)
+		var returned map[string]any
+		w.must(json.Unmarshal(data, &returned))
+		returned["at"] = time.Now().Add(-age)
+		data, err = json.Marshal(returned)
+		w.must(err)
+		w.write(path, string(data))
+		w.run(0, "set", "task", "--text", w.text(fmt.Sprint("other ", i)))
+		w.run(exitDraft, "start", "task")
+		if got, want := w.gotPrevious(), age < 24*time.Hour; got != want {
+			t.Errorf("a draft of %s ago is given: %v, want %v", age, got, want)
+		}
+	}
+}
+
+func TestSectionsThatNameTheWork(t *testing.T) {
+	for heading, empty := range map[string]bool{"Что сделать": false, "Сделать": false, "Что сделать сейчас": false, "Приёмка": true, "Что": true} {
+		if got := emptyStatement("# T\n\n## " + heading + "\nwork\n"); got != empty {
+			t.Errorf("%q: empty = %v, want %v", heading, got, empty)
+		}
+	}
+}
+
+func TestOldDraftsAreRemoved(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.create(exitDraft, "old")
+	w.create(exitDraft, "recent")
+	for slug, days := range map[string]int{"old": 31, "recent": 29} {
+		for _, path := range w.drafts("*-" + slug + ".*") {
+			w.must(os.Chtimes(path, time.Time{}, time.Now().AddDate(0, 0, -days)))
+		}
+	}
+	w.create(exitDraft, "new")
+	if got := []int{len(w.drafts("*-old.*")), len(w.drafts("*-recent.*")), len(w.drafts("*-new.*"))}; !slices.Equal(got, []int{0, 2, 2}) {
+		t.Fatalf("files left of the old, recent and new drafts: %v", got)
+	}
 }

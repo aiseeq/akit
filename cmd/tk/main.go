@@ -1273,12 +1273,14 @@ const guideText = `Зависимости
   из настройки читает постановку и отвечает «публиковать», «исправить» или «вопрос».
   Журналы, пустые заготовки и папки тикетов вне корней настройки не проверяются.
   Исправить: tk new не создаёт тикет, tk start его не начинает, tk transfer не переносит; код выхода 5,
-  в stderr — замечания. Черновик tk new лежит в $XDG_STATE_HOME/tk/drafts: поправь и повтори команду.
+  в stderr — замечания. Черновик tk new лежит в $XDG_STATE_HOME/tk/drafts (свой у каждой сессии, 30 дней):
+  поправь и повтори команду; заголовок меняет --title.
   У готового тикета выходов три: tk set ID --text FILE, tk reject ID --why TEXT, --despite.
   Не согласен — решает мастер проекта, а если автор он сам — админ; его решение передаёт
-  --despite "ИМЯ: причина", и только после ответа «исправить» на этот же черновик.
+  --despite "ИМЯ: причина", и только после ответа «исправить» на этот же черновик. Правка любого раздела,
+  заголовка или причины снимает «исправить»: черновик проверят заново.
   Вопрос: тикет создан, вопрос записан в журнал. Отнеси его, кому сказано; пункты, которые его ждут,
-  не делай до ответа. Ответ — tk note ID "ответ: …"; без него tk start повторяет вопрос,
+  не делай до ответа. Ответ — tk note ID "ответ: …", с двоеточием; без него tk start повторяет вопрос,
   а tk transfer отказывает.
   tk start проверяет тикет без пометки о проверке и тот, чью постановку с тех пор изменили (План и журнал
   не в счёт); начатую работу не останавливает. CRIT не ждёт: итог дописывается в журнал.
@@ -1380,7 +1382,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if err := prepareTaskDirectory(root, main); err != nil {
 		return fail(errout, err)
 	}
-	return createWithDraftCheck(dir, main, o, errout, func(o options) int { return createAtBaseTask(root, dir, main, o, out, errout) })
+	return createWithDraftCheck(dir, main, o, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
 }
 
 // mainProject: a path in a repository leads to its main tree whatever the tickets are.
@@ -1429,26 +1431,28 @@ func validateNewBlockTargets(root, main string, o options, errout io.Writer) int
 	return 0
 }
 
-func createAtBaseTask(root, dir, main string, o options, out, errout io.Writer) int {
+// createAtBaseTask tells whether the ticket is there: it is when only its links have failed.
+func createAtBaseTask(root, dir, main string, o options, out, errout io.Writer) (created bool, code int) {
 	blocks := o.blocks
 	o.blocks = nil
 	if len(blocks) == 0 {
-		return create(root, dir, o, out, errout)
+		code = create(root, dir, o, out, errout)
+		return code == 0, code
 	}
 	// The name and the hint wait for the links: a link can raise the new ticket and rename it.
 	var createdErr bytes.Buffer
-	if code := create(root, dir, o, io.Discard, &createdErr); code != 0 {
+	if code = create(root, dir, o, io.Discard, &createdErr); code != 0 {
 		_, _ = createdErr.WriteTo(errout)
-		return code
+		return false, code
 	}
 	t, err := find(dir, o.id)
 	if err != nil {
-		return fail(errout, err)
+		return true, fail(errout, err)
 	}
 	o.blocks = blocks
 	o.baseRoot = root
 	o.mainRoot = main
-	return finishCreateAtBase(root, dir, t, o, out, errout, blocks)
+	return true, finishCreateAtBase(root, dir, t, o, out, errout, blocks)
 }
 
 func finishCreateAtBase(root, dir string, t task, o options, out, errout io.Writer, blocks []string) int {
@@ -2235,13 +2239,14 @@ func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err 
 	if missingWhy {
 		body = journal(body, "- "+now.Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
 	}
-	if o.draftNote != "" {
-		body = journal(body, journalNoteLine(now.Format("2006-01-02 15:04"), draftActor, o.draftNote))
-	}
 	if o.text != "" {
 		body = fillTicket(body, o.text)
 	}
-	return body, missingWhy, validatePlanSection(body)
+	err = validatePlanSection(body) // before the note of the check: the author does not answer for its words
+	if o.draftNote != "" {
+		body = journal(body, checkNoteLine(now.Format("2006-01-02 15:04"), o.draftNote))
+	}
+	return body, missingWhy, err
 }
 
 // hintAfterNew and hintAfterStart name the next step on stderr: stdout of tk new

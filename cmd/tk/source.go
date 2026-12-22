@@ -100,7 +100,8 @@ func runBoundedCommand(path string, args []string, stdin []byte, timeout time.Du
 }
 
 // runContextCommand runs a command in its own process group until ctx ends; the command is returned for a caller that
-// also takes down what it left behind.
+// also takes down what it left behind. The output comes with an error only when the command has succeeded and something
+// it left behind holds the output.
 func runContextCommand(ctx context.Context, path string, args []string, stdin []byte) (*exec.Cmd, []byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = filepath.Dir(path)
@@ -122,7 +123,7 @@ func runContextCommand(ctx context.Context, path string, args []string, stdin []
 		return cmd, nil, stderr.Bytes(), errors.New("output over 1 MiB")
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
-		return cmd, nil, stderr.Bytes(), commandFailure(errors.New("command did not exit"), stderr.String())
+		return cmd, stdout.Bytes(), stderr.Bytes(), commandFailure(errors.New("command did not exit"), stderr.String())
 	}
 	if ctx.Err() != nil {
 		return cmd, nil, stderr.Bytes(), commandFailure(errors.New("command timed out"), stderr.String())
