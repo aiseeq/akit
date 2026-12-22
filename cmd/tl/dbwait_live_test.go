@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 // liveQuery sends q to the live server and gives its answer.
@@ -145,10 +147,7 @@ func TestLiveDBWait(t *testing.T) {
 		paths = append(paths, path)
 	}
 	ch := newFakeCH(t, paths, nil)
-	bin := filepath.Join(t.TempDir(), "tlfeed")
-	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
-		t.Fatalf("build tlfeed: %v\n%s", err, out)
-	}
+	bin := dbtest.BuildTlfeed(t)
 	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
 	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
 	feed := exec.CommandContext(context.Background(), bin, "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")

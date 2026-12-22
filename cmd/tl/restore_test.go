@@ -23,6 +23,8 @@ import (
 
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/transcriptdb"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 // heldSet is a restorer over files given as content, the first path the transcript.
@@ -289,10 +291,7 @@ func TestLiveRestore(t *testing.T) {
 	external := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-56-01a172ad-0000-7000-8000-000000000002.jsonl")
 	putFile(t, external, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"01a172ad-0000-7000-8000-000000000002","cwd":"/y"}}`+"\n")
 
-	bin := filepath.Join(t.TempDir(), "tlfeed")
-	if out, err := exec.Command("go", "build", "-o", bin, "../tlfeed").CombinedOutput(); err != nil {
-		t.Fatalf("build tlfeed: %v\n%s", err, out)
-	}
+	bin := dbtest.BuildTlfeed(t)
 	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
 	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
 	run := t.TempDir()
