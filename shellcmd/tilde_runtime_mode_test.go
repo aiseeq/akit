@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -224,21 +225,48 @@ func TestTildeModeWalkIsLinear(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			measure := func(n int) time.Duration {
-				src := c.build(n)
-				best := time.Duration(1<<63 - 1)
-				for range 3 {
-					// Deep eval runs past the expansion budget: Calls returns an
-					// error, and the time to it still has to stay linear.
-					best = min(best, cpuTime(func() { _, _ = Calls(src) }))
-				}
-				return best
-			}
-			small, large := measure(c.n), measure(4*c.n)
-			if large > 8*small+10*time.Millisecond {
+			inputs := map[int]string{c.n: c.build(c.n), 4 * c.n: c.build(4 * c.n)}
+			small, large, ok := growsLinearly(c.n, func(n int) time.Duration {
+				// Deep eval runs past the expansion budget: Calls returns an
+				// error, and the time to it still has to stay linear.
+				return cpuTime(func() { _, _ = Calls(inputs[n]) })
+			})
+			if !ok {
 				t.Fatalf("four times the input took %s against %s", large, small)
 			}
 		})
+	}
+}
+
+// growsLinearly measures n and 4n by turns, so a busy spell of the machine falls on both, and compares the best times.
+// Three rounds give the verdict; a refusal is measured again, up to ten rounds: noise only adds time.
+func growsLinearly(n int, measure func(int) time.Duration) (small, large time.Duration, ok bool) {
+	small, large = time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for round := 1; round <= 10; round++ {
+		small, large = min(small, measure(n)), min(large, measure(4*n))
+		if round >= 3 && large <= 8*small+10*time.Millisecond {
+			return small, large, true
+		}
+	}
+	return small, large, false
+}
+
+func TestGrowsLinearly(t *testing.T) {
+	calls := 0
+	noisy := func(n int) time.Duration {
+		calls++
+		d := time.Duration(n) * time.Millisecond
+		if n == 40 && calls < 8 {
+			d *= 20
+		}
+		return d
+	}
+	if small, large, ok := growsLinearly(10, noisy); !ok {
+		t.Errorf("a linear walk with a busy spell is refused: %s against %s", large, small)
+	}
+	quadratic := func(n int) time.Duration { return time.Duration(n*n) * time.Millisecond }
+	if small, large, ok := growsLinearly(10, quadratic); ok {
+		t.Errorf("a quadratic walk is accepted: %s against %s", large, small)
 	}
 }
 
