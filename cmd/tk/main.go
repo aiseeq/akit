@@ -109,7 +109,8 @@ Flags:
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
   --despite TEXT new/start/transfer: 'NAME: WHY', go on with a draft the check returned; NAME is who decided so (the
-                 project's master or the admin), not the author and not the one who starts the work.
+                 project's master or the admin), not the author; who starts the work himself
+                 is refused too, unless he is one of the two.
                  Taken only after the check returned this very draft
   --since D      checks: only the last D (default 7d; supports Go durations and d)
   --take         start: take a ticket assigned to another session
@@ -2909,7 +2910,8 @@ func parseTicketSections(text string) (map[string][]string, []string) {
 			if alias, ok := sectionAliases[current]; ok {
 				current = alias
 			}
-			if current != "## Журнал" {
+			// The lines above the first heading are already there.
+			if _, seen := sections[current]; !seen && current != "## Журнал" {
 				sections[current] = []string{}
 			}
 			if !standardTicketSection(current) && current != "## Журнал" {

@@ -585,35 +585,44 @@ func despiteNote(d draft, o options, asked []string, errout io.Writer, authors .
 	return strings.Join(slices.Concat([]string{markDespite + " [" + d.hash + "] " + o.despite}, asked), "\n"), 0
 }
 
-// decidesForSelf refuses the one who starts the work and names himself, unless he is the master of the project.
+// decidesForSelf refuses the one who starts the work and names himself, unless he is the master of the project or the
+// admin: the session that keeps the folder of the project's folder.
 func decidesForSelf(d draft, o options, errout io.Writer) bool {
 	name, _, _ := strings.Cut(o.despite, ":")
 	if !strings.EqualFold(name, session()) && !strings.EqualFold(name, o.by) {
 		return true
 	}
-	master := projectMaster(d, errout)
-	if strings.EqualFold(name, master) {
+	deciders := projectDeciders(d, errout)
+	if slices.ContainsFunc(deciders, func(decider string) bool { return strings.EqualFold(name, decider) }) {
 		return true
 	}
-	fmt.Fprintf(errout, "tk: --despite: %s сам начинает работу; спор решает мастер проекта %s или админ\n", name, master)
+	fmt.Fprintf(errout, "tk: --despite: %s сам начинает работу; спор решает %s или админ\n", name, deciders[0])
 	return false
 }
 
-func projectMaster(d draft, errout io.Writer) string {
+// projectDeciders are the master of the project and the admin.
+func projectDeciders(d draft, errout io.Writer) []string {
 	if d.root == "" {
-		return d.project + "-master"
+		return []string{d.project + "-master"}
 	}
 	files, err := readFrozenFiles()
+	var root string
 	if err == nil {
-		var want, master string
-		if want, err = normalizedRoot(d.root); err == nil {
-			if master, err = files.masterName(want, errout); err == nil {
-				return master
-			}
-		}
+		root, err = normalizedRoot(d.root)
 	}
-	fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
-	return filepath.Base(d.root) + "-master"
+	var names []string
+	for _, folder := range []string{root, filepath.Dir(root)} {
+		var name string
+		if err == nil {
+			name, err = files.masterName(folder, errout)
+		}
+		names = append(names, name)
+	}
+	if err != nil {
+		fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
+		return []string{filepath.Base(d.root) + "-master"}
+	}
+	return names
 }
 
 func logDespite(d draft, o options, errout io.Writer) {
@@ -680,12 +689,13 @@ func (d *draft) save() error {
 	return writeTask(d.file, d.written)
 }
 
-// removeOldDrafts drops what nobody came back for.
-func removeOldDrafts(dir string, errout io.Writer) {
+// removeOldDrafts drops what nobody came back for; kept is the draft of this run.
+func removeOldDrafts(kept string, errout io.Writer) {
+	dir := filepath.Dir(kept)
 	entries, err := os.ReadDir(dir)
 	for _, entry := range entries {
 		info, ierr := entry.Info()
-		if ierr == nil && time.Since(info.ModTime()) > keptDraftAge {
+		if ierr == nil && entry.Name() != filepath.Base(kept) && time.Since(info.ModTime()) > keptDraftAge {
 			ierr = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 		if ierr != nil && !errors.Is(ierr, os.ErrNotExist) { // another tk may have removed it
@@ -831,7 +841,7 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		_, code := create(o)
 		return code
 	}
-	removeOldDrafts(filepath.Dir(d.file), errout)
+	removeOldDrafts(d.file, errout)
 	if code := refuseTakenNameLocked(dir, o.id, errout); code != 0 {
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code

@@ -670,10 +670,18 @@ func TestReturnedDraftIsCorrectedInItsFile(t *testing.T) {
 	}
 }
 
+func TestTextAboveTheFirstHeadingGoesToTheTicket(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	w.write(path, "# T\n\nABOVE\n\n## Что сделать\nBELOW\n\n## Приёмка\ncheck\n")
+	w.run(0, "new", "task", "--text", path)
+	w.wantIn(w.ticket("task"), "ABOVE", "BELOW")
+}
+
 func TestSpellingsOfAnAnswer(t *testing.T) {
 	for note, closes := range map[string]bool{
 		"ответ: blue": true, "Ответ : blue": true, "**ответ:** blue": true, "**Ответ**: blue": true,
-		"ответ на вопрос 1: blue": false, // the others would close with it
+		"ответ на вопрос 1: blue":  false, // the others would close with it
 		"ответ ещё не пришёл, жду": false, "ответ жду завтра: спросил": false, "в ответ: blue": false, "ответственный: author": false,
 	} {
 		body := "- 2026-01-01 10:01 note — tk: " + markQuestion + " [000000000000] — s\n      вопрос админу: Q\n- 2026-01-01 10:02 note — author: " + note + "\n"
@@ -765,6 +773,13 @@ func TestAnyoneButTheOpenerDecidesAtStart(t *testing.T) {
 	w.run(exitNone, "start", "task", "--by", "worker", "--despite", "worker: the one who does the work")
 	w.session("demo-master")
 	w.run(0, "start", "task", "--despite", "demo-master: the master of the project takes the ticket itself")
+	w.put("led", "work", "")
+	w.session("keeper")
+	w.run(exitDraft, "start", "led")
+	w.run(exitNone, "start", "led", "--despite", "keeper: no table names him")
+	w.must(os.MkdirAll(filepath.Join(w.home, ".config", "cl"), 0o755))
+	w.write(filepath.Join(w.home, ".config", "cl", "names.tsv"), "~/git\tkeeper\n")
+	w.run(0, "start", "led", "--despite", "keeper: the admin takes the ticket himself")
 	w.session("author")
 	for _, args := range [][]string{{"--despite", "author: mine"}, {"--by", "worker", "--despite", "worker: mine"}} {
 		w.run(exitNone, append([]string{"start", "nobody"}, args...)...)
@@ -958,6 +973,9 @@ func TestOldDraftsAreRemoved(t *testing.T) {
 		}
 	}
 	w.create(exitDraft, "new")
+	named := w.drafts("*-recent.*.md")[0]
+	w.must(os.Chtimes(named, time.Time{}, time.Now().AddDate(0, 0, -31)))
+	w.run(exitDraft, "new", "recent", "--text", named)
 	if got := []int{len(w.drafts("*-old.*")), len(w.drafts("*-recent.*")), len(w.drafts("*-new.*"))}; !slices.Equal(got, []int{0, 2, 2}) {
 		t.Fatalf("files left of the old, recent and new drafts: %v", got)
 	}
