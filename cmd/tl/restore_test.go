@@ -21,10 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/transcriptdb"
-
-	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 // heldSet is a restorer over files given as content, the first path the transcript.

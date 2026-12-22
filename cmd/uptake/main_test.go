@@ -13,12 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waits"
 	"github.com/aiseeq/akit/v2/transcriptdb"
-
-	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
