@@ -222,7 +222,7 @@ func TestGraftAdmitted(t *testing.T) {
 func TestKilled(t *testing.T) {
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") {
+	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") || strings.Contains(out, "without the mutant") {
 		t.Fatalf("got %d %q", code, out)
 	}
 	f.unchanged(t)
@@ -403,8 +403,17 @@ func TestKilledBesideRedTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") {
+	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") || !strings.Contains(out, "\nfail without the mutant too: TestAARed (") {
 		t.Fatalf("got %d %q", code, out)
+	}
+	spec := filepath.Join(f.dir, "spec")
+	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n<<<<<<< SEARCH\na + b\n=======\na * b\n>>>>>>> REPLACE\n"
+	if err := os.WriteFile(spec, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, code = f.run(t, "-F", spec, "--", "./...")
+	if code != 0 || strings.Count(out, " killed: ") != 2 || strings.Count(out, "TestAARed") != 1 {
+		t.Fatalf("two mutants: got %d %q", code, out)
 	}
 	f.unchanged(t)
 }

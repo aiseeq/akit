@@ -35,6 +35,7 @@ The baseline run and each mutant test run go under graft exec --heavy, so mut it
 Output: killed (the mutant fails a test), survived (tests pass; skipped ones are
 named, and a survivor whose only passes were parents of skipped subtests says so),
 or error (also when every test that ran was skipped, with the reason).
+Tests that fail without the mutant do not count for it and are named once, after the first killed mutant.
 Exit: 0 all killed, 1 at least one survived, 2 an error; 130/143/129 on
 SIGINT/SIGTERM/SIGHUP. Build errors are included in the verdict, up to 5 lines.
 The tests run without go test's own time limit unless -timeout is given, here or in GOFLAGS;
@@ -297,13 +298,17 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigc)
 	var baseline *verdict
-	survived, hadError := false, false
+	survived, hadError, redNamed := false, false, false
 	for _, e := range edits {
 		v, line := mutant(graft, e, jsonArgs, &baseline, sigc)
 		if len(edits) > 1 {
 			fmt.Fprintf(stdout, "%s:%d %s\n", e.Files[0], line, v.text)
 		} else {
 			fmt.Fprintln(stdout, v.text)
+		}
+		if v.killed && baseline != nil && len(baseline.failures) > 0 && !redNamed {
+			fmt.Fprintf(stdout, "fail without the mutant too: %s\n", failureNames(baseline.failures))
+			redNamed = true
 		}
 		if v.code == exitInterrupt || v.code == exitTerminate || v.code == exitHangup {
 			return v.code
@@ -546,6 +551,18 @@ func baselineCheck(result verdict, graft []string, args []string, baseline **ver
 		return verdict{text: text, killed: true, failures: novel}
 	}
 	return verdictOf("error: fails without the mutant: "+b.text, 2, false)
+}
+
+// failureNames lists the failed tests with their packages; a package that failed outside a test goes by its name.
+func failureNames(failures []failure) string {
+	names := make([]string, len(failures))
+	for i, f := range failures {
+		names[i] = f.packageName
+		if f.testName != "" {
+			names[i] = fmt.Sprintf("%s (%s)", f.testName, f.packageName)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func hasFailure(failures []failure, want failure) bool {
