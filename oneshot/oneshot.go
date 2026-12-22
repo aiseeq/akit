@@ -50,6 +50,7 @@ type Request struct {
 	// Ошибка записи обрывает вызов, и Ask возвращает её.
 	Stream io.Writer
 	// Stderr — куда писать stderr CLI по мере появления; причина сбоя из него остаётся и в ошибке. nil — никуда.
+	// Ошибка записи — как у Stream.
 	Stderr io.Writer
 	// Run запускает готовую команду и ждёт её конца, как cmd.Run: вызывающий может записать процесс у себя до ожидания.
 	// Команда — лидер своей группы процессов; менять её поля нельзя. nil — cmd.Run.
@@ -122,11 +123,13 @@ func Ask(ctx context.Context, req Request) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
 		defer cancel()
 	}
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
 	if req.Stream != nil {
-		var cancel context.CancelCauseFunc
-		ctx, cancel = context.WithCancelCause(ctx)
-		defer cancel(nil)
-		req.Stream = &stream{to: req.Stream, cancel: cancel}
+		req.Stream = &stream{name: "Stream", to: req.Stream, abort: abort}
+	}
+	if req.Stderr != nil {
+		req.Stderr = &stream{name: "Stderr", to: req.Stderr, abort: abort}
 	}
 	tmp, err := os.MkdirTemp("", "oneshot-") // файлы вызова (инструкции, схема) и папка запуска по умолчанию
 	if err != nil {
@@ -460,10 +463,11 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	return stdout.Bytes(), strings.TrimSpace(stderr.String()), err
 }
 
-// stream пишет в Request.Stream и обрывает вызов на ошибке записи: сам CLI о ней не узнает, пока не напишет ещё.
+// stream пишет в Request.Stream или Request.Stderr и обрывает вызов на ошибке записи: сам CLI о ней не узнает, пока не напишет ещё.
 type stream struct {
-	to     io.Writer
-	cancel context.CancelCauseFunc
+	name  string
+	to    io.Writer
+	abort context.CancelCauseFunc
 }
 
 func (s *stream) Write(p []byte) (int, error) {
@@ -472,15 +476,18 @@ func (s *stream) Write(p []byte) (int, error) {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
-		err = &streamError{err}
-		s.cancel(err)
+		err = &streamError{s.name, err}
+		s.abort(err)
 	}
 	return n, err
 }
 
-type streamError struct{ err error }
+type streamError struct {
+	name string
+	err  error
+}
 
-func (e *streamError) Error() string { return "write to Stream: " + e.err.Error() }
+func (e *streamError) Error() string { return "write to " + e.name + ": " + e.err.Error() }
 func (e *streamError) Unwrap() error { return e.err }
 
 // cliError — сбой запуска CLI с его причиной, уже сокращённой вызывающим.

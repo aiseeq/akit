@@ -252,6 +252,19 @@ func TestStreamErrorStopsTheCall(t *testing.T) {
 	}
 }
 
+// The answer of the model does not hide that the caller did not get the stderr, whatever the exit code.
+func TestStderrErrorIsNotARefusal(t *testing.T) {
+	broken := errors.New("no space left")
+	for _, code := range []string{"0", "1"} {
+		cli := script(t, `echo "bwrap: no such file" >&2; echo '{"type":"result","is_error":true,"result":"limit"}'; exit `+code)
+		_, err := Ask(context.Background(), Request{Model: "opus", CLI: cli, Input: "x", Stderr: failingWriter{broken}, Approved: approved(t)})
+		var refusal *Refusal
+		if !errors.Is(err, broken) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "write to Stderr") {
+			t.Errorf("code %s: err %v", code, err)
+		}
+	}
+}
+
 func TestRunAndStderrOfTheCaller(t *testing.T) {
 	fakeFailing(t, "codex", "", "bwrap: no such file")
 	var stderr bytes.Buffer
