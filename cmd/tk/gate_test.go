@@ -391,11 +391,15 @@ func TestDoneByFullReferenceGatesCallerWorktree(t *testing.T) {
 		t.Run(fmt.Sprintf("bare=%t", bare), func(t *testing.T) {
 			r := newGateRepo(t, gateTicket, "test ! -e broken\n")
 			base := filepath.Dir(r.root)
-			repo, project, wt := r.root, r.root, filepath.Join(base, "wt")
+			t.Setenv("HOME", base) // git/proj/change names ~/git/proj
+			project, wt := filepath.Join(base, "git", "proj"), filepath.Join(base, "wt")
+			repo := project
 			if bare {
-				repo, project = filepath.Join(base, "bare.git"), filepath.Join(base, "bare")
+				repo = filepath.Join(base, "bare.git")
 				gitTest(t, r.root, "clone", "-q", "--bare", r.root, repo)
 				gitTest(t, repo, "worktree", "add", "-q", project, "main")
+			} else {
+				gitTest(t, r.root, "clone", "-q", r.root, project)
 			}
 			gitTest(t, repo, "worktree", "add", "-q", wt, "-b", "feature")
 			writeTestFile(t, filepath.Join(wt, "broken"), "x\n")
@@ -404,8 +408,7 @@ func TestDoneByFullReferenceGatesCallerWorktree(t *testing.T) {
 				t.Helper()
 				t.Chdir(from)
 				var out, errOut bytes.Buffer
-				id := "../" + filepath.Base(project) + "/change"
-				code := run(options{cmd: "done", id: id, by: "reviewer", check: "synthetic check"}, &out, &errOut)
+				code := runMain([]string{"done", "git/proj/change", "--by", "reviewer", "--check", "synthetic check"}, time.Now(), &out, &errOut)
 				return code, errOut.String()
 			}
 			if code, stderr := done(filepath.Join(wt, "docs")); code == 0 || strings.Contains(read(t, ticket), "Статус: готово") {
