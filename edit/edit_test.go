@@ -196,11 +196,50 @@ func TestCreateBesideOtherEdits(t *testing.T) {
 	}
 }
 
+// One file has one place in a plan however it is named, also from a directory entered by a link.
+func TestCreateTwiceByAnotherPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(root, "link"))
+	if err := os.WriteFile("empty", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("full", []byte("a b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) Edit { return Edit{Files: []string{name}, New: "x", Want: 1, Create: true} }
+	for _, file := range []string{"empty", "missing"} {
+		for _, other := range []string{filepath.Join(root, "real", file), filepath.Join(root, "link", file), "../link/" + file, "../real/" + file} {
+			for _, edits := range [][]Edit{{create(file), create(other)}, {create(other), create(file)}} {
+				if _, err := Build(edits); err == nil {
+					t.Errorf("%s and %s: both created", edits[0].Files[0], edits[1].Files[0])
+				}
+			}
+		}
+	}
+	plan, err := Build([]Edit{{Files: []string{"full"}, Old: "a", New: "A", Want: 1}, {Files: []string{filepath.Join(root, "real", "full")}, Old: "b", New: "B", Want: 1}, create("../beside")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Write(); err != nil {
+		t.Fatal(err)
+	}
+	if full, beside := readFile(t, "full"), readFile(t, filepath.Join(root, "beside")); full != "A B" || beside != "x" {
+		t.Errorf("full %q, beside %q", full, beside)
+	}
+}
+
 func TestParseSpecGluedDivider(t *testing.T) {
 	block := func(body string) string { return "a.go\n<<<<<<< SEARCH\n" + body + ">>>>>>> REPLACE\n" }
 	for body, want := range map[string][2]string{
 		"old\n=======\tnew\nmore\n": {"old", "\tnew\nmore"},
 		"old\n=======new\n":         {"old", "new"},
+		"old\n=======\tx === y\n":   {"old", "\tx === y"},
 	} {
 		edits, err := ParseSpec(strings.NewReader(block(body) + "\n" + block("x\n=======\ny\n")))
 		if err != nil || len(edits) != 2 || edits[0].Old != want[0] || edits[0].New != want[1] || edits[1].Old != "x" || edits[1].New != "y" {
@@ -211,7 +250,7 @@ func TestParseSpecGluedDivider(t *testing.T) {
 	if edits, err := ParseSpec(strings.NewReader(block("=======a\n=======\nb\n"))); err != nil || edits[0].Old != "=======a" || edits[0].New != "b" {
 		t.Errorf("both: %+v, %v", edits, err)
 	}
-	for _, body := range []string{"old\n=======a\n=======b\n", "old\n======= new\n", "old\n==========\nnew\n", "=======new\n", "old\nnew\n"} {
+	for _, body := range []string{"old\n=======a\n=======b\n", "old\n======= new\n", "old\n==========\nnew\n", "name value\n=======+=======\nfoo bar\n========\nname,value\n", "name\tvalue\n=======\t=====\nfoo\tbar\n", "=======new\n", "old\nnew\n"} {
 		if edits, err := ParseSpec(strings.NewReader(block(body))); err == nil {
 			t.Errorf("%q accepted: %+v", body, edits)
 		}

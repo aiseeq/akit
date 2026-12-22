@@ -186,11 +186,11 @@ func (p *specParser) searchLine(line, mark string) error {
 }
 
 // splitGlued делит блок без строки ======= там, где разделитель склеен с первой строкой нового текста:
-// «=======<код>». Такая строка должна быть одна; пробел или ещё один = после семи знаков — не она.
+// «=======<код>». Такая строка должна быть одна; пробел или ещё один = после семи знаков и граница таблицы — не она.
 func (p *specParser) splitGlued() bool {
 	at := -1
 	for i, line := range p.oldBuf {
-		if rest, ok := strings.CutPrefix(line, markDivider); ok && rest != "" && rest[0] != '=' && rest[0] != ' ' {
+		if rest, ok := strings.CutPrefix(line, markDivider); ok && rest != "" && rest[0] != '=' && rest[0] != ' ' && strings.Trim(rest, "=+|- \t") != "" {
 			if at >= 0 {
 				return false
 			}

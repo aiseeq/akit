@@ -106,7 +106,7 @@ func (p *Plan) load(name string) (*file, error) {
 	if f, ok := p.files[name]; ok {
 		return f, nil
 	}
-	path, err := filepath.EvalSymlinks(name)
+	path, err := onDisk(name)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", name, err)
 	}
@@ -138,7 +138,7 @@ func (p *Plan) loadForCreate(name string) (*file, error) {
 	if base == "" || base == "." || base == ".." {
 		return nil, fmt.Errorf("%s: not a regular file", name)
 	}
-	dir, err := filepath.EvalSymlinks(cmp.Or(dir, "."))
+	dir, err := onDisk(cmp.Or(dir, "."))
 	if err != nil {
 		return nil, fmt.Errorf("parent of %s: %w", name, err)
 	}
@@ -160,6 +160,23 @@ func (p *Plan) loadForCreate(name string) (*file, error) {
 	}
 	p.add(name, f)
 	return f, nil
+}
+
+// onDisk — единственный путь существующего файла или папки: абсолютный и без ссылок. filepath.Abs тут не годится:
+// текущую папку он берёт из $PWD, где может стоять ссылка.
+func onDisk(name string) (string, error) {
+	path, err := filepath.EvalSymlinks(name)
+	if err != nil || filepath.IsAbs(path) {
+		return path, err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if wd, err = filepath.EvalSymlinks(wd); err != nil {
+		return "", err
+	}
+	return filepath.Join(wd, path), nil
 }
 
 // existing — снимок обычного файла без содержимого.
