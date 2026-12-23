@@ -162,8 +162,6 @@ func TestInstructionFragmentFilteringAndDeduplication(t *testing.T) {
 		"---\nid: casededupe header\n---\n- rule casededupe BUILT\n")
 	write(t, filepath.Join(home, ".claude", "codex", "frag", "plain", "separator.md"),
 		"- rule before separatorbody\n---\n- rule after separatorbody\n")
-	write(t, filepath.Join(home, ".claude", "codex", "frag", ".claude-decisions.md", "decision.md"),
-		"---\nid: zqd5 header\n---\n- rule zqd5 already in decisions\n")
 	write(t, filepath.Join(home, ".claude", "codex", "frag", ".claude-CLAUDE.md", "record.md"),
 		"---\nid: zqe5 header\nзапись: true\n---\n- rule zqe5 record only\n")
 	write(t, filepath.Join(home, ".claude", "codex", "frag", ".claude-CLAUDE.md", "unique.md"),

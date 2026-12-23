@@ -12,12 +12,11 @@ import (
 
 type runNeedle [][]string
 
-// newRunFilter возвращает литералы, хотя бы один из которых обязателен для совпадения.
-// Если это нельзя доказать для всех альтернатив, предфильтр не применяется.
+// newRunFilter extracts literals required for a match, or disables prefiltering when that cannot be proven.
 func newRunFilter(re *regexp.Regexp) ([]runNeedle, error) {
 	parsed, err := syntax.Parse(re.String(), syntax.Perl)
 	if err != nil {
-		return nil, fmt.Errorf("предфильтр отчётов: %w", err)
+		return nil, fmt.Errorf("query prefilter: %w", err)
 	}
 	return requiredRunLiterals(parsed), nil
 }
@@ -91,8 +90,7 @@ func runNeedleSize(needle runNeedle) int {
 	return size
 }
 
-// runLiteralVariants сворачивает обязательный литерал по Unicode SimpleFold. RuneError разделяет литерал:
-// regexp видит его и в некорректных байтах UTF-8, которые нельзя искать как буквальную кодировку этой руны.
+// runLiteralVariants folds required literals. RuneError splits literals because regexp matches it in invalid UTF-8.
 func runLiteralVariants(runes []rune) runNeedle {
 	var needle runNeedle
 	var part strings.Builder
@@ -228,72 +226,6 @@ func runMayMatch(data string, literals []runNeedle) bool {
 			}
 		}
 		if found {
-			return true
-		}
-	}
-	return false
-}
-
-// runMayMatchASCII rejects lines that lack a required ASCII literal before Unicode
-// folding. Non-ASCII literals are left to runMayMatch, so this filter cannot reject
-// a possible Unicode case-fold match.
-func runMayMatchASCII[T string | []byte](data T, literals []runNeedle) bool {
-	for _, needle := range literals {
-		possible := true
-		for _, variants := range needle {
-			allASCII := true
-			found := false
-			for _, variant := range variants {
-				if !safeFoldedASCII(variant) {
-					allASCII = false
-					break
-				}
-				if containsFoldedASCII(data, variant) {
-					found = true
-				}
-			}
-			if allASCII && !found {
-				possible = false
-				break
-			}
-		}
-		if possible {
-			return true
-		}
-	}
-	return false
-}
-
-func safeFoldedASCII(text string) bool {
-	for _, r := range text {
-		if r >= utf8.RuneSelf {
-			return false
-		}
-		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-			if next >= utf8.RuneSelf {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func containsFoldedASCII[T string | []byte](text T, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(text); i++ {
-		j := 0
-		for ; j < len(needle); j++ {
-			a, b := text[i+j], needle[j]
-			if a >= 'a' && a <= 'z' {
-				a -= 'a' - 'A'
-			}
-			if a != b {
-				break
-			}
-		}
-		if j == len(needle) {
 			return true
 		}
 	}

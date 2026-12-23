@@ -65,7 +65,7 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
-func TestRunSectionsKeepsReportOrder(t *testing.T) {
+func TestRunSectionsKeepsSectionOrder(t *testing.T) {
 	var r report
 	first := r.section("first")
 	second := r.section("second")
@@ -95,38 +95,24 @@ func TestRunSectionsKeepsReportOrder(t *testing.T) {
 	}
 }
 
+// The programs of two sections wait for each other: one after the other, the first would give up.
 func TestRunStartsSectionsConcurrently(t *testing.T) {
-	home := t.TempDir()
-	started := make(chan struct{}, 2)
-	ready := make(chan struct{})
-	var calls atomic.Int32
-	var timedOut atomic.Bool
-	runSectionAttemptHook = func(name string) {
-		if name != "decisions" && name != "said" {
-			return
-		}
-		started <- struct{}{}
-		if calls.Add(1) == 2 {
-			close(ready)
-		}
-		select {
-		case <-ready:
-		case <-time.After(2 * time.Second):
-			timedOut.Store(true)
+	home, meet := t.TempDir(), t.TempDir()
+	bin := filepath.Join(home, ".claude/improve/bin")
+	for name, other := range map[string]string{"daydigest": "inventory", "inventory": "daydigest"} {
+		path := filepath.Join(bin, name)
+		write(t, path, fmt.Sprintf("#!/bin/sh\n: > '%s/%s'\nn=0\nuntil [ -e '%s/%s' ]; do\n n=$((n+1)); [ $n -gt 60 ] && exit 9\n sleep 0.05\ndone\n", meet, name, meet, other))
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { runSectionAttemptHook = nil })
-	q, err := newQuery([]string{"needle"})
-	if err != nil {
-		t.Fatal(err)
+	if out := runPrior(t, home, "needle"); strings.Contains(out, "exit status") || strings.Contains(out, "упала") {
+		t.Errorf("a section waited for another one:\n%s", out)
 	}
-	var out bytes.Buffer
-	run(q, home, &out)
-	if got := len(started); got != 2 {
-		t.Fatalf("only %d sections reached the hook", got)
-	}
-	if timedOut.Load() {
-		t.Fatal("run did not start both sections concurrently")
+	for _, name := range []string{"daydigest", "inventory"} {
+		if _, err := os.Stat(filepath.Join(meet, name)); err != nil {
+			t.Errorf("%s did not run: %v", name, err)
+		}
 	}
 }
 
@@ -141,41 +127,23 @@ func TestSources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(t, filepath.Join(c, "decisions.md"), "# Решения\n- 01.02 akit — набор утилит\n- другое\n")
-	write(t, filepath.Join(c, "improve/state/backlog.md"), "- ждёт: замер akit\n")
-	write(t, filepath.Join(c, "improve/state/declined.md"), "- нет\n")
-	write(t, filepath.Join(c, "improve/runs/2026-10-24/a.md"), "x\nAKIT старый\n")
-	write(t, filepath.Join(c, "improve/runs/2026-10-25/b.md"), "akit свежий\nakit ещё\n")
-	write(t, filepath.Join(c, "user-replies.md"), "# Журнал\n\n### 2026-10-25T10:00 · ~/git/akit\nв ответ на: Собрать?\nсобрать в akit\n\n"+
-		"### 2026-10-25T11:00 · ~/git/akit\nв ответ на: про akit?\nда\n")
-	out := runPrior(t, home, "akit")
-
-	if got := sectionOf(out, "журнал решений"); len(got) != 1 || got[0] != "2:- 01.02 akit — набор утилит" {
-		t.Errorf("решения: %q", got)
+	write(t, filepath.Join(c, "improve/state/experiments.tsv"), "probe\tneedle\n")
+	write(t, filepath.Join(c, "improve/state/approved.md"), "approved needle\n")
+	write(t, filepath.Join(c, "said.tsv"), "")
+	write(t, filepath.Join(c, "user-replies.md"), "# Journal\n\n### 2026-10-25T10:00 · ~/git/x\nneedle reply\n")
+	out := runPrior(t, home, "needle")
+	if got := sectionOf(out, "пробы"); len(got) != 2 || got[0] != "experiments.tsv:1:probe\tneedle" || got[1] != "approved.md:1:approved needle" {
+		t.Errorf("state: %q", got)
 	}
-	if got := sectionOf(out, "пробы"); len(got) != 1 || got[0] != "backlog.md:1:- ждёт: замер akit" {
-		t.Errorf("пробы: %q", got)
-	}
-	if got := sectionOf(out, "отчёты"); len(got) != 2 || got[0] != "2026-10-25/b.md: akit свежий" || got[1] != "2026-10-24/a.md: AKIT старый" {
-		t.Errorf("отчёты: %q", got)
-	}
-	want := []string{
-
-		"### 2026-10-25T10:00 · ~/git/akit", "  в ответ на: Собрать?", "  собрать в akit",
-		"### 2026-10-25T11:00 · ~/git/akit", "  в ответ на: про akit?", "  да",
-	}
-	if got := sectionOf(out, "реплики"); got[0] != "(daydigest не дописал журнал - он может отставать: exit status 8)" || strings.Join(got[1:], "\n") != strings.Join(want, "\n") {
-		t.Errorf("реплики:\n%s", strings.Join(got, "\n"))
+	if got := sectionOf(out, "реплики"); len(got) != 3 || got[0] != "(daydigest не дописал журнал - он может отставать: exit status 8)" || got[2] != "  needle reply" {
+		t.Errorf("replies: %q", got)
 	}
 	if got := sectionOf(out, "механизмы"); len(got) != 2 || got[0] != "(сверка карточек упала или не уложилась в 5s - статусы ниже могут отставать: exit status 7)" || got[1] != "(нет карточек)" {
-		t.Errorf("механизмы без inventory и карточек: %q", got)
+		t.Errorf("mechanisms without inventory and cards: %q", got)
 	}
-	nothing := runPrior(t, home, "нигде")
-	if got := sectionOf(nothing, "журнал решений"); len(got) != 0 {
-		t.Errorf("пустой раздел напечатан отдельно: %q", got)
-	}
-	if last := lastLine(nothing); !strings.HasPrefix(last, "== пусто: ") || !strings.Contains(last, "журнал решений") {
-		t.Errorf("последняя строка без перечня пустых разделов: %q", last)
+	nothing := runPrior(t, home, "absent")
+	if !strings.Contains(lastLine(nothing), "пробы и очереди ночного разбора") || !strings.Contains(lastLine(nothing), "снятые правила") {
+		t.Errorf("empty sections not grouped at end: %q", lastLine(nothing))
 	}
 }
 
@@ -188,6 +156,7 @@ func lastLine(out string) string {
 // начинается с находки, пометки — после неё, пустые — одной строкой в конце.
 func TestHitsBeforeEmptySections(t *testing.T) {
 	home := t.TempDir()
+	write(t, filepath.Join(home, ".claude/said.tsv"), "")
 	write(t, filepath.Join(home, ".claude/user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\n  находка про ключслово\n")
 	out := runPrior(t, home, "ключслово")
 	lines := strings.Split(strings.TrimLeft(out, "\n"), "\n")
@@ -198,35 +167,10 @@ func TestHitsBeforeEmptySections(t *testing.T) {
 		t.Errorf("находки нет в первых строках:\n%s", out)
 	}
 	last := lastLine(out)
-	for _, name := range []string{"журнал решений", "пробы и очереди ночного разбора"} {
+	for _, name := range []string{"сказанное", "пробы и очереди ночного разбора"} {
 		if !strings.Contains(last, name) {
 			t.Errorf("в строке пустых нет %q: %q", name, last)
 		}
-	}
-	if got := sectionOf(out, "журнал решений"); len(got) != 0 {
-		t.Errorf("пустой раздел напечатан отдельно: %q", got)
-	}
-}
-
-func TestRunsSelectionAndTruncation(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, ".claude/improve/runs")
-	for _, day := range []string{"2026-10-28", "2026-10-27", "2026-10-26"} {
-		for _, name := range []string{"a", "b", "c", "d"} {
-			write(t, filepath.Join(dir, day, name+".md"), "слово "+name+"\n")
-		}
-	}
-
-	got := sectionOf(runPrior(t, home, "слово"), "отчёты")
-	want := []string{
-		"2026-10-28/d.md: слово d", "2026-10-28/c.md: слово c", "2026-10-28/b.md: слово b",
-		"2026-10-28/a.md: слово a", "2026-10-27/d.md: слово d", "2026-10-27/c.md: слово c",
-		"2026-10-27/b.md: слово b", "2026-10-26/d.md: слово d", "2026-10-26/c.md: слово c",
-		"2026-10-26/b.md: слово b",
-		"… ещё 2 с совпадением, старейший: 2026-10-26/a.md",
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("отчёты:\n%s", strings.Join(got, "\n"))
 	}
 }
 
@@ -333,7 +277,7 @@ func TestSaid(t *testing.T) {
 // plain search.
 func TestPhraseArgumentHint(t *testing.T) {
 	home := t.TempDir()
-	write(t, filepath.Join(home, ".claude", "decisions.md"), "# журнал\n- старый секрет клиента удалить позже\n")
+	write(t, filepath.Join(home, ".claude", "user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\nстарый секрет клиента удалить позже\n")
 	out := runPrior(t, home, "старый секрет клиента OAuth удалить")
 	if !strings.HasPrefix(out, "prior: «старый секрет клиента OAuth удалить» — один аргумент из 5 слов") {
 		t.Errorf("no phrase hint at the top:\n%s", out)
@@ -931,34 +875,7 @@ func TestUnreadableSourcesDoNotUseCachedText(t *testing.T) {
 			t.Fatalf("cached journal hid source open error: %v", err)
 		}
 	})
-	t.Run("report", func(t *testing.T) {
-		t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
-		q, err := newQuery([]string{"needle"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "2026-01-01", "report.md")
-		write(t, path, "needle cached\n")
-		index := runIndexManifest{Version: runCacheVersion, Files: make(map[string]runIndexEntry)}
-		changed := atomic.Bool{}
-		contentReads := &runContentReads{entries: make(map[[16]byte]*runContentRead)}
-		_, entry, ok, err := matchRunFileCached(q, path, index, &changed, contentReads)
-		if err != nil || !ok {
-			t.Fatalf("warm source result=%v cache=%v err=%v", ok, entry, err)
-		}
-		index.Files[runIndexKey(path)] = entry
-		previous := openRunSource
-		openRunSource = func(got string) (int, error) {
-			if got == path {
-				return -1, fmt.Errorf("forced source open failure")
-			}
-			return previous(got)
-		}
-		t.Cleanup(func() { openRunSource = previous })
-		if _, _, _, err := matchRunFileCached(q, path, index, &changed, contentReads); err == nil || !strings.Contains(err.Error(), "forced source open failure") {
-			t.Fatalf("cached report hid source open error: %v", err)
-		}
-	})
+
 }
 
 func TestReadCachedRepliesReturnsSnapshotAfterRepeatedAppends(t *testing.T) {
@@ -1172,32 +1089,18 @@ func TestTranscriptScanRetriesPathInodeReplacement(t *testing.T) {
 	}
 }
 
-func TestQueryWithoutRequiredLiteralKeepsAllSections(t *testing.T) {
-	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
-	home := t.TempDir()
-	write(t, filepath.Join(home, ".claude", "decisions.md"), "decision 9876\n")
-	write(t, filepath.Join(home, ".claude", "improve", "runs", "2026-11-20", "report.md"), "build 12345 done\n")
-	write(t, filepath.Join(home, ".claude", "user-replies.md"), "### 2026-11-20T10:00:00Z lead\nномер 4711\n")
+func TestQueryWithoutRequiredLiteralKeepsRemainingSources(t *testing.T) {
 	q, err := newQuery([]string{"zebra", `\d{4}`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.runs != nil {
-		t.Fatalf("query with a regex lacking required literals retained partial filter: %#v", q.runs)
+	if q.required != nil {
+		t.Fatalf("query with a regex lacking required literals retained partial filter: %#v", q.required)
 	}
-	var output bytes.Buffer
-	run(q, home, &output)
-	unfiltered := q
-	unfiltered.runs = nil
-	var baseOutput bytes.Buffer
-	run(unfiltered, home, &baseOutput)
-	if output.String() != baseOutput.String() {
-		t.Fatalf("filtered query output differs from unfiltered output:\nfiltered:\n%s\nunfiltered:\n%s", output.String(), baseOutput.String())
-	}
-	for _, want := range []string{"decision 9876", "build 12345 done", "номер 4711"} {
-		if !strings.Contains(output.String(), want) {
-			t.Errorf("filtered output misses %q:\n%s", want, output.String())
-		}
+	data := []byte("zebra absent\nnumber 4711\n")
+	got := matchingLines(q, data)
+	if len(got) != 2 || got[0].text != "zebra absent" || got[1].text != "number 4711" {
+		t.Fatalf("shared matcher dropped a possible match: %+v", got)
 	}
 }
 

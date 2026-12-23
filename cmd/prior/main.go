@@ -1,7 +1,4 @@
-// prior — было ли это уже и что у нас уже есть: решения, механизмы, артефакты, память, пробы, бэклог, отчёты
-// ночного разбора и реплики пользователя одной командой. Запускается перед вопросом или предложением пользователю и
-// перед своим новым механизмом; итог — в строку «Искал: …». Источники — в ~/.claude: журнал решений, карточки
-// механизмов, память пространств и состояние ночного разбора (там же список опубликованных артефактов claude.ai).
+// prior — поиск по инструкциям, механизмам, памяти, пробам и репликам пользователя одной командой.
 // Программы разбора (inventory, daydigest) зовутся внешними по путям в ~/.claude/improve/bin: их код живёт в своём
 // репозитории.
 //
@@ -23,17 +20,16 @@ import (
 	"github.com/aiseeq/akit/v2/clihelp"
 )
 
-const usage = `prior — было ли это уже и что у нас уже есть: решения, инструкции, механизмы, артефакты, память, пробы, бэклог,
-отчёты ночного разбора и реплики.
+const usage = `prior — поиск по инструкциям, механизмам, артефактам, памяти, пробам и репликам.
 Запускать перед вопросом или предложением пользователю; итог - в строку «Искал: …».
 
 usage: prior <слово> [слово…] - слова темы, любое из них (регулярные выражения, без учёта регистра);
        берите разные формы и синонимы: prior компак compact 'окн[оа] сжатия' '300 ?тыс';
        аргумент в кавычках ищется одной фразой целиком: слова темы - отдельными аргументами
 
-Порядок вывода - по весу источника: журнал решений, сказанное пользователем (правила, решения и обещания дословно), инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и codex/frag),
+Порядок вывода - по весу источника: сказанное пользователем (правила, решения и обещания дословно), инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и codex/frag),
 снятые правила (архив разбора: место, причина, текст), механизмы (карточки наших инструментов), опубликованные артефакты claude.ai (по названию), память пространств (архив),
-пробы и очереди ночного разбора, его отчёты, реплики (свежие внизу). Сначала разделы с находками, затем разделы
+пробы и очереди ночного разбора, реплики (свежие внизу). Сначала разделы с находками, затем разделы
 с одними пометками (источник не прочитан), пустые - одной строкой «== пусто: …» в конце.
 
 Транскрипты prior ищет в базе загрузчика (как tl): база сбоит — файлы, с предупреждением в stderr; на машине без
@@ -47,7 +43,7 @@ const exitUsage = 2
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
 var machineHelp = func() clihelp.Help {
-	help := clihelp.NewRoot("prior", []string{"-h", "--help", "--help-json", "-i", "--ignore-case"}, []string{}, "args", "search prior decisions, instructions, mechanisms, artifacts, memory, experiments, backlog and replies")
+	help := clihelp.NewRoot("prior", []string{"-h", "--help", "--help-json", "-i", "--ignore-case"}, []string{}, "args", "search prior instructions, mechanisms, artifacts, memory, experiments and replies")
 	help.Commands[0].NoDashdash = true
 	help.Commands[0].NoEquals = true
 	return help
@@ -139,11 +135,9 @@ type query struct {
 	literalOnly bool
 	any         *regexp.Regexp
 	wordRuns    [][]runNeedle
-	// runs — литералы, без которых q.any не совпадёт; по ним отчёты отсеиваются до построчной проверки.
-	runs []runNeedle
-	// runsScan — сканер строк для runs, готовый к копированию (nil — runs так не ищутся).
-	runsScan      *lineScanner
-	runsScanTried bool
+	// required — literals required for q.any to match, used to skip lines that cannot match.
+	required     []runNeedle
+	requiredScan *lineScanner
 	// phrases — аргументы, где фраза из phraseWords слов и больше: каждый ищется одной фразой целиком, и слова
 	// темы, отданные одним аргументом в кавычках, молча не находят ничего.
 	phrases []string
@@ -187,9 +181,8 @@ func newQuery(words []string) (query, error) {
 		}
 	}
 	q.any = regexp.MustCompile("(?i)(?:" + strings.Join(words, ")|(?:") + ")") // каждое слово уже скомпилировалось
-	q.runs = queryRunFilter(words, q.wordRuns)
-	q.runsScan, _ = newLineScanner(q.runs)
-	q.runsScanTried = true
+	q.required = queryRunFilter(words, q.wordRuns)
+	q.requiredScan, _ = newLineScanner(q.required)
 	return q, nil
 }
 
@@ -216,7 +209,7 @@ func (q query) matchAnyFolded(text, folded string) bool {
 		}
 		return false
 	}
-	return matchFilteredFolded(q.any, q.runs, text, folded)
+	return matchFilteredFolded(q.any, q.required, text, folded)
 }
 
 // width — потолок строки вывода в рунах.
@@ -252,8 +245,6 @@ func runSections(tasks ...func()) {
 	}
 	workers.Wait()
 }
-
-var runSectionAttemptHook func(string)
 
 // Вид раздела по его строкам: пометки prior — строки в скобках, «(нет)» — ничего не нашлось.
 const (
@@ -304,8 +295,6 @@ func run(q query, home string, w io.Writer) {
 	}
 	s := sources(home)
 	var r report
-	b := r.section("журнал решений (~/.claude/decisions.md)")
-	decisions := b
 	saidBody := r.section("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до 10")
 	instructionsBody := r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", maxInstructionLines))
 	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", maxRemoved))
@@ -313,21 +302,9 @@ func run(q query, home string, w io.Writer) {
 	artifactsBody := r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", maxArtifacts))
 	memoriesBody := r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", maxMemories))
 	stateBody := r.section("пробы и очереди ночного разбора (~/.claude/improve/state)")
-	runsBody := r.section("отчёты ночного разбора (~/.claude/improve/runs), свежие сверху, до 3 за день, затем заполнение до 10 файлов")
 	repliesBody := r.section("реплики пользователя (~/.claude/user-replies.md), до 8")
 	runSections(
 		func() {
-			if runSectionAttemptHook != nil {
-				runSectionAttemptHook("decisions")
-			}
-			if !grepReport(decisions, q, s.decisions, "") {
-				fmt.Fprintln(decisions, "(нет)")
-			}
-		},
-		func() {
-			if runSectionAttemptHook != nil {
-				runSectionAttemptHook("said")
-			}
 			said(saidBody, q, s.said)
 		},
 		func() { instructions(instructionsBody, q, s.instructionRoots, home, s.instructionNotes) },
@@ -346,7 +323,6 @@ func run(q query, home string, w io.Writer) {
 				fmt.Fprintln(stateBody, "(нет)")
 			}
 		},
-		func() { runs(runsBody, q, s.runs) },
 		func() { replies(repliesBody, q, s) },
 	)
 	r.print(w)
@@ -354,11 +330,11 @@ func run(q query, home string, w io.Writer) {
 
 // paths — где prior ищет и какие программы разбора зовёт.
 type paths struct {
-	decisions, said, removed, mechanisms, state, runs, replies string
-	artifacts, projects                                        string
-	inventory, daydigest                                       string
-	instructionRoots                                           []instructionRoot
-	instructionNotes                                           []string
+	said, removed, mechanisms, state, replies string
+	artifacts, projects                       string
+	inventory, daydigest                      string
+	instructionRoots                          []instructionRoot
+	instructionNotes                          []string
 }
 
 const maxInstructionLines = 40
@@ -367,12 +343,10 @@ func sources(home string) paths {
 	c := home + "/.claude"
 	roots, instructionNotes := instructionRoots(home)
 	return paths{
-		decisions:        c + "/decisions.md",
 		said:             c + "/said.tsv",
 		removed:          c + "/improve/state/removed-rules.md",
 		mechanisms:       c + "/improve/mechanisms",
 		state:            c + "/improve/state",
-		runs:             c + "/improve/runs",
 		replies:          c + "/user-replies.md",
 		artifacts:        c + "/improve/state/artifacts.tsv",
 		projects:         c + "/projects",
@@ -384,7 +358,7 @@ func sources(home string) paths {
 }
 
 // stateFiles — пробы и очереди ночного разбора, по весу.
-var stateFiles = []string{"experiments.tsv", "backlog.md", "approved.md", "declined.md", "project-queue.md", "workarounds.md"}
+var stateFiles = []string{"experiments.tsv", "approved.md", "declined.md", "project-queue.md"}
 
 // grepReport — grepFile, а ошибка чтения — строкой в выводе: молчание читалось бы как «не было».
 func grepReport(w io.Writer, q query, path, prefix string) bool {
@@ -404,7 +378,7 @@ func grepFile(w io.Writer, q query, path, prefix string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("не прочитался: %w", err)
 	}
-	matches := matchingLines(q, data, nil)
+	matches := matchingLines(q, data)
 	for _, match := range matches {
 		fmt.Fprintln(w, cut(fmt.Sprintf("%s%d:%s", prefix, match.number, match.text)))
 	}
@@ -417,11 +391,8 @@ type queryLine struct {
 }
 
 // matchingLines is the shared file prefilter, line prefilter, and query matcher.
-func matchingLines(q query, data []byte, filter []runNeedle) []queryLine {
-	if filter == nil {
-		filter = q.runs
-	}
-	scanner, scan := q.scannerFor(filter)
+func matchingLines(q query, data []byte) []queryLine {
+	scanner, scan := q.scanner()
 	var matches []queryLine
 	var folded []byte
 	newlines, counted := 0, 0
@@ -441,9 +412,9 @@ func matchingLines(q query, data []byte, filter []runNeedle) []queryLine {
 		}
 		line := data[at : at+lineEnd]
 		pass := true
-		if len(filter) > 0 {
+		if len(q.required) > 0 {
 			folded = appendFold(folded[:0], line)
-			pass = runMayMatchBytes(folded, filter)
+			pass = runMayMatchBytes(folded, q.required)
 		}
 		if pass && q.any.Match(line) {
 			matches = append(matches, queryLine{number: newlines + 1, text: string(line)})

@@ -13,11 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
-	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -333,220 +330,6 @@ func bestHits(hits []cardHit) []cardHit {
 	return best[:min(len(best), hitsPerCard)]
 }
 
-// maxRuns — сколько отчётов ночного разбора показывать, свежие сверху.
-const maxRuns = 10
-
-const maxRunsPerDay = 3
-
-type runMatch struct {
-	file int
-	path string
-	line string
-	day  string
-}
-
-// runs — отчёты ночного разбора с совпадением: путь от runs и первая совпавшая строка.
-func runs(w io.Writer, q query, dir string) {
-	files, walkErrors := runMarkdownFiles(dir)
-	for _, err := range walkErrors {
-		fmt.Fprintf(w, "(%v)\n", err)
-	}
-	slices.SortFunc(files, func(a, b string) int { return strings.Compare(b, a) }) // newest first; paths are unique
-
-	results := searchRunFiles(q, files, dir)
-	matches := runMatches(w, dir, files, results)
-	selected, shown := selectRuns(matches)
-	for i, m := range matches {
-		if selected[i] {
-			fmt.Fprintf(w, "%s: %s\n", strings.TrimPrefix(m.path, dir+"/"), cut(m.line))
-		}
-	}
-	if shown == 0 {
-		fmt.Fprintln(w, "(нет)")
-		return
-	}
-	if omitted := len(matches) - shown; omitted > 0 {
-		fmt.Fprintf(w, "… ещё %d с совпадением, старейший: %s\n", omitted, oldestOmitted(matches, selected, dir))
-	}
-}
-
-func runMatches(w io.Writer, dir string, files []string, results []runFileResult) []runMatch {
-	var matches []runMatch
-	prefix := dir + string(filepath.Separator)
-	for i, f := range files {
-		line, err := results[i].line, results[i].err
-		if err != nil {
-			fmt.Fprintf(w, "(%v)\n", err)
-			continue
-		}
-		if line == "" && !results[i].deferred {
-			continue
-		}
-		rel, ok := strings.CutPrefix(f, prefix)
-		if !ok {
-			rel, err = filepath.Rel(dir, f)
-			if err != nil {
-				fmt.Fprintf(w, "(путь отчёта не вычислился: %v)\n", err)
-				continue
-			}
-		}
-		day, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-		matches = append(matches, runMatch{file: i, path: f, line: line, day: day})
-	}
-	return matches
-}
-
-// runMarkdownFiles lists reports without sorting every directory. The result is sorted once by runs;
-// non-Markdown entries are inspected only as directory entries, never statted or opened as files.
-func runMarkdownFiles(root string) ([]string, []error) {
-	if files, ok, err := loadRunTree(root); err != nil {
-		return nil, []error{err}
-	} else if ok {
-		return files, nil
-	}
-	files, dirs, walkErrors := scanRunTreeSnapshot(root)
-	if len(walkErrors) == 0 {
-		saveRunTreeSnapshot(root, files, dirs)
-	}
-	return files, walkErrors
-}
-
-func scanRunMarkdownFiles(root string) ([]string, []error) {
-	files, _, errs := scanRunTreeSnapshot(root)
-	return files, errs
-}
-
-// matchRunFiles читает отчёты параллельно, сохраняя результаты в порядке входного списка.
-func matchRunFiles(q query, files []string, filter []runNeedle) []runFileResult {
-	results := make([]runFileResult, len(files))
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(len(files), runtime.GOMAXPROCS(0), 4) {
-		workers.Go(func() {
-			for i := range jobs {
-				results[i].line, results[i].err = firstMatchFiltered(q, files[i], filter)
-			}
-		})
-	}
-	for i := range files {
-		jobs <- i
-	}
-	close(jobs)
-	workers.Wait()
-	return results
-}
-
-type runFileResult struct {
-	deferred bool // exact match whose first line has not been loaded
-	line     string
-	err      error
-}
-
-func selectRuns(matches []runMatch) ([]bool, int) {
-	selected := make([]bool, len(matches))
-	perDay := make(map[string]int)
-	shown := 0
-	for i, m := range matches {
-		if shown == maxRuns {
-			break
-		}
-		if perDay[m.day] < maxRunsPerDay {
-			selected[i] = true
-			perDay[m.day]++
-			shown++
-		}
-	}
-	for i := range matches {
-		if shown == maxRuns {
-			break
-		}
-		if !selected[i] {
-			selected[i] = true
-			shown++
-		}
-	}
-	return selected, shown
-}
-
-func oldestOmitted(matches []runMatch, selected []bool, dir string) string {
-	for i := len(matches) - 1; i >= 0; i-- {
-		if !selected[i] {
-			return strings.TrimPrefix(matches[i].path, dir+"/")
-		}
-	}
-	return ""
-}
-
-// firstMatch — первая строка файла со словом, пусто — нет такой.
-func firstMatch(q query, path string) (string, error) {
-	return firstMatchFiltered(q, path, nil)
-}
-
-func firstMatchFiltered(q query, path string, filter []runNeedle) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("отчёт не прочитался: %w", err)
-	}
-	return firstMatchDataFiltered(q, data, filter), nil
-}
-
-func firstMatchDataFiltered(q query, data []byte, filter []runNeedle) string {
-	if filter == nil {
-		filter = q.runs
-	}
-	// Only lines the scanner cannot rule out are folded, one at a time into a reused buffer, and the scan
-	// stops at the first match.
-	scanner, scan := q.scannerFor(filter)
-	var folded []byte
-	for at := 0; at < len(data); {
-		if scan {
-			next, ok := scanner.nextLine(data, at)
-			if !ok {
-				return ""
-			}
-			at = next
-		}
-		end := bytes.IndexByte(data[at:], '\n')
-		if end < 0 {
-			end = len(data) - at
-		}
-		line := data[at : at+end]
-		var match bool
-		match, folded = firstMatchLineFolded(q, line, filter, folded[:0])
-		if match {
-			return string(line)
-		}
-		if at+end == len(data) {
-			break
-		}
-		at += end + 1
-	}
-	return ""
-}
-
-// firstMatchLineFolded reports whether line matches q; buf is scratch space for the folded line and is returned for reuse.
-func firstMatchLineFolded(q query, line []byte, filter []runNeedle, buf []byte) (bool, []byte) {
-	if q.literalOnly {
-		buf = appendFold(buf, line)
-		for _, literal := range q.literals {
-			if literal == "" || bytes.Contains(buf, []byte(literal)) {
-				return true, buf
-			}
-		}
-		return false, buf
-	}
-	if len(filter) > 0 && !runMayMatchASCII(line, filter) {
-		return false, buf
-	}
-	if len(filter) > 0 {
-		buf = appendFold(buf, line)
-		if !runMayMatchBytes(buf, filter) {
-			return false, buf
-		}
-	}
-	return q.any.Match(line), buf
-}
-
 // maxReplies — сколько совпавших реплик показывать.
 const maxReplies = 8
 
@@ -602,7 +385,7 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 			first = l
 		}
 		if !lines.mayMatch(lineAt) {
-			continue // the line cannot pass q.runs, so matchAnyFolded would reject it
+			continue // the line cannot pass q.required, so matchAnyFolded would reject it
 		}
 		folded := foldText(l)
 		if !q.matchAnyFolded(l, folded) {
@@ -623,7 +406,7 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 	return hits
 }
 
-// replyLineFilter tells which journal lines may pass q.runs, by the line scanner; without a scanner every line may.
+// replyLineFilter tells which journal lines may pass the shared query filter; without a scanner every line may.
 type replyLineFilter struct {
 	scanner   *lineScanner
 	scan      bool
@@ -632,11 +415,11 @@ type replyLineFilter struct {
 }
 
 func newReplyLineFilter(q query, raw []byte) *replyLineFilter {
-	scanner, scan := q.scannerFor(q.runs)
+	scanner, scan := q.scanner()
 	return &replyLineFilter{scanner: scanner, scan: scan, raw: raw, candidate: -2}
 }
 
-// mayMatch reports whether the line starting at lineAt may pass q.runs. Lines are asked in increasing order.
+// mayMatch reports whether the line starting at lineAt may pass the query filter. Lines are asked in increasing order.
 func (f *replyLineFilter) mayMatch(lineAt int) bool {
 	if !f.scan {
 		return true

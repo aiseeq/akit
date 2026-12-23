@@ -32,20 +32,12 @@ type scanLiteral struct {
 	seen  []int
 }
 
-// scannerFor returns a fresh scanner for filter, copying the template prepared by newQuery when filter is q.runs.
-func (q query) scannerFor(filter []runNeedle) (*lineScanner, bool) {
-	runs := len(filter) == len(q.runs) && len(filter) > 0 && &filter[0] == &q.runs[0]
-	if runs && q.runsScan != nil {
-		return q.runsScan.clone(), true
-	}
-	if runs && q.runsScanTried {
+// scanner returns a fresh scanner for the literals of the query, if they can be searched so.
+func (q query) scanner() (*lineScanner, bool) {
+	if q.requiredScan == nil {
 		return nil, false
 	}
-	template, ok := newLineScanner(filter)
-	if !ok {
-		return nil, false
-	}
-	return template.clone(), true
+	return q.requiredScan.clone(), true
 }
 
 // clone copies a template scanner with its own state for one text.

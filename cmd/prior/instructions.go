@@ -388,7 +388,7 @@ func instructionDocument(file instructionFile, home string, data []byte) (instru
 	if file.fragment {
 		originalLineCount := len(lines)
 		var skip bool
-		lines, skip = fragmentBody(lines, rel)
+		lines, skip = fragmentBody(lines)
 		if skip {
 			return instructionDoc{}, false, nil
 		}
@@ -506,10 +506,7 @@ func splitInstructionLines(data []byte) []instructionLine {
 	return lines
 }
 
-func fragmentBody(lines []instructionLine, path string) ([]instructionLine, bool) {
-	if strings.Contains("/"+path+"/", "/.claude-decisions.md/") {
-		return nil, true
-	}
+func fragmentBody(lines []instructionLine) ([]instructionLine, bool) {
 	if len(lines) == 0 || strings.TrimSpace(lines[0].text) != "---" {
 		return lines, false
 	}
@@ -564,7 +561,7 @@ func instructionMatches(q query, docs []instructionDoc, builtLines func(string) 
 			}
 			data = []byte(strings.Join(body, "\n"))
 		}
-		matches := matchingLines(q, data, q.runs)
+		matches := matchingLines(q, data)
 		for _, match := range matches {
 			lineIndex := match.number - 1
 			if lineIndex < 0 || lineIndex >= len(doc.lines) {

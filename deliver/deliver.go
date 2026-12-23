@@ -1,7 +1,7 @@
 // Package deliver кладёт сообщение в сокет сессии Claude Code
 // (/run/user/<uid>/cc-socks/<pid>.sock, путь — messagingSocketPath в реестре сессий)
 // тем же кадром, что шлёт SendMessage. Это обход: штатного способа написать в
-// сессию из своей программы у Claude Code нет (~/.claude/improve/state/workarounds.md).
+// сессию из своей программы у Claude Code нет.
 package deliver
 
 import (
