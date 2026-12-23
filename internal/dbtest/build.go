@@ -1,11 +1,12 @@
 package dbtest
 
 import (
-	"io/fs"
+	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -43,26 +44,49 @@ func moduleRoot(t testing.TB) string {
 	}
 }
 
-// readSources opens every file a build of the module can take: all but tests, their data and hidden folders.
+// readSources opens the sources of tlfeed and lists their folders: a new file is a new input too.
 func readSources(t testing.TB, root string) {
 	t.Helper()
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	folders := map[string]bool{}
+	for _, path := range tlfeedSources(t, root) {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatalf("read the sources of tlfeed: %v", err)
 		}
-		if d.IsDir() {
-			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "docs" || d.Name() == "bin") {
-				return filepath.SkipDir
+		if folder := filepath.Dir(path); !folders[folder] {
+			folders[folder] = true
+			if _, err := os.ReadDir(folder); err != nil {
+				t.Fatalf("read the sources of tlfeed: %v", err)
 			}
-			return nil
 		}
-		if !d.Type().IsRegular() || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		_, err = os.ReadFile(path)
-		return err
-	})
-	if err != nil {
-		t.Fatalf("read the sources of tlfeed: %v", err)
 	}
+}
+
+// tlfeedSources names every file of the module that a build of cmd/tlfeed takes.
+func tlfeedSources(t testing.TB, root string) []string {
+	t.Helper()
+	list := exec.Command("go", "list", "-deps", "-json=Dir,Module,GoFiles,CgoFiles,CFiles,HFiles,SFiles,EmbedFiles,IgnoredGoFiles", "./cmd/tlfeed")
+	list.Dir = root
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("list the packages of tlfeed: %v", err)
+	}
+	files := []string{filepath.Join(root, "go.mod"), filepath.Join(root, "go.sum")}
+	for packages := json.NewDecoder(bytes.NewReader(out)); packages.More(); {
+		var p struct {
+			Dir                                                   string
+			Module                                                *struct{ Main bool }
+			GoFiles, CgoFiles, CFiles, HFiles, SFiles, EmbedFiles []string
+			IgnoredGoFiles                                        []string // a changed build tag brings them in
+		}
+		if err := packages.Decode(&p); err != nil {
+			t.Fatalf("packages of tlfeed: %v", err)
+		}
+		if p.Module == nil || !p.Module.Main {
+			continue
+		}
+		for _, name := range slices.Concat(p.GoFiles, p.CgoFiles, p.CFiles, p.HFiles, p.SFiles, p.EmbedFiles, p.IgnoredGoFiles) {
+			files = append(files, filepath.Join(p.Dir, name))
+		}
+	}
+	return files
 }
