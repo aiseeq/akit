@@ -677,10 +677,14 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 			return fail(errout, err)
 		}
 		_, err = mutateTask(dir, id, func(current task) (string, error) {
-			if !slices.Contains(headerLinks(current.body, blockedPrefix), back) {
+			linked := slices.Contains(headerLinks(current.body, blockedPrefix), back)
+			if !linked && !slices.Contains(closedSinceWait(current), back) {
 				return current.body, nil
 			}
-			body := removeHeaderLink(current.body, blockedPrefix, back)
+			body := current.body
+			if linked {
+				body = removeHeaderLink(body, blockedPrefix, back)
+			}
 			return journal(body, unlinkedRecord(o.by, back)), nil
 		})
 		missing := errors.Is(err, os.ErrNotExist)
@@ -721,7 +725,10 @@ type transferredUnblockTarget struct {
 func transferredUnblockRefs(t task, key string) ([]string, map[string]struct{}, error) {
 	ledgerDirs := make(map[string]struct{})
 	var matches []string
-	for _, ref := range headerLinks(t.body, blockedPrefix) {
+	for _, ref := range slices.Concat(headerLinks(t.body, blockedPrefix), closedSinceWait(t)) {
+		if slices.Contains(matches, ref) {
+			continue
+		}
 		sourceDir, _, err := referenceLocation(taskProject(t.path), ref)
 		if err != nil {
 			return nil, nil, err
@@ -784,18 +791,24 @@ func unblockTransferredKey(o options, key string, out, errout io.Writer) int {
 		changed := false
 		updated, err := mutateTask(target.dir, target.id, func(current task) (string, error) {
 			body := current.body
+			closed := closedSinceWait(current)
 			removed := false
 			for _, ref := range target.refs {
-				if slices.Contains(headerLinks(body, blockedPrefix), ref) {
+				linked := slices.Contains(headerLinks(body, blockedPrefix), ref)
+				if linked {
 					body = removeHeaderLink(body, blockedPrefix, ref)
+				}
+				if slices.Contains(closed, ref) { // by name, as the close was recorded: the key does not answer it
+					body = journal(body, unlinkedRecord(o.by, ref))
+				} else if linked {
 					removed = true
 				}
 			}
-			if !removed {
-				return current.body, nil
+			if removed {
+				body = journal(body, unlinkedRecord(o.by, key))
 			}
-			changed = true
-			return journal(body, unlinkedRecord(o.by, key)), nil
+			changed = body != current.body
+			return body, nil
 		})
 		if err != nil {
 			return fail(errout, err)

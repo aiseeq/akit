@@ -40,10 +40,21 @@ func blockersGoneSinceWait(body string) (closed, unlinked []string) {
 		} else if match[2] == "закрыт" {
 			closed = append(closed, match[1])
 		} else {
+			closed = slices.DeleteFunc(closed, func(ref string) bool { return ref == match[1] })
 			unlinked = append(unlinked, match[1])
 		}
 	}
 	return closed, unlinked
+}
+
+// closedSinceWait names the blockers whose close may still hold a waiting ticket: opened again or moved
+// since, they are in no header link that --unblocks could take off.
+func closedSinceWait(t task) []string {
+	if t.status != "ждёт" {
+		return nil
+	}
+	closed, _ := blockersGoneSinceWait(t.body)
+	return closed
 }
 
 func taskGoneBlockers(t task) (closed, unlinked []string) {
@@ -79,14 +90,22 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 		}
 		if ok {
 			keys[i] = linked.path
+			continue
 		}
-	}
-	for _, ref := range taskBlockedBy(t) {
-		transferred, err := transferredBlocker(project, ref, index)
+		key, err := transferredBlocker(project, ref, index)
 		if err != nil {
 			return nil, false, fmt.Errorf("%q: %w", ref, err)
 		}
-		if transferred {
+		if jiraKeyRE.MatchString(key) { // no other key can be given to --unblocks to end the wait
+			return nil, true, nil
+		}
+	}
+	for _, ref := range taskBlockedBy(t) {
+		key, err := transferredBlocker(project, ref, index)
+		if err != nil {
+			return nil, false, fmt.Errorf("%q: %w", ref, err)
+		}
+		if key != "" {
 			return nil, true, nil
 		}
 	}
@@ -104,19 +123,24 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 	return triggers, false, nil
 }
 
-func transferredBlocker(project, ref string, index *waitReferenceIndex) (bool, error) {
-	if _, ok, err := lookupWaitReferenceErr(project, ref, index); err != nil || ok {
-		return false, err
-	}
-	// By the rules of the lookup above: what it does not take for a ticket was not moved either.
+// transferredBlocker returns the external key of a blocker moved to a tracker, empty for any other. It goes by the
+// rules of the ticket lookup: what that does not take for a ticket was not moved either. The ledger is read
+// before the ticket is looked up in the archive, where most closed blockers are: it is the cheaper of the two.
+func transferredBlocker(project, ref string, index *waitReferenceIndex) (string, error) {
 	refProject, id, ok, err := waitReferenceTargetErrUsing(project, ref, index.resolveProject)
 	if err != nil || !ok {
-		return false, err
+		return "", err
 	}
 	rows, err := readTransferLedger(filepath.Join(refProject, "docs", "tasks"))
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	_, moved := transferredRecord(rows, id)
-	return moved, nil
+	row, moved := transferredRecord(rows, id)
+	if !moved {
+		return "", nil
+	}
+	if _, ok, err := lookupWaitReferenceErr(project, ref, index); err != nil || ok {
+		return "", err // a ticket with the name of the moved one
+	}
+	return row.Key, nil
 }

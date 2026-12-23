@@ -584,3 +584,113 @@ func TestCanTakeSeesTheWokenWaitFromTheCache(t *testing.T) {
 		}
 	}
 }
+
+func (q unblockQueue) reopened(slug string) {
+	q.t.Helper()
+	q.ticket(q.dir, slug, "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", slug, "--blocks", "waiter")
+	q.done(slug)
+	q.run("start", slug, "--reopen")
+	if q.wakes("waiter") {
+		q.t.Fatal("woke with the blocker opened again")
+	}
+}
+
+func (q unblockQueue) moved(slug, key string) {
+	q.t.Helper()
+	if err := os.WriteFile(filepath.Join(q.dir, ".transferred.jsonl"), []byte(`{"slug":"`+slug+`","stem":"20260101-1000-MED-`+slug+`","key":"`+key+`","url":"https://tracker.example/`+key+`"}`+"\n"), 0o644); err != nil {
+		q.t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(q.dir, "20260101-1000-MED-"+slug+".md")); err != nil {
+		q.t.Fatal(err)
+	}
+}
+
+// The close took the link off the header, so nothing there is left for --unblocks to remove.
+func TestUnblocksReleasesAWaitFromAReopenedBlocker(t *testing.T) {
+	for name, relink := range map[string]bool{"no link": false, "linked again": true} {
+		t.Run(name, func(t *testing.T) {
+			q := newUnblockQueue(t)
+			q.reopened("blocker")
+			if relink {
+				q.run("set", "blocker", "--blocks", "waiter")
+			}
+			q.run("set", "blocker", "--unblocks", "waiter")
+			var out, errout bytes.Buffer
+			runMain([]string{"next", "--by", "taker"}, time.Now(), &out, &errout) // the tester has the blocker in work
+			if !strings.Contains(out.String(), "сработало: снята связь с blocker;") {
+				t.Fatalf("the wait was stranded: %q %q", out.String(), errout.String())
+			}
+			path := filepath.Join(q.dir, "20260101-1100-MED-waiter.md")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.run("set", "blocker", "--unblocks", "waiter")
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("a repeat wrote to the ticket: %v\n%s", err, after)
+			}
+		})
+	}
+}
+
+func TestABlockerReopenedAndMovedHoldsTheWaitUntilUnlinked(t *testing.T) {
+	for name, relink := range map[string]bool{"no link": false, "linked again": true} {
+		t.Run(name, func(t *testing.T) {
+			q := newUnblockQueue(t)
+			q.reopened("blocker")
+			if relink {
+				q.run("set", "blocker", "--blocks", "waiter")
+			}
+			q.moved("blocker", "ABC-7")
+			if q.wakes("waiter") {
+				t.Fatal("woke with the blocker moved to a tracker")
+			}
+			q.run("set", "ABC-7", "--unblocks", "waiter")
+			if !q.wakes("waiter") {
+				t.Fatal("the wait was stranded")
+			}
+			body, err := os.ReadFile(filepath.Join(q.dir, "20260101-1100-MED-waiter.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(string(body), "связь снята"); n != 1 {
+				t.Fatalf("one --unblocks left %d records:\n%s", n, body)
+			}
+		})
+	}
+}
+
+// tk set takes no other key for a moved ticket, so a wait held by one could not be ended.
+func TestABlockerMovedUnderAnotherKeyDoesNotStrandTheWait(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.reopened("blocker")
+	q.moved("blocker", "gh-5")
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
+
+// A slug can come back: the ledger row is of an earlier ticket, the blocker itself is closed and archived.
+func TestAnArchivedBlockerWithTheNameOfAMovedOneStillWakes(t *testing.T) {
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "blocker", "в работе")
+	q.waiting("waiter", "ответ")
+	q.run("set", "blocker", "--blocks", "waiter")
+	q.done("blocker")
+	name := "20260101-1000-MED-blocker.md"
+	content, err := os.ReadFile(filepath.Join(q.dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.moved("blocker", "ABC-7")
+	archive := filepath.Join(filepath.Dir(q.dir), "tasks-archive")
+	docsFolderDirs(t, archive)
+	if err := os.WriteFile(filepath.Join(archive, name), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !q.wakes("waiter") {
+		t.Fatal("the wait was stranded")
+	}
+}
