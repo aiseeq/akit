@@ -3,7 +3,7 @@ module github.com/aiseeq/akit/v2
 go 1.26.0
 
 require (
-	github.com/chromedp/cdproto v0.162.5
+	github.com/chromedp/cdproto v0.162.6
 	github.com/chromedp/chromedp v0.24.8
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/net v0.65.0
