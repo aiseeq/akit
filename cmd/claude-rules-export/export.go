@@ -49,13 +49,16 @@ func export(opts options, stdout io.Writer) (err error) {
 	if err := checkOut(out, src, rules, m); err != nil {
 		return err
 	}
-	// выгрузка собирается и проверяется в своей папке рядом со списком: ошибка сборки не трогает OUT_DIR, а сборку
-	// оборванного прогона следующий убирает
-	stage, err := stageDir(out)
+	// The export is built and checked in a folder of its own: a failed build and one with private data do not touch
+	// OUT_DIR. The one with private data stays there to be looked through: its hits are named by line of the build.
+	stage, err := os.MkdirTemp("", "claude-rules-export-")
 	if err != nil {
-		return err
+		return fmt.Errorf("stage: %w", err)
 	}
 	defer func() {
+		if errors.Is(err, errDirty) {
+			return
+		}
 		if rerr := os.RemoveAll(stage); rerr != nil && err == nil {
 			err = fmt.Errorf("remove stage: %w", rerr)
 		}
@@ -79,15 +82,15 @@ func export(opts options, stdout io.Writer) (err error) {
 		return err
 	}
 	printReplaceWarnings(stdout, m, matches)
-	if err := replaceExport(out, stage); err != nil {
-		return err
-	}
 	for _, h := range hits {
 		fmt.Fprintln(stdout, h)
 	}
 	if len(hits) > 0 {
-		fmt.Fprintf(stdout, "claude-rules-export: %d private data hit(s) in %s\n", len(hits), out)
+		fmt.Fprintf(stdout, "claude-rules-export: %d private data hit(s), OUT_DIR is not touched; the build is in %s, remove it after a look\n", len(hits), stage)
 		return errDirty
+	}
+	if err := replaceExport(out, stage); err != nil {
+		return err
 	}
 	fmt.Fprintf(stdout, "claude-rules-export: %d file(s) in %s, no private data\n", len(files), out)
 	return nil
@@ -217,7 +220,7 @@ func rewrite(path string, m manifest, matches *rewriteMatches) error {
 	if err := putFile(path, []byte(b.String()), st.Mode().Perm(), os.O_TRUNC); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, st.Mode()&modeBits); err != nil {
+	if err := os.Chmod(path, st.Mode().Perm()); err != nil {
 		return fmt.Errorf("rewrite: %w", err)
 	}
 	return nil
@@ -253,10 +256,8 @@ func under(p, dir string) (string, bool) {
 	return r, err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
 }
 
-// checkOut — ранний понятный отказ: OUT_DIR равен читаемому или содержит его. Пути сравниваются после разрешения
-// симлинков. Лежать внутри читаемой папки можно (обычный OUT_DIR — ~/work/<папка>). Безопасность на этом не
-// держится: под путём, которого сверка не узнаёт (bind mount, overlay, /proc), выгрузка удаляет только записи
-// своего списка (outdir.go).
+// checkOut refuses an OUT_DIR that is or holds what the export reads: clearing it would remove the source. Paths are
+// compared after symlinks are resolved. Lying inside a read folder is fine, as ~/work/<folder> does.
 func checkOut(out, src, rules string, m manifest) error {
 	reads, err := readPaths(src, rules, m)
 	if err != nil {

@@ -31,26 +31,19 @@ only warned about. Last, manifest/pii.tsv
 (KIND<TAB>REGEXP<TAB>ALLOWED REGEXP) is searched for: each hit not fully matching
 ALLOWED is printed as file:line: KIND.
 
-The export is built and checked in a folder of its own first, then put into OUT_DIR. In
-OUT_DIR only the previous run's own entries are removed, and only while unchanged: each
-file's and folder's path, mode (setuid, setgid and sticky too), owner and group, extended
-attributes (ACLs and SELinux labels too, links' as well), file system id (statfs f_fsid, not
-the device number, which a reboot may change), inode and birth time, each file's size and sha256 and each
-link's text must
-match the list that run kept in $XDG_STATE_HOME/claude-rules-export (default
-~/.local/state), keyed by the OUT_DIR path; the build lies there too. Nothing new gets its
-name in OUT_DIR before it is logged next to that list: a file is written unnamed, a folder
-or link is made under a random name logged first; an OUT_DIR whose file system lacks
-unnamed files or birth times is refused. Folders are removed only when empty;
-.git at the top is never touched.
-Anything else (an edited or foreign file, a folder shown there by a mount, an OUT_DIR
-without a list that holds more than .git) is refused before anything is removed, so no
-other path to the same folder (symlink, bind mount, overlay, /proc) can erase it. A run cut
-short is finished by the next one. Not told apart: a copy that keeps all of these (a file
-system snapshot restored in place). An OUT_DIR that is or holds what is read is refused
-early, after symlinks are resolved (lying inside a read folder such as ~/work is fine);
-an empty path is refused. A skill folder that is a link is exported as its content; skills named .git
-and paths differing only in case are refused.
+The export is built and checked in a temporary folder first, then put into OUT_DIR. With
+private data found OUT_DIR is not touched: the build stays in its temporary folder, named in
+the output, to be looked through and removed. A new or empty OUT_DIR is simply filled. One
+that holds anything must be the root of a git repository with no files or with an earlier
+export in it (a tracked global/CLAUDE.md), whose state git can bring back: git status shows
+nothing changed, untracked or ignored, and no file is a submodule or hidden from status
+(skip-worktree, assume-unchanged). Its tracked files are then removed and the export written;
+.git stays. Anything else is refused before OUT_DIR is touched. So export into a new folder
+first and check it there; the repository takes the final export. Undo a failed or unwanted
+export in the repository with git, do not commit it to get past the refusal. An OUT_DIR that
+is or holds what is read is refused early, after symlinks are resolved (lying inside a read
+folder such as ~/work is fine); an empty path is refused. A skill folder that is a link is
+exported as its content; skills named .git and paths differing only in case are refused.
 
 --rules is the folder with manifest/ and README.template.md
 (default ~/.claude/tools/claude-rules-export).
@@ -68,7 +61,7 @@ type options struct {
 
 var errHelp = errors.New("help")
 
-// errDirty — выгрузка сделана, но не годится: подробности уже напечатаны.
+// errDirty — в собранной выгрузке личные данные, в OUT_DIR она не попала: подробности уже напечатаны.
 var errDirty = errors.New("export is not clean")
 
 func main() {

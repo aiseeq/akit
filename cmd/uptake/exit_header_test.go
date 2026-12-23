@@ -43,12 +43,8 @@ func TestCodexScriptOutputCodeUnknown(t *testing.T) {
 	if got := u.eventExitCode(e); got != -1 {
 		t.Errorf("eventExitCode = %d, want -1", got)
 	}
-	code, err := u.utilityCode(e, "sub", "sub 'a' 'b' f.go", e.Text)
-	if err != nil || code != -1 {
-		t.Errorf("utilityCode = %d, %v; want unknown", code, err)
-	}
-	if got := u.toolFault("sub", e.Text, code, "sub 'a' 'b' f.go", 0); got != "refusal" {
-		t.Errorf("toolFault = %q, want refusal", got)
+	if got := u.attributeUtility("sub", "sub 'a' 'b' f.go", e.Text, u.eventExitCode(e), 0); got.code != -1 || got.fault != "refusal" {
+		t.Errorf("attribution = %+v, want an unknown code and a refusal", got)
 	}
 	plain := transcript.Event{CallID: "c1", Raw: []byte(`[{"type":"input_text","text":"Wall time: 0.1 seconds\nOutput:\nok"}]`), Text: "Wall time: 0.1 seconds\nOutput:\nok"}
 	if got := u.eventExitCode(plain); got != 0 {

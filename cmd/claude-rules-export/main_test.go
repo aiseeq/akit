@@ -4,29 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-// TestMain — свой каталог состояния (списки выгрузок) на весь прогон; перезапуск теста в пространстве имён
-// наследует каталог запустившего.
-func TestMain(m *testing.M) {
-	if os.Getenv("CRE_BIND_OUT") != "" {
-		os.Exit(m.Run())
-	}
-	dir, err := os.MkdirTemp("", "cre-state-")
-	if err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("XDG_STATE_HOME", dir); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
-}
 
 func write(t *testing.T, path, text string, mode os.FileMode) {
 	t.Helper()
@@ -97,13 +78,15 @@ func TestParseArgs(t *testing.T) {
 func TestExport(t *testing.T) {
 	src, rules := fixture(t)
 	out := filepath.Join(t.TempDir(), "out")
-	write(t, filepath.Join(out, ".git/HEAD"), "ref\n", 0o644)
+	git(t, filepath.Dir(out), "init", "-q", out)
 	// скилл, убранный из манифеста, уходит из выгрузки на следующем прогоне
 	write(t, filepath.Join(src, ".claude/skills/old/SKILL.md"), "старое\n", 0o644)
 	write(t, filepath.Join(rules, "manifest/skills.txt"), "jira\nold\n", 0o644)
 	if code, _, stderr := runExport(t, "--src-home", src, "--rules", rules, out); code != 0 {
 		t.Fatalf("first run: code %d %q", code, stderr)
 	}
+	commitAll(t, out)
+	head := git(t, out, "rev-parse", "HEAD")
 	write(t, filepath.Join(rules, "manifest/skills.txt"), "jira\n", 0o644)
 	// висячая ссылка в скилле — не ошибка: выгружается ссылкой, как у cp -R
 	if err := os.Symlink("gone", filepath.Join(src, ".claude/skills/jira/stale")); err != nil {
@@ -136,17 +119,8 @@ func TestExport(t *testing.T) {
 			t.Errorf("лишнее в выгрузке: %s", p)
 		}
 	}
-	if read(t, filepath.Join(out, ".git/HEAD")) != "ref\n" {
-		t.Error(".git тронут")
-	}
-	// файл .git (worktree) — не выгрузка: замены его не трогают
-	wt := filepath.Join(t.TempDir(), "wt")
-	write(t, filepath.Join(wt, ".git"), "gitdir: /x/me@corp.example/wt\n", 0o644)
-	if code, _, stderr := runExport(t, "--src-home", src, "--rules", rules, wt); code != 0 && code != exitDirty {
-		t.Fatalf("worktree: code %d %q", code, stderr)
-	}
-	if got := read(t, filepath.Join(wt, ".git")); got != "gitdir: /x/me@corp.example/wt\n" {
-		t.Errorf("файл .git тронут: %q", got)
+	if git(t, out, "rev-parse", "HEAD") != head || !strings.Contains(git(t, out, "status", "--porcelain"), "D skills/old/SKILL.md") {
+		t.Error(".git changed, or the removed skill is not a deletion git can undo")
 	}
 	if !strings.Contains(stdout, "no private data") {
 		t.Errorf("итог: %q", stdout)
@@ -158,6 +132,7 @@ func TestExportPII(t *testing.T) {
 	write(t, filepath.Join(src, ".claude/skills/jira/SKILL.md"), "# jira\nКонтакт: fixture@example.org, хост 10.1.2.3, локально 127.0.0.1\nnoreply@anthropic.com\nличное: убрать\n", 0o644)
 	// README — шаблон как есть, без замен: почта в нём ловится проверкой
 	write(t, filepath.Join(rules, "README.template.md"), "# Правила\nАвтор: me@corp.example\n", 0o644)
+	t.Setenv("TMPDIR", t.TempDir()) // the build with private data stays there
 	out := filepath.Join(t.TempDir(), "out")
 	code, stdout, _ := runExport(t, "--src-home", src, "--rules", rules, out)
 	if code != exitDirty {
@@ -403,126 +378,6 @@ func TestExportDotDotAfterLink(t *testing.T) {
 		if read(t, filepath.Join(src, "work/CLAUDE.md")) != "# Work rules\n" || read(t, filepath.Join(rules, "manifest/skills.txt")) != "jira\n" {
 			t.Fatalf("--rules %s, OUT_DIR %s: источник или правила стёрты", c[0], c[1])
 		}
-	}
-}
-
-// OUT_DIR — папка, показанная монтированием под другим путём (bind mount, overlay, tmpfs без учёта регистра): по
-// тексту путей её не узнать, а очистка не должна стереть ни источник, ни чужую папку. Отказ или выгрузка в новую
-// папку — оба допустимы; что всё цело, смотрит запустивший тест. Монтирование — в своём пространстве имён
-// (unshare -rm), где тест запускает сам себя.
-func TestExportKeepsMountedData(t *testing.T) {
-	if out := os.Getenv("CRE_BIND_OUT"); out != "" {
-		code, _, stderr := runExport(t, "--src-home", os.Getenv("CRE_BIND_SRC"), "--rules", os.Getenv("CRE_BIND_RULES"), out)
-		if os.Getenv("CRE_BIND_WANT0") != "" && code != 0 {
-			t.Fatalf("OUT_DIR %s: code %d %q", out, code, stderr)
-		}
-		if code != 0 && code != exitDirty && code != exitUsage {
-			t.Fatalf("OUT_DIR %s: code %d %q", out, code, stderr)
-		}
-		return
-	}
-	if !userNamespaces() {
-		t.Skip("no unshare or user namespaces are off: no mount --bind")
-	}
-	src, rules := fixture(t)
-	write(t, filepath.Join(src, ".claude/hooks/h.sh"), "#!/bin/sh\n", 0o755)
-	write(t, filepath.Join(rules, "extra/x"), "x\n", 0o644)
-	mnt := t.TempDir()
-	// чужая папка из одних имён выгрузки: проверка содержимого её пропустила бы
-	repo := filepath.Join(t.TempDir(), "repo")
-	write(t, filepath.Join(repo, "skills/z/f"), "z\n", 0o644)
-	// $1 — что монтируется, $2 — папка случая; OUT_DIR — out внутри неё
-	bind := `mkdir -p "$2/m" && mount --bind "$1" "$2/m"`
-	casefold := `{ mkdir -p "$2/fs" && mount -t tmpfs -o casefold tmpfs "$2/fs" && mkdir "$2/fs/d" && chattr +F "$2/fs/d" || exit 77; }`
-	// прошлая выгрузка, поверх скилла которой смонтирована чужая копия того же содержимого: те же хэши, другие inode
-	prior := filepath.Join(mnt, "prior")
-	if code, _, stderr := runExport(t, "--src-home", src, "--rules", rules, filepath.Join(prior, "out")); code != 0 {
-		t.Fatalf("prior export: code %d %q", code, stderr)
-	}
-	twin := filepath.Join(t.TempDir(), "twin")
-	if b, err := exec.Command("cp", "-a", filepath.Join(prior, "out/skills/jira"), twin).CombinedOutput(); err != nil {
-		t.Fatalf("cp: %v %s", err, b)
-	}
-	// две выгрузки на двух свежих tmpfs: одинаковые номера inode, разные устройства; скилл выгрузки b смонтирован
-	// поверх скилла a, b проверяется в том же пространстве имён
-	run := `"$3" -test.run '^TestExportKeepsMountedData$' -test.count=1 >/dev/null`
-	twoFS := `mkdir -p "$2/a" "$2/b" && mount -t tmpfs tmpfs "$2/a" && mount -t tmpfs tmpfs "$2/b" && ` +
-		`CRE_BIND_WANT0=1 CRE_BIND_OUT="$2/a/out" ` + run + ` && CRE_BIND_WANT0=1 CRE_BIND_OUT="$2/b/out" ` + run +
-		` && test "$(stat -c %i "$2/a/out/skills/jira/SKILL.md")" = "$(stat -c %i "$2/b/out/skills/jira/SKILL.md")"` +
-		` && test "$(stat -c %d "$2/a/out/skills/jira/SKILL.md")" != "$(stat -c %d "$2/b/out/skills/jira/SKILL.md")"` +
-		` && printf 'same inode, other device: inode=%s devices=%s,%s\n' "$(stat -c %i "$2/a/out/skills/jira/SKILL.md")" "$(stat -c %d "$2/a/out/skills/jira/SKILL.md")" "$(stat -c %d "$2/b/out/skills/jira/SKILL.md")"` +
-		` && mount --bind "$2/b/out/skills/jira" "$2/a/out/skills/jira"`
-	for _, c := range []struct{ name, mount, from, out, after string }{
-		{"prior", `mount --bind "$1" "$2/out/skills/jira"`, twin, "out", ""},
-		{"same inode, other device", twoFS, src, "a/out", ` && umount "$2/a/out/skills/jira" && ls "$2/b/out/skills/jira/SKILL.md" "$2/b/out/skills/jira/run.sh"`},
-		{"home", bind, src, "m", ""},
-		{"inside .claude", bind, filepath.Join(src, ".claude"), "m/x", ""},
-		// подпапка читаемого под другим путём: у точки монтирования другие предки
-		{"hooks", bind, filepath.Join(src, ".claude/hooks"), "m", ""},
-		{"skill not exported", bind, filepath.Join(src, ".claude/skills/secret"), "m", ""},
-		{"rules subfolder", bind, filepath.Join(rules, "extra"), "m", ""},
-		// точка монтирования внутри OUT_DIR: очистка зашла бы в неё
-		{"mount inside OUT_DIR", `mkdir -p "$2/o/skills/h" && mount --bind "$1" "$2/o/skills/h"`, filepath.Join(src, ".claude/hooks"), "o", ""},
-		// overlay: источник — верхний слой, OUT_DIR — слитая папка; mountinfo пути к источнику не покажет
-		{"overlay upper", `mkdir -p "$2/l" "$2/w" "$2/o" && mount -t overlay overlay -o lowerdir="$2/l",upperdir="$1",workdir="$2/w" "$2/o"`,
-			filepath.Join(src, ".claude/hooks"), "o", ""},
-		// OUT_DIR — сам точка монтирования чужой папки, где только имена выгрузки
-		{"overlay of export-like folder", `mkdir -p "$2/l" "$2/w" "$2/o" && mount -t overlay overlay -o lowerdir="$2/l",upperdir="$1",workdir="$2/w" "$2/o"`,
-			repo, "o", ""},
-		// папка без учёта регистра: OUT_DIR в другом регистре, чем точка монтирования в mountinfo; код 77 —
-		// ядро без casefold у tmpfs
-		{"casefold mount inside OUT_DIR", casefold + ` && mkdir -p "$2/fs/d/out/skills" && mount --bind "$1" "$2/fs/d/out/skills"`,
-			repo, "fs/d/OUT", ""},
-		{"casefold OUT_DIR is a mount point", casefold + ` && mkdir -p "$2/fs/d/out" && mount --bind "$1" "$2/fs/d/out"`,
-			repo, "fs/d/OUT", ""},
-		// без /proc точек монтирования не узнать: отказ, а не очистка вслепую
-		{"no /proc", `mkdir -p "$2/o/skills/h" && mount --bind "$1" "$2/o/skills/h" && mount -t tmpfs none /proc`,
-			filepath.Join(src, ".claude/hooks"), "o", ""},
-	} {
-		dir := filepath.Join(mnt, c.name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("unshare", "-rm", "sh", "-c", c.mount+` && "$3" -test.run '^TestExportKeepsMountedData$' -test.count=1`+c.after,
-			"sh", c.from, dir, os.Args[0])
-		cmd.Env = append(os.Environ(), "CRE_BIND_SRC="+src, "CRE_BIND_RULES="+rules, "CRE_BIND_OUT="+filepath.Join(dir, c.out))
-		b, err := cmd.CombinedOutput()
-		if code := cmd.ProcessState.ExitCode(); code == 77 {
-			t.Logf("%s: no casefold tmpfs: %s", c.name, b)
-		} else if err != nil {
-			t.Errorf("%s: %v\n%s", c.name, err, b)
-		} else if c.name == "same inode, other device" {
-			t.Logf("%s: %s", c.name, strings.TrimSpace(string(b)))
-		}
-		for _, f := range []string{"work/CLAUDE.md", ".claude/CLAUDE.md", ".claude/hooks/h.sh", ".claude/skills/secret/SKILL.md", "../rules/extra/x", repo + "/skills/z/f", twin + "/SKILL.md"} {
-			if !filepath.IsAbs(f) {
-				f = filepath.Join(src, f)
-			}
-			if _, err := os.Stat(f); err != nil {
-				t.Fatalf("%s: источник стёрт: %v", c.name, err)
-			}
-		}
-	}
-}
-
-// userNamespaces — среда даёт своё пространство имён с монтированием: без него bind mount в тесте не сделать.
-// Пробный запуск, а не настройка ядра: во вложенной песочнице unshare отказывает и при разрешённых пространствах.
-func userNamespaces() bool {
-	return exec.Command("unshare", "-rm", "true").Run() == nil
-}
-
-// Очищается только то, что пишет выгрузка: чужое в OUT_DIR — отказ до очистки, файл цел.
-func TestExportRefusesForeignContent(t *testing.T) {
-	src, rules := fixture(t)
-	out := filepath.Join(t.TempDir(), "out")
-	write(t, filepath.Join(out, "skills/x/SKILL.md"), "# x\n", 0o644)
-	write(t, filepath.Join(out, "notes.md"), "своё\n", 0o644)
-	code, _, stderr := runExport(t, "--src-home", src, "--rules", rules, out)
-	if code != exitUsage || !strings.Contains(stderr, "OUT_DIR holds notes.md") {
-		t.Errorf("code %d %q", code, stderr)
-	}
-	if read(t, filepath.Join(out, "notes.md")) != "своё\n" || read(t, filepath.Join(out, "skills/x/SKILL.md")) != "# x\n" {
-		t.Error("OUT_DIR тронут до отказа")
 	}
 }
 

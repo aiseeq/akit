@@ -136,24 +136,21 @@ change in `full total` from `/proc/pressure/io` over the sampling interval.
 
 ## uptake
 
-Measures calls to akit tools and their earlier equivalents in Claude and Codex transcripts over a time window. It writes count, example, outcome, repeat, pairing, empty-search, and edit-cost TSV tables plus a Markdown report. The default window covers the previous seven days; `--since` and `--until` accept RFC3339 timestamps, `--seed` fixes example selection, and `--out` selects the output directory.
+Measures calls to akit tools and their earlier equivalents in Claude and Codex transcripts over a time window. It writes count, example, error, repeat, empty-search, and edit-cost TSV tables plus a Markdown report. The default window covers the previous seven days; `--since` and `--until` accept RFC3339 timestamps, `--seed` fixes example selection, and `--out` selects the output directory.
 
 ## claude-rules-export
 
 Claude Code rules and skills exported for colleagues and checked for private data: the chosen
-skills, the chosen sections of the global CLAUDE.md and the workspace rules are built in a folder
-next to the export list (below), literal replacements are made, listed lines dropped, the build is searched for private data
-patterns and then put into OUT_DIR. In OUT_DIR only the previous run's own entries are removed, and only
-while unchanged: path, mode (setuid, setgid and sticky too), owner and group, extended attributes (ACLs and SELinux labels too, links' as well), file system id (`statfs` `f_fsid`, not the device number, which a reboot may change), inode and
-birth time of each file and folder, size and sha256 of each file and the text of each link must match the list
-that run kept in `$XDG_STATE_HOME/claude-rules-export` (default `~/.local/state`), keyed by the OUT_DIR path;
-the build lies there too. Nothing new gets its name in OUT_DIR before it is logged next to that list: a file is
-written unnamed (`O_TMPFILE`) and linked by its descriptor, a folder or link is made under a random name logged
-first and renamed without replacing. An OUT_DIR on a file system without unnamed files or birth times is refused. Folders are removed only when empty and `.git` at the top is never touched. Anything else — an edited
-or foreign file, a folder shown there by a mount, an OUT_DIR without a list holding more than `.git` — is
-refused before anything is removed, so no other path to the same folder (symlink, bind mount, overlay,
-`/proc`) can erase it, and a run cut short is finished by the next one. A copy that keeps all of these (a file system
-snapshot restored in place) is not told apart. An OUT_DIR that is or holds what is read is
+skills, the chosen sections of the global CLAUDE.md and the workspace rules are built in a temporary
+folder, literal replacements are made, listed lines dropped, the build is searched for private data
+patterns and then put into OUT_DIR. With private data found OUT_DIR is not touched: the build stays in its
+temporary folder, named in the output, to be looked through and removed. A new or empty OUT_DIR is simply
+filled. One that holds anything must be the root of a git repository with no files or with an earlier export in
+it (a tracked `global/CLAUDE.md`), whose state git can bring back: `git status` shows nothing changed, untracked or ignored,
+and no file is a submodule or hidden from status (skip-worktree, assume-unchanged). Its tracked files are then
+removed and the export written; `.git` stays. Anything else is refused before OUT_DIR is touched. So export
+into a new folder first and check it there; the repository takes the final export. Undo a failed or unwanted
+export in the repository with git, do not commit it to get past the refusal. An OUT_DIR that is or holds what is read is
 refused early, after symlinks are resolved (lying inside a read folder, as `~/work/claude-rules` does, is fine); an empty path is
 refused; a skill folder that is a link is exported as its content; skills named `.git` and paths differing
 only in case are refused. What to export and what counts as private is data in the
