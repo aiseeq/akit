@@ -10,9 +10,9 @@ import (
 // The path found is good while no folder has changed: a file made, renamed or moved changes the time of its folder.
 // The ticket itself is read on every call.
 
-// folderClock is more than the step of file times: a folder changed later than that before a listing may change again
-// without a new time, and its listing is not remembered.
-const folderClock = 100 * time.Millisecond
+// folderClock is not less than the step of file times on any file system in use, two seconds on FAT: a folder changed
+// later than that before a listing may change again without a new time, and its listing is not remembered.
+const folderClock = 2 * time.Second
 
 type stampKey struct{ project, stamp, slug string }
 
