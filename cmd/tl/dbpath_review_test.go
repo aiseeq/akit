@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,9 +39,7 @@ func TestRelativeTranscriptPaths(t *testing.T) {
 		}
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	aliasDotDot := filepath.Join(e.home, "alias-dotdot")
 	if err := os.Symlink(project, aliasDotDot); err != nil {
 		t.Fatal(err)
@@ -127,12 +124,11 @@ func TestRelativeTranscriptPaths(t *testing.T) {
 }
 
 func TestDBEventQueryErrorRefused(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	ch.fail = map[string]bool{"raw": true}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	arg := sessionID + ":7"
 	codeDB, outDB, errDB := runTL(t, e, arg)
 	if codeDB != exitUsage || outDB != "" || !strings.Contains(errDB, "synthetic query failure") {
@@ -141,11 +137,10 @@ func TestDBEventQueryErrorRefused(t *testing.T) {
 }
 
 func TestDBRotatedPathReferencesRefused(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	path := paths[0]
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -181,6 +176,7 @@ func checkDBOutput(t *testing.T, e env, wantCode int, want, absent string, args 
 }
 
 func TestProbeBadRecordUnderGrep(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	bad := writeReviewClaude(t, e, "-home-x-proj", "7e7e7e7e-0000-4000-8000-000000000003",
 		userRecord("2026-10-25T10:20:00.000Z", "обычная строка needle"),
@@ -188,22 +184,19 @@ func TestProbeBadRecordUnderGrep(t *testing.T) {
 		userRecord("2026-10-25T10:20:02.000Z", "ещё строка"))
 	paths = append(paths, bad)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "обычная строка needle", "7e7e7e7e:2", "--all", "--grep", "needle", "--max", "0")
 	checkDBOutput(t, e, 0, "unparsable line", "", "--all", "--max", "0")
 }
 
 func TestProbeTextEndsNewlineDollar(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	nl := writeReviewClaude(t, e, "-home-x-proj", "6b6b6b6b-0000-4000-8000-000000000006",
 		userRecord("2026-10-25T10:50:00.000Z", "Error\nX tail"))
 	paths = append(paths, nl)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 1, "no events", "X tail", "--all", "--grep", "(?-i)Error.X", "--max", "0")
 }
 
@@ -232,7 +225,7 @@ func TestTranscriptPathsThroughLinkedHome(t *testing.T) {
 	for i, p := range paths {
 		paths[i] = link + strings.TrimPrefix(p, real)
 	}
-	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+	statePath := dbStatePath(e.home)
 	var state dbState
 	if b, err := os.ReadFile(statePath); err != nil || json.Unmarshal(b, &state) != nil {
 		t.Fatalf("read feeder state: %v", err)
@@ -246,9 +239,7 @@ func TestTranscriptPathsThroughLinkedHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	name := filepath.Join(".claude", "projects", "-home-x-proj", dbOtherSession+".jsonl")
 	rollout := paths[len(paths)-2]
 	for _, form := range []struct{ label, dir, arg string }{
@@ -276,6 +267,7 @@ func TestTranscriptPathsThroughLinkedHome(t *testing.T) {
 }
 
 func TestTranscriptPathsThroughLinkedProjectsRoot(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	// The projects root goes to a folder in home, the Codex sessions root out of home: a name under home may still
 	// go through a root link, and a resolved name lies under no spelled root.
@@ -301,9 +293,7 @@ func TestTranscriptPathsThroughLinkedProjectsRoot(t *testing.T) {
 	}
 	paths = append(paths, filepath.Join(e.home, ".codex", "sessions", codexRel))
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBPath(t, e, "resolved codex session", filepath.Join(codexStore, codexRel), true)
 	workers := filepath.Join(e.home, ".local", "state", "worker")
 	workerStore := filepath.Join(t.TempDir(), "worker")
@@ -349,9 +339,7 @@ func TestTranscriptPathsThroughProjectLinkOutOfRoot(t *testing.T) {
 	}
 	paths = append(paths, filepath.Join(projects, "linked-out", id+".jsonl"))
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	if err := os.Chdir(projects); err != nil {
 		t.Fatal(err)
 	}

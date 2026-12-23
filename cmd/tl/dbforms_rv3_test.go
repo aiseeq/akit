@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 )
 
 func TestDBWorktimeTokenCountPrefilterAnyPercentage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		used      float64
@@ -30,6 +30,7 @@ func TestDBWorktimeTokenCountPrefilterAnyPercentage(t *testing.T) {
 }
 
 func TestDBWorktimeUnicodeOriginalText(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	if err := os.Remove(filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")); err != nil {
 		t.Fatal(err)
@@ -40,9 +41,7 @@ func TestDBWorktimeUnicodeOriginalText(t *testing.T) {
 		workRecord(t, "agent", e.now.Add(-55*time.Minute), "done", ""),
 	})
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "i")
 	if dc != exitNone || !strings.Contains(dout, "no sessions with matching key") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", dc, dout, de)

@@ -1,17 +1,17 @@
 package main
 
 import (
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestDBMixedRefsKeepAnswerWhenLiveTranscriptMissing(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "abcdef12-0000-4000-8000-000000000001"
 	path := writeReviewClaude(t, e, "project", id, userRecord("2026-10-25T12:00:00Z", "synthetic answer"))
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	nameLiveSession(t, e.home, "lead", "77777777-0000-4000-8000-000000000002")
 
 	want := "--- " + e.now.Local().Format("02.01.2006 15:04:05 MST") + " " + id + ":1 user\nsynthetic answer\n"
@@ -24,6 +24,7 @@ func TestDBMixedRefsKeepAnswerWhenLiveTranscriptMissing(t *testing.T) {
 }
 
 func TestDBCodexRefKeepsCustomToolName(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "0199aaaa-0000-7000-8000-000000000001"
 	path := filepath.Join(e.home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-"+id+".jsonl")
@@ -33,9 +34,7 @@ func TestDBCodexRefKeepsCustomToolName(t *testing.T) {
 		`{"type":"response_item","timestamp":"2026-10-25T12:00:00Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"result"}}`,
 	})
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 
 	code, out, stderr := runTL(t, e, "0199aaaa:3")
 	want := "--- " + e.now.Local().Format("02.01.2006 15:04:05 MST") + " 0199aaaa:3 out Custom\nresult\n"
@@ -47,12 +46,13 @@ func TestDBCodexRefKeepsCustomToolName(t *testing.T) {
 // A live transcript that exists on disk but is not loaded is as invisible as a missing one: the sound
 // reference still answers and the query fails with exit 2, naming the unloaded session.
 func TestDBMixedRefsKeepAnswerWhenLiveTranscriptNotLoaded(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "abcdef12-0000-4000-8000-000000000001"
 	const live = "77777777-0000-4000-8000-000000000002"
 	path := writeReviewClaude(t, e, "project", id, userRecord("2026-10-25T12:00:00Z", "synthetic answer"))
 	writeReviewClaude(t, e, "project", live, userRecord("2026-10-25T12:01:00Z", "unloaded line"))
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	nameLiveSession(t, e.home, "lead", live)
 
 	want := "--- " + e.now.Local().Format("02.01.2006 15:04:05 MST") + " " + id + ":1 user\nsynthetic answer\n"

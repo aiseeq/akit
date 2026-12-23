@@ -61,6 +61,7 @@ func init() {
 }
 
 func TestUsage(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	lines := []string{
@@ -166,6 +167,7 @@ func TestUsageWeek100(t *testing.T) {
 }
 
 func TestUsageProviderColumns(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	configHome := t.TempDir()
 	e.configHome = configHome
@@ -236,6 +238,7 @@ func TestUsageProviderColumns(t *testing.T) {
 }
 
 func TestUsageFutureRatesKeepProviderColumnsAndMissingSummary(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.configHome = t.TempDir()
 	ratesDir := filepath.Join(e.configHome, "akit")
@@ -272,6 +275,7 @@ func TestUsageFutureRatesKeepProviderColumnsAndMissingSummary(t *testing.T) {
 }
 
 func TestUsageRateErrorTextRemainsStable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, row, want string
 	}{
@@ -303,6 +307,7 @@ func TestUsageRateErrorTextRemainsStable(t *testing.T) {
 }
 
 func TestUsageInvalidRateIsReportedAndNotUsed(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	configHome := t.TempDir()
 	e.configHome = configHome
@@ -370,6 +375,7 @@ func TestUsageInvalidRateNumbers(t *testing.T) {
 }
 
 func TestUsageColumnsIncludeReplyProviderWithoutCourse(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.configHome = t.TempDir()
 	ratesDir := filepath.Join(e.configHome, "akit")
@@ -402,6 +408,7 @@ func TestUsageColumnsIncludeReplyProviderWithoutCourse(t *testing.T) {
 }
 
 func TestUsageNoRatesColumnsAndSortByAPIPrice(t *testing.T) {
+	t.Parallel()
 	for _, emptyFile := range []bool{false, true} {
 		name := "missing-rates"
 		if emptyFile {
@@ -451,6 +458,7 @@ func TestUsageNoRatesColumnsAndSortByAPIPrice(t *testing.T) {
 
 // Итог --all называет прочитанные папки: расход запусков без журнала в нём не виден.
 func TestUsageScopeAll(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	projects := filepath.Join(e.home, ".claude", "projects")
 	rec := usageRecord("m1", "claude-test-opus", "reply", 10, 0, 0, 1)
@@ -482,6 +490,7 @@ func TestUsageScopeAll(t *testing.T) {
 }
 
 func TestUsageCodexLastTokens(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := filepath.Join(t.TempDir(), "rollout-2026-10-25T10-00-00-0000.jsonl")
 	data := strings.Join([]string{

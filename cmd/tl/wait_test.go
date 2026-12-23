@@ -46,6 +46,7 @@ func claudeWaitRows(specs []struct {
 }
 
 func TestWaitClaudePercentilesAndFiltering(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	specs := make([]struct {
 		command string
@@ -103,6 +104,7 @@ func TestWaitLegacyCanSelectWrapperProgram(t *testing.T) {
 }
 
 func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
+	t.Parallel()
 	command := "for r in a b c; do glint rules; done"
 	calls, invalid := parseWaitCalls(command)
 	if matchedWaitCallData(calls, invalid, "glint", "rules") {
@@ -246,6 +248,7 @@ func TestWaitAllUsesFirstWrapperWhenCommandHasNoProgram(t *testing.T) {
 }
 
 func TestWaitAllCLIWindowIncludesCompletionAfterUntil(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeWaitTranscript(t, e, "midnight.jsonl", strings.Join([]string{
 		`{"type":"assistant","timestamp":"2026-10-25T23:59:59Z","message":{"id":"m","content":[{"type":"tool_use","id":"cross","name":"Bash","input":{"command":"alpha build"}}]}}`,
@@ -260,6 +263,7 @@ func TestWaitAllCLIWindowIncludesCompletionAfterUntil(t *testing.T) {
 }
 
 func TestWaitAllCLIWindowIncludesCodexSessionPollAfterUntil(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"timestamp":"2026-10-25T23:59:10Z","type":"response_item","payload":{"type":"function_call","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"alpha build\"}"}}`,
@@ -277,6 +281,7 @@ func TestWaitAllCLIWindowIncludesCodexSessionPollAfterUntil(t *testing.T) {
 }
 
 func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"timestamp":"2026-10-25T23:59:10Z","type":"response_item","payload":{"type":"function_call","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"alpha build\"}"}}`,
@@ -294,6 +299,7 @@ func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T)
 }
 
 func TestWaitAllWindowMatchesDayRowsFromUnwindowedMixedTranscripts(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	claude := writeWaitTranscript(t, e, "claude.jsonl", claudeWaitRows([]struct {
 		command string
@@ -347,6 +353,7 @@ func localMidnight(day string) string {
 }
 
 func TestWaitAllRepeatedWrapperUsesUnclassifiedRow(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	specs := make([]struct {
 		command string
@@ -503,6 +510,7 @@ func runWaitTrackerForSpecs(base time.Time, specs []waitAllTestSpec, program, su
 }
 
 func TestWaitStartsAfterEarlierSerialCallInSameMessage(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		waitRow("assistant", 0, `"id":"a","name":"Bash","input":{"command":"tk done one"}`, "m", ""),
@@ -556,6 +564,7 @@ func waitRow(kind string, second int, part, messageID, _ string) string {
 }
 
 func TestWaitParallelReadIndependentMessagesAndFirstResult(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		waitRow("assistant", 0, `"id":"read","name":"Read","input":{"file_path":"x"}`, "m1", ""),
@@ -576,6 +585,7 @@ func TestWaitParallelReadIndependentMessagesAndFirstResult(t *testing.T) {
 }
 
 func TestWaitExcludesBackgroundPermissionRefusalAndSidechainPredecessor(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m","content":[{"type":"tool_use","id":"bg","name":"Bash","input":{"command":"tk done background","run_in_background":true}}]}}`,
@@ -634,6 +644,7 @@ func readWaits(t *testing.T, e env, name string, rows []string) []time.Duration 
 }
 
 func TestWaitRepeatedCallID(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	duplicate := strings.Join([]string{
 		`{"type":"assistant","timestamp":"2026-10-25T09:59:58Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"same","name":"Bash","input":{"command":"tk done duplicate"}}]}}`,
@@ -665,6 +676,7 @@ func codexWaitRows(n int) string {
 }
 
 func TestWaitCodexAndInsufficientData(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	for _, tc := range []struct {
 		events int
@@ -690,6 +702,7 @@ func TestWaitCodexAndInsufficientData(t *testing.T) {
 }
 
 func TestWaitCodexUsesCompletedCommand(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
 	for i := 1; i <= 3; i++ {
@@ -707,6 +720,7 @@ func TestWaitCodexUsesCompletedCommand(t *testing.T) {
 }
 
 func TestWaitCodexUsesItemCompletionTime(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	base := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
@@ -730,6 +744,7 @@ func TestWaitCodexUsesItemCompletionTime(t *testing.T) {
 var noEnds = []int64{0, 1792922405000000, 1792922405}
 
 func TestWaitCodexZeroCompletionUsesOutputTime(t *testing.T) {
+	t.Parallel()
 	for _, end := range noEnds {
 		t.Run(strconv.FormatInt(end, 10), func(t *testing.T) {
 			e := fakeHome(t)
@@ -756,6 +771,7 @@ func TestWaitCodexZeroCompletionUsesOutputTime(t *testing.T) {
 }
 
 func TestWaitCodexZeroCompletionDoesNotStealNextSameCommand(t *testing.T) {
+	t.Parallel()
 	for _, end := range noEnds {
 		t.Run(strconv.FormatInt(end, 10), func(t *testing.T) {
 			e := fakeHome(t)
@@ -789,6 +805,7 @@ func TestReportWaitOutputInsufficientEvents(t *testing.T) {
 }
 
 func TestWaitCodexMatchesCommandResultsByText(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	base := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
@@ -1009,6 +1026,7 @@ func TestWaitCodexDoesNotIndexAmbiguousOrEmptyCallIDs(t *testing.T) {
 }
 
 func TestWaitIgnoresNonShellAndMultipleCodexCommands(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	grep := strings.Join([]string{
 		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"grep1","name":"Grep","input":{"pattern":"sub"}}]}}`,
@@ -1034,6 +1052,7 @@ func TestWaitIgnoresNonShellAndMultipleCodexCommands(t *testing.T) {
 }
 
 func TestWaitUsageErrors(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"--wait", "tk", "--usage"}, {"--wait", "tk", "--role", "cmd"},
 		{"--wait", "tk", "--max", "5"}, {"--q", "50"},

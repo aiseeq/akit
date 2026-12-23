@@ -25,7 +25,10 @@ import (
 
 // TestMain gives every test an idle machine. With the real load average a busy machine leaves one SQL slot, the
 // queries of a call wait for each other, and tests that measure time fail.
+// It also takes the state of the user's own HOME away: a parallel test cannot set the environment, so what tl looks up
+// by it (the half mode of the machine) comes from the empty home here, and the loader state from the home of the test.
 func TestMain(m *testing.M) {
+	dbWaitPause = time.Millisecond
 	const shared = "TL_TEST_IDLE_PROC" // a test process started by a test may be killed: the directory is its parent's
 	if dir := os.Getenv(shared); dir != "" {
 		dbProcRoot = dir
@@ -36,7 +39,7 @@ func TestMain(m *testing.M) {
 		err = os.WriteFile(filepath.Join(dir, "loadavg"), []byte("0.10 0.10 0.10 0/99 1"), 0o600)
 	}
 	if err == nil {
-		err = os.Setenv(shared, dir)
+		err = errors.Join(os.Setenv(shared, dir), os.Setenv("HOME", dir), os.Unsetenv("XDG_STATE_HOME"))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
@@ -52,20 +55,28 @@ func TestMain(m *testing.M) {
 
 func slotEnv(t *testing.T, n int) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := slotDir(t)
 	t.Setenv("TL_DB_SLOTS", strconv.Itoa(n))
 	t.Setenv("XDG_STATE_HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	if err := os.MkdirAll(filepath.Join(dir, "akit", "db-slots"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "akit", "pressure.yaml"), []byte("runnable: 7\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	before := dbProcRoot
 	dbProcRoot = dir
 	t.Cleanup(func() { dbProcRoot = before })
-	setLoad(t, "1 2 3 2/99 1")
+}
+
+// slotDir is a state and configuration directory of its own, with a load average below the limit.
+func slotDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "akit", "db-slots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{filepath.Join("akit", "pressure.yaml"): "runnable: 7\n", "loadavg": "1 2 3 2/99 1"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func setLoad(t *testing.T, s string) {
@@ -112,10 +123,11 @@ func TestDBSlotWorker(t *testing.T) {
 	}
 }
 
-func slotWorker(t *testing.T, url string) *exec.Cmd {
+func slotWorker(t *testing.T, url string, env ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDBSlotWorker$")
 	cmd.Env = append(os.Environ(), "TL_SLOT_WORKER=1", "TL_CLICKHOUSE_URL="+url)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -130,9 +142,12 @@ func slotWorker(t *testing.T, url string) *exec.Cmd {
 }
 
 func TestDBSlotProcesses(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{1, 2} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			slotEnv(t, n)
+			t.Parallel()
+			dir := slotDir(t)
+			env := []string{"TL_DB_SLOTS=" + strconv.Itoa(n), "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir}
 			var active, peak, requests atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
@@ -151,7 +166,7 @@ func TestDBSlotProcesses(t *testing.T) {
 			defer srv.Close()
 			var workers []*exec.Cmd
 			for range 4 {
-				workers = append(workers, slotWorker(t, srv.URL))
+				workers = append(workers, slotWorker(t, srv.URL, env...))
 			}
 			for _, cmd := range workers {
 				if err := cmd.Wait(); err != nil {

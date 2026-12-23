@@ -14,7 +14,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -308,6 +307,22 @@ var waitComposed = []string{`tool''prog q`, `tool"prog" q`, `"tool"prog q`, `too
 func waitCorpus(t *testing.T) (e env, files map[string]string, keep []string) {
 	t.Helper()
 	e = fakeHome(t)
+	files, keep = writeWaits(t, e)
+	return e, files, keep
+}
+
+// ownWaits is waitCorpus with its waitServer.
+func ownWaits(t *testing.T) (e env, files map[string]string, keep []string, ch *waitCH) {
+	t.Helper()
+	e = fakeHome(t)
+	files, keep = writeWaits(t, e)
+	ch = newWaitCH(t, files)
+	e.serve(t, ch)
+	return e, files, keep, ch
+}
+
+func writeWaits(t *testing.T, e env) (files map[string]string, keep []string) {
+	t.Helper()
 	files = map[string]string{"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")}
 	claude := func(name string, n int, rows ...string) {
 		files[name] = writeReviewClaude(t, e, "-home-x-proj", fmt.Sprintf("%08d-0000-4000-8000-000000000001", n), rows...)
@@ -358,30 +373,27 @@ func waitCorpus(t *testing.T) (e env, files map[string]string, keep []string) {
 	writeWorkFile(t, sub, waitRowsOf(20, 50, "sub", waitProgram+" run"))
 	files["sub"] = sub
 	keep = append(keep, "sub")
-	return e, files, keep
+	return files, keep
 }
 
-func waitServer(t *testing.T, files map[string]string) *waitCH {
+func waitServer(t *testing.T, e *env, files map[string]string) *waitCH {
 	t.Helper()
 	ch := newWaitCH(t, files)
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	return ch
 }
 
 // waitServerInMemory is waitServer for a synctest bubble: the clock of the bubble stands still while a socket is read.
-func waitServerInMemory(t *testing.T, files map[string]string) *waitCH {
+func waitServerInMemory(t *testing.T, e *env, files map[string]string) *waitCH {
 	t.Helper()
 	ch := newWaitCH(t, files)
 	serveInMemory(t, ch)
+	e.connect = nil // the client of the environment takes chTransport
 	return ch
 }
 
 func newWaitCH(t *testing.T, files map[string]string) *waitCH {
 	t.Helper()
-	dbWaitPause = time.Millisecond
-	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
 	paths := make([]string, 0, len(files))
 	for _, path := range files {
 		paths = append(paths, path)
@@ -546,6 +558,7 @@ func waitAnswer(t *testing.T, e env, args ...string) string {
 }
 
 func TestDBWaitPartialTranscriptRequiresStoredRaw(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		change     func(*waitFileRow)
@@ -555,8 +568,7 @@ func TestDBWaitPartialTranscriptRequiresStoredRaw(t *testing.T) {
 		{"raw complete despite event gap", func(row *waitFileRow) { row.evLines-- }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			e, files, _, ch := ownWaits(t)
 			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
 				if f.path == files["plain"] {
 					tc.change(row)
@@ -586,13 +598,13 @@ func TestDBWaitPartialTranscriptRequiresStoredRaw(t *testing.T) {
 }
 
 func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
+	t.Parallel()
 	for _, form := range [][]string{
 		{"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
 		{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"},
 	} {
 		t.Run(form[len(form)-1], func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			e, files, _, ch := ownWaits(t)
 			var dirtyLine uint64
 			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
 				if f.path == files["plain"] {
@@ -632,7 +644,7 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 			through := time.Now().Add(-time.Minute).Truncate(time.Second)
 			state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Home: e.home}
 			data, _ := json.Marshal(state)
-			statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+			statePath := dbStatePath(e.home)
 			if err := os.WriteFile(statePath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +694,7 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 func dirtyNamedWaitFixture(t *testing.T) (env, *waitCH, []string, int) {
 	t.Helper()
 	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := newWaitCH(t, files)
 	var finalLines int
 	for _, f := range ch.files {
 		if f.path == files["plain"] {
@@ -697,7 +709,7 @@ func dirtyNamedWaitFixture(t *testing.T) (env, *waitCH, []string, int) {
 			row.evLines = min(row.evLines, row.lines)
 		}
 	}
-	dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+	dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 	return e, ch, []string{"00000011-0000", "--wait-all"}, finalLines
 }
 
@@ -772,7 +784,7 @@ func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			ch := newWaitCH(t, files)
 			var finalLines int
 			for _, f := range ch.files {
 				if f.path == files["plain"] {
@@ -787,7 +799,7 @@ func TestDBOnlyNamedWaitDefersDirtyValidationToFinalSnapshot(t *testing.T) {
 					row.evLines = min(row.evLines, row.lines)
 				}
 			}
-			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 			t.Setenv("GRAFT_THREADS", "1") // execute the answer in this process.
 			old := heavyThreshold
 			heavyThreshold = 1
@@ -821,8 +833,8 @@ func TestDBOnlyWaitAdmissionSnapshotMatrix(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
-			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch := newWaitCH(t, files)
+			dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 			ch.row = func(name string, _ int, f *chFile, row *waitFileRow) {
 				if name == "wait-files" && f.path == files["plain"] {
 					row.dirty, row.lines, row.evLines = 1, 0, 0
@@ -872,8 +884,8 @@ func TestDirtySnapshotPredicateAndValidatorThreshold(t *testing.T) {
 			}
 
 			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
-			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch := newWaitCH(t, files)
+			dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 			ch.row = func(name string, _ int, f *chFile, snapshot *waitFileRow) {
 				if name == "wait-files" && f.path == files["plain"] {
 					snapshot.dirty, snapshot.lines, snapshot.evLines = 1, int(tc.lines), 0
@@ -940,8 +952,8 @@ func TestDBOnlyWaitRefusesDirtyTranscriptWithNoLoadedLines(t *testing.T) {
 			if tc.newFile {
 				files["new dirty"] = writeReviewClaude(t, e, "-home-x-proj", "00009999-0000-4000-8000-000000000001", waitRowsOf(58, 1, "new", waitProgram+" run")...)
 			}
-			ch := waitServer(t, files)
-			dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+			ch := newWaitCH(t, files)
+			dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 			ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
 				if f.path == files["plain"] || tc.newFile && f.path == files["new dirty"] {
 					row.lines, row.evLines, row.dirty = 0, 0, 1
@@ -957,6 +969,7 @@ func TestDBOnlyWaitRefusesDirtyTranscriptWithNoLoadedLines(t *testing.T) {
 }
 
 func TestWaitLoopExclusionsReported(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	var rows []string
 	for i := range 3 {
@@ -967,7 +980,7 @@ func TestWaitLoopExclusionsReported(t *testing.T) {
 	}
 	path := writeReviewClaude(t, e, "-home-x-proj", "00000011-0000-4000-8000-000000000001", rows...)
 	files := map[string]string{"mixed": path}
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	wantNotice := "tl: skipped 3 wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n"
 	forms := [][]string{
@@ -985,6 +998,7 @@ func TestWaitLoopExclusionsReported(t *testing.T) {
 // A completion query that fails for any reason leaves the wait reading every transcript, so a rollout whose calls the
 // stored events do not select is still found.
 func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, code, message string }{
 		{"missing table", "60", "Code: 60. DB::Exception: Unknown table wait_complete_files"},
 		{"missing table, code only", "60", "Code: 60. DB::Exception: Unknown table"},
@@ -997,7 +1011,7 @@ func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
 			e, files, _ := waitCorpus(t)
 			rows := waitRollout(t, 1, "synthetic", "cd /work", "toolprog run; for x in a b; do toolprog run; done", func(s string) string { return s })
 			writeWorkFile(t, files["rollout-ran"], rows)
-			ch := waitServer(t, files)
+			ch := waitServer(t, &e, files)
 			ch.storeWaits(t)
 			ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
 				switch name {
@@ -1033,7 +1047,7 @@ func TestDBWaitAnswers(t *testing.T) {
 	local := time.Local
 	time.Local = time.FixedZone("CET", 3600) // before the server starts: its goroutines read the zone with the clock
 	t.Cleanup(func() { time.Local = local })
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	answers := map[string]bool{}
 	data, err := os.ReadFile("testdata/waits.json")
 	if err != nil {
@@ -1069,7 +1083,7 @@ func TestDBWaitAnswers(t *testing.T) {
 // The answer does not open a transcript: it stays the same with the files emptied.
 func TestDBWaitReadsNoTranscriptFiles(t *testing.T) {
 	e, files, _ := waitCorpus(t)
-	waitServer(t, files)
+	waitServer(t, &e, files)
 	want := map[string]string{}
 	for _, args := range waitForms {
 		want[strings.Join(args, " ")] = waitAnswer(t, e, args...)
@@ -1097,8 +1111,8 @@ func TestDBWaitReadsNoTranscriptFiles(t *testing.T) {
 
 // --wait PROG reads only the transcripts where a command of the window runs the program, whatever its text.
 func TestDBWaitReadsTranscriptsOfTheProgram(t *testing.T) {
-	e, files, keep := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, keep, ch := ownWaits(t)
 	slices.Sort(keep)
 	waitAnswer(t, e, waitForms[0]...)
 	if got := ch.readNames(files); !slices.Equal(got, keep) {
@@ -1135,6 +1149,7 @@ func TestDBWaitReadsTranscriptsOfTheProgram(t *testing.T) {
 
 // A command at the millisecond of --since is in the window though --since has a finer part of it.
 func TestDBWaitSelectsCommandsOfTheFirstMillisecond(t *testing.T) {
+	t.Parallel()
 	e, files, _ := waitCorpus(t)
 	var rows []string
 	for i := range 3 {
@@ -1146,7 +1161,7 @@ func TestDBWaitSelectsCommandsOfTheFirstMillisecond(t *testing.T) {
 		delete(files, name)
 	}
 	files["ms"] = ms
-	waitServer(t, files)
+	waitServer(t, &e, files)
 	args := []string{"--all", "--project", "-home-x-proj", "--since", "2026-10-25T10:00:00.0004Z", "--until", "2026-10-25T10:00:30Z", "--wait", waitProgram}
 	opts, err := parseArgs(args, e.now)
 	if err != nil {
@@ -1161,8 +1176,8 @@ func TestDBWaitSelectsCommandsOfTheFirstMillisecond(t *testing.T) {
 
 // The transcripts are those on disk, modified in the window to the nanosecond.
 func TestDBWaitTranscriptsAreThoseOnDisk(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	if err := os.Remove(files["other"]); err != nil {
 		t.Fatal(err)
 	}
@@ -1194,8 +1209,8 @@ func TestDBWaitTranscriptsAreThoseOnDisk(t *testing.T) {
 
 // Without --since the window is the default one before now.
 func TestDBWaitDefaultWindow(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	for name, at := range map[string]time.Time{"plain": e.now.Add(-sinceDefault + time.Minute), "mention": e.now.Add(-sinceDefault - time.Minute)} {
 		if err := os.Chtimes(files[name], at, at); err != nil {
 			t.Fatal(err)
@@ -1225,8 +1240,8 @@ func waitRefusal(t *testing.T, e env, args ...string) string {
 }
 
 func TestDBWaitRejectsChangedTranscripts(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	only := func(path string, change func(*waitFileRow)) func(string, int, *chFile, *waitFileRow) {
 		return func(name string, _ int, f *chFile, r *waitFileRow) {
 			if name == "wait-files" && f.path == path {
@@ -1262,6 +1277,7 @@ func TestDBWaitRejectsChangedTranscripts(t *testing.T) {
 
 // Read only the loaded raw lines of a dirty or event-incomplete transcript.
 func TestDBWaitReadsPartlyLoadedTranscripts(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		change func(*waitFileRow)
 		disk   bool
@@ -1271,8 +1287,7 @@ func TestDBWaitReadsPartlyLoadedTranscripts(t *testing.T) {
 		"events": {func(*waitFileRow) {}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			e, files, _, ch := ownWaits(t)
 			for _, f := range ch.files {
 				if f.path != files["plain"] {
 					continue
@@ -1326,8 +1341,8 @@ func changeGen(name string, is bool, r *waitFileRow) {
 
 // Only the lines of the snapshot are read: those loaded later may be half sent.
 func TestDBWaitReadsTheLinesOfTheSnapshot(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	var cut int
 	for _, f := range ch.files {
 		if f.path == files["plain"] {
@@ -1347,8 +1362,8 @@ func TestDBWaitReadsTheLinesOfTheSnapshot(t *testing.T) {
 }
 
 func TestDBWaitReadErrorsRefuse(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, _, _, ch := ownWaits(t)
 	fail := func(code string) func(http.ResponseWriter, *http.Request) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-ClickHouse-Exception-Code", code)
@@ -1407,7 +1422,7 @@ func TestDBWaitReadErrorsRefuse(t *testing.T) {
 func TestDBWaitStalledServerRefuses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, files, _ := waitCorpus(t)
-		ch := waitServerInMemory(t, files)
+		ch := waitServerInMemory(t, &e, files)
 		dbWaitStall = 200 * time.Millisecond
 		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
 		release := make(chan struct{})
@@ -1448,7 +1463,7 @@ func TestDBWaitStalledServerRefuses(t *testing.T) {
 func TestDBWaitSlowReadIsNotStalled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, files, _ := waitCorpus(t)
-		ch := waitServerInMemory(t, files)
+		ch := waitServerInMemory(t, &e, files)
 		dbWaitStall = 400 * time.Millisecond
 		t.Cleanup(func() { dbWaitStall = dbQueryTimeout })
 		ch.setAnswer(func(name string, _ int, w http.ResponseWriter, r *http.Request) bool {
@@ -1477,8 +1492,8 @@ func TestDBWaitSlowReadIsNotStalled(t *testing.T) {
 
 // A changed stored line changes the answer.
 func TestDBWaitAnswerComesFromTheStoredLines(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	ch.line = func(f *chFile, line int, raw string) string {
 		if f.path == files["plain"] && line == 2 {
 			return strings.Replace(raw, "10:01:02Z", "10:01:59Z", 1)
@@ -1496,7 +1511,7 @@ func TestDBWaitAnswerComesFromTheStoredLines(t *testing.T) {
 // queue goes through the database and tells its freshness itself.
 func TestDBWaitAdmission(t *testing.T) {
 	e, files, keep := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ran := []string{"rollout-ran", "rollout-undecoded", "rollout-escaped"} // known by the completions alone
 	var rollouts, selected, every int64
 	for name, path := range files {
@@ -1592,7 +1607,8 @@ func TestDBWaitAdmission(t *testing.T) {
 // The call run under the queue searches only what its caller could not.
 func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
 	e, files, keep := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := newWaitCH(t, files)
+	srv := e.serve(t, ch)
 	dir := t.TempDir()
 	graft := filepath.Join(dir, "graft")
 	selection := filepath.Join(dir, "selection")
@@ -1698,7 +1714,8 @@ func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
 	}
 	// a selection for another program, subcommand or database says nothing of this call
 	t.Run("another database", func(t *testing.T) {
-		t.Setenv("TL_CLICKHOUSE_DB", "tr_other")
+		e := e
+		e.connect = func() (*chClient, error) { return newCHClient(srv.URL, "tr_other") }
 		if reason := waitRefusal(t, e, waitForms[0]...); !strings.Contains(reason, `for "toolprog" of database "tr", the call for "toolprog" of "tr_other"`) {
 			t.Errorf("reason %q", reason)
 		}
@@ -1728,6 +1745,7 @@ func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
 
 // A rollout whose name tells a start after --until is neither asked for nor read, even when it has wait events.
 func TestDBWaitLeavesOutLaterRollouts(t *testing.T) {
+	t.Parallel()
 	e, files, _ := waitCorpus(t)
 	until := time.Date(2026, 10, 25, 11, 0, 0, 0, time.UTC)
 	for name, at := range map[string]time.Time{"late": until.Add(time.Second), "last": until} {
@@ -1735,7 +1753,7 @@ func TestDBWaitLeavesOutLaterRollouts(t *testing.T) {
 			"rollout-"+at.Local().Format("2006-01-02T15-04-05")+"-00000077-0000-7000-8000-000000000001.jsonl")
 		writeWorkFile(t, files[name], waitRollout(t, 60, name, waitProgram+" run", "", nil))
 	}
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	var late string
 	for _, f := range ch.files {
 		if f.path == files["late"] {
@@ -1765,8 +1783,8 @@ func TestDBWaitLeavesOutLaterRollouts(t *testing.T) {
 
 // Every transcript left out of the reading is checked: rewritten, it could have got commands of the program.
 func TestDBWaitChecksWhatItLeavesOut(t *testing.T) {
-	e, files, keep := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, keep, ch := ownWaits(t)
 	for name, path := range files {
 		if slices.Contains(keep, name) {
 			continue
@@ -1797,7 +1815,7 @@ func (w *slowWriter) Write(p []byte) (int, error) {
 func TestDBWaitTimesQueriesOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, files, _ := waitCorpus(t)
-		ch := waitServerInMemory(t, files)
+		ch := waitServerInMemory(t, &e, files)
 		dbWaitQuery = time.Second
 		t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
 		want := expectedWait(t, e, ch.files, waitForms[0]...)
@@ -1815,7 +1833,7 @@ func TestDBWaitTimesQueriesOnly(t *testing.T) {
 func TestDBWaitQueryThatHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, files, _ := waitCorpus(t)
-		ch := waitServerInMemory(t, files)
+		ch := waitServerInMemory(t, &e, files)
 		dbWaitQuery = 300 * time.Millisecond
 		t.Cleanup(func() { dbWaitQuery = dbQueryTimeout })
 		for _, query := range []string{"files", "wait-files", "wait-commands", "wait-completions", "wait-check"} {
@@ -1849,8 +1867,10 @@ func TestDBWaitQueryThatHangs(t *testing.T) {
 func TestDBWaitPausesBetweenAttempts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, files, _ := waitCorpus(t)
-		ch := waitServerInMemory(t, files)
+		ch := waitServerInMemory(t, &e, files)
+		short := dbWaitPause
 		dbWaitPause = 20 * time.Millisecond
+		t.Cleanup(func() { dbWaitPause = short })
 		busy := func(query string) {
 			ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
 				if name != query {
@@ -1887,8 +1907,9 @@ func TestDBWaitPausesBetweenAttempts(t *testing.T) {
 }
 
 func TestWaitPauseEndsWithTheCall(t *testing.T) {
+	short := dbWaitPause
 	dbWaitPause = time.Hour
-	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
+	t.Cleanup(func() { dbWaitPause = short })
 	ctx, cancel := context.WithCancelCause(t.Context())
 	stop := errors.New("the call ended")
 	time.AfterFunc(20*time.Millisecond, func() { cancel(stop) })
@@ -2057,6 +2078,7 @@ func TestStallReaderTimesReadsOnly(t *testing.T) {
 // A command of wrappers alone whose call runs inside and outside a loop is skipped by --wait-all as by --wait,
 // while the rest of the answer stays the same.
 func TestWaitAllSkipsWrapperCallInAndOutOfLoop(t *testing.T) {
+	t.Parallel()
 	answers := func(withMixed bool) map[string]string {
 		e := fakeHome(t)
 		var rows []string
@@ -2074,7 +2096,7 @@ func TestWaitAllSkipsWrapperCallInAndOutOfLoop(t *testing.T) {
 			}
 		}
 		path := writeReviewClaude(t, e, "-home-x-proj", "00000011-0000-4000-8000-000000000002", rows...)
-		ch := waitServer(t, map[string]string{"mixed": path})
+		ch := waitServer(t, &e, map[string]string{"mixed": path})
 		ch.storeWaits(t)
 		got := map[string]string{}
 		for _, args := range [][]string{

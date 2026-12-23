@@ -473,8 +473,8 @@ var unsureRollouts []string
 
 // The records match the raw data: no line is read but those of a rollout whose completions do not agree.
 func TestDBWaitAnswersFromRecords(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	ch.storeWaits(t)
 	for _, args := range waitForms {
 		ch.reset()
@@ -514,6 +514,7 @@ func TestDBWaitAnswersFromRecords(t *testing.T) {
 }
 
 func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*waitCH, *chFile){
 		"covered":              func(*waitCH, *chFile) {},
 		"missing mark":         func(ch *waitCH, f *chFile) { delete(ch.coverage, f.id) },
@@ -521,8 +522,7 @@ func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
 		"mark behind file":     func(ch *waitCH, f *chFile) { mark := ch.coverage[f.id]; mark.lines--; ch.coverage[f.id] = mark },
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			e, files, _, ch := ownWaits(t)
 			ch.storeWaits(t)
 			var f *chFile
 			for _, candidate := range ch.files {
@@ -559,6 +559,7 @@ func TestDBWaitCompletionCoverageControlsRawRead(t *testing.T) {
 // The test server evaluates the marker and the TTL boundary against its rows and raw lines. A mark covers recent
 // completions; old lines go back to raw, including the case where TTL has already removed their done rows.
 func TestDBWaitCompletionRetentionModel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		after      time.Duration
@@ -570,8 +571,7 @@ func TestDBWaitCompletionRetentionModel(t *testing.T) {
 		{"past boundary after TTL deleted done", time.Second, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			e, files, _, ch := ownWaits(t)
 			ch.storeWaits(t)
 			var rollout *chFile
 			var done time.Time
@@ -624,6 +624,7 @@ type waitDamage struct {
 
 // Rows that differ from the events send their transcript to its lines, and the answer stays the one of the files.
 func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
+	t.Parallel()
 	first := func(change func(*waitCallRow)) func([]waitCallRow) []waitCallRow {
 		return func(rows []waitCallRow) []waitCallRow {
 			change(&rows[0])
@@ -668,8 +669,8 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 		"completions of one line":    {"rollout-ran", func(rows []waitCallRow) []waitCallRow { rows[len(rows)-2] = rows[len(rows)-1]; return rows }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, files, _ := waitCorpus(t)
-			ch := waitServer(t, files)
+			t.Parallel()
+			e, files, _, ch := ownWaits(t)
 			ch.storeWaits(t)
 			for _, f := range ch.files {
 				if f.path == files[d.file] {
@@ -695,8 +696,8 @@ func TestDBWaitReadsLinesOfDamagedRecords(t *testing.T) {
 // Without the table, or when it does not answer as asked, the call reads the lines of all its transcripts, and the
 // trace tells why.
 func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
-	e, files, keep := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, keep, ch := ownWaits(t)
 	text := func(body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) { _, _ = w.Write([]byte(body)) }
 	}
@@ -785,8 +786,8 @@ func TestDBWaitWithoutRecordsReadsLines(t *testing.T) {
 // Between the new tl and the restart of the loader that adds gen to wait_calls the server knows no such column: each
 // form reads all the raw lines and explains the reason in the trace.
 func TestDBWaitBeforeTheLoaderAddsGen(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, _, _, ch := ownWaits(t)
 	ch.storeWaits(t)
 	ch.setAnswer(func(name string, _ int, w http.ResponseWriter, _ *http.Request) bool {
 		if name != "wait-covered" {
@@ -815,8 +816,8 @@ func TestDBWaitBeforeTheLoaderAddsGen(t *testing.T) {
 
 // A transcript whose records come not as they were counted is read by its lines.
 func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	lose := func(n int) func([]waitCallRow) []waitCallRow {
 		return func(rows []waitCallRow) []waitCallRow { return slices.Delete(rows, n, n+1) }
 	}
@@ -855,8 +856,8 @@ func TestDBWaitCountsTheRecordsThatCome(t *testing.T) {
 
 // A transcript rewritten after its records were compared sends the call to the files, though none of its lines is read.
 func TestDBWaitChecksWhatTheRecordsAnswer(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	ch.storeWaits(t)
 	for _, f := range ch.files {
 		if f.path != files["plain"] {
@@ -886,8 +887,9 @@ func TestDBWaitChecksWhatTheRecordsAnswer(t *testing.T) {
 // A transcript rewritten in place with the same lines and times and loaded again by a loader without the table has
 // its old rows still there, which agree with the new events: their generation sends it to its lines.
 func TestDBWaitReadsLinesOfARewrittenTranscript(t *testing.T) {
+	t.Parallel()
 	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	old := ch.waits
 	data, err := os.ReadFile(files["plain"])
@@ -897,7 +899,7 @@ func TestDBWaitReadsLinesOfARewrittenTranscript(t *testing.T) {
 	if err := os.WriteFile(files["plain"], []byte(strings.ReplaceAll(string(data), waitProgram+" run", "toolgrog run")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ch = waitServer(t, files)
+	ch = waitServer(t, &e, files)
 	ch.waits = old
 	ch.row = func(_ string, _ int, f *chFile, r *waitFileRow) {
 		if f.path == files["plain"] {
@@ -978,7 +980,7 @@ func TestDBWaitAllTakesEarlyCalls(t *testing.T) {
 			} else {
 				files["early"] = writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", tc.rows...)
 			}
-			ch := waitServer(t, files)
+			ch := waitServer(t, &e, files)
 			ch.storeWaits(t)
 			for _, args := range args {
 				ch.reset()
@@ -1002,6 +1004,7 @@ func TestDBWaitAllTakesEarlyCalls(t *testing.T) {
 // A transcript begun before wait_calls was there has no records of its first lines. --wait-all compares it from its
 // first record, and the command lines before that are searched for the ids of the records instead.
 func TestDBWaitAllBeforeTheTable(t *testing.T) {
+	t.Parallel()
 	use, out := earlyUse, earlyOut
 	for _, tc := range []struct {
 		name string
@@ -1030,7 +1033,7 @@ func TestDBWaitAllBeforeTheTable(t *testing.T) {
 				"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
 				"early":   writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", tc.rows...),
 			}
-			ch := waitServer(t, files)
+			ch := waitServer(t, &e, files)
 			ch.storeWaits(t)
 			for _, f := range ch.files {
 				if f.path == files["early"] {
@@ -1052,12 +1055,13 @@ func TestDBWaitAllBeforeTheTable(t *testing.T) {
 
 // When the first records are not told as asked, --wait-all reads the lines of all its transcripts.
 func TestDBWaitAllWithoutFirstRecordsReadsLines(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	files := map[string]string{
 		"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
 		"early":   writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001", earlyUse("10:20:00", "m2", "k2"), earlyOut("10:20:10", "k2")),
 	}
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	args := []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}
 	for _, tc := range []struct {
@@ -1097,6 +1101,7 @@ func TestDBWaitAllWithoutFirstRecordsReadsLines(t *testing.T) {
 
 // Times finer than a millisecond come back whole: a wait of 2000.1 ms is not one of 2001.
 func TestDBWaitTimesPastTheMillisecond(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	var rows []string
 	for _, r := range waitRowsOf(1, 2, "u", waitProgram+" run") {
@@ -1110,7 +1115,7 @@ func TestDBWaitTimesPastTheMillisecond(t *testing.T) {
 		"fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl"),
 		"micro":   writeReviewClaude(t, e, "-home-x-proj", "00000043-0000-4000-8000-000000000001", rows...),
 	}
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	for _, args := range [][]string{{"--all", "--since", "2026-10-25T09:00:00Z", "--wait-all"}, {"--all", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram}} {
 		ch.reset()
@@ -1123,8 +1128,8 @@ func TestDBWaitTimesPastTheMillisecond(t *testing.T) {
 
 // Rows of lines past the snapshot are of the next load.
 func TestDBWaitReadsRecordsOfTheSnapshot(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, files, _, ch := ownWaits(t)
 	ch.storeWaits(t)
 	for _, f := range ch.files {
 		if f.path == files["plain"] {
@@ -1140,8 +1145,8 @@ func TestDBWaitReadsRecordsOfTheSnapshot(t *testing.T) {
 
 // Both tables drop rows of the same age, so their equality proves nothing for a transcript that has such lines.
 func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
-	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	t.Parallel()
+	e, _, _, ch := ownWaits(t)
 	ch.storeWaits(t)
 	kept := transcript.EventRetention - 24*time.Hour
 	first := time.Date(2026, 10, 25, 10, 1, 0, 0, time.UTC) // of plain
@@ -1193,7 +1198,7 @@ func TestDBWaitReadsLinesOfOldTranscripts(t *testing.T) {
 // rollout lines the server searches for their completions, the lines of the other transcripts.
 func TestDBWaitAdmissionCountsRecords(t *testing.T) {
 	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	for id, rows := range ch.waits {
 		for i := range rows {
@@ -1284,7 +1289,7 @@ func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 			}
 		}
 	}
-	ch := waitServer(t, only)
+	ch := waitServer(t, &e, only)
 	ch.storeWaits(t)
 	var size int64
 	for _, f := range ch.files {
@@ -1320,7 +1325,7 @@ func TestDBWaitAdmissionAddsLinesToRecords(t *testing.T) {
 // Many records are asked in parts, each transcript in one.
 func TestDBWaitAsksRecordsInParts(t *testing.T) {
 	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
 	oldRows, oldBytes := waitBatchRows, waitBatchBytes
 	t.Cleanup(func() { waitBatchRows, waitBatchBytes = oldRows, oldBytes })
@@ -1355,6 +1360,7 @@ func TestDBWaitAsksRecordsInParts(t *testing.T) {
 
 // A command that a completion without an end or of another time takes is not taken by the next one, as in the files.
 func TestDBWaitCompletions(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := filepath.Join(e.home, ".local", "state", "worker", "t1", "codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-00000031-0000-7000-8000-000000000001.jsonl")
 	row := func(started, completed int64, command string) string {
@@ -1386,7 +1392,7 @@ func TestDBWaitCompletions(t *testing.T) {
 	}
 	chained := writeReviewClaude(t, e, "-home-x-proj", "00000033-0000-4000-8000-000000000001", use("10:20:00", "m1", "k1", "Bash", waitProgram+" a"), use("10:20:01", "m1", "k2", "Bash", waitProgram+" b"),
 		use("10:20:02", "m2", "k3", "Read", ""), toolResult("10:20:10", "k1"), toolResult("10:20:30", "k2"), toolResult("10:20:31", "k3"))
-	ch := waitServer(t, map[string]string{"x": path, "untimed": plain, "chained": chained, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
+	ch := waitServer(t, &e, map[string]string{"x": path, "untimed": plain, "chained": chained, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
 	ch.storeWaits(t)
 	for _, args := range [][]string{
 		{"--all", "--codex", "--since", "2026-10-25T09:00:00Z", "--wait", waitProgram},
@@ -1443,11 +1449,12 @@ func TestDBWaitParsesACommandOnce(t *testing.T) {
 // The answer waits for the trackers: a transcript whose command is long to parse is still tracked when the last query
 // ends, and its waits are in the answer as in the files.
 func TestDBWaitAnswersAfterTheTrackers(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	// thousands of calls in one command: tens of milliseconds to parse, without the race detector
 	slow := waitProgram + " run" + strings.Repeat(" | cat", 4000)
 	path := writeReviewClaude(t, e, "-home-x-proj", "00000035-0000-4000-8000-000000000001", waitRowsOf(1, 5, "slow", slow)...)
-	ch := waitServer(t, map[string]string{"slow": path, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
+	ch := waitServer(t, &e, map[string]string{"slow": path, "fixture": filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")})
 	ch.storeWaits(t)
 	for _, tc := range []struct {
 		args  []string

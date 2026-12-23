@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,13 +22,12 @@ func extRolloutRows(cwd, text string) []string {
 // A rollout under a Codex root outside worker is in no form of tl without --codex-ext, --codex included; with it
 // the listing shows it and --usage counts it.
 func TestCodexExtOnlyWithFlag(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ext := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199bbbb-0000-7000-8000-000000000001.jsonl")
 	writeWorkFile(t, ext, extRolloutRows("/work/extproj", "внешний запуск"))
 	ch := newFakeCH(t, append(paths, ext), map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	run := func(args ...string) string {
 		t.Helper()
 		code, outF, errs := runTL(t, e, args...)
@@ -70,6 +68,7 @@ func TestCodexExtOnlyWithFlag(t *testing.T) {
 }
 
 func TestCodexExtNeedsAll(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"--codex-ext"}, fakeHome(t).now); err == nil || !strings.Contains(err.Error(), "--codex-ext") {
 		t.Fatalf("--codex-ext without --all: %v", err)
 	}

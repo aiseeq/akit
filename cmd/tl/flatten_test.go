@@ -34,6 +34,7 @@ func flattenCases() []string {
 
 // flatten gives transcript.Short(text, 0) and its length, and its start for any limit.
 func TestFlattenAsShort(t *testing.T) {
+	t.Parallel()
 	for _, text := range flattenCases() {
 		want := transcript.Short(text, 0)
 		runes := []rune(want)

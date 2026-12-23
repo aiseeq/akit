@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +13,7 @@ import (
 
 func formAnswer(t *testing.T, e env, paths []string, args ...string) (stdout, stderr string) {
 	t.Helper()
-	srv := httptest.NewServer(newFakeCH(t, paths, nil))
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, newFakeCH(t, paths, nil))
 	dc, do, de := runTL(t, e, args...)
 	if dc != 0 {
 		t.Fatalf("%q: exit=%d stdout=%q stderr=%q", args, dc, do, de)
@@ -30,6 +27,7 @@ func edgePath(e env, id string) string {
 
 // Without --since and --until the window is the default one before now and has no end.
 func TestDBWorktimeDefaultWindow(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := edgePath(e, "000000000801")
 	record := func(after time.Duration) string {
@@ -47,6 +45,7 @@ func TestDBWorktimeDefaultWindow(t *testing.T) {
 
 // Only a sub-agent that has the key and whose parent is nowhere gets the warning.
 func TestDBWorktimeWarnsOnlyOfKeyedOrphan(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	child := func(parent string) string {
 		return filepath.Join(strings.TrimSuffix(parent, ".jsonl"), "subagents", "agent-a1b2c3d4e5f6.jsonl")
@@ -64,6 +63,7 @@ func TestDBWorktimeWarnsOnlyOfKeyedOrphan(t *testing.T) {
 
 // The mode of a rollout is the one of all its rows: the row of the last kind does not reset the other.
 func TestDBOpenQuestionsCodexModeOfBothKinds(t *testing.T) {
+	t.Parallel()
 	const (
 		meta  = `{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"90000000-0000-4000-8000-000000000805"}}`
 		user  = `{"timestamp":"2026-10-25T10:01:00Z","type":"event_msg","payload":{"type":"user_message","message":"Go on."}}`
@@ -90,6 +90,7 @@ func TestDBOpenQuestionsCodexModeOfBothKinds(t *testing.T) {
 
 // Two windows of one record are two events of one line with the same role and tool.
 func TestDBOpenQuestionsTwoWindowsOfOneRecord(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := edgePath(e, "000000000806")
 	const window = `{"type":"tool_use","id":"%","name":"AskUserQuestion","input":{"questions":[{"question":"Window %?"}]}}`
@@ -103,6 +104,7 @@ func TestDBOpenQuestionsTwoWindowsOfOneRecord(t *testing.T) {
 
 // The questions of several sessions are listed by time, not by session.
 func TestDBOpenQuestionsSortedAcrossSessions(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	late, early := edgePath(e, "000000000807"), edgePath(e, "000000000808")
 	writeWorkFile(t, late, []string{workRecord(t, "agent", e.now.Add(-time.Hour), "Later?", "")})
@@ -115,6 +117,7 @@ func TestDBOpenQuestionsSortedAcrossSessions(t *testing.T) {
 
 // A reply of the zero time does not close a question, and a question of it keeps it: the database stores it as 0.
 func TestDBOpenQuestionsWithoutTime(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := edgePath(e, "000000000809")
 	writeWorkFile(t, path, []string{
@@ -130,14 +133,13 @@ func TestDBOpenQuestionsWithoutTime(t *testing.T) {
 
 // The forms read events of their own roles, so retention is checked for these and not for the roles of the call.
 func TestDBFormsCheckRetentionOfTheirOwnRoles(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := edgePath(e, "000000000810")
 	old := e.now.Add(-transcript.EventRetention - 24*time.Hour)
 	writeWorkFile(t, path, []string{workRecord(t, "agent", old, "EDGE-3, proceed?", "")})
-	srv := httptest.NewServer(newFakeCH(t, []string{path}, nil))
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	c, err := newCHClientFromEnv()
+	e.serve(t, newFakeCH(t, []string{path}, nil))
+	c, err := e.client()
 	if err != nil {
 		t.Fatal(err)
 	}

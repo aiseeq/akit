@@ -158,8 +158,7 @@ func TestLiveDBWait(t *testing.T) {
 	liveQuery(t, base, fmt.Sprintf("DELETE FROM %[1]s.wait_calls WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL WHERE match(path, '0000004[4-7]-0000-|0000005[01]-0000-')) AND line < 3", db))
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", db)
-	dbWaitPause = time.Millisecond
-	t.Cleanup(func() { dbWaitPause = 500 * time.Millisecond })
+	e.connect = nil
 
 	forms := slices.Clone(waitForms)
 	forms = append(forms, []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait-all"}, []string{"--all", "--codex", "--since", "2026-10-25T10:00:00Z", "--wait-all"}, []string{"--all", "--since", "2026-10-25T10:00:00Z", "--wait", waitProgram})

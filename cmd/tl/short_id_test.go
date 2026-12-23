@@ -12,6 +12,7 @@ import (
 )
 
 func TestCollidingRolloutLinksStayDistinct(t *testing.T) {
+	t.Parallel()
 	e, _ := workHome(t)
 	start := time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC)
 	ids := []string{"12345678-0001-7000-8000-000000000001", "12345678-0002-7000-8000-000000000002"}
@@ -70,6 +71,7 @@ func TestCollidingRolloutLinksStayDistinct(t *testing.T) {
 }
 
 func TestDistinctClaudeIDsKeepEightCharacterLinks(t *testing.T) {
+	t.Parallel()
 	e, _ := workHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "synthetic-project")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -96,6 +98,7 @@ func TestHelpExplainsLongLinkIDs(t *testing.T) {
 // findUUID finds what the regexp of a lower-case UUID finds: the leftmost match, none in upper case, too short
 // or misplaced groups, and the first of two.
 func TestFindUUIDAsRegexp(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	id := "0199aaaa-0000-7000-8000-000000000001"
 	cases := []string{"", id, id + ".jsonl", "rollout-2026-10-25T10-47-55-" + id + ".jsonl", "agent-a1b2c3d4.jsonl",

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 )
 
 func TestDBContextGrepSeesTextPastListingCut(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	long := strings.Repeat("prefix ", textCut(80)+10) + "needle after the listing cut"
 	p := writeReviewClaude(t, e, "-home-x-proj", "7a7a7a7a-0000-4000-8000-000000000008",
@@ -23,13 +23,12 @@ func TestDBContextGrepSeesTextPastListingCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, append(paths, p), unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "context row", "needle after the listing cut", "7a7a7a7a", "--grep", "needle", "-C", "1", "--max", "0")
 }
 
 func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	matched := writeReviewClaude(t, e, "-home-x-proj", "7c7c7c7c-0000-4000-8000-000000000008",
 		userRecord("2026-10-25T10:20:00.000Z", "needle in this file"),
@@ -44,9 +43,7 @@ func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
 		}
 	}
 	ch := newFakeCH(t, []string{matched, unmatched}, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "matching neighbour", "unrelated", "--all", "--grep", "needle", "-C", "1", "--max", "0")
 
 	ch.mu.Lock()
@@ -66,11 +63,10 @@ func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
 }
 
 func TestDBAllReadsFromDatabaseWhenTranscriptsAreUnavailable(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	beforeCode, beforeOut, _ := runTL(t, e, "--all", "--grep", "needle", "-C", "1", "--max", "0")
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil {
@@ -84,6 +80,7 @@ func TestDBAllReadsFromDatabaseWhenTranscriptsAreUnavailable(t *testing.T) {
 }
 
 func TestDBSubagentsSkipsRemovedStoredPath(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	var subPath string
 	for _, path := range paths {
@@ -99,9 +96,7 @@ func TestDBSubagentsSkipsRemovedStoredPath(t *testing.T) {
 	writeWorkFile(t, secondSub, []string{userRecord("2026-10-25T10:10:31Z", "second subagent")})
 	paths = append(paths, secondSub)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	if err := os.Remove(subPath); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +104,7 @@ func TestDBSubagentsSkipsRemovedStoredPath(t *testing.T) {
 }
 
 func TestDBSubagentsSortedByPath(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	var mainPath string
 	var subPath string

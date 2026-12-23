@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 )
 
 func TestCodexExtReferenceCollisions(t *testing.T) {
+	t.Parallel()
 	const externalID = "a1234567-dcab-4000-8000-000000fedcab"
 	const claudeID = "b1234567-1111-4000-8000-000000000002"
 	for _, collision := range []struct{ name, otherID, directory string }{
@@ -35,9 +35,7 @@ func TestCodexExtReferenceCollisions(t *testing.T) {
 				userRecord("2026-10-25T10:20:00Z", "claude one"), userRecord("2026-10-25T10:20:01Z", "claude two"),
 				userRecord("2026-10-25T10:20:02Z", "claude three"), userRecord("2026-10-25T10:20:03Z", "claude four"))
 			ch := newFakeCH(t, []string{ext, other, claude}, nil)
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			cases := []struct {
 				arg, marker string
 				queries     int

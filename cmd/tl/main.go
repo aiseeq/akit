@@ -273,6 +273,15 @@ type env struct {
 	now        time.Time
 	dbThrough  time.Time // freshness boundary from tlfeed state.json
 	dbTrace    io.Writer
+	connect    func() (*chClient, error) // nil: newCHClientFromEnv
+}
+
+// client opens the database client of the call.
+func (e env) client() (*chClient, error) {
+	if e.connect != nil {
+		return e.connect()
+	}
+	return newCHClientFromEnv()
 }
 
 func parseArgs(args []string, now time.Time) (options, error) {
@@ -819,7 +828,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		return 0, err
 	}
 	e.dbThrough = state.DBThrough
-	c, err := newCHClientFromEnv()
+	c, err := e.client()
 	if err != nil {
 		return 0, err
 	}

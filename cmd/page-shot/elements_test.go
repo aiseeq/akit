@@ -32,6 +32,9 @@ func TestElementNames(t *testing.T) {
 }
 
 func TestShootElementsInBothThemes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("browser checks run in graft test-heavy")
+	}
 	allocCtx := newTestAllocator(t)
 	path := writeLayoutTestPage(t, "themed-cards", `<!doctype html><style>
 body{margin:0}.c{width:40px;height:20px;background:#fff}

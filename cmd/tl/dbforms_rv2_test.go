@@ -12,6 +12,7 @@ import (
 
 // Regression checks for the second review's synthetic cases.
 func TestReview2SyntheticPrefilter(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, key string
 		raw       []string
@@ -44,13 +45,12 @@ func TestReview2SyntheticPrefilter(t *testing.T) {
 }
 
 func TestDBWorktimeNoLiteralFallback(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	p := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000701.jsonl")
 	writeWorkFile(t, p, []string{workRecord(t, "user", e.now.Add(-time.Hour), "abc", "")})
 	ch := newFakeCH(t, []string{p}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "[a-z]+")
 	if dc != 0 || !strings.Contains(dout, "total\t15m") || !slices.Contains(ch.requests(), "worktime") {
 		t.Fatalf("no literal: exit=%d stdout=%q stderr=%q", dc, dout, de)
@@ -58,6 +58,7 @@ func TestDBWorktimeNoLiteralFallback(t *testing.T) {
 }
 
 func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	paths := []string{
 		filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000705.jsonl"),
@@ -72,10 +73,8 @@ func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
 	for i, p := range paths {
 		files[p] = &dbFile{id: ch.files[i].id, path: p, mtime: e.now, lines: 2}
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	c, err := newCHClientFromEnv()
+	e.serve(t, ch)
+	c, err := e.client()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +113,7 @@ func TestReview2UntilStartRows(t *testing.T) {
 			ch := newFakeCH(t, []string{p}, nil)
 			srv := httptest.NewServer(ch)
 			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-			c, err := newCHClientFromEnv()
+			c, err := newCHClient(srv.URL, "tr")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,13 +132,12 @@ func TestReview2UntilStartRows(t *testing.T) {
 }
 
 func TestReview2CodexEventMode(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	p := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-90000000-0000-4000-8000-000000000702.jsonl")
 	writeWorkFile(t, p, []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"90000000-0000-4000-8000-000000000702"}}`, `{"timestamp":"2026-10-25T10:01:00Z","type":"event_msg","payload":{"type":"agent_message","message":"Proceed?"}}`})
 	ch := newFakeCH(t, []string{p}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	dc, dout, de := runTL(t, e, p, "--open-questions")
 	if dc != 0 || !strings.Contains(dout, "Proceed?") {
 		t.Fatalf("event_msg: exit=%d stdout=%q stderr=%q", dc, dout, de)
@@ -148,15 +145,14 @@ func TestReview2CodexEventMode(t *testing.T) {
 }
 
 func TestReview2FoldAndCaseRegexp(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, key, value string }{{"turkish-dot", "İ", "İ"}, {"case-sensitive", "(?-i:FOO)", "FOO"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := fakeHome(t)
 			p := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000703.jsonl")
 			writeWorkFile(t, p, []string{workRecord(t, "user", e.now.Add(-time.Hour), tc.value, ""), workRecord(t, "agent", e.now.Add(-time.Hour+time.Minute), "done", "")})
 			ch := newFakeCH(t, []string{p}, nil)
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", tc.key)
 			if dc != 0 || !strings.Contains(dout, "total\t15m") {
 				t.Fatalf("key %q: exit=%d stdout=%q stderr=%q", tc.key, dc, dout, de)

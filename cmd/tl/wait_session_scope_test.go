@@ -9,6 +9,7 @@ import (
 // The word "session" in the output of a Claude Bash call is no codex session:
 // the call ends at its output as before.
 func TestWaitClaudeOutputMentioningSessionEndsAtOutput(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	var rows []string
 	for i, text := range []string{"идёт, session 42", "session_id: 77", "codex session 5 archived", "ok"} {
@@ -26,6 +27,7 @@ func TestWaitClaudeOutputMentioningSessionEndsAtOutput(t *testing.T) {
 // A codex command left without a final poll does not end when another command
 // later gets the same session id: the abandoned wait is dropped.
 func TestWaitCodexReusedSessionIDDoesNotEndAbandonedCommand(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,

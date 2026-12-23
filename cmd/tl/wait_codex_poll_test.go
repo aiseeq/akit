@@ -7,6 +7,7 @@ import (
 )
 
 func TestWaitCodexPollOfAnotherSessionDoesNotEndCommand(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,9 +85,7 @@ func TestDBSearchCases(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	paths = append(paths, writeSearchCaseSession(t, e)...)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	forms := make([][]string, 0, len(searchCases))
 	for _, c := range searchCases {
 		forms = append(forms, c.args)

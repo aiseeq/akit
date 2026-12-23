@@ -87,6 +87,7 @@ func TestOutputMasksSecrets(t *testing.T) {
 }
 
 func TestShowRefMasksWholeMultilineEvent(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	value := "Zq314XvSyntheticValue"
 	event := strings.Join([]string{
@@ -145,6 +146,7 @@ func TestShowRefMasksWholeMultilineEvent(t *testing.T) {
 }
 
 func TestMaskEventRandomShapeAndLeaks(t *testing.T) {
+	t.Parallel()
 	random := rand.New(rand.NewPCG(41, 73))
 	fragments := []string{
 		"password", "**Password**", "token", "DB_PASSWORD", ":", "=", " ", " ",
@@ -289,6 +291,7 @@ func TestArgumentErrorMasksSecrets(t *testing.T) {
 // of the value that the mask no longer knows by its prefix: the text is masked
 // before it is cut, in the event list and in a whole event.
 func TestTruncatedLineMasksKeyFirst(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	body := "Q7wK2mXp9LzR4tVb8NcY"
 	key := "sk" + "-proj-" + body
@@ -324,6 +327,7 @@ func TestTruncatedLineMasksKeyFirst(t *testing.T) {
 // label, so the visible part reaches past the first window. A key cut by the
 // window's end must not show; the hidden count follows the masked text.
 func TestTruncatedLineMasksKeysPastShrunkWindow(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
 	rng := rand.New(rand.NewPCG(7, 7))

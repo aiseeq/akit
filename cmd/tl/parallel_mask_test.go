@@ -37,6 +37,7 @@ type failedOutput struct{}
 func (failedOutput) Write([]byte) (int, error) { return 0, errors.New("synthetic write failure") }
 
 func TestWriteMaskedReturnsPieceWriteError(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("ordinary line\n", parallelMask/14+1)
 	err := writeMasked(failedOutput{}, text)
 	if err == nil || !strings.Contains(err.Error(), "synthetic write failure") {
@@ -56,6 +57,7 @@ func TestWriteMaskedReturnsPieceMaskError(t *testing.T) {
 // The listing cuts worked out on all processors are those of maskedShort, each in its place; a hit with its own
 // cut keeps it.
 func TestMaskedShortsAsOneByOne(t *testing.T) {
+	t.Parallel()
 	texts := parallelTexts(3 * parallelHits)
 	own := "own cut"
 	hits := make([]hit, len(texts))
@@ -107,6 +109,7 @@ func TestReportKeepsDatabaseCutInParallelListing(t *testing.T) {
 // Output masked in pieces is the output masked line by line: secrets near the piece edges, CRLF lines and a last
 // line without a line break.
 func TestWriteMaskedInPiecesAsLineByLine(t *testing.T) {
+	t.Parallel()
 	text := strings.Join(parallelTexts(1500), "\n") + "\nlast password=" + strings.Repeat("x9", 40)
 	if len(text) < 2*parallelMask {
 		t.Fatalf("test text of %d bytes is too short", len(text))

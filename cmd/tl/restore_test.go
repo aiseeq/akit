@@ -318,6 +318,7 @@ func TestLiveRestore(t *testing.T) {
 	before := held()
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", db)
+	e.connect = nil
 	tl := func(want int, args ...string) string {
 		t.Helper()
 		var out, errs bytes.Buffer
@@ -628,15 +629,15 @@ func TestNewestByPath(t *testing.T) {
 
 // A database that does not answer is not a session that does not exist: a caller that cleans up tells them apart.
 func TestRestoreExitCodes(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "90000000-0000-4000-8000-000000000778"
-	srv := httptest.NewServer(newFakeCH(t, nil, nil))
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, newFakeCH(t, nil, nil))
 	var errs bytes.Buffer
 	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitUsage {
 		t.Errorf("no such session: code %d, want %d: %s", code, exitUsage, errs.String())
 	}
-	srv.Close()
+	e.connect = noDatabase
 	errs.Reset()
 	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead {
 		t.Errorf("no database: code %d, want %d: %s", code, exitRead, errs.String())
@@ -645,6 +646,7 @@ func TestRestoreExitCodes(t *testing.T) {
 
 // A Codex rollout outside worker tasks is found by its id too, after the sessions: it cannot be taken for one of them.
 func TestRestoreFindsExternalRollout(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	at := time.Now().UTC().Add(-time.Hour)
 	rollout := func(id string) string {
@@ -657,10 +659,8 @@ func TestRestoreFindsExternalRollout(t *testing.T) {
 	session := filepath.Join(e.home, ".claude", "projects", "-p", id+".jsonl")
 	writeWorkFile(t, session, []string{workRecord(t, "user", at, "FIRST", "")})
 	alone, beside := rollout(ext), rollout(shared)
-	srv := httptest.NewServer(newFakeCH(t, []string{session, alone, beside}, nil))
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-	c, err := newCHClientFromEnv()
+	e.serve(t, newFakeCH(t, []string{session, alone, beside}, nil))
+	c, err := e.client()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,13 +681,14 @@ func TestRestoreFindsExternalRollout(t *testing.T) {
 
 // A transcript loaded in part is a failure to wait out, not a session that does not exist.
 func TestRestoreLoadedInPart(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "90000000-0000-4000-8000-000000000779"
 	path := filepath.Join(e.home, ".claude", "projects", "-p", id+".jsonl")
 	line := `{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
 	putFile(t, path, line+line)
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -699,8 +700,6 @@ func TestRestoreLoadedInPart(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		ch.ServeHTTP(w, r)
 	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	var errs bytes.Buffer
 	if code := restoreMain([]string{id, "--list"}, e, io.Discard, &errs); code != exitRead || !strings.Contains(errs.String(), "loaded in part") {
 		t.Errorf("code %d, want %d: %s", code, exitRead, errs.String())
