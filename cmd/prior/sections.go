@@ -30,6 +30,12 @@ const (
 // inventoryWait — страховка от зависшей сверки карточек: её бюджет (1 с) проверяется между пересборками, а не внутри.
 const inventoryWait = 5 * time.Second
 
+// cardSyncEvery — не чаще этого карточки сверяются с источниками: сверка обходит источники всех карточек и стоит дороже
+// самого поиска. Карточка может отстать от источника на это время.
+const cardSyncEvery = 10 * time.Minute
+
+const cardSyncStamp = "mechanisms-synced"
+
 // card — карточка механизма и её совпадения со словами.
 type card struct {
 	file, title, what, status string
@@ -254,8 +260,13 @@ func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []card {
 
 // syncCards — сверка карточек программой разбора inventory; молчит, если всё свежо.
 func syncCards(w io.Writer, inventory string) {
-	if _, err := os.Stat(inventory); err != nil {
+	info, err := os.Stat(inventory)
+	if err != nil {
 		fmt.Fprintf(w, "(карточки не сверены с источниками: %v)\n", err)
+		return
+	}
+	stamp, started := cachePath(cardSyncStamp), time.Now()
+	if cardsSynced(stamp, info, started) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), inventoryWait)
@@ -272,6 +283,36 @@ func syncCards(w io.Writer, inventory string) {
 	if err != nil {
 		fmt.Fprintf(w, "(сверка карточек упала или не уложилась в %s - статусы ниже могут отставать: %v)\n", inventoryWait, err)
 	}
+	if err == nil && len(out) == 0 {
+		logCacheError(stampCardSync(stamp, started))
+	}
+}
+
+// cardsSynced — прошлая сверка прошла без замечаний меньше cardSyncEvery назад и сделана этой же программой.
+func cardsSynced(stamp string, inventory os.FileInfo, now time.Time) bool {
+	last, err := os.Stat(stamp)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logCacheError(err)
+		}
+		return false
+	}
+	age := now.Sub(last.ModTime())
+	return age >= 0 && age < cardSyncEvery && inventory.ModTime().Before(last.ModTime())
+}
+
+// stampCardSync ставит метку временем начала сверки: правка источника во время неё могла в сверку не попасть.
+func stampCardSync(stamp string, started time.Time) error {
+	if err := os.MkdirAll(filepath.Dir(stamp), cacheDirMode); err != nil {
+		return fmt.Errorf("create the cache folder: %w", err)
+	}
+	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
+		return fmt.Errorf("stamp the card sync: %w", err)
+	}
+	if err := os.Chtimes(stamp, started, started); err != nil {
+		return fmt.Errorf("stamp the card sync: %w", err)
+	}
+	return nil
 }
 
 // readCardData разбирает карточку: первая строка — заголовок, «Статус:», «Что:», ручная часть после «## Важно знать».
