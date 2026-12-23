@@ -496,6 +496,18 @@ func TestDraftHashFollowsTheStatementOnly(t *testing.T) {
 	}
 }
 
+func TestJournalOfChecksKeepsTheRemarks(t *testing.T) {
+	answer, err := parseDraftAnswer([]byte(`{"verdict":"fix+question","remarks":[` +
+		`{"kind":"fix","reason":"premise","text":"the file\nis gone","source":"a.go:7"},{"kind":"question","text":"WHICH","to":"user"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := answerRow(draft{}, "new", answer)
+	if want := []checkFix{{Reason: "premise", Text: "the file is gone", Source: "a.go:7"}}; !slices.Equal(row.Fixes, want) || len(row.Questions) != 1 {
+		t.Fatalf("fixes %+v, questions %+v", row.Fixes, row.Questions)
+	}
+}
+
 func TestOpenQuestions(t *testing.T) {
 	const asked = "- 2026-01-01 10:00 note — tk: " + markQuestion + " [abc123] — s\n      вопрос админу: Q\n"
 	for name, test := range map[string]struct {

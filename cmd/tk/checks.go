@@ -49,6 +49,7 @@ type checkRow struct {
 	Verdict   string          `json:"verdict"`
 	To        []string        `json:"to,omitempty"`
 	Questions []checkQuestion `json:"questions,omitempty"`
+	Fixes     []checkFix      `json:"fixes,omitempty"`
 	Seconds   float64         `json:"seconds,omitempty"`
 	Model     string          `json:"model,omitempty"`
 	Reason    string          `json:"reason,omitempty"`
@@ -58,6 +59,14 @@ type checkRow struct {
 type checkQuestion struct {
 	To   string `json:"to"`
 	Text string `json:"text"`
+}
+
+// checkFix is a remark that returned a draft. The ticket is written after the fix and does not hold it, so without the
+// journal nobody can tell later whether the remark was right.
+type checkFix struct {
+	Reason string `json:"reason,omitempty"`
+	Text   string `json:"text"`
+	Source string `json:"source,omitempty"`
 }
 
 // stageOf: a transfer is checked by the rules of a start and is counted with the starts.
@@ -77,6 +86,7 @@ func answerRow(d draft, cmd string, answer draftAnswer) checkRow {
 	for i := range answer.Remarks {
 		remark := &answer.Remarks[i]
 		if !remark.question() {
+			row.Fixes = append(row.Fixes, checkFix{Reason: remark.Reason, Text: oneLine(remark.Text), Source: oneLine(remark.Source)})
 			continue
 		}
 		to := remark.To
