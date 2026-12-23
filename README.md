@@ -10,6 +10,8 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `models` reads the list of approved models and the difficulty map, and tells which provider a model belongs to.
 
+`modelgrant` answers whether a ticket lets its work run on a model outside that list: `modelgrant.Find(text, model)` takes the text of the call, which names the ticket in one line `Тикет: PROJECT/SLUG` (simple Markdown around it is fine, a quote or a code block is not), and gives the grant (name, id, reference to the user's line) or a `*Refusal` with a `Reason`. `tk model` writes the grants. `ticketref` reads the references `PROJECT/SLUG`, `git/PROJECT/SLUG`, `work/PROJECT/SLUG`, `home/SLUG`, `git/SLUG` and `work/SLUG` from any folder.
+
 `codexlimit` provides `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
 
 ## pstop
@@ -394,6 +396,10 @@ completion details; a waiting ticket whose deadline parses has it in `due` (RFC3
 `docs/tasks-archive/` and prints paths relative to DIR. Completion journal entries record the
 checker session when it differs from `--by` (`checker_session` in JSON): a fresh sub-agent runs in its
 parent's session, so the session alone does not tell a self-check apart. `tk done --by` names the checker (a fresh sub-agent or worker); use `--doer` for the executor of an older ticket. `tk done` warns when the check runs in the executor's session and counts only as a check by a fresh sub-agent or a worker. Empty `Приёмка`/`Чем проверить` and a missing `--check` each produce a warning but do not block closing; `tk lint` reports empty acceptance and a completed ticket without a journal check. `--check` is optional. `tk release` returns an in-progress or waiting ticket to the open queue and clears its executor and its wait; it warns when used from another status, and refuses to change a closed ticket.
+`tk model ID MODEL --word SESSION:LINE [--id MODEL_ID]` lets the work on one open ticket run on a model outside the approved list, by the word of the user.
+The line of the transcript must be the user's own (typed, queued or an answer in a question window) in a Claude Code session; the words of an agent, a letter
+of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1. `tk` does not judge whether the words allow the model: it prints them
+with the end of the agent's message before them and puts both into the journal, secrets hidden. The grant is a header line `Модель: …`, one per model, always in the ticket of the main tree, so it outlives the worktree.
 `tk show ID` prints the ticket path and full text with lines over 150 characters wrapped at spaces (the file keeps them whole), or
 structured details with `--json`. Use `--section NAME` (repeatable) for selected sections, `--head` for the ticket header and status, or `--tail N` for the header, sections and last N journal entries, each with its continuation lines (`--tail 0` prints the whole journal). Tickets over 20 KiB default to the header, sections and last 30 journal entries, followed by the count of entries left out and a command to print the full journal. `tk note ID TEXT` appends a journal entry without changing status.
 `tk lint` checks ticket names, statuses, acceptance sections, and independent completion checks;

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 func TestSpaceRootReferencesThroughRunMain(t *testing.T) {
@@ -231,7 +233,7 @@ func TestSpaceRootWaitReferencesAreListedAndWake(t *testing.T) {
 			if code := runMain([]string{"ls", "--all"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "после home/blocker") {
 				t.Fatalf("ls root wait: code %d stdout %q stderr %q", code, out.String(), stderr.String())
 			}
-			resolved, id, ok, err := waitReferenceTargetErrUsing(workRoot, "home/blocker", resolveWaitProject)
+			resolved, id, ok, err := waitReferenceTargetErrUsing(workRoot, "home/blocker", ticketref.FindProject)
 			if err != nil || !ok || resolved != home || id != "blocker" {
 				t.Fatalf("resolve home wait: project %q id %q ok %t err %v", resolved, id, ok, err)
 			}
@@ -457,7 +459,7 @@ func TestSpaceRootWorkWaitReferenceIsListedAndBlocks(t *testing.T) {
 	if code := runMain([]string{"ls", "--all"}, time.Now(), &out, &stderr); code != 0 || !strings.Contains(out.String(), "после work/blocker") {
 		t.Fatalf("ls work wait: code %d stdout %q stderr %q", code, out.String(), stderr.String())
 	}
-	resolved, id, ok, err := waitReferenceTargetErrUsing(home, "work/blocker", resolveWaitProject)
+	resolved, id, ok, err := waitReferenceTargetErrUsing(home, "work/blocker", ticketref.FindProject)
 	if err != nil || !ok || resolved != filepath.Join(home, "work") || id != "blocker" {
 		t.Fatalf("resolve work wait: project %q id %q ok %t err %v", resolved, id, ok, err)
 	}
