@@ -212,6 +212,7 @@ func relative(edits []edit.Edit) ([]edit.Edit, error) {
 func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (done int, notStarted string) {
 	started, ended := false, false
 	current := -1
+	reason := "" // what the inner mut printed last before it started: its own error goes to stdout
 	var end groupEnd
 	run := runRelayed(cmd, r.sigc, func(line []byte) {
 		text := string(line)
@@ -226,6 +227,8 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 			ended = json.Unmarshal([]byte(strings.TrimPrefix(text, groupDone)), &end) == nil
 		case started:
 			fmt.Fprintln(r.stdout, text)
+		case strings.TrimSpace(text) != "":
+			reason = text
 		}
 	})
 	if !ended && current >= 0 && files[current] != nil {
@@ -238,7 +241,7 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 	if run.err != nil {
 		exit = run.err.Error()
 	} else if run.sig == nil {
-		exit = fmt.Sprintf("exit %d: %s", cmd.ProcessState.ExitCode(), refusal(run.stderr))
+		exit = fmt.Sprintf("exit %d: %s", cmd.ProcessState.ExitCode(), refusal(run.stderr+"\n"+reason))
 	}
 	switch {
 	case run.sig != nil:

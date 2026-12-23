@@ -95,6 +95,18 @@ func TestGroupQueuesOnceWithTheVerdictsOfSingleRuns(t *testing.T) {
 	}
 }
 
+// An inner mut that refuses before its start says why on stdout.
+func TestGroupThatDidNotStartIsExplained(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\n"+
+		"if [ \"$1\" = '"+mutBinary+"' ]; then echo 'graft: exec: heavy' >&2; echo 'error: graft not found in PATH'; exit 2; fi\nexec \"$@\"\n")
+	_, stderr, _ := f.runWithEnv(t, nil, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
+	if !strings.Contains(stderr, "no group run (exit 2: error: graft not found in PATH)") {
+		t.Errorf("stderr %q", stderr)
+	}
+	f.unchanged(t)
+}
+
 // The inner mut that ran out of its time leaves the rest to the next admission.
 func TestRestOfAGroupQueuesAgain(t *testing.T) {
 	f := newFixture(t, goodTest)
