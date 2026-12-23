@@ -111,7 +111,11 @@ func ticketRef(from, to, slug string) (string, error) {
 // unless a project of that name has tickets too.
 func twoPartReferenceProject(name string) (string, error) {
 	if !slices.Contains(rootNames, name) {
-		return destinationProject(name)
+		project, err := destinationProject(name)
+		if err != nil {
+			return "", fmt.Errorf("%w; a ticket is named SLUG, git/PROJECT/SLUG or work/PROJECT/SLUG, and in the folders ~, ~/git and ~/work themselves home/SLUG, git/SLUG and work/SLUG", err)
+		}
+		return project, nil
 	}
 	found, err := rootReferenceFolders(name)
 	if err != nil {
@@ -188,6 +192,9 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(rootNames, parts[0]) {
 			return blockTarget{}, fmt.Errorf("ticket %q not found in %s", raw, dir)
 		}
+		if errors.Is(err, os.ErrNotExist) {
+			return blockTarget{}, fmt.Errorf("%w%s", err, rootTicketHint(raw))
+		}
 		return blockTarget{}, err
 	}
 	ref, err := ticketRef(currentProject(o), project, t.slug)
@@ -195,6 +202,24 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 		return blockTarget{}, err
 	}
 	return blockTarget{root: project, dir: dir, id: t.slug, ref: ref, status: t.status, body: t.body}, nil
+}
+
+// rootTicketHint names the tickets of the folders that are no project, for a bare slug the project does not have.
+func rootTicketHint(raw string) string {
+	if strings.Contains(raw, "/") {
+		return ""
+	}
+	var refs []string
+	for _, root := range rootNames {
+		ref := root + "/" + raw
+		if _, path, err := linkedPath("", ref); err == nil && path != "" {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return ""
+	}
+	return "; there is " + strings.Join(refs, ", ")
 }
 
 func resolveBlockLocation(o options, raw string) (string, string, string, string, error) {
@@ -715,7 +740,7 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 			return fail(errout, err)
 		}
 		if missing {
-			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference\n", raw)
+			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference%s\n", raw, rootTicketHint(raw))
 		}
 		_, err = mutateTask(filepath.Dir(t.path), t.slug, func(current task) (string, error) {
 			if !slices.Contains(headerLinks(current.body, blocksPrefix), canonical) {

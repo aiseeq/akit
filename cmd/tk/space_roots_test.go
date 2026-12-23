@@ -76,6 +76,45 @@ func TestSpaceRootReferencesThroughRunMain(t *testing.T) {
 	}
 }
 
+func TestMissingTicketNamesTheOneOfASpaceRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "git", "project")
+	stamp := time.Now().Format("20060102-1504")
+	for _, item := range []struct{ root, slug string }{{home, "home-ticket"}, {project, "project-ticket"}} {
+		if err := os.MkdirAll(filepath.Join(item.root, "docs", "tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		duplicateIDTicket(t, item.root, item.slug, "открыт", stamp)
+	}
+	t.Chdir(project)
+	for _, tc := range []struct {
+		flag, target string
+		code         int
+		want         []string
+	}{
+		{"--blocks", "home-ticket", 1, []string{"there is home/home-ticket"}},
+		{"--unblocks", "home-ticket", 0, []string{"there is home/home-ticket"}},
+		{"--blocks", "nowhere/home-ticket", 1, []string{"home/SLUG", "git/SLUG", "work/SLUG"}},
+		{"--unblocks", "nowhere/home-ticket", 1, []string{"home/SLUG", "git/SLUG", "work/SLUG"}},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := runMain([]string{"set", "project-ticket", tc.flag, tc.target, "--by", "tester"}, time.Now(), &stdout, &stderr)
+		if (code == 0) != (tc.code == 0) {
+			t.Errorf("%s %s: code %d", tc.flag, tc.target, code)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("%s %s: no %q in %q", tc.flag, tc.target, want, stderr.String())
+			}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runMain([]string{"set", "project-ticket", "--unblocks", "absent-ticket", "--by", "tester"}, time.Now(), &stdout, &stderr); code != 0 || strings.Contains(stderr.String(), "there is") {
+		t.Errorf("a ticket that is nowhere: code %d, %q", code, stderr.String())
+	}
+}
+
 func TestSpaceRootIDReferencesEnterProject(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
