@@ -11,11 +11,13 @@ func TestCodexPlan(t *testing.T) {
 	tests := []struct {
 		planType string
 		want     string
+		usdMonth float64
 		ok       bool
 	}{
-		{planType: "self_serve_business_prolite", want: "business-prolite", ok: true},
-		{planType: "prolite", want: "pro-100", ok: true},
-		{planType: "promax", want: "pro-500", ok: true},
+		{planType: "self_serve_business_prolite", want: "business-prolite", usdMonth: 100, ok: true},
+		{planType: "prolite", want: "pro-100", usdMonth: 100, ok: true},
+		{planType: "promax", want: "pro-500", usdMonth: 500, ok: true},
+		{planType: "free", ok: false},
 		{planType: "", ok: false},
 		{planType: "unknown", ok: false},
 	}
@@ -24,6 +26,10 @@ func TestCodexPlan(t *testing.T) {
 			got, ok := CodexPlan(tt.planType)
 			if got != tt.want || ok != tt.ok {
 				t.Errorf("CodexPlan(%q) = %q, %v; want %q, %v", tt.planType, got, ok, tt.want, tt.ok)
+			}
+			usdMonth, ok := CodexPlanPrice(tt.planType)
+			if usdMonth != tt.usdMonth || ok != tt.ok {
+				t.Errorf("CodexPlanPrice(%q) = %v, %v; want %v, %v", tt.planType, usdMonth, ok, tt.usdMonth, tt.ok)
 			}
 		})
 	}

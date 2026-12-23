@@ -60,14 +60,24 @@ type Table struct {
 
 // CodexPlan returns the rates.tsv plan for a Codex plan type.
 func CodexPlan(planType string) (plan string, ok bool) {
-	plan, ok = codexPlans[planType]
-	return plan, ok
+	p, ok := codexPlans[planType]
+	return p.plan, ok
 }
 
-var codexPlans = map[string]string{
-	"self_serve_business_prolite": "business-prolite",
-	"prolite":                     "pro-100",
-	"promax":                      "pro-500",
+// CodexPlanPrice returns the monthly price in dollars of a Codex plan type. It holds for a plan that rates.tsv has no
+// row of; a row has its own PlanUSDMonth. The free plan has no price, so ok is false for it.
+func CodexPlanPrice(planType string) (usdMonth float64, ok bool) {
+	p, ok := codexPlans[planType]
+	return p.usdMonth, ok
+}
+
+var codexPlans = map[string]struct {
+	plan     string
+	usdMonth float64
+}{
+	"self_serve_business_prolite": {plan: "business-prolite", usdMonth: 100},
+	"prolite":                     {plan: "pro-100", usdMonth: 100},
+	"promax":                      {plan: "pro-500", usdMonth: 500},
 }
 
 // HasColumn reports whether the header names column name, so callers can tell
