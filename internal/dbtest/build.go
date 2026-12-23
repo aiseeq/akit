@@ -44,11 +44,12 @@ func moduleRoot(t testing.TB) string {
 	}
 }
 
-// readSources opens the sources of tlfeed and lists their folders: a new file is a new input too.
-func readSources(t testing.TB, root string) {
+// readSources opens the sources of tlfeed, which it returns, and lists their folders: a new file is a new input too.
+func readSources(t testing.TB, root string) []string {
 	t.Helper()
 	folders := map[string]bool{}
-	for _, path := range tlfeedSources(t, root) {
+	files := tlfeedSources(t, root)
+	for _, path := range files {
 		if _, err := os.ReadFile(path); err != nil {
 			t.Fatalf("read the sources of tlfeed: %v", err)
 		}
@@ -59,6 +60,7 @@ func readSources(t testing.TB, root string) {
 			}
 		}
 	}
+	return files
 }
 
 // tlfeedSources names every file of the module that a build of cmd/tlfeed takes.
