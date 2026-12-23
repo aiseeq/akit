@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,9 +66,7 @@ func modelTranscripts(t *testing.T, home string) {
 	at := "2030-01-02T10:00:00Z"
 	message := func(kind, role string, content any, more object) object {
 		record := object{"type": kind, "timestamp": at, "message": object{"role": role, "content": content}}
-		for key, value := range more {
-			record[key] = value
-		}
+		maps.Copy(record, more)
 		return record
 	}
 	human := object{"origin": object{"kind": "human"}}
