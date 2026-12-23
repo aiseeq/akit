@@ -1,6 +1,5 @@
 // uptake — недельный замер подхвата утилит akit по транскриптам агентов: сколько вызовов у каждой утилиты против
-// прежнего способа, исходы вызовов, ошибки, пары «утилита против прежнего способа» по эпизодам цели и выборка
-// кандидатов для слепой разметки; итог — report.md и TSV в папке --out.
+// прежнего способа, исходы вызовов, ошибки и повторы; итог — report.md и TSV в папке --out.
 //
 // Коды выхода: 0 — замер записан, 1 — ошибка чтения или записи, 2 — ошибка вызова.
 package main
@@ -47,7 +46,6 @@ type call struct {
 }
 type taskWrite struct {
 	agent, file, key, source, op string
-	session                      string
 	at                           time.Time
 	line                         int
 	failed                       bool
@@ -81,25 +79,6 @@ type run struct {
 	hookMissing                                             []string
 	hookBadLines                                            int
 	firstHookBad                                            string
-	releasesPath, labelsPath, rescorePath                   string
-	releases                                                map[string]releaseDate
-	labelRows                                               map[string]labelRow
-	labels                                                  map[string]string
-	pairCalls                                               []pairCall
-	pairOldIDs                                              map[string]map[string]struct{}
-	pairCandidates                                          []pairCandidate
-	pairCandidateSample                                     []pairCandidate
-	rescoreCandidates                                       map[string]pairCandidate
-	tkRefusals                                              []tkRefusal
-	tkActions                                               []taskWrite
-	pairOverlap                                             []pairOverlap
-	busyQuiet, busyNoDecision                               int
-	rejectedToolUses                                        int
-	pairUnknownReasons                                      map[string]int
-	decisionRuleSearches                                    int
-	priorImproveCalls, priorTLCalls                         int
-	sessionEnds                                             map[string]time.Time
-	pairPatterns                                            pairPatterns
 }
 
 func newRun(since, until time.Time, seed int, out, home string) *run {
@@ -108,9 +87,8 @@ func newRun(since, until time.Time, seed int, out, home string) *run {
 		outputDir: out, home: home,
 		counts: map[string]int{}, habitCandidates: map[string][]example{}, refusalSamples: map[string][]example{},
 		tkPair: map[string]*[2]int{}, utilityNames: []string{"busy", "prior", "tk", "user-word", "page-shot", "webtext", "claude-rules-export", "sub", "tl", "timeit", "wfor", "mut", "pstop"},
-		errorStats:   map[string]*errorStat{},
-		hookCounts:   map[string]int{},
-		pairPatterns: newPairPatterns(),
+		errorStats: map[string]*errorStat{},
+		hookCounts: map[string]int{},
 	}
 }
 
@@ -537,18 +515,6 @@ func (u *run) isPriorSearch(c shellcmd.Call, joined string) bool {
 	return (c.Name == "grep" || c.Name == "rg") && (u.decisionSearch(joined) || strings.Contains(joined, "/docs/tasks/") || strings.Contains(joined, "docs/tasks/"))
 }
 
-func (u *run) commandHasTruncator(cmd string) bool {
-	return hasOutputFilterPipeline(cmd)
-}
-
-func (u *run) toolFault(tool, out string, code int, cmd string, ordinal int) string {
-	commandCode := headerExitCode(out)
-	if commandCode < 0 {
-		commandCode = code
-	}
-	return u.attributeUtility(tool, cmd, out, commandCode, ordinal).fault
-}
-
 func (u *run) toolOutputFlags(tool, out string) (bool, int, int) {
 	ownError, toolFaultLines, usageMarkers := false, 0, 0
 	for line := range strings.SplitSeq(out, "\n") {
@@ -706,15 +672,6 @@ func (u *run) findIsError(raw json.RawMessage) (bool, bool) {
 	return walk(v)
 }
 
-func (u *run) utilityCode(e transcript.Event, tool, cmd, out string) (int, error) {
-	return u.utilityCodeAt(e, tool, cmd, out, -1)
-}
-
-func (u *run) utilityCodeAt(e transcript.Event, tool, cmd, out string, ordinal int) (int, error) {
-	result := u.attributeUtility(tool, cmd, out, u.eventExitCode(e), ordinal)
-	return result.code, nil
-}
-
 func (u *run) findExitCode(v any) int {
 	switch x := v.(type) {
 	case map[string]any:
@@ -748,19 +705,10 @@ func (u *run) processFrom(path, readPath string) {
 		return
 	}
 	calls, taskWrites := u.scanProcessEvents(path, isClaude, models, evs, outs)
-	for i := range taskWrites {
-		taskWrites[i].session = path
-	}
 	u.resolveCallCodes(calls, outs)
-	u.collectPairEvents(path, isClaude, models, evs, outs, calls)
 	u.recordProcessCalls(path, evs, models, calls)
 	u.processWaits(path, evs, models, outs)
 	u.recordTaskWrites(taskWrites)
-	u.tkActions = append(u.tkActions, taskWrites...)
-}
-
-func (u *run) readProcessTranscript(path string) (bool, map[int]string, []transcript.Event, map[string]transcript.Event, bool) {
-	return u.readProcessTranscriptFrom(path, path)
 }
 
 func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, map[int]string, []transcript.Event, map[string]transcript.Event, bool) {
@@ -1419,30 +1367,19 @@ func (u *run) ruleFlags(cmd string) string {
 	return strings.Join(r, "; ")
 }
 
-type uptakeInputError struct{ message string }
-
-func (e *uptakeInputError) Error() string { return e.message }
-
 const usage = `uptake — weekly uptake of akit tools from agent transcripts.
 
 Usage:
-  uptake [--since T] [--until T] [--out DIR] [--seed N] [--releases FILE] [--labels FILE] [--rescore FILE]
+  uptake [--since T] [--until T] [--out DIR] [--seed N]
 
   --since T         window start (default: 7 days before now): 12:05, 25.10, "25.10 12:05", RFC3339,
                     or an age such as 3d (three days ago)
   --until T         window end (default: now)
   --out DIR         output directory (default: a new temporary directory; its report path is printed)
   --seed N          seed of the random samples (default: the window start date, YYYYMMDD)
-  --releases FILE   TSV tool<TAB>available<TAB>instructed (RFC3339, either may be empty): splits
-                    pairs into periods before and after release and instruction
-  --labels FILE     TSV id<TAB>label (yes|no) from a blind labeling of candidates.tsv: a pair share
-                    is reported only when precision and recall pass their lower bounds
-                    (both files are checked before the transcripts are read: a missing, unreadable
-                    or malformed file is a usage error)
-  --rescore FILE    rescore labeled IDs from the window into rescore.tsv
   -h, --help        this help
 
-Writes report.md and TSV tables (counts, examples, errors, pairs, outcomes, candidates, ...) to DIR.
+Writes report.md and TSV tables (counts, examples, errors, repeats, ...) to DIR.
 Exit: 0 written, 1 read/write error, 2 usage error.
 `
 
@@ -1468,36 +1405,23 @@ func main() {
 		os.Exit(1)
 	}
 	u.transcriptDB = db.WithTool("uptake")
-	u.releasesPath, u.labelsPath, u.rescorePath = args.releases, args.labels, args.rescore
 	if err := u.runUptake(args.since, args.until); err != nil {
-		code, message := uptakeErrorResult(err)
-		fmt.Fprintln(os.Stderr, message)
-		os.Exit(code)
+		fmt.Fprintln(os.Stderr, "uptake:", err)
+		os.Exit(1)
 	}
-}
-
-func uptakeErrorResult(err error) (int, string) {
-	var inputErr *uptakeInputError
-	if errors.As(err, &inputErr) {
-		return 2, fmt.Sprintf("uptake: %v (uptake -h for usage)", inputErr)
-	}
-	return 1, fmt.Sprintf("uptake: %v", err)
 }
 
 // uptakeArgs — разобранные аргументы командной строки.
 type uptakeArgs struct {
-	since, until                   time.Time
-	seed                           int
-	out, releases, labels, rescore string
+	since, until time.Time
+	seed         int
+	out          string
 }
 
 func parseUptakeArgs(args []string, now time.Time) (uptakeArgs, error) {
 	a, err := parseUptakeFlags(args, now)
 	if err != nil {
 		return uptakeArgs{}, err
-	}
-	if a.labels != "" && a.rescore != "" {
-		return uptakeArgs{}, fmt.Errorf("--labels and --rescore cannot be combined")
 	}
 	if !a.since.Before(a.until) {
 		return uptakeArgs{}, fmt.Errorf("--since must be before --until")
@@ -1506,7 +1430,7 @@ func parseUptakeArgs(args []string, now time.Time) (uptakeArgs, error) {
 }
 
 func uptakeFlagNames() []string {
-	return []string{"--since", "--until", "--seed", "--out", "--releases", "--labels", "--rescore"}
+	return []string{"--since", "--until", "--seed", "--out"}
 }
 
 func parseUptakeFlags(args []string, now time.Time) (uptakeArgs, error) {
@@ -1558,25 +1482,11 @@ func (a *uptakeArgs) setFlag(name, value string, now time.Time) error {
 		a.seed = n
 	case "--out":
 		a.out = value
-	case "--releases", "--labels", "--rescore":
-		if value == "" {
-			return fmt.Errorf("%s needs a non-empty value", name)
-		}
-		if name == "--releases" {
-			a.releases = value
-		} else if name == "--labels" {
-			a.labels = value
-		} else {
-			a.rescore = value
-		}
 	}
 	return nil
 }
 
 func (u *run) runUptake(since, until time.Time) error {
-	if err := u.loadInputs(); err != nil {
-		return err
-	}
 	out := u.outputDir
 	if out == "" {
 		var err error
@@ -1948,9 +1858,6 @@ func (u *run) writeTables() error {
 		return err
 	}
 	if err := u.writeSubCost(); err != nil {
-		return err
-	}
-	if err := u.writePairTables(); err != nil {
 		return err
 	}
 	return u.writeReport()

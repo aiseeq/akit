@@ -34,7 +34,7 @@ func TestCodexScriptCallsGetTheirOwnResult(t *testing.T) {
 	writeTranscript(t, path, codexScript(`tl: bb:2: no such session\n`))
 	since := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
 	u := newRun(since, since.Add(24*time.Hour), 1, filepath.Join(root, "out"), root)
-	_, _, evs, outs, ok := u.readProcessTranscript(path)
+	_, _, evs, outs, ok := u.readProcessTranscriptFrom(path, path)
 	if !ok {
 		t.Fatal("transcript not read")
 	}
@@ -68,14 +68,14 @@ func TestCodexScriptCallsGetTheirOwnResult(t *testing.T) {
 func TestUnknownCodeRefusalOnlyByWords(t *testing.T) {
 	u := newRun(time.Time{}, time.Time{}, 1, t.TempDir(), t.TempDir())
 	info := "tk: checked from the executor's session\nslug-a noted\n"
-	if got := u.toolFault("tk", info, -1, "tk note slug-a 'x'", 0); got != "" {
-		t.Errorf("informational tk line at unknown code: fault %q, want none", got)
+	if got := u.attributeUtility("tk", "tk note slug-a 'x'", info, -1, 0); got.fault != "" {
+		t.Errorf("informational tk line at unknown code: fault %q, want none", got.fault)
 	}
-	if got := u.toolFault("tl", "tl: invalid ref zz\n", -1, "tl zz", 0); got != "refusal" {
-		t.Errorf("explicit refusal at unknown code: fault %q, want refusal", got)
+	if got := u.attributeUtility("tl", "tl zz", "tl: invalid ref zz\n", -1, 0); got.fault != "refusal" {
+		t.Errorf("explicit refusal at unknown code: fault %q, want refusal", got.fault)
 	}
-	if got := u.toolFault("tl", "tl: bb:2: no such session\n", 1, "tl bb:2", 0); got != "refusal" {
-		t.Errorf("own error with code 1: fault %q, want refusal", got)
+	if got := u.attributeUtility("tl", "tl bb:2", "tl: bb:2: no such session\n", 1, 0); got.fault != "refusal" {
+		t.Errorf("own error with code 1: fault %q, want refusal", got.fault)
 	}
 	if !u.explicitSuccess("tk", info) {
 		t.Error("tk note confirmation is not an explicit success")
@@ -98,7 +98,7 @@ func TestCodexCompletionNotTakenFromLaterCall(t *testing.T) {
 		`{"timestamp":"2026-10-31T13:00:06Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["/bin/bash","-lc","tl cc:3"],"status":"completed","exit_code":0,"aggregated_output":"--- event cc:3\n"}}}`)
 	since := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
 	u := newRun(since, since.Add(24*time.Hour), 1, filepath.Join(root, "out"), root)
-	_, _, evs, outs, ok := u.readProcessTranscript(path)
+	_, _, evs, outs, ok := u.readProcessTranscriptFrom(path, path)
 	if !ok {
 		t.Fatal("transcript not read")
 	}
@@ -131,9 +131,8 @@ func TestExplicitOutcomeOwnsChainCode(t *testing.T) {
 		{"refusal as the last step", "sub", "cd /src && sub a b f.go", out(1, "sub: nothing changed: expected 1, found 0\n"), 1},
 		{"success alone", "sub", "sub a b f.go", out(0, "sub: 1 replacement in 1 file: f.go 1 (line 2)\n"), 0},
 	} {
-		code, err := u.utilityCode(tc.e, tc.tool, tc.cmd, tc.e.Text)
-		if err != nil || code != tc.want {
-			t.Errorf("%s: utilityCode = %d, %v; want %d", tc.name, code, err, tc.want)
+		if got := u.attributeUtility(tc.tool, tc.cmd, tc.e.Text, u.eventExitCode(tc.e), 0); got.code != tc.want {
+			t.Errorf("%s: code = %d, want %d", tc.name, got.code, tc.want)
 		}
 	}
 }

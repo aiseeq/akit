@@ -35,16 +35,12 @@ func TestChainAttributionWrappers(t *testing.T) {
 				tool = "sub"
 				e.Text = "Process exited with code 1\nOutput:\nsub: nothing changed: expected 1, found 0\n"
 			}
-			code, err := u.utilityCode(e, tool, cmd, e.Text)
-			if err != nil || code != 1 {
-				t.Fatalf("utilityCode = %d, %v; want 1", code, err)
-			}
-			if got := u.toolFault(tool, e.Text, code, cmd, 0); got != "refusal" {
-				t.Errorf("toolFault = %q, want refusal", got)
+			if got := u.attributeUtility(tool, cmd, e.Text, u.eventExitCode(e), 0); got.code != 1 || got.fault != "refusal" {
+				t.Errorf("attribution = %+v, want code 1 and a refusal", got)
 			}
 			plain := transcript.Event{Text: "Process exited with code 0\nOutput:\n"}
-			if code, err := u.utilityCode(plain, tool, cmd, plain.Text); err != nil || code != 0 {
-				t.Errorf("utilityCode on successful chain = %d, %v; want 0", code, err)
+			if got := u.attributeUtility(tool, cmd, plain.Text, u.eventExitCode(plain), 0); got.code != 0 {
+				t.Errorf("code of a successful chain = %d, want 0", got.code)
 			}
 		})
 	}
@@ -62,14 +58,13 @@ func TestChainAttributionWrappers(t *testing.T) {
 	} {
 		t.Run(tc.command+"/empty", func(t *testing.T) {
 			e := transcript.Event{Text: "Process exited with code " + strconv.Itoa(tc.code) + "\nOutput:\n"}
-			got, err := u.utilityCode(e, "tl", tc.command, e.Text)
-			if err != nil || got != tc.want {
-				t.Errorf("utilityCode = %d, %v; want %d", got, err, tc.want)
+			if got := u.attributeUtility("tl", tc.command, e.Text, u.eventExitCode(e), 0); got.code != tc.want {
+				t.Errorf("code = %d, want %d", got.code, tc.want)
 			}
 		})
 	}
-	if got := u.toolFault("tl", "tl: invalid input\n", 1, "echo 'tl: invalid input' && tl x", 0); got != "" {
-		t.Errorf("fault after output-producing step = %q, want none", got)
+	if got := u.attributeUtility("tl", "echo 'tl: invalid input' && tl x", "tl: invalid input\n", 1, 0); got.fault != "" {
+		t.Errorf("fault after output-producing step = %q, want none", got.fault)
 	}
 }
 
@@ -89,15 +84,13 @@ func TestChainAttributionRepeatedCalls(t *testing.T) {
 	} {
 		t.Run(tc.cmd, func(t *testing.T) {
 			e := transcript.Event{Text: "Process exited with code " + strconv.Itoa(tc.code) + "\nOutput:\n" + tc.out}
-			for ordinal, want := range tc.wants {
-				got, err := u.utilityCodeAt(e, "tl", tc.cmd, e.Text, ordinal)
-				if err != nil || got != want {
-					t.Errorf("ordinal %d utilityCode = %d, %v; want %d", ordinal, got, err, want)
-				}
-			}
 			faults := 0
-			for ordinal := range tc.wants {
-				if u.toolFault("tl", e.Text, tc.wants[ordinal], tc.cmd, ordinal) != "" {
+			for ordinal, want := range tc.wants {
+				got := u.attributeUtility("tl", tc.cmd, e.Text, u.eventExitCode(e), ordinal)
+				if got.code != want {
+					t.Errorf("ordinal %d code = %d, want %d", ordinal, got.code, want)
+				}
+				if got.fault != "" {
 					faults++
 				}
 			}
@@ -117,34 +110,28 @@ func TestChainAttributionPipelineUnchanged(t *testing.T) {
 	for _, filter := range []string{"head", "tail", "cut", "grep", "sed", "awk"} {
 		cmd := "tl a | " + filter
 		e := transcript.Event{Text: "Process exited with code 0\nOutput:\ntl: invalid ref a\n"}
-		code, err := u.utilityCode(e, "tl", cmd, e.Text)
-		if err != nil || code != -1 {
-			t.Fatalf("%s utilityCode = %d, %v; want unknown", filter, code, err)
+		got := u.attributeUtility("tl", cmd, e.Text, u.eventExitCode(e), 0)
+		if got.code != -1 || got.fault != "" {
+			t.Errorf("%s attribution = %+v, want an unknown code and no fault", filter, got)
 		}
 		if !u.callHasTruncator("tl", cmd, 0) {
 			t.Errorf("%s was not recognized as a utility output filter", filter)
-		}
-		if got := u.toolFault("tl", e.Text, code, cmd, 0); got != "" {
-			t.Errorf("%s toolFault = %q, want empty fault", filter, got)
 		}
 	}
 }
 
 func TestChainAttributionSourceAndWrapperBoundaries(t *testing.T) {
 	u := newRun(time.Time{}, time.Time{}, 1, t.TempDir(), t.TempDir())
-	if got := u.toolFault("tk", "", 128, "tk ls", 0); got != "" {
-		t.Errorf("tk high exit fault = %q, want none", got)
+	if got := u.attributeUtility("tk", "tk ls", "", 128, 0); got.fault != "" {
+		t.Errorf("tk high exit fault = %q, want none", got.fault)
 	}
 	e := transcript.Event{Text: "Process exited with code 1\nOutput:\nsudo: warning\ntl: invalid input\n"}
-	if code, err := u.utilityCode(e, "tl", "sudo -u u tl x", e.Text); err != nil || code != 1 {
-		t.Errorf("sudo plus utility output code = %d, %v; want 1", code, err)
-	}
-	if got := u.toolFault("tl", e.Text, 1, "sudo -u u tl x", 0); got != "refusal" {
-		t.Errorf("sudo plus utility output fault = %q, want refusal", got)
+	if got := u.attributeUtility("tl", "sudo -u u tl x", e.Text, u.eventExitCode(e), 0); got.code != 1 || got.fault != "refusal" {
+		t.Errorf("sudo plus utility output = %+v, want code 1 and a refusal", got)
 	}
 	sudoFailure := "Process exited with code 1\nOutput:\nsudo: permission denied\n"
-	if code, err := u.utilityCode(transcript.Event{Text: sudoFailure}, "tl", "sudo tl x", sudoFailure); err != nil || code != -1 {
-		t.Errorf("sudo wrapper failure code = %d, %v; want unknown", code, err)
+	if got := u.attributeUtility("tl", "sudo tl x", sudoFailure, 1, 0); got.code != -1 {
+		t.Errorf("sudo wrapper failure code = %d, want unknown", got.code)
 	}
 	if !lineMentionsArgument("sub: failure in /tmp/notes.go:3", "/tmp/notes.go") {
 		t.Error("path in explanatory output was not matched to its invocation")
@@ -473,8 +460,8 @@ func TestChainAttributionR5ArgumentQuotesAndMutAdvice(t *testing.T) {
 		t.Error("unquoted refusal text was removed along with the quoted OLD argument")
 	}
 	mutOutput := "mut: outer graft exec --heavy is unnecessary; mut queues each test run\n"
-	if got := u.toolFault("mut", mutOutput, 1, "mut -F spec -- -count=1 ./cmd/uptake", 0); got != "" {
-		t.Errorf("mut advice line became fault %q", got)
+	if got := u.attributeUtility("mut", "mut -F spec -- -count=1 ./cmd/uptake", mutOutput, 1, 0); got.fault != "" {
+		t.Errorf("mut advice line became fault %q", got.fault)
 	}
 }
 

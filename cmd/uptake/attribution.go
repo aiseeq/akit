@@ -52,10 +52,7 @@ func (u *run) attributeUtility(tool, command, output string, commandCode, ordina
 			toolCalls = append(toolCalls, calls[i])
 		}
 	}
-	if ordinal < 0 {
-		ordinal = len(toolCalls) - 1
-	}
-	if ordinal < 0 || ordinal >= len(toolCalls) {
+	if ordinal >= len(toolCalls) {
 		return attribution{code: -1}
 	}
 	target := toolCalls[ordinal]
@@ -888,24 +885,6 @@ func containsOutputFilter(command syntax.Command) bool {
 			return false
 		}
 		return true
-	})
-	return found
-}
-
-func hasOutputFilterPipeline(command string) bool {
-	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
-	if err != nil {
-		slog.Debug("parse command pipeline for truncation", "error", err)
-		return false
-	}
-	found := false
-	syntax.Walk(file, func(node syntax.Node) bool {
-		binary, ok := node.(*syntax.BinaryCmd)
-		if ok && (binary.Op == syntax.Pipe || binary.Op == syntax.PipeAll) && containsOutputFilter(binary.Y.Cmd) {
-			found = true
-			return false
-		}
-		return !found
 	})
 	return found
 }

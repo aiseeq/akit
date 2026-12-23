@@ -205,9 +205,8 @@ func TestUptakeDatabaseUnavailableFailsWithoutReport(t *testing.T) {
 	u := newRun(since, until, 20261219, out, home)
 	u.transcriptDB = client
 	err = u.runUptake(since, until)
-	code, message := uptakeErrorResult(err)
-	if code != 1 || !strings.Contains(message, "ClickHouse") || !strings.Contains(message, "files") {
-		t.Fatalf("database error result = (%d, %q), want a clear ClickHouse files error", code, message)
+	if err == nil || !strings.Contains(err.Error(), "ClickHouse") || !strings.Contains(err.Error(), "files") {
+		t.Fatalf("database error = %v, want a clear ClickHouse files error", err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "report.md")); !os.IsNotExist(err) {
 		t.Fatalf("report.md exists after database failure: %v", err)
@@ -315,125 +314,18 @@ func TestUptakeDailyServiceDoesNotExpireWhileQueued(t *testing.T) {
 
 func TestParseUptakeArgs(t *testing.T) {
 	now := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
-	a, err := parseUptakeArgs([]string{"--since", "2026-10-25T11:00:00Z", "--out=/tmp/out", "--releases", "rel.tsv"}, now)
-	if err != nil || a.since.Format(time.RFC3339) != "2026-10-25T11:00:00Z" || !a.until.Equal(now) || a.seed != 20261025 || a.out != "/tmp/out" || a.releases != "rel.tsv" {
+	a, err := parseUptakeArgs([]string{"--since", "2026-10-25T11:00:00Z", "--out=/tmp/out"}, now)
+	if err != nil || a.since.Format(time.RFC3339) != "2026-10-25T11:00:00Z" || !a.until.Equal(now) || a.seed != 20261025 || a.out != "/tmp/out" {
 		t.Fatalf("parsed %+v, err %v", a, err)
 	}
-	local, err := parseUptakeArgs([]string{"--since", "31.10 03:00", "--until", "1h", "--releases=r.tsv"}, now)
-	if err != nil || local.since.Location() != now.Location() || !local.until.Equal(now.Add(-time.Hour)) || local.releases != "r.tsv" {
+	local, err := parseUptakeArgs([]string{"--since", "31.10 03:00", "--until", "1h"}, now)
+	if err != nil || local.since.Location() != now.Location() || !local.until.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("timearg forms parsed as %+v, err %v", local, err)
 	}
-	for _, args := range [][]string{{"--since", "bad"}, {"--since", "2026-11-01T02:00:00Z", "--until", "2026-11-01T02:00:00Z"}, {"--releases"}} {
+	for _, args := range [][]string{{"--since", "bad"}, {"--since", "2026-11-01T02:00:00Z", "--until", "2026-11-01T02:00:00Z"}, {"--out"}, {"--releases=r.tsv"}} {
 		if _, err := parseUptakeArgs(args, now); err == nil {
 			t.Errorf("parseUptakeArgs(%q) unexpectedly succeeded", args)
 		}
-	}
-}
-
-func TestReleasesEmptyValue(t *testing.T) {
-	now := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC)
-	for _, args := range [][]string{{"--releases="}, {"--releases", ""}} {
-		if _, err := parseUptakeArgs(args, now); err == nil {
-			t.Errorf("empty releases value accepted for %q", args)
-		}
-	}
-}
-
-func TestInputFileErrorsExitTwo(t *testing.T) {
-	root := t.TempDir()
-	labelsPath := filepath.Join(root, "labels.tsv")
-	if err := os.WriteFile(labelsPath, []byte("id\tlabel\nunknown\tmaybe\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	labelsRun := newRun(time.Time{}, time.Time{}, 1, filepath.Join(root, "out"), root)
-	labelsRun.labelsPath = labelsPath
-	labelsRun.pairCandidates = []pairCandidate{{id: "known", pair: "prior"}}
-	labelsRun.pairCandidateSample = append(labelsRun.pairCandidateSample, labelsRun.pairCandidates[0])
-	labelsRun.labels = map[string]string{}
-	labelsErr := labelsRun.readPairLabels()
-	assertInputFileExitTwo(t, labelsErr, labelsPath+":2:")
-
-	releasesPath := filepath.Join(root, "releases.tsv")
-	if err := os.WriteFile(releasesPath, []byte("busy\tnot-a-date\t2026-11-01T00:00:00Z\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	releasesRun := newRun(time.Time{}, time.Time{}, 1, filepath.Join(root, "out"), root)
-	releasesRun.releasesPath = releasesPath
-	_, releasesErr := releasesRun.loadReleases()
-	assertInputFileExitTwo(t, releasesErr, releasesPath+":1:")
-}
-
-func TestInputFileMissingExitTwo(t *testing.T) {
-	root := t.TempDir()
-	since := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
-	until := since.Add(24 * time.Hour)
-	missing := filepath.Join(root, "missing.tsv")
-	for _, tc := range []struct {
-		name string
-		set  func(u *run)
-		path string
-	}{
-		{"labels-missing", func(u *run) { u.labelsPath = missing }, missing},
-		{"releases-missing", func(u *run) { u.releasesPath = missing }, missing},
-		// A directory opens but cannot be read as a file.
-		{"labels-unreadable", func(u *run) { u.labelsPath = root }, root},
-		{"releases-unreadable", func(u *run) { u.releasesPath = root }, root},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			u := newRun(since, until, 1, filepath.Join(t.TempDir(), "out"), filepath.Join(root, "home"))
-			tc.set(u)
-			assertInputFileExitTwo(t, u.runUptake(since, until), tc.path)
-		})
-	}
-}
-
-func TestLabelsFormatCheckedBeforeScan(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	since := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	session := filepath.Join(home, ".claude", "projects", "demo", "session.jsonl")
-	writeTranscript(t, session, `{"parentUuid":null,"type":"user","timestamp":"2026-10-31T12:00:00Z","message":{"role":"user","content":"run"}}`+"\n"+
-		`{"parentUuid":"a","type":"assistant","timestamp":"2026-10-31T12:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"p1","name":"Bash","input":{"command":"prior synthetic topic"}}]}}`+"\n"+
-		`{"parentUuid":"b","type":"user","timestamp":"2026-10-31T12:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p1","content":"== совпадения: решения"}]}}`)
-	if err := os.Chtimes(session, until, until); err != nil {
-		t.Fatal(err)
-	}
-	labels := filepath.Join(root, "labels.tsv")
-	if err := os.WriteFile(labels, []byte("id\tverdict\nprior:x\tyes\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(root, "out")
-	u := newRun(since, until, 1, out, home)
-	u.labelsPath = labels
-	assertInputFileExitTwo(t, u.runUptake(since, until), labels+":1:")
-	// The transcript holds a prior call: a scan would have recorded its session and the call.
-	if len(u.sessionEnds) != 0 || len(u.pairCalls) != 0 {
-		t.Fatalf("transcripts were read before the labels format was checked: sessions %d, calls %d", len(u.sessionEnds), len(u.pairCalls))
-	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Fatalf("output directory created before the labels check: %v", err)
-	}
-	// The same transcript is scanned when the labels file is well formed.
-	if err := os.WriteFile(labels, []byte("id\tlabel\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	u = newRun(since, until, 1, out, home)
-	u.labelsPath = labels
-	err := u.runUptake(since, until)
-	if len(u.sessionEnds) != 1 || len(u.pairCalls) != 1 {
-		t.Fatalf("control run did not scan the transcript: sessions %d, calls %d, err %v", len(u.sessionEnds), len(u.pairCalls), err)
-	}
-}
-
-func assertInputFileExitTwo(t *testing.T, err error, location string) {
-	t.Helper()
-	if err == nil {
-		t.Fatal("invalid input unexpectedly accepted")
-	}
-	code, message := uptakeErrorResult(err)
-	if code != 2 || !strings.Contains(message, location) || !strings.HasSuffix(message, "(uptake -h for usage)") {
-		t.Fatalf("input error result = (%d, %q), want code 2, %q and usage hint", code, message, location)
 	}
 }
 
@@ -745,9 +637,6 @@ func TestRunAnalysisHelpers(t *testing.T) {
 	if u.errorStats["sub\tnew"].repeat != 1 {
 		t.Error("addRepeat did not count")
 	}
-	if !u.commandHasTruncator("cat file | head -n 2") || u.commandHasTruncator("cat file") {
-		t.Error("commandHasTruncator")
-	}
 	if !u.hasTranscriptSearch("rg text ~/.claude/projects/session.jsonl") {
 		t.Error("hasTranscriptSearch missed transcript search")
 	}
@@ -763,14 +652,11 @@ func TestRunAnalysisHelpers(t *testing.T) {
 	if got := u.utilityHabit("uptime"); len(got) == 0 || got[0] != "busy" {
 		t.Errorf("utilityHabit = %v", got)
 	}
-	if got := u.attributeUtility("busy", "busy", "busy: invalid input", 2, 0); got.code != 2 {
+	if got := u.attributeUtility("busy", "busy", "busy: invalid input", 2, 0); got.code != 2 || got.fault != "call-error" {
 		t.Errorf("single-command attribution = %+v", got)
 	}
 	if got := u.attributeUtility("busy", "busy; echo x", "busy: invalid input", 2, 0); got.code != -1 {
 		t.Errorf("attribution after command chain = %+v", got)
-	}
-	if got := u.toolFault("busy", "busy: invalid input", 2, "busy", 0); got != "call-error" {
-		t.Errorf("toolFault = %q", got)
 	}
 	if got := u.shellWay(shellcmd.Call{Name: "sed", Args: []string{"-i", "file"}, Raw: "sed -i file"}, ""); got != "sed -i" {
 		t.Errorf("shellWay = %q", got)
@@ -788,8 +674,8 @@ func TestUptakeReviewRegressions(t *testing.T) {
 	t.Run("akit panic frame", func(t *testing.T) {
 		u := newRun(time.Now().Add(-time.Hour), time.Now(), 1, t.TempDir(), t.TempDir())
 		stack := "panic: unexpected\n\tgithub.com/aiseeq/akit/v2/cmd/sub/run.go:12 +0x1"
-		if got := u.toolFault("sub", stack, 2, "sub", 0); got != "crash" {
-			t.Fatalf("toolFault = %q, want crash", got)
+		if got := u.attributeUtility("sub", "sub", stack, 2, 0); got.fault != "crash" {
+			t.Fatalf("fault = %q, want crash", got.fault)
 		}
 	})
 	t.Run("fractional window boundaries", func(t *testing.T) {
@@ -820,6 +706,10 @@ func TestUptakeReviewRegressions(t *testing.T) {
 		u.inc(endingDay, "claude-main", "page-shot", "calls", 1)
 		u.inc(endingDay, "claude-main", "busy", "calls", 1)
 		u.inc(endingDay, "claude-main", "busy", "crash", 1)
+		// A habit count gives a share only where the habit is what the utility replaced.
+		u.inc(endingDay, "claude-main", "habit-busy", "calls", 3)
+		u.inc(endingDay, "claude-main", "tk", "calls", 1)
+		u.inc(endingDay, "claude-main", "habit-tk", "calls", 3)
 		u.inc(endingDay, "claude-main", "busy", "killed", 2)
 		u.errorStats["busy\tnew"] = &errorStat{calls: 2, fail: 2}
 		if err := u.writeReport(); err != nil {
@@ -830,7 +720,7 @@ func TestUptakeReviewRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		for _, want := range []string{"| утилита | 01.11 / окно |", "| page-shot | 1 / 2 | см. «Пары этапа 2» |", "| busy | 1 / 1 | см. «Пары этапа 2» | не замерено | 1/2 | 2 |"} {
+		for _, want := range []string{"| утилита | 01.11 / окно |", "| page-shot | 1 / 2 | пары нет |", "| busy | 1 / 1 | пары нет | не замерено | 1/2 | 2 |", "| tk | 1 / 1 | 25.0% | не замерено |"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("report missing %q:\n%s", want, text)
 			}
@@ -1005,7 +895,7 @@ func TestWebtextHookForeignLinesAndEmptyRotation(t *testing.T) {
 }
 
 func TestUsageNamesEveryFlag(t *testing.T) {
-	for _, flag := range []string{"--since", "--until", "--out", "--seed", "--releases", "--labels", "-h, --help"} {
+	for _, flag := range []string{"--since", "--until", "--out", "--seed", "-h, --help"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("usage misses %s", flag)
 		}
