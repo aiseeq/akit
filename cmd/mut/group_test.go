@@ -1,0 +1,191 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
+)
+
+const fiveMutants = `calc.go
+<<<<<<< SEARCH
+a + b
+=======
+a - b
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+a + b
+=======
+b + a
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+no such text
+=======
+x
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+a + b
+=======
+a +
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+a + b
+=======
+a * b
+>>>>>>> REPLACE
+`
+
+func (f *fixture) graftScript(t *testing.T, script string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte("#!/bin/sh\n"+script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) spec(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(f.dir, "spec")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestGroupQueuesOnceWithTheVerdictsOfSingleRuns(t *testing.T) {
+	red := "func TestRed(t *testing.T){t.Fatal(\"red without a mutant too\")}\n"
+	f := newFixture(t, goodTest+red)
+	spec := f.spec(t, fiveMutants)
+	queue := filepath.Join(f.dir, "queue")
+	count := "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '" + queue + "'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n"
+	run := func(script string) (string, string, int, int) {
+		t.Helper()
+		if err := os.WriteFile(queue, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f.graftScript(t, count+script)
+		out, stderr, code := f.runWithEnv(t, nil, "--local", "-F", spec, "--", "./...")
+		admissions, err := os.ReadFile(queue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.unchanged(t)
+		return out, stderr, code, bytes.Count(admissions, []byte("\n"))
+	}
+	out, stderr, code, admissions := run("export GRAFT_ADMITTED=1\nexec \"$@\"\n")
+	if admissions != 1 || stderr != "" {
+		t.Errorf("a group took %d admissions, stderr %q", admissions, stderr)
+	}
+	// The mut found by its name knows no groups.
+	oldMut := "if [ \"$1\" = '" + mutBinary + "' ]; then echo 'mut: unknown flag --group' >&2; exit 2; fi\nexec \"$@\"\n"
+	single, stderr, singleCode, admissions := run(oldMut)
+	if admissions != 6 || !strings.Contains(stderr, "no group run (exit 2: mut: unknown flag --group)") {
+		t.Errorf("one by one: %d admissions, stderr %q", admissions, stderr)
+	}
+	if out != single || code != singleCode || code != 2 {
+		t.Errorf("group: %d\n%s\none by one: %d\n%s", code, out, singleCode, single)
+	}
+	for _, want := range []string{"killed: FAIL TestAdd", "fail without the mutant too: TestRed", "error: build failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}
+
+// The inner mut that ran out of its time leaves the rest to the next admission.
+func TestRestOfAGroupQueuesAgain(t *testing.T) {
+	f := newFixture(t, goodTest)
+	log := filepath.Join(f.dir, "groups")
+	f.graftScript(t, "while [ \"$1\" != --group ]; do shift; done\necho \"$2\" >> '"+log+"'\n"+
+		"echo '"+groupStarted+"'\necho verdict\necho '"+groupDone+"{\"Done\":2,\"Code\":1,\"RedNamed\":true}'\n")
+	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
+	if code != 1 || out != "verdict\nverdict\nverdict" {
+		t.Errorf("got %d %q", code, out)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []int
+	for i, text := range strings.Fields(string(data)) {
+		g, err := decodeGroup(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, len(g.Edits))
+		if !g.Many || g.RedNamed != (i > 0) {
+			t.Errorf("group %d: %+v", i, g)
+		}
+	}
+	if !slices.Equal(left, []int{5, 3, 1}) {
+		t.Errorf("mutants in the groups: %v", left)
+	}
+}
+
+func TestJudgeStopsWhenItsTimeIsOver(t *testing.T) {
+	var out bytes.Buffer
+	r := runner{stdout: &out}
+	missing := edit.Edit{Files: []string{filepath.Join(t.TempDir(), "none.go")}, Old: "a", New: "b", Want: 1}
+	done := r.judge([]edit.Edit{missing, missing, missing}, func(done int) bool { return done < 2 })
+	if done != 2 || r.exitCode() != 2 {
+		t.Errorf("judged %d, exit %d, output %q", done, r.exitCode(), out.String())
+	}
+}
+
+// A graft that kills the inner mut leaves the mutant in the file.
+func TestKilledGroupRestoresTheFile(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.graftScript(t, "echo '"+groupStarted+"'\necho 'calc.go:2 killed: FAIL TestAdd'\n"+
+		"sed -i 's/a + b/a * b/' calc.go\necho 'out of memory' >&2\nexit 137\n")
+	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
+	if code != 2 || out != "calc.go:2 killed: FAIL TestAdd\nerror: the group run broke off, exit 137: out of memory" {
+		t.Errorf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+}
+
+// Someone changed the file besides the mutant: mut leaves it, says so, and gives a copy of the original.
+func TestKilledGroupTellsOfAForeignEdit(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.graftScript(t, "echo '"+groupStarted+"'\nsed -i 's/a + b/a * b/' calc.go\necho '// theirs' >> calc.go\nexit 137\n")
+	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
+	_, rest, told := strings.Cut(out, "calc.go changed during the run, not restored: ")
+	if code != 2 || !told {
+		t.Fatalf("got %d %q", code, out)
+	}
+	copyPath, _, _ := strings.Cut(rest, ";")
+	if saved, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(saved, f.original) {
+		t.Errorf("copy %s: %q, %v", copyPath, saved, err)
+	}
+	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "// theirs") {
+		t.Errorf("the file holds %q, %v", now, err)
+	}
+}
+
+// The inner mut came to its end and restored the file; what is there now is the caller's, a mutant's text or not.
+func TestEndedGroupLeavesTheFileAlone(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.graftScript(t, "echo '"+groupStarted+"'\nsed -i 's/a + b/a * b/' calc.go\necho '"+groupDone+"{\"Done\":5}'\n")
+	if out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./..."); code != 0 || out != "" {
+		t.Errorf("got %d %q", code, out)
+	}
+	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "a * b") {
+		t.Errorf("the file holds %q, %v", now, err)
+	}
+}
+
+func TestGroupNamesFilesFromTheWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	given := []edit.Edit{{Files: []string{filepath.Join(dir, "sub", "a.go")}}, {Files: []string{"b.go"}}}
+	got := relative(given)
+	if got[0].Files[0] != filepath.Join("sub", "a.go") || got[1].Files[0] != "b.go" {
+		t.Errorf("files %v %v", got[0].Files, got[1].Files)
+	}
+	if !filepath.IsAbs(given[0].Files[0]) {
+		t.Error("the caller's edits changed")
+	}
+}

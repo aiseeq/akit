@@ -260,7 +260,9 @@ Runs Go tests against each exact-text mutation in isolation, restores the source
     SAMPLE_VAR=1 mut --env SAMPLE_VAR OLD NEW FILE -- ./...   # tests read SAMPLE_VAR
     mut --local OLD NEW FILE -- ./...   # tests need this machine
 
-Tests that need the project test database run with `--test-db`: mut then calls `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
+With `--local` or `--test-db` all mutants of one call run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. Without these flags each run queues by itself: graft may choose the other machine, and it repeats here a run that wrote files there.
+
+Tests that need the project test database run with `--test-db`: each run then goes through `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
 
 A heavy run can move to another machine, which gets only the variables named with graft's `--env`; `mut --env NAME` (repeatable) passes each name on, so a test that reads the variable runs there as it does here.
 

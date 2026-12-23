@@ -32,6 +32,8 @@ Usage:
 
 Each SEARCH/REPLACE block is an independent mutant based on the original file.
 The baseline run and each mutant test run go under graft exec --heavy, so mut itself needs no outer graft exec.
+With --local or --test-db all mutants of a call run one after another under one admission of the heavy queue;
+mutants not started within 10 minutes of the admission queue again.
 Output: killed (the mutant fails a test), survived (tests pass; skipped ones are
 named, and a survivor whose only passes were parents of skipped subtests says so),
 or error (also when every test that ran was skipped, with the reason).
@@ -74,20 +76,47 @@ type opts struct {
 	local      bool
 	pastLoad   string
 	env        []string
+	group      string // the inner mut's work, see groupFlag
 }
 
 // graftArgs — аргументы graft для базы и каждого мутанта, до "--".
 func (o *opts) graftArgs() []string {
+	args := o.placeArgs(o.local)
+	if o.testDB {
+		args = append(args, "--test-db")
+	}
+	return o.withEnv(args)
+}
+
+// groupArgs is graftArgs for a whole group. Its test runs raise a database each, on this machine.
+func (o *opts) groupArgs() []string {
+	return o.withEnv(o.placeArgs(o.local || o.testDB))
+}
+
+func (o *opts) placeArgs(local bool) []string {
 	args := []string{"exec", "--heavy"}
 	if o.pastLoad != "" {
 		args = append(args, "--past-load", o.pastLoad)
 	}
+	if local {
+		args = append(args, "--local")
+	}
+	return args
+}
+
+// innerArgs are the caller's flags the inner mut needs for its test runs.
+func (o *opts) innerArgs() []string {
+	var args []string
 	if o.local {
 		args = append(args, "--local")
 	}
 	if o.testDB {
 		args = append(args, "--test-db")
 	}
+	return o.withEnv(args)
+}
+
+func (o *opts) withEnv(args []string) []string {
 	for _, name := range o.env {
 		args = append(args, "--env", name)
 	}
@@ -196,6 +225,8 @@ func (o *opts) setValue(arg, name, value string, has bool) error {
 	var what string
 	var set func(string) error
 	switch name {
+	case groupFlag:
+		what, set = "a group", func(value string) error { o.group = value; return nil }
 	case "-F":
 		what, set = "a value", o.setSpec
 	case "--env":
@@ -272,61 +303,105 @@ func loadEdits(o opts, stdin io.Reader) ([]edit.Edit, error) {
 }
 
 func run(o opts, stdin io.Reader, stdout io.Writer) int {
-	edits, err := loadEdits(o, stdin)
-	if err != nil {
-		fmt.Fprintf(stdout, "error: %v\n", err)
-		return 2
+	var edits []edit.Edit
+	var err error
+	if o.group == "" {
+		if edits, err = loadEdits(o, stdin); err != nil {
+			fmt.Fprintf(stdout, "error: %v\n", err)
+			return 2
+		}
 	}
 	graftPath, err := exec.LookPath("graft")
 	if err != nil {
 		fmt.Fprintf(stdout, "error: graft not found: %v\n", err)
 		return 2
 	}
-	// graft treats only a non-empty value as admitted (tasks.AdmittedEnv).
-	if os.Getenv("GRAFT_ADMITTED") != "" {
-		fmt.Fprintln(os.Stderr, "mut: outer graft exec --heavy is unnecessary; mut queues each test run")
+	if o.group == "" { // the inner mut gets them ready
+		goFlags, err := exec.Command("go", "env", "GOFLAGS").Output()
+		if err != nil {
+			fmt.Fprintf(stdout, "error: go env GOFLAGS: %v\n", err)
+			return 2
+		}
+		o.testArgs = testArgs(o.testArgs, string(goFlags))
 	}
-	graft := append([]string{graftPath}, o.graftArgs()...)
-	goFlags, err := exec.Command("go", "env", "GOFLAGS").Output()
-	if err != nil {
-		fmt.Fprintf(stdout, "error: go env GOFLAGS: %v\n", err)
-		return 2
-	}
-	jsonArgs := testArgs(o.testArgs, string(goFlags))
 	// Сигналы ловятся на весь вызов: пришедший между правкой и прогоном не должен убить mut до отката.
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigc)
-	var baseline *verdict
-	survived, hadError, redNamed := false, false, false
-	for _, e := range edits {
-		v, line := mutant(graft, e, jsonArgs, &baseline, sigc)
-		if len(edits) > 1 {
-			fmt.Fprintf(stdout, "%s:%d %s\n", e.Files[0], line, v.text)
+	graft := graftCall{argv: append([]string{graftPath}, o.graftArgs()...)}
+	if o.group != "" {
+		graft.admitted = true
+		return runInner(o, graft, sigc, stdout)
+	}
+	// graft treats only a non-empty value as admitted (tasks.AdmittedEnv).
+	if os.Getenv("GRAFT_ADMITTED") != "" {
+		fmt.Fprintln(os.Stderr, "mut: outer graft exec --heavy is unnecessary; mut queues by itself")
+	}
+	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: len(edits) > 1}
+	r.judge(r.queueGroups(o, graftPath, edits), nil)
+	return r.exitCode()
+}
+
+// runner judges mutants and keeps what the exit code depends on.
+type runner struct {
+	graft    graftCall
+	args     []string
+	sigc     <-chan os.Signal
+	stdout   io.Writer
+	many     bool // each verdict names its place
+	baseline *verdict
+	redNamed bool // the tests that fail without the mutant are named
+
+	survived, hadError bool
+	signal             int  // the exit code of the signal that ended the run
+	stopped            bool // no more mutants are to run
+}
+
+// judge runs the mutants one after another while more, if given, allows the next one, and returns how many it ran.
+func (r *runner) judge(edits []edit.Edit, more func(done int) bool) int {
+	for i, e := range edits {
+		if r.stopped || more != nil && !more(i) {
+			return i
+		}
+		v, line := mutant(r.graft, e, r.args, &r.baseline, r.sigc)
+		if r.many {
+			fmt.Fprintf(r.stdout, "%s:%d %s\n", e.Files[0], line, v.text)
 		} else {
-			fmt.Fprintln(stdout, v.text)
+			fmt.Fprintln(r.stdout, v.text)
 		}
-		if v.killed && baseline != nil && len(baseline.failures) > 0 && !redNamed {
-			fmt.Fprintf(stdout, "fail without the mutant too: %s\n", failureNames(baseline.failures))
-			redNamed = true
+		if v.killed && r.baseline != nil && len(r.baseline.failures) > 0 && !r.redNamed {
+			fmt.Fprintf(r.stdout, "fail without the mutant too: %s\n", failureNames(r.baseline.failures))
+			r.redNamed = true
 		}
-		if v.code == exitInterrupt || v.code == exitTerminate || v.code == exitHangup {
-			return v.code
-		}
+		r.count(v.code)
+		r.survived = r.survived || strings.HasPrefix(v.text, "survived:")
 		if strings.Contains(v.text, "changed during the run") || strings.HasPrefix(v.text, "error: restore ") {
-			return 2
-		}
-		if v.code == 2 {
-			hadError = true
-		}
-		if strings.HasPrefix(v.text, "survived:") {
-			survived = true
+			r.hadError, r.stopped = true, true
 		}
 	}
-	if hadError {
+	return len(edits)
+}
+
+// count adds the exit code of a mutant or of a group to the run's.
+func (r *runner) count(code int) {
+	switch code {
+	case 0:
+	case 1:
+		r.survived = true
+	case exitInterrupt, exitTerminate, exitHangup:
+		r.signal, r.stopped = code, true
+	default:
+		r.hadError = true
+	}
+}
+
+func (r *runner) exitCode() int {
+	switch {
+	case r.signal != 0:
+		return r.signal
+	case r.hadError:
 		return 2
-	}
-	if survived {
+	case r.survived:
 		return 1
 	}
 	return 0
@@ -411,11 +486,14 @@ func prepare(e edit.Edit) (*mutation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	changed := bytes.Replace(original, []byte(e.Old), []byte(e.New), e.Want)
-	return &mutation{path, original, changed, st.Mode(), st.ModTime(), line}, nil
+	return &mutation{path, original, mutate(original, e), st.Mode(), st.ModTime(), line}, nil
 }
 
-func mutant(graft []string, e edit.Edit, args []string, baseline **verdict, sigc <-chan os.Signal) (result verdict, resultLine int) {
+func mutate(original []byte, e edit.Edit) []byte {
+	return bytes.Replace(original, []byte(e.Old), []byte(e.New), e.Want)
+}
+
+func mutant(graft graftCall, e edit.Edit, args []string, baseline **verdict, sigc <-chan os.Signal) (result verdict, resultLine int) {
 	m, err := prepare(e)
 	if err != nil {
 		return verdictOf("error: "+err.Error(), 2, false), 1
@@ -438,14 +516,11 @@ func mutant(graft []string, e edit.Edit, args []string, baseline **verdict, sigc
 	runStarted = true
 	result = runTests(graft, args, sigc)
 	if err = verifyMutation(m); err != nil {
-		copyPath, cerr := saveOriginal(m.original)
-		if cerr != nil {
-			copyPath = "(could not save source copy: " + cerr.Error() + ")"
-		}
+		copyPath := sourceCopy(m.original)
 		if reverted, revertErr := revertInPlace(m, e); reverted && revertErr == nil {
 			return verdictOf(fmt.Sprintf("error: %s changed during the run; mutant reverted in place, other changes kept (source copy: %s)", e.Files[0], copyPath), 2, false), resultLine
 		}
-		return verdictOf(fmt.Sprintf("error: %s changed during the run, not restored: %s; the mutant may still be in the file", e.Files[0], copyPath), 2, false), resultLine
+		return verdictOf("error: "+notRestored(e.Files[0], copyPath), 2, false), resultLine
 	}
 	if err = restore(m.path, m.original, m.mode, m.mtime); err != nil {
 		return verdictOf("error: restore "+e.Files[0]+": "+err.Error(), 2, false), resultLine
@@ -506,7 +581,7 @@ func emergencyRestore(m *mutation, runStarted bool) error {
 	}
 	return restore(m.path, m.original, m.mode, m.mtime)
 }
-func baselineCheck(result verdict, graft []string, args []string, baseline **verdict, sigc <-chan os.Signal) verdict {
+func baselineCheck(result verdict, graft graftCall, args []string, baseline **verdict, sigc <-chan os.Signal) verdict {
 	if !result.killed {
 		return result
 	}
@@ -593,6 +668,19 @@ func restore(path string, data []byte, mode os.FileMode, modTime time.Time) erro
 	return nil
 }
 
+func notRestored(file, copyPath string) string {
+	return fmt.Sprintf("%s changed during the run, not restored: %s; the mutant may still be in the file", file, copyPath)
+}
+
+// sourceCopy saves the original and returns the path of the copy, or why there is none.
+func sourceCopy(data []byte) string {
+	path, err := saveOriginal(data)
+	if err != nil {
+		return "(could not save source copy: " + err.Error() + ")"
+	}
+	return path
+}
+
 func saveOriginal(data []byte) (string, error) {
 	f, err := os.CreateTemp(os.TempDir(), "mut-source-*")
 	if err != nil {
@@ -608,36 +696,74 @@ func saveOriginal(data []byte) (string, error) {
 	return f.Name(), nil
 }
 
-// runTests runs go test under graft: graft is the graft path and its exec arguments before "--".
-func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
+// graftCall is the graft path with its exec arguments before "--".
+type graftCall struct {
+	argv     []string
+	admitted bool // the queue admitted this mut, and graft lets its test runs past the queue
+}
+
+// runTests runs go test under graft.
+func runTests(graft graftCall, args []string, sigc <-chan os.Signal) verdict {
+	argv := slices.Concat(graft.argv[1:], []string{"--", "go", "test"}, args)
+	cmd := exec.Command(graft.argv[0], argv...)
+	if !graft.admitted {
+		cmd.Env = withoutAdmitted(os.Environ())
+	}
+	var events []event
+	run := runRelayed(cmd, sigc, func(line []byte) {
+		var ev event
+		if json.Unmarshal(line, &ev) == nil {
+			events = append(events, ev)
+		}
+	})
+	if run.sig != nil {
+		return verdictOf(run.interrupted(), signalStatus(run.sig), false)
+	}
+	if run.err != nil {
+		return verdictOf("error: "+run.err.Error(), 2, false)
+	}
+	return classify(events, run.stderr, cmd.ProcessState.ExitCode())
+}
+
+// relayed is how a command run by runRelayed ended.
+type relayed struct {
+	stderr    string
+	sig       os.Signal // the first signal mut got meanwhile
+	signalErr error     // why a signal did not reach the command
+	err       error     // the command did not start
+}
+
+func (r relayed) interrupted() string {
+	text := fmt.Sprintf("error: interrupted (%v)", r.sig)
+	if r.signalErr != nil {
+		text += ": child signal: " + r.signalErr.Error()
+	}
+	return text
+}
+
+// runRelayed runs cmd, gives take each line of its stdout, and passes the signals of sigc on to it. After a signal
+// it still waits for the command: the caller restores the file only when nothing reads it.
+func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed {
 	select {
 	case sig := <-sigc:
-		return verdictOf(fmt.Sprintf("error: interrupted (%v)", sig), signalStatus(sig), false)
+		return relayed{sig: sig}
 	default:
 	}
-	argv := append(append(slices.Clone(graft[1:]), "--", "go", "test"), args...)
-	cmd := exec.Command(graft[0], argv...)
-	cmd.Env = withoutAdmitted(os.Environ())
-	cmd.Stdin = nil
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return verdictOf("error: "+err.Error(), 2, false)
+		return relayed{err: err}
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err = cmd.Start(); err != nil {
-		return verdictOf("error: start graft: "+err.Error(), 2, false)
+		return relayed{err: fmt.Errorf("start graft: %w", err)}
 	}
-	var events []event
 	done := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 4096), 16*1024*1024)
 		for sc.Scan() {
-			var ev event
-			if json.Unmarshal(sc.Bytes(), &ev) == nil {
-				events = append(events, ev)
-			}
+			take(sc.Bytes())
 		}
 		scanErr := sc.Err()
 		waitErr := cmd.Wait()
@@ -647,9 +773,9 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 			done <- waitErr
 		}
 	}()
-	// Wait is performed by the reader goroutine after stdout closes; signals are relayed and restoration follows it.
 	select {
-	case <-done: // the outcome is in the events and the exit code
+	case <-done: // the outcome is in the lines and the exit code
+		return relayed{stderr: stderr.String()}
 	case sig := <-sigc:
 		var signalErr error
 		if sig != os.Interrupt { // the terminal has sent Ctrl-C to the whole process group
@@ -669,13 +795,8 @@ func runTests(graft []string, args []string, sigc <-chan os.Signal) verdict {
 				}
 			}
 		}
-		text := fmt.Sprintf("error: interrupted (%v)", sig)
-		if signalErr != nil {
-			text += ": child signal: " + signalErr.Error()
-		}
-		return verdictOf(text, signalStatus(sig), false)
+		return relayed{stderr: stderr.String(), sig: sig, signalErr: signalErr}
 	}
-	return classify(events, stderr.String(), cmd.ProcessState.ExitCode())
 }
 
 // relaySignal sends sig to the child; a child that has already ended is not an error.

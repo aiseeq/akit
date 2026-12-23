@@ -42,6 +42,10 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if slices.Contains(os.Args, groupFlag) { // the inner mut, started by a test's graft
+		main()
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && !hasTestFlag(os.Args[1:]) {
 		// Started as mut without the switch: running the tests again here
 		// would make every mut call spawn the whole suite.
@@ -96,7 +100,8 @@ func newFixture(t *testing.T, test string) *fixture {
 		// The switch that makes the test binary act as mut must not reach the commands mut runs.
 		"if [ -n \"${" + mutAsMain + "+set}\" ]; then echo '" + mutAsMain + " reached the test command' >&2; exit 99; fi\n" +
 		"if [ -n \"${MUT_CAPTURE_ENV-}\" ]; then if [ \"${GRAFT_ADMITTED+x}\" = x ]; then printf 'admitted:%s\\n' \"$GRAFT_ADMITTED\"; else printf 'admitted:unset\\n'; fi >> \"$MUT_CAPTURE_ENV\"; printf 'priority:%s\\n' \"${GRAFT_PRIORITY-}\" >> \"$MUT_CAPTURE_ENV\"; fi\n" +
-		"echo 'graft: exec: moved to graft-heavy-1.scope (memory ceiling 10 GiB: 34% of RAM, the default)' >&2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+		"echo 'graft: exec: moved to graft-heavy-1.scope (memory ceiling 10 GiB: 34% of RAM, the default)' >&2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n" +
+		"export GRAFT_ADMITTED=1\nexec \"$@\"\n"
 	if err := os.WriteFile(graft, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -188,14 +193,13 @@ func TestGraftAdmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	capture := filepath.Join(f.dir, "graft-env")
-	baseOut, baseErr, baseCode := f.runWithEnv(t, nil, "-F", spec, "--", "./...")
-	wrappedOut, wrappedErr, wrappedCode := f.runWithEnv(t, []string{
-		"GRAFT_ADMITTED=1", "GRAFT_PRIORITY=x", "MUT_CAPTURE_ENV=" + capture,
-	}, "-F", spec, "--", "./...")
+	baseOut, baseErr, baseCode := f.runWithEnv(t, nil, "--local", "-F", spec, "--", "./...")
+	admitted := []string{"GRAFT_ADMITTED=1", "GRAFT_PRIORITY=x", "MUT_CAPTURE_ENV=" + capture}
+	wrappedOut, wrappedErr, wrappedCode := f.runWithEnv(t, admitted, "--local", "-F", spec, "--", "./...")
 	if baseOut != wrappedOut || baseCode != wrappedCode {
 		t.Fatalf("admitted changed result: baseline (%d, %q), admitted (%d, %q)", baseCode, baseOut, wrappedCode, wrappedOut)
 	}
-	const warning = "mut: outer graft exec --heavy is unnecessary; mut queues each test run\n"
+	const warning = "mut: outer graft exec --heavy is unnecessary; mut queues by itself\n"
 	if strings.Count(wrappedErr, warning) != 1 {
 		t.Fatalf("warning count = %d, stderr %q", strings.Count(wrappedErr, warning), wrappedErr)
 	}
@@ -213,8 +217,17 @@ func TestGraftAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotEnv) != "admitted:unset\npriority:x\nadmitted:unset\npriority:x\nadmitted:unset\npriority:x\n" {
+	group := "admitted:unset\npriority:x\n" + strings.Repeat("admitted:1\npriority:x\n", 3)
+	if string(gotEnv) != group {
 		t.Fatalf("child graft environment = %q", gotEnv)
+	}
+	// Without a group each run queues.
+	f.runWithEnv(t, admitted, "-F", spec, "--", "./...")
+	if gotEnv, err = os.ReadFile(capture); err != nil {
+		t.Fatal(err)
+	}
+	if single := strings.TrimPrefix(string(gotEnv), group); single != strings.Repeat("admitted:unset\npriority:x\n", 3) {
+		t.Fatalf("child graft environment without a group = %q", single)
 	}
 	f.unchanged(t)
 }
@@ -480,7 +493,7 @@ func TestSignalWaitsForGraftButNotItsDetachedChild(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, syscall.SIGTERM)
 		defer signal.Stop(signals)
-		verdict := runTests([]string{os.Getenv("MUT_FAKE_GRAFT")}, []string{"./..."}, signals)
+		verdict := runTests(graftCall{argv: []string{os.Getenv("MUT_FAKE_GRAFT")}}, []string{"./..."}, signals)
 		os.Exit(verdict.code)
 	}
 	dir := t.TempDir()
@@ -547,7 +560,7 @@ func TestSignalAfterInterruptReachesGraft(t *testing.T) {
 	}
 	signals := make(chan os.Signal, 2)
 	result := make(chan verdict, 1)
-	go func() { result <- runTests([]string{fakeGraft}, []string{"./..."}, signals) }()
+	go func() { result <- runTests(graftCall{argv: []string{fakeGraft}}, []string{"./..."}, signals) }()
 	waitForMarker(t, ready)
 	signals <- os.Interrupt
 	signals <- syscall.SIGTERM
@@ -677,7 +690,7 @@ func TestTimeLimitOfTests(t *testing.T) {
 	} {
 		f := newFixture(t, goodTest)
 		seen := filepath.Join(f.dir, "seen")
-		script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\necho \"$@\" >> '" + seen + "'\nexit 1\n"
+		script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n[ \"$1\" = go ] || exec \"$@\"\nshift\necho \"$@\" >> '" + seen + "'\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -803,8 +816,8 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 	}
 }
 
-// The baseline and every mutant go through graft with the same flags, and
-// without flags with exactly exec --heavy.
+// A group on this machine queues once; the baseline and every mutant go through graft with the same flags,
+// and without flags with exactly exec --heavy.
 func TestGraftArgv(t *testing.T) {
 	f := newFixture(t, goodTest)
 	spec := filepath.Join(f.dir, "spec")
@@ -824,14 +837,15 @@ exec "$@"
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		flags []string
-		want  string
+		flags       []string
+		group, want string // the flags of the group's admission, "" without one, and of each test run
 	}{
-		{nil, ""},
-		{[]string{"--local"}, "[--local]"},
-		{[]string{"--past-load", "ticket 7, the owner's yes"}, "[--past-load][ticket 7, the owner's yes]"},
-		{[]string{"--past-load=a=b"}, "[--past-load][a=b]"},
-		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--test-db][--env][SAMPLE_VAR]"},
+		{nil, "", ""},
+		{[]string{"--local"}, "[--local]", "[--local]"},
+		{[]string{"--past-load", "ticket 7, the owner's yes"}, "", "[--past-load][ticket 7, the owner's yes]"},
+		{[]string{"--past-load=a=b"}, "", "[--past-load][a=b]"},
+		{[]string{"--test-db"}, "[--local]", "[--test-db]"},
+		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--env][SAMPLE_VAR]", "[--local][--test-db][--env][SAMPLE_VAR]"},
 	} {
 		if err := os.WriteFile(log, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -845,10 +859,18 @@ exec "$@"
 		if err != nil {
 			t.Fatal(err)
 		}
+		runs := string(got)
+		if c.group != "" {
+			admission, rest, _ := strings.Cut(runs, "\n")
+			if want := "[exec][--heavy]" + c.group + "[--][" + mutBinary + "]"; !strings.HasPrefix(admission, want) {
+				t.Errorf("%q: the group's graft argv\n%s\nwant it to start with\n%s", c.flags, admission, want)
+			}
+			runs = rest
+		}
 		// Мутант, база, второй мутант.
 		line := "[exec][--heavy]" + c.want + "[--][go][test][-timeout=0][-count=1][-json][./...]\n"
-		if string(got) != strings.Repeat(line, 3) {
-			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, got, line)
+		if runs != strings.Repeat(line, 3) {
+			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
 		}
 		f.unchanged(t)
 	}
