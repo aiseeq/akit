@@ -65,6 +65,7 @@ func TestDBSessionFilePredicateCopiesAndDeduplicatesArgs(t *testing.T) {
 }
 
 func TestDBShortLinksUseNamesOutsideFilteredFiles(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	extra := writeReviewClaude(t, e, "-home-x-other", "01a20453-0000-4000-8000-000000000099", userRecord("2026-11-24T10:00:00.000Z", "outside"))
 	extra2 := writeReviewClaude(t, e, "-home-x-other", "01a20453-0000-4000-8000-000000000098", userRecord("2026-11-24T10:00:00.000Z", "outside two"))
@@ -93,13 +94,12 @@ func TestDBShortLinksUseNamesOutsideFilteredFiles(t *testing.T) {
 }
 
 func TestDBResultUsesNamesOutsideFilteredFiles(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	extra := writeReviewClaude(t, e, "-home-x-other", "1a2b3c4d-1111-4111-8111-111111111111",
 		userRecord("2026-10-25T10:00:00.000Z", "outside project"))
 	ch := newFakeCH(t, append(paths, extra), unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	args := []string{"--all", "--project", "-home-x-proj", "--role", "all", "--max", "0"}
 	code, out, stderr := runTL(t, e, args...)
 	if code != 0 || !strings.Contains(out, "1a2b3c4d-0:") || strings.Contains(out, "outside project") {
@@ -108,6 +108,7 @@ func TestDBResultUsesNamesOutsideFilteredFiles(t *testing.T) {
 }
 
 func TestDBResultAvoidsLiveSessionLinkNames(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	stat, err := proc.ReadStat("/proc", os.Getpid())
 	if err != nil {
@@ -126,9 +127,7 @@ func TestDBResultAvoidsLiveSessionLinkNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	args := []string{"--all", "--role", "all", "--max", "0"}
 	code, out, stderr := runTL(t, e, args...)
 	if code != 0 || !strings.Contains(out, "1a2b3c4d-:") || strings.Contains(out, " 1a2b3c4d:") {
@@ -137,6 +136,7 @@ func TestDBResultAvoidsLiveSessionLinkNames(t *testing.T) {
 }
 
 func TestDBCodexProjectUsesRolloutCWD(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	rollout := filepath.Join(e.home, ".local", "state", "worker", "w2", "codex", "sessions", "2026", "11", "24",
 		"rollout-2026-11-24T10-00-00-0199cccc-0000-7000-8000-000000000003.jsonl")
@@ -144,7 +144,7 @@ func TestDBCodexProjectUsesRolloutCWD(t *testing.T) {
 		`{"timestamp":"2026-11-24T10:00:00.000Z","type":"session_meta","payload":{"id":"0199cccc","cwd":"/work/akit"}}`,
 		`{"timestamp":"2026-11-24T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"codex project match"}]}}`,
 	})
-	probeServe(t, append(paths, rollout), unloaded)
+	probeServe(t, &e, append(paths, rollout), unloaded)
 	checkDBOutput(t, e, 0, "codex project match", "", "--all", "--codex", "--project", "akit", "--role", "all", "--max", "0")
 }
 
@@ -200,6 +200,7 @@ func TestDBFindRejectsShortIDsAndUnloadedLiveSessions(t *testing.T) {
 }
 
 func TestDBUnloadedLiveSessionRefused(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	writeWorkFile(t, paths[0], []string{userRecord("2026-10-25T10:00:00.000Z", "synthetic live session")})
 	stat, err := proc.ReadStat("/proc", os.Getpid())
@@ -220,9 +221,7 @@ func TestDBUnloadedLiveSessionRefused(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, unloaded)
 	ch.files = ch.files[1:]
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, "active-fixture", "--role", "all")
 	if code != exitUsage || out != "" || !strings.Contains(stderr, "not loaded in the database") {
 		t.Fatalf("unloaded live session: exit=%d stdout=%q stderr=%q", code, out, stderr)
@@ -230,6 +229,7 @@ func TestDBUnloadedLiveSessionRefused(t *testing.T) {
 }
 
 func TestDBTranscriptMissingFromFilesRefusedForAllSessionForms(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	e.sessionID = sessionID
 	stat, err := proc.ReadStat("/proc", os.Getpid())
@@ -250,9 +250,7 @@ func TestDBTranscriptMissingFromFilesRefusedForAllSessionForms(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, unloaded)
 	ch.files = ch.files[1:]
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 
 	for _, args := range [][]string{
 		{sessionID[:8], "--role", "all"},
@@ -292,6 +290,7 @@ func TestDBRetentionTreatsZeroFirstTimestampAsUnknown(t *testing.T) {
 }
 
 func TestDBEmptyFilesRowKeepsZeroFirstTimestampUnknown(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	now := time.Now()
 	path := filepath.Join(e.home, ".claude", "projects", "-home-empty", "empty-00000000-0000-4000-8000-000000000001.jsonl")
@@ -301,8 +300,8 @@ func TestDBEmptyFilesRowKeepsZeroFirstTimestampUnknown(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	probeServe(t, []string{path}, nil)
-	c, err := newCHClientFromEnv()
+	probeServe(t, &e, []string{path}, nil)
+	c, err := e.client()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +314,7 @@ func TestDBEmptyFilesRowKeepsZeroFirstTimestampUnknown(t *testing.T) {
 	}
 }
 
-func probeServe(t *testing.T, paths []string, unloaded map[string]int) {
+func probeServe(t *testing.T, e *env, paths []string, unloaded map[string]int) {
 	t.Helper()
 	ch := newFakeCH(t, paths, unloaded)
 	for _, f := range ch.files {
@@ -323,13 +322,12 @@ func probeServe(t *testing.T, paths []string, unloaded map[string]int) {
 			f.loaded = time.Now()
 		}
 	}
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 }
 
 // A codex rollout with a line that is not JSON and message events: the stored bad lines are parsed again.
 func TestProbeCodexBadLineWithMessageEvents(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	rollout := filepath.Join(e.home, ".local", "state", "worker", "w1", "codex", "sessions", "2026", "10", "25",
 		"rollout-2026-10-25T11-00-00-0199bbbb-0000-7000-8000-000000000002.jsonl")
@@ -340,13 +338,14 @@ func TestProbeCodexBadLineWithMessageEvents(t *testing.T) {
 		`{"timestamp":"2026-10-25T11:00:02.000Z","type":"event_msg","payload":{"type":"user_message","message":"привет sub"}}`,
 		`{"timestamp":"2026-10-25T11:00:03.000Z","type":"event_msg","payload":{"type":"agent_message","message":"ответ sub"}}`,
 	})
-	probeServe(t, append(paths, rollout), unloaded)
+	probeServe(t, &e, append(paths, rollout), unloaded)
 	checkDBOutput(t, e, 0, "ответ sub", "", "--all", "--codex", "--role", "all", "--max", "0")
 	checkDBOutput(t, e, 0, "привет sub", "", "--all", "--codex", "--grep", "sub", "--max", "0")
 }
 
 // Raw line accounting includes a bad line after the last stored event line.
 func TestProbeBadRawLinePastLastEvent(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	p := writeReviewClaude(t, e, "-home-x-proj", "4b4b4b4b-0000-4000-8000-000000000008",
 		userRecord("2026-10-25T10:20:00.000Z", "stored event sub"),
@@ -357,21 +356,20 @@ func TestProbeBadRawLinePastLastEvent(t *testing.T) {
 			f.evLines = 1
 		}
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "unparsable line", "", "--all", "--grep", "needle", "--max", "0")
 }
 
 // A Claude transcript with a bad line among records, no grep and grep.
 func TestProbeClaudeBadLines(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	p := writeReviewClaude(t, e, "-home-x-proj", "4a4a4a4a-0000-4000-8000-000000000008",
 		userRecord("2026-10-25T10:20:00.000Z", "первая sub"),
 		`{"broken": `,
 		`{"type":"user","timestamp":"bad","message":{"role":"user","content":"плохое время sub"}}`,
 		userRecord("2026-10-25T10:20:02.000Z", "третья"))
-	probeServe(t, append(paths, p), unloaded)
+	probeServe(t, &e, append(paths, p), unloaded)
 	checkDBOutput(t, e, 0, "первая sub", "", "--all", "--role", "all", "--max", "0")
 	checkDBOutput(t, e, 0, "первая sub", "третья", "--all", "--grep", "sub", "--max", "0")
 	checkDBOutput(t, e, 1, "unparsable line", "", "--all", "--grep", "broken", "--max", "0")
@@ -380,11 +378,15 @@ func TestProbeClaudeBadLines(t *testing.T) {
 
 // The home folder has a part named subagents: --no-subagents must keep the main transcripts.
 func TestProbeHomeNamedSubagents(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.home = filepath.Join(e.home, "subagents", "h")
-	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+	statePath := dbStatePath(e.home)
 	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
 	raw, _ := json.Marshal(state)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -395,21 +397,20 @@ func TestProbeHomeNamedSubagents(t *testing.T) {
 		f.kind = "claude"
 		f.parent = ""
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "главная сессия sub", "", "--all", "--no-subagents", "--grep", "sub", "--max", "0")
 }
 
 // An unreadable transcript with accessible metadata must remain queryable.
 func TestProbeUnreadableStored(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads anything")
 	}
 	e, paths, unloaded := dbCorpus(t)
 	p := writeReviewClaude(t, e, "-home-x-proj", "6a6a6a6a-0000-4000-8000-000000000008",
 		userRecord("2026-10-25T10:20:00.000Z", "закрытый sub"))
-	probeServe(t, append(paths, p), unloaded)
+	probeServe(t, &e, append(paths, p), unloaded)
 	if err := os.Chmod(p, 0); err != nil {
 		t.Fatal(err)
 	}

@@ -80,7 +80,7 @@ func restoreMain(args []string, e env, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(exitUsage, err)
 	}
-	c, err := newCHClientFromEnv()
+	c, err := e.client()
 	if err != nil {
 		return fail(exitUsage, err)
 	}

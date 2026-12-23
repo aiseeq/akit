@@ -40,6 +40,7 @@ func writeReviewClaude(t *testing.T, e env, project, filename string, rows ...st
 }
 
 func TestDBResolvesClaudeBeforeExternalCodex(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	id := "abcdef12-0000-4000-8000-000000000001"
 	claude := writeReviewClaude(t, e, "synthetic", id, userRecord("2026-11-14T08:00:00.000Z", "Claude event"))
@@ -69,6 +70,7 @@ func reviewEventRefs(out string) [][2]string {
 }
 
 func TestLinksResolveOutsideTheirListingSelection(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"project", "session", "since"} {
 		t.Run(mode, func(t *testing.T) {
 			e := reviewHome(t)
@@ -114,6 +116,7 @@ func TestLinksResolveOutsideTheirListingSelection(t *testing.T) {
 }
 
 func TestSubagentReferencesDistinguishDuplicateAndPrimaryIDs(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	parentA := "aaaa0000-0000-4000-8000-000000000001"
 	parentB := "aaaa0000-0000-4000-8000-000000000002"
@@ -175,6 +178,7 @@ func TestSubagentReferencesDistinguishDuplicateAndPrimaryIDs(t *testing.T) {
 }
 
 func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	for i := range 12 {
 		id := fmt.Sprintf("deadcafe-%04x-4000-8000-%012x", i+1, i+1)
@@ -204,6 +208,7 @@ func TestAmbiguousCandidatesAreCappedAndSurviveSourceMetadataErrors(t *testing.T
 }
 
 func TestEventReferenceWithBrokenCodexRootsStillReadsClaude(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	path := writeReviewClaude(t, e, "synthetic", "abcdef12-0000-4000-8000-000000000001",
 		userRecord("2026-11-14T08:00:00Z", "synthetic Claude event"))
@@ -215,6 +220,7 @@ func TestEventReferenceWithBrokenCodexRootsStillReadsClaude(t *testing.T) {
 }
 
 func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
+	t.Parallel()
 	t.Run("copied subagent message", func(t *testing.T) {
 		e := reviewHome(t)
 		parents := []string{"11110000-0000-4000-8000-000000000001", "22220000-0000-4000-8000-000000000002"}
@@ -310,6 +316,7 @@ func TestUsageDeduplicatesCopiedMessagesAndKeepsSessionsDistinct(t *testing.T) {
 }
 
 func TestCodexFindMatchesPrefixOnlyAtSessionUUID(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	target := "deadbeef-0001-7000-8000-000000000001"
 	writeReviewCodex(t, e, "target-worker", target, "X target marker", e.now)
@@ -321,6 +328,7 @@ func TestCodexFindMatchesPrefixOnlyAtSessionUUID(t *testing.T) {
 }
 
 func TestBadLineDiagnosticUsesUniqueLinkID(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"abababab-0001-7000-8000-000000000001", "abababab-0002-7000-8000-000000000002"}
 	for i, id := range ids {
@@ -339,6 +347,7 @@ func TestBadLineDiagnosticUsesUniqueLinkID(t *testing.T) {
 }
 
 func TestSubagentIDsAndRolloutIDsShareOneCollisionDomain(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"88888888-0001-7000-8000-000000000001", "88888888-0002-7000-8000-000000000002"}
 	for i, id := range ids {
@@ -371,6 +380,7 @@ func TestSubagentIDsAndRolloutIDsShareOneCollisionDomain(t *testing.T) {
 }
 
 func TestRolloutIDsDifferingOnlyAtFinalCharacterGetFullLength(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"fedcba98-1234-7000-8000-000000000001", "fedcba98-1234-7000-8000-000000000002"}
 	for i, id := range ids {
@@ -387,6 +397,7 @@ func TestRolloutIDsDifferingOnlyAtFinalCharacterGetFullLength(t *testing.T) {
 }
 
 func TestLinkIDAvoidsLiveSessionName(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	rolloutID := "12345678-0001-7000-8000-000000000001"
 	writeReviewCodex(t, e, "worker", rolloutID, "X rollout marker", e.now)
@@ -415,6 +426,7 @@ func TestLinkIDAvoidsLiveSessionName(t *testing.T) {
 }
 
 func TestUsageKeepsIndependentRepliesWithMatchingIDs(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"abab1234-0001-4000-8000-000000000001", "abab1234-0002-4000-8000-000000000002"}
 	for i, id := range ids {
@@ -433,6 +445,7 @@ func TestUsageKeepsIndependentRepliesWithMatchingIDs(t *testing.T) {
 }
 
 func TestExternalTranscriptReferenceUsesPath(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	path := filepath.Join(t.TempDir(), "synthetic-external.jsonl")
 	writeWorkFile(t, path, []string{`{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X external marker"}}`})
@@ -451,6 +464,7 @@ func TestExternalTranscriptReferenceUsesPath(t *testing.T) {
 }
 
 func TestUsageDeduplicationUsesMessageIDBeforeRequestID(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	id := "abab5678-0000-4000-8000-000000000001"
 	first := strings.ReplaceAll(usageRecord("same-message", "claude-test-opus", "first part", 10, 0, 0, 2), "2026-10-25T10:00:00Z", e.now.Format(time.RFC3339Nano))
@@ -465,6 +479,7 @@ func TestUsageDeduplicationUsesMessageIDBeforeRequestID(t *testing.T) {
 }
 
 func TestUsageKeepsRepliesWithoutIDsInDistinctSessions(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"abab9876-0001-4000-8000-000000000001", "abab9876-0002-4000-8000-000000000002"}
 	for _, id := range ids {
@@ -483,6 +498,7 @@ func TestUsageKeepsRepliesWithoutIDsInDistinctSessions(t *testing.T) {
 }
 
 func TestHeadersAppearOncePerSourceWithRepeatedHits(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	ids := []string{"cdcd0000-0001-4000-8000-000000000001", "cdcd0000-0002-4000-8000-000000000002"}
 	for i, id := range ids {
@@ -497,6 +513,7 @@ func TestHeadersAppearOncePerSourceWithRepeatedHits(t *testing.T) {
 }
 
 func TestSubagentHeaderUsesUniqueParentIDOutsideSelection(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	parentIDs := []string{"dddd0000-0000-4000-8000-000000000001", "dddd0000-0000-4000-8000-000000000002"}
 	for _, parent := range parentIDs {
@@ -518,6 +535,7 @@ func TestSubagentHeaderUsesUniqueParentIDOutsideSelection(t *testing.T) {
 }
 
 func TestPartialSessionRegistryKeepsTranscriptsReadable(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	id := "77773333-0000-4000-8000-000000000001"
 	path := writeReviewClaude(t, e, "synthetic", id, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-11-14T08:00:00Z","message":{"role":"user","content":"X marker"}}`)

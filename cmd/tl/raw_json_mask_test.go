@@ -23,12 +23,13 @@ func TestMaskJSONLineMixedSecrets(t *testing.T) {
 }
 
 func TestRawJSONMaxCountsEvents(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000006",
 		`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"id":"m1","content":[{"type":"text","text":"first unique"}]}}`,
 		`{"type":"assistant","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m2","content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"echo A"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"echo B"}}]}}`,
 	)
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	code, out, diag := runTL(t, e, "--all", "--role", "all", "--raw", `"type"`, "--max", "2", "--json")
 	if code != 0 || strings.Count(out, "\n") != 1 || strings.Contains(out, "first unique") || !strings.Contains(out, "echo A") || !strings.Contains(out, "echo B") {
 		t.Fatalf("max events: code %d, output %q, stderr %q", code, out, diag)
@@ -55,7 +56,7 @@ func TestRawJSONStreamsBeforeQueryEnds(t *testing.T) {
 	ch := newFakeCH(t, []string{path}, nil)
 	out := &signalWriter{wrote: make(chan struct{}, 1)}
 	streamed := make(chan bool, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("log_comment") != "tl:raw-json" {
 			ch.ServeHTTP(w, r)
 			return
@@ -69,8 +70,6 @@ func TestRawJSONStreamsBeforeQueryEnds(t *testing.T) {
 			streamed <- false
 		}
 	}))
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	opts, err := parseArgs([]string{"--all", "--role", "all", "--raw", `"type"`, "--max", "0", "--json"}, e.now)
 	if err != nil {
 		t.Fatal(err)

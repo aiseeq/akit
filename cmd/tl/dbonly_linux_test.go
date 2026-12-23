@@ -683,13 +683,13 @@ func TestDefaultAndDBBackendRefuseDatabaseOutageWithoutReadingFiles(t *testing.T
 
 func TestDBOnlyWaitRejectsPartlyLoadedTranscript(t *testing.T) {
 	e, files, _ := waitCorpus(t)
-	ch := waitServer(t, files)
+	ch := newWaitCH(t, files)
 	ch.row = func(_ string, _ int, f *chFile, row *waitFileRow) {
 		if f.path == files["plain"] {
 			row.size++
 		}
 	}
-	dbOnlyEnvironment(t, e, os.Getenv("TL_CLICKHOUSE_URL"))
+	dbOnlyEnvironment(t, e, e.serve(t, ch).URL)
 	opened := watchTranscriptOpens(t, files["plain"])
 	assertDBOnlyRefusal(t, e.now, "loaded in part", "00000011-0000", "--wait", waitProgram)
 	if opened() {
@@ -777,11 +777,10 @@ func watchTranscriptOpenCount(t *testing.T, path string) func() int {
 
 // Discovery must use the loader catalog even when the only local child is unindexed.
 func TestDBDoesNotScanTranscriptDirectories(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	nameLiveSession(t, e.home, "active-indexed", dbOtherSession)
 	subdir := filepath.Dir(paths[2])
 	mustDo(t, os.Remove(paths[2]))

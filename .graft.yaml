@@ -47,7 +47,7 @@ tasks:
     heavy: true
     remote: true
     env: {GOWORK: "off"}
-    run: [glint check .]
+    run: [glint check -j 12 .]
 
 # Гейт: go vet, go fix, staticcheck и gofmt (graft сам, первыми шагами), тесты и glint без находок high и critical (low и medium гейт пропускает, их не пускает tk done).
 gate:

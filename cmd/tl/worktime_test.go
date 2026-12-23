@@ -136,6 +136,7 @@ func TestActivityIsClippedToParentWindow(t *testing.T) {
 }
 
 func TestWorktimeUnionsMatchingSessionsAndIgnoresOthers(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-synthetic-work")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -177,6 +178,7 @@ func TestWorktimeUnionsMatchingSessionsAndIgnoresOthers(t *testing.T) {
 }
 
 func TestWorktimeNoMatchingSessionReturnsOne(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	code, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "absent-key")
 	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
@@ -215,6 +217,7 @@ func TestWorktimeHelpMentionsCommandArguments(t *testing.T) {
 }
 
 func TestWorktimeCollidingCodexIDsStayDistinct(t *testing.T) {
+	t.Parallel()
 	e, _ := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	workerDir := filepath.Join(e.home, ".local", "state", "worker", "w1", "codex", "sessions", "2026", "11", "10")
@@ -239,6 +242,7 @@ func TestWorktimeCollidingCodexIDsStayDistinct(t *testing.T) {
 }
 
 func TestWorktimeRegexMatchesDecodedText(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, content, pattern string }{
 		{"newline", "first line\nKEY-123", "KEY-123"},
 		{"tabbed", "item:\tKEY-123", "KEY-123"},
@@ -258,6 +262,7 @@ func TestWorktimeRegexMatchesDecodedText(t *testing.T) {
 }
 
 func TestWorktimeCodexTokenCountSyntheticTextPassesRawPrefilter(t *testing.T) {
+	t.Parallel()
 	e, _ := workHome(t)
 	at := time.Date(2026, 11, 10, 11, 1, 49, 0, time.FixedZone("CET", 3600))
 	path := filepath.Join(e.home, ".local", "state", "worker", "synthetic", "codex", "sessions", "2026", "11", "10",
@@ -276,6 +281,7 @@ func TestWorktimeCodexTokenCountSyntheticTextPassesRawPrefilter(t *testing.T) {
 }
 
 func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"partial last line", "string content"} {
 		t.Run(name, func(t *testing.T) {
 			e, dir := workHome(t)
@@ -299,6 +305,7 @@ func TestWorktimeSkipsMalformedTranscriptLines(t *testing.T) {
 }
 
 func TestWorktimeParentChildIsClippedToSinceUntil(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	parent := []string{workRecord(t, "user", start, "KEY-123", "human"), workRecord(t, "cmd", start.Add(5*time.Minute), "Task", "")}
@@ -313,6 +320,7 @@ func TestWorktimeParentChildIsClippedToSinceUntil(t *testing.T) {
 }
 
 func TestWorktimeChildBeforeParentChunkIsExcluded(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	parent := []string{workRecord(t, "user", start.Add(10*time.Minute), "KEY-123", "human"), workRecord(t, "agent", start.Add(15*time.Minute), "parent", "")}
@@ -349,6 +357,7 @@ func TestParentTranscriptPathUsesProjectDirectoryForShortID(t *testing.T) {
 }
 
 func TestWorktimeUsesDefaultSevenDayWindow(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	old := time.Date(2026, 11, 2, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	writeWorkFile(t, workParentPath(dir), []string{workRecord(t, "user", old, "KEY-123", "human"), workRecord(t, "agent", old.Add(10*time.Minute), "work", "")})
@@ -359,6 +368,7 @@ func TestWorktimeUsesDefaultSevenDayWindow(t *testing.T) {
 }
 
 func TestWorktimeActivityRolesIncludeToolCallsAndCodexResultRoles(t *testing.T) {
+	t.Parallel()
 	for _, role := range []transcript.Role{transcript.Note, transcript.Out} {
 		if !worktimeActivityRoles[role] {
 			t.Errorf("isActivityEvent(%q) = false", role)
@@ -387,6 +397,7 @@ func TestWorktimeMissingParentIDDoesNotUseAdjacentTranscript(t *testing.T) {
 }
 
 func TestWorktimeKeyInCommandArgumentsCountsAsMention(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := []string{workRecord(t, "cmd", start, "tl --worktime --grep KEY-123", ""), workRecord(t, "agent", start.Add(10*time.Minute), "work", "")}
@@ -399,6 +410,7 @@ func TestWorktimeKeyInCommandArgumentsCountsAsMention(t *testing.T) {
 
 // A session that waits for the machine, five minutes a call, works only between the waits.
 func TestWorktimeWaitsAreNotWork(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := []string{workRecord(t, "agent", start, "KEY-123 sent to the queue", "")}
@@ -416,6 +428,7 @@ func TestWorktimeWaitsAreNotWork(t *testing.T) {
 }
 
 func TestWorktimeKeyWindowStartsAtFirstMention(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := workRows(t, start, start.Add(5*time.Hour), 5*time.Minute, func(at time.Time) string {
@@ -432,6 +445,7 @@ func TestWorktimeKeyWindowStartsAtFirstMention(t *testing.T) {
 }
 
 func TestWorktimeKeyRoles(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	t.Run("peer", func(t *testing.T) {
 		e, dir := workHome(t)
@@ -473,6 +487,7 @@ func TestWorktimeKeyRoles(t *testing.T) {
 }
 
 func TestWorktimeParentWaitsForChild(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	parent := []string{workRecord(t, "user", start, "KEY-123", "human"),
@@ -490,6 +505,7 @@ func TestWorktimeParentWaitsForChild(t *testing.T) {
 }
 
 func TestWorktimeKeyGapDoesNotCarryActivityFromPreviousDay(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	prev := time.Date(2026, 11, 9, 22, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	today := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
@@ -504,6 +520,7 @@ func TestWorktimeKeyGapDoesNotCarryActivityFromPreviousDay(t *testing.T) {
 }
 
 func TestWorktimeFindsKeyBeforeSinceAndClipsItsChunk(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 9, 40, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := workRows(t, start, start.Add(40*time.Minute), 5*time.Minute, func(at time.Time) string {
@@ -520,6 +537,7 @@ func TestWorktimeFindsKeyBeforeSinceAndClipsItsChunk(t *testing.T) {
 }
 
 func TestWorktimeClipsActivityAtUntil(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := workRows(t, start, start.Add(2*time.Hour), 5*time.Minute, func(at time.Time) string {
@@ -536,6 +554,7 @@ func TestWorktimeClipsActivityAtUntil(t *testing.T) {
 }
 
 func TestWorktimeDayRowsAreRoundedAndSummed(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := []string{workRecord(t, "user", start, "KEY-123", "human"),
@@ -552,6 +571,7 @@ func TestWorktimeDayRowsAreRoundedAndSummed(t *testing.T) {
 }
 
 func TestWorktimeMissingParentWarnsAndKeepsChild(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := workRows(t, start, start.Add(30*time.Minute), 5*time.Minute,
@@ -661,6 +681,7 @@ func TestKeyMatchesAtExactKeyGapStayInOneChunk(t *testing.T) {
 }
 
 func TestWorktimeKeyGapSplitsContinuousSession(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	rows := workRows(t, start, start.Add(8*time.Hour+30*time.Minute), 5*time.Minute, func(at time.Time) string {
@@ -677,6 +698,7 @@ func TestWorktimeKeyGapSplitsContinuousSession(t *testing.T) {
 }
 
 func TestWorktimeChildCountsOnlyWhenStartedInsideKeyChunk(t *testing.T) {
+	t.Parallel()
 	e, dir := workHome(t)
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
 	parent := workRows(t, start, start.Add(30*time.Minute), 5*time.Minute, func(at time.Time) string {
@@ -699,6 +721,7 @@ func TestWorktimeChildCountsOnlyWhenStartedInsideKeyChunk(t *testing.T) {
 }
 
 func TestWorktimeCodexRolloutRequiresOwnKey(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.Local)
 	parentPath := filepath.Join(t.TempDir(), "parent.jsonl")
 	writeWorkFile(t, parentPath, workRows(t, start, start.Add(30*time.Minute), 5*time.Minute, func(at time.Time) string {
@@ -710,7 +733,7 @@ func TestWorktimeCodexRolloutRequiresOwnKey(t *testing.T) {
 	keyless := codexLaunchFixture(t, start.Add(20*time.Minute), start.Add(80*time.Minute), "")
 	keyed := codexLaunchFixture(t, start.Add(2*time.Hour), start.Add(3*time.Hour), "brief KEY-123")
 	e, _ := workHome(t)
-	probeServe(t, []string{parentPath, keyless.Path, keyed.Path}, nil)
+	probeServe(t, &e, []string{parentPath, keyless.Path, keyed.Path}, nil)
 	code, out, errs := runTL(t, e, "--all", "--codex-ext", "--worktime", "--grep", "KEY-123", "--gap", "15m", "--key-gap", "30m")
 	if code != 0 || !strings.Contains(out, "total\t1h\n") {
 		t.Fatalf("parent and keyed rollout: exit=%d stdout=%q stderr=%q", code, out, errs)
@@ -735,6 +758,7 @@ func codexLaunchFixture(t *testing.T, launch, end time.Time, prompt string) sour
 }
 
 func TestWorktimeBareKeyUsesWordBoundaries(t *testing.T) {
+	t.Parallel()
 	t.Run("longer key does not match", func(t *testing.T) {
 		e, dir := workHome(t)
 		start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
@@ -798,6 +822,7 @@ func TestWorkweekTotalIsWallTimeOfPeriodInEightByFiveHours(t *testing.T) {
 }
 
 func TestWorkweekFlagGoesThroughCommandLine(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	if _, err := parseArgs([]string{"--all", "--workweek"}, now); err == nil || !strings.Contains(err.Error(), "works with --worktime") {
 		t.Fatalf("--workweek without --worktime error = %v", err)

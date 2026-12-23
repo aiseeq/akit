@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,11 +11,10 @@ import (
 )
 
 func TestAllAndSessionRejectedBeforeDatabase(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, args := range [][]string{{"--all", dbOtherSession[:8]}, {"--all", "--role", "user", "--grep", "-i", "upshift", "--since", "2026-11-30"}} {
 		code, _, stderr := runTL(t, e, args...)
 		if code != exitUsage || stderr != "tl: --all and SESSION together; pick one\n" {
@@ -29,11 +27,10 @@ func TestAllAndSessionRejectedBeforeDatabase(t *testing.T) {
 }
 
 func TestAllAndRefRefusedBeforeDatabase(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	ref := dbOtherSession[:8] + ":99999"
 	code, out, stderr := runTL(t, e, "--all", ref)
 	if code != exitUsage || out != "" || !strings.Contains(stderr, "REF combined with --all") {
@@ -45,13 +42,12 @@ func TestAllAndRefRefusedBeforeDatabase(t *testing.T) {
 }
 
 func TestDBSubagentsOmitsDiskOnlyFileWithoutFallback(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	diskOnly := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", dbOtherSession, "subagents", "agent-deadbeef.jsonl")
 	writeWorkFile(t, diskOnly, []string{userRecord("2026-10-25T10:10:50.000Z", "disk-only-subagent-marker")})
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	codeDB, outDB, errDB := runTL(t, e, dbOtherSession[:8], "--subagents", "--max", "0")
 	if codeDB != 0 || !strings.Contains(outDB, "задача субагенту: sub") || strings.Contains(outDB, "disk-only-subagent-marker") {
 		t.Fatalf("unexpected subagent listing: exit=%d stdout=%q stderr=%q", codeDB, outDB, errDB)
@@ -62,11 +58,10 @@ func TestDBSubagentsOmitsDiskOnlyFileWithoutFallback(t *testing.T) {
 }
 
 func TestDBContextDoesNotReadUnselectedLongText(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, "--all", "--grep", "needle", "-C", "1", "--max", "0")
 	if code != 0 || out == "" {
 		t.Fatalf("context query: exit=%d stderr=%q output=%q", code, stderr, out)
@@ -77,16 +72,16 @@ func TestDBContextDoesNotReadUnselectedLongText(t *testing.T) {
 }
 
 func TestReviewHugeContext(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "needle alpha", "", dbOtherSession[:8], "--grep", "needle alpha", "-C", "9223372036854775807", "--max", "0")
 }
 
 // A child that is on disk but not loaded yet must not let stored, already removed children back into the list.
 func TestDiskOnlyChildKeepsRemovedStoredChildOut(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	var parentPath string
 	for _, p := range paths {

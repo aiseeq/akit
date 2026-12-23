@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,11 +10,10 @@ import (
 )
 
 func TestDBCodexReferenceGroups(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, tc := range []struct {
 		ref   string
 		lines []int
@@ -55,6 +53,7 @@ func TestDBCodexReferenceGroups(t *testing.T) {
 // A longer prefix shared by a worker rollout and a Claude session stays ambiguous: only the worker's full UUID names
 // it by its file name, as when its lines are read one by one.
 func TestDBCodexReferenceLongPrefixStaysAmbiguous(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	claude := writeReviewClaude(t, e, "-home-x-proj", "0199aaaa-0000-4000-8000-000000000002",
 		userRecord("2026-10-25T11:00:00.000Z", "neighbor one"),
@@ -62,9 +61,7 @@ func TestDBCodexReferenceLongPrefixStaysAmbiguous(t *testing.T) {
 		userRecord("2026-10-25T11:00:02.000Z", "neighbor three"),
 		agentRecord("2026-10-25T11:00:03.000Z", "neighbor four"))
 	ch := newFakeCH(t, append(paths, claude), nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, ref := range []string{"0199aaaa-0000:3-4", "id:0199aaaa-0000:3-4"} {
 		if code, out, _ := runTL(t, e, ref); code != 2 || out != "" {
 			t.Errorf("%s: code %d, stdout %q; want an ambiguous id: code 2, no events", ref, code, out)
@@ -82,6 +79,7 @@ func TestDBCodexReferenceLongPrefixStaysAmbiguous(t *testing.T) {
 // A Codex group answers from the file its lines would each come from, whatever else shares the id: an external
 // rollout with the same longer prefix, or a subagent named by the worker's full UUID.
 func TestDBCodexReferenceGroupMatchesLines(t *testing.T) {
+	t.Parallel()
 	const worker = "0199aaaa-0000-7000-8000-000000000001"
 	for _, tc := range []struct {
 		name string
@@ -108,9 +106,7 @@ func TestDBCodexReferenceGroupMatchesLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, paths, _ := dbCorpus(t)
 			ch := newFakeCH(t, append(paths, tc.add(t, e)), nil)
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			var wantOut, wantErr strings.Builder
 			wantCode := 0
 			for _, id := range tc.ids {

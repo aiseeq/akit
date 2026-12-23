@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -24,10 +23,9 @@ func TestProbeAlternateWithoutLiteral(t *testing.T) {
 }
 
 func TestProbeNoSubagentsDB(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "1a2b3c4d:", " sub of ", "--all", "--no-subagents", "--role", "all", "--max", "0")
 }

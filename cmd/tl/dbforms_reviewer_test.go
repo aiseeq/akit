@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 )
 
 func TestReviewerDBForms(t *testing.T) {
+	t.Parallel()
 	t.Run("sidechain", func(t *testing.T) {
 		e := fakeHome(t)
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000301.jsonl")
@@ -26,9 +26,7 @@ func TestReviewerDBForms(t *testing.T) {
 			`{"type":"user","isSidechain":true,"timestamp":"2026-10-25T10:02:00Z","message":{"content":"side answer"}}`,
 		})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		checkDBOutput(t, e, 0, "Main question?", "Side question?", filepath.Base(path)[:8], "--open-questions")
 	})
 	t.Run("raw-corrupt", func(t *testing.T) {
@@ -37,9 +35,7 @@ func TestReviewerDBForms(t *testing.T) {
 		writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Raw question?"}]}}]}}`})
 		ch := newFakeCH(t, []string{path}, nil)
 		ch.files[0].raw[0] = "broken json"
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		dbCode, dbOut, dbErr := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
 		if dbCode != exitUsage || dbOut != "" || !strings.Contains(dbErr, "database:") {
 			t.Fatalf("broken raw: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
@@ -51,9 +47,7 @@ func TestReviewerDBForms(t *testing.T) {
 		writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Raw query failure?"}]}}]}}`})
 		ch := newFakeCH(t, []string{path}, nil)
 		ch.fail = map[string]bool{"open-questions-raw": true}
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		dc, dout, de := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
 		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
 			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
@@ -64,14 +58,12 @@ func TestReviewerDBForms(t *testing.T) {
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000311.jsonl")
 		writeWorkFile(t, path, []string{`{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"tool_use","id":"ask-1","name":"AskUserQuestion","input":{"questions":[{"question":"Missing raw row?"}]}}]}}`})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("log_comment") == "tl:open-questions-raw" {
 				return
 			}
 			ch.ServeHTTP(w, r)
 		}))
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 		dc, dout, de := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
 		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
 			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
@@ -84,7 +76,7 @@ func TestReviewerDBForms(t *testing.T) {
 		ch := newFakeCH(t, []string{path}, nil)
 		var mu sync.Mutex
 		count := 0
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("log_comment") == "tl:worktime" {
 				mu.Lock()
 				count++
@@ -97,8 +89,6 @@ func TestReviewerDBForms(t *testing.T) {
 			}
 			ch.ServeHTTP(w, r)
 		}))
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 		dc, dout, de := runTL(t, e, "--all", "--worktime", "--grep", "SECONDQUERY")
 		if dc != exitUsage || dout != "" || !strings.Contains(de, "database:") {
 			t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dc, dout, de)
@@ -123,9 +113,7 @@ func TestReviewerDBForms(t *testing.T) {
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000304.jsonl")
 		writeWorkFile(t, path, []string{`{"type":"user","timestamp":"2026-10-25T10:00:00Z","message":{"content":"\u0046OO"}}`, `{"type":"assistant","timestamp":"2026-10-25T10:01:00Z","message":{"content":[{"type":"text","text":"done"}]}}`})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		_, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "FOO")
 		if !strings.Contains(dbOut, "total\t15m") {
 			t.Fatalf("escaped key: stdout=%q stderr=%q", dbOut, dbErr)
@@ -137,9 +125,7 @@ func TestReviewerDBForms(t *testing.T) {
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000305.jsonl")
 		writeWorkFile(t, path, []string{`{"type":"queue-operation","timestamp":"2026-10-25T10:00:00Z"}`, `{"type":"user","timestamp":"2026-10-25T11:00:00Z","message":{"content":"WINDOWKEY"}}`})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		checkDBOutput(t, e, 1, "no activity", "", "--all", "--worktime", "--grep", "WINDOWKEY", "--since", "2026-10-25T09:00:00Z", "--until", "2026-10-25T10:30:00Z")
 	})
 
@@ -154,9 +140,7 @@ func TestReviewerDBForms(t *testing.T) {
 			t.Fatal(err)
 		}
 		ch := newFakeCH(t, []string{parent, child}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		checkDBOutput(t, e, 1, "no activity", "", "--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z")
 	})
 
@@ -171,9 +155,7 @@ func TestReviewerDBForms(t *testing.T) {
 			t.Fatal(err)
 		}
 		ch := newFakeCH(t, []string{parent, child}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		args := []string{"--all", "--worktime", "--grep", "PARENTKEY", "--since", "2026-10-25T10:30:00Z"}
 		_, want, _ := runTL(t, e, args...)
 
@@ -205,10 +187,8 @@ func TestReviewerDBForms(t *testing.T) {
 			paths = append(paths, path)
 		}
 		ch := newFakeCH(t, paths, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
-		c, err := newCHClientFromEnv()
+		e.serve(t, ch)
+		c, err := e.client()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,9 +219,7 @@ func TestReviewerDBForms(t *testing.T) {
 		path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000308.jsonl")
 		writeWorkFile(t, path, []string{workRecord(t, "user", time.Unix(0, 0), "EPOCHKEY", "")})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		_, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "EPOCHKEY")
 		if !strings.Contains(dbOut, "no sessions with matching key") {
 			t.Fatalf("epoch: stdout=%q stderr=%q", dbOut, dbErr)
@@ -259,9 +237,7 @@ func TestReviewerDBForms(t *testing.T) {
 		start := e.now.Add(-time.Hour)
 		writeWorkFile(t, path, []string{workRecord(t, "user", start, "taſk", ""), workRecord(t, "agent", start.Add(time.Minute), "done", "")})
 		ch := newFakeCH(t, []string{path}, nil)
-		srv := httptest.NewServer(ch)
-		defer srv.Close()
-		t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+		e.serve(t, ch)
 		dbCode, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "task")
 		if dbCode != 0 || !strings.Contains(dbOut, "total\t15m") {
 			t.Fatalf("Unicode fold: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)

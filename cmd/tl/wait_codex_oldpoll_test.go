@@ -9,6 +9,7 @@ import (
 // The older codex form polls with a function_call write_stdin. The wait ends at
 // its final answer.
 func TestWaitCodexOldFormPoll(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	call := func(at, id, name, args string) string {
 		return fmt.Sprintf(`{"timestamp":"2026-10-25T%sZ","type":"response_item","payload":{"type":"function_call","call_id":%q,"name":%q,"arguments":%q}}`, at, id, name, args)

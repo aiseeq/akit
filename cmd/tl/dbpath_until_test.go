@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,9 +49,7 @@ func untilCaseIn(t *testing.T, e env, mode startMode, paths []string, args ...st
 	t.Helper()
 	ch := newFakeCH(t, paths, nil)
 	ch.noStarts, ch.noStartColumn = mode == startsUnfilled, mode == startsNoColumn
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, args...)
 	wantCode := 0
 	if slices.Contains(args, "--project") {
@@ -76,6 +73,7 @@ func untilCaseIn(t *testing.T, e env, mode startMode, paths []string, args ...st
 }
 
 func TestDBUntilSessionReadsNoRaw(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	p := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
 	got := untilCase(t, e, []string{p}, sessionID, "--role", "all", "--max", "0", "--until", "2026-10-25T10:01:00Z")
@@ -92,6 +90,7 @@ var (
 )
 
 func TestDBUntilAllReadsRawOnlyPastUntil(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	early := filepath.Join(dir, sessionID+".jsonl")
@@ -128,6 +127,7 @@ func TestDBUntilAllReadsRawOnlyPastUntil(t *testing.T) {
 
 // A transcript started before --since and modified by --until is in the window whatever its first lines.
 func TestDBUntilStartedBeforeSince(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	p := filepath.Join(e.home, ".claude", "projects", "-home-x-other", "90000000-0000-4000-8000-000000000802.jsonl")
 	writeWorkFile(t, p, []string{workRecord(t, "user", untilFrom.Add(-24*time.Hour), "EARLY", ""), workRecord(t, "user", untilFrom.Add(time.Hour), "INSIDE", "")})
@@ -145,6 +145,7 @@ func TestDBUntilStartedBeforeSince(t *testing.T) {
 // and whose first event is in the second after it stays in the window, and a call that shows nothing counts it; one
 // whose head is in that second is left out though its stored mtime is --until.
 func TestDBUntilMtimeInTheLastSecond(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	p := filepath.Join(e.home, ".claude", "projects", "-home-x-other", "90000000-0000-4000-8000-000000000803.jsonl")
 	writeWorkFile(t, p, []string{`{"type":"queue-operation","timestamp":"2026-10-25T11:29:59.500Z"}`, workRecord(t, "user", untilAt.Add(200*time.Millisecond), "AFTER", "")})

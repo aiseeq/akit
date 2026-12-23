@@ -138,6 +138,7 @@ func TestMaskKeyUnavailable(t *testing.T) {
 // Several tl starting at once on a fresh directory get one whole key, and no
 // temporary file is left next to it.
 func TestMaskKeyCreatedOnceUnderRace(t *testing.T) {
+	t.Parallel()
 	for round := range 50 {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "akit", "mask-key")

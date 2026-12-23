@@ -1,13 +1,13 @@
 package main
 
 import (
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCodexExtReferenceForms(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	const id = "a1234567-0000-4000-8000-000000000001"
 	path := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-"+id+".jsonl")
@@ -15,9 +15,7 @@ func TestCodexExtReferenceForms(t *testing.T) {
 	rows = append(rows[:3], rows[2])
 	writeWorkFile(t, path, rows)
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, tc := range []struct {
 		arg  string
 		code int

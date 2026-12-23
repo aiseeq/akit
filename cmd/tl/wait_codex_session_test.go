@@ -41,6 +41,7 @@ const (
 // lasts until the poll that answers without the session (the command ended),
 // not until the first answer.
 func TestWaitCodexCommandLastsUntilItsSessionEnds(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{
 		`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`,
@@ -72,6 +73,7 @@ func TestWaitCodexCommandLastsUntilItsSessionEnds(t *testing.T) {
 // A command whose session never ends in the transcript (the agent stopped
 // polling) is no finished wait: it is not counted as its first answer.
 func TestWaitCodexUnfinishedSessionIsNotCounted(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	rows := []string{`{"timestamp":"2026-10-25T10:00:00Z","type":"session_meta","payload":{"id":"synthetic"}}`}
 	for i := 1; i <= 3; i++ {

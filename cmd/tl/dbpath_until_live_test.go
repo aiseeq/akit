@@ -60,6 +60,7 @@ func TestLiveDBUntilStarts(t *testing.T) {
 	feed("--once")
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", db)
+	e.connect = nil
 
 	windows := [][2]time.Time{{since, until}, {since, until.Add(time.Hour)}, {since, until.Add(-2 * time.Hour)}, {until, until.Add(time.Second)}}
 	expected := map[[2]time.Time]string{}

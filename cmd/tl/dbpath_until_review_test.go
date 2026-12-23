@@ -8,6 +8,7 @@ import (
 
 // Check transcript starts around --since and --until.
 func TestDBUntilAroundTheWindow(t *testing.T) {
+	t.Parallel()
 	until := time.Date(2026, 10, 25, 11, 30, 0, 0, time.UTC)
 	since := time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
 	args := []string{"--all", "--role", "all", "--max", "0", "--since", since.Format(time.RFC3339), "--until", until.Format(time.RFC3339)}

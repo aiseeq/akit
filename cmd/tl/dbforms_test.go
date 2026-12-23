@@ -3,7 +3,6 @@ package main
 import (
 	"io"
 	"maps"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +14,7 @@ import (
 )
 
 func TestDBWorktimeLiteralPrefilterAndEpoch(t *testing.T) {
+	t.Parallel()
 	if got := hayLike([]string{"%", "_"}); got != `%\%%\_%` {
 		t.Fatalf("wildcard literal LIKE pattern = %q", got)
 	}
@@ -30,9 +30,7 @@ func TestDBWorktimeLiteralPrefilterAndEpoch(t *testing.T) {
 		workRecord(t, "user", e.now.Add(-30*time.Minute), "KEYX100X", ""),
 	})
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkDBOutput(t, e, 0, "total\t15m", "", "--all", "--worktime", "--grep", "KEY_100%")
 	if !slices.Contains(ch.requests(), "worktime") {
 		t.Fatalf("worktime did not query event rows: %v", ch.requests())
@@ -103,15 +101,14 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 }
 
 func TestDBWorktimeDropsOnlyEpochKey(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	id := "90000000-0000-4000-8000-000000000106"
 	path := filepath.Join(dir, id+".jsonl")
 	writeWorkFile(t, path, []string{workRecord(t, "user", time.Unix(0, 0), "EPOCH-ONLY", "")})
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "EPOCH-ONLY")
 	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
 		t.Fatalf("epoch key was not discarded: code=%d output=%q stderr=%q", code, out, stderr)
@@ -152,6 +149,7 @@ func TestDBFormsUseExplicitRetentionRoles(t *testing.T) {
 }
 
 func TestDBOpenQuestionsReadsRawCandidatesAndAgentText(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	id := "90000000-0000-4000-8000-000000000102"
@@ -173,9 +171,7 @@ func TestDBOpenQuestionsReadsRawCandidatesAndAgentText(t *testing.T) {
 	// Shown's display marker a separate paragraph, so using Shown would hide the question.
 	ch.files[0].events[0].ev.Images = 1
 	ch.files[0].events[0].ev.Text = "Would you ship this?\n"
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, filepath.Base(path)[:8], "--open-questions")
 	requests := ch.requests()
 	if !slices.Contains(requests, "open-questions-events") || !slices.Contains(requests, "open-questions-raw") {
@@ -225,6 +221,7 @@ func TestDBOpenQuestionsCollectsAgentTextWithoutImageMarker(t *testing.T) {
 }
 
 func TestDBFormsRetentionRefusesOldWorktimeWindowAndQuestions(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	old := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
@@ -235,9 +232,7 @@ func TestDBFormsRetentionRefusesOldWorktimeWindowAndQuestions(t *testing.T) {
 		workRecord(t, "agent", old.Add(time.Minute), "Should we proceed?", ""),
 	})
 	ch := newFakeCH(t, []string{path}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, args := range [][]string{
 		{"--all", "--since", "2026-01-05", "--worktime", "--grep", "OLD-KEY"},
 		{filepath.Base(path)[:8], "--open-questions"},
@@ -250,6 +245,7 @@ func TestDBFormsRetentionRefusesOldWorktimeWindowAndQuestions(t *testing.T) {
 }
 
 func TestDBFormsQueryErrorsRefused(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	id := "90000000-0000-4000-8000-000000000107"
@@ -269,9 +265,7 @@ func TestDBFormsQueryErrorsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ch := newFakeCH(t, []string{path}, nil)
 			ch.fail = map[string]bool{tc.query: true}
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			dbCode, dbOut, dbErr := runTL(t, e, tc.args...)
 			if dbCode != exitUsage || dbOut != "" || !strings.Contains(dbErr, "synthetic query failure") {
 				t.Fatalf("query failure: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
@@ -281,6 +275,7 @@ func TestDBFormsQueryErrorsRefused(t *testing.T) {
 }
 
 func TestDBWorktimeUsesStoredParentAfterParentLeavesDisk(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.now = time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
@@ -294,9 +289,7 @@ func TestDBWorktimeUsesStoredParentAfterParentLeavesDisk(t *testing.T) {
 	if err := os.Remove(parentPath); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "PARENT-KEY")
 	if code != 0 || dbErr != "" || !strings.Contains(dbOut, "2026-11-10\t") {
 		t.Fatalf("stored parent was not used: code=%d output=%q stderr=%q", code, dbOut, dbErr)
@@ -304,6 +297,7 @@ func TestDBWorktimeUsesStoredParentAfterParentLeavesDisk(t *testing.T) {
 }
 
 func TestDBWorktimeIncludesSubagentActivityInParentKeyWindow(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.now = time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
@@ -318,9 +312,7 @@ func TestDBWorktimeIncludesSubagentActivityInParentKeyWindow(t *testing.T) {
 		workRecord(t, "agent", start.Add(21*time.Minute), "child end", ""),
 	})
 	ch := newFakeCH(t, []string{parentPath, childPath}, nil)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	// the parent alone is a minute; the child started in its window works for 20
 	if _, out, _ := runWorktime(t, e, "--all", "--worktime", "--grep", "PARENT-KEY"); !strings.Contains(out, "total\t30m\n") {
 		t.Fatalf("the activity of the keyless child is lost: %q", out)
@@ -328,6 +320,7 @@ func TestDBWorktimeIncludesSubagentActivityInParentKeyWindow(t *testing.T) {
 }
 
 func TestDBWorktimeSkipsRemovedSubagent(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	e.now = time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
@@ -341,9 +334,7 @@ func TestDBWorktimeSkipsRemovedSubagent(t *testing.T) {
 	if err := os.Remove(childPath); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "KEY-REMOVED")
 	if code != exitNone || !strings.Contains(out, "no sessions with matching key") {
 		t.Fatalf("removed subagent affected database worktime: code=%d output=%q stderr=%q", code, out, stderr)

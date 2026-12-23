@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -34,9 +35,7 @@ func keyCorpus(t *testing.T, codex bool, records []string) env {
 	}
 	path := keyCorpusPath(e, codex)
 	writeWorkFile(t, path, records)
-	srv := httptest.NewServer(newFakeCH(t, []string{path}, nil))
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, newFakeCH(t, []string{path}, nil))
 	return e
 }
 
@@ -58,6 +57,7 @@ func keyAnswer(t *testing.T, e env, key string) (int, string) {
 }
 
 func TestWorktimeKeyFound(t *testing.T) {
+	t.Parallel()
 	const tool = `{"type":"assistant",` + keyStamp + `,"message":{"id":"m","content":[{"type":"tool_use","id":"x","name":%q,"input":%s}]}}`
 	human := func(text string) string {
 		return `{"type":"user","origin":{"kind":"human"},` + keyStamp + `,"message":{"content":` + text + `}}`
@@ -121,6 +121,7 @@ func TestWorktimeKeyFound(t *testing.T) {
 
 // Every form case folding matches a rune with passes the prefilters for the index and bad lines.
 func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
+	t.Parallel()
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if !utf8.ValidRune(r) {
 			continue
@@ -383,56 +384,72 @@ func TestWorktimeKeySearchProperty(t *testing.T) {
 
 // Each record has its own day. Each matching day contributes a rounded quarter hour.
 func TestWorktimeAnswersProperty(t *testing.T) {
-	const seed = 20261026
-	found := 0
-	for n := range 300 {
-		r := rand.New(rand.NewPCG(seed, uint64(n)))
-		codex := n%3 == 0
-		var lines, hays []string
-		for i := range 8 {
-			lines = append(lines, keyRecord(r, codex, time.Date(2026, 10, 12+i, 10, 0, 0, 0, time.UTC), func() string { return keyText(r) }))
-		}
-		e := keyCorpus(t, codex, lines)
-		var days []string
-		if _, err := transcript.Read(keyCorpusPath(e, codex), nil, func(ev transcript.Event) {
-			if slices.Contains(worktimeKeyRoleList, ev.Role) {
-				hays = append(hays, ev.Who+" "+ev.Shown())
-				days = append(days, ev.Time.Local().Format(time.DateOnly))
-			}
-		}); err != nil {
-			t.Fatal(err)
-		}
-		for range 2 {
-			key := keyOf(r, hays)
-			re := regexp.MustCompile("(?i)" + worktimePattern(key))
-			var matched []string
-			for i, hay := range hays {
-				if re.MatchString(hay) {
-					matched = append(matched, days[i])
+	t.Parallel()
+	const corpora, group = 300, 20
+	var found atomic.Int32
+	t.Run("corpora", func(t *testing.T) { // returns when all its groups are done
+		for first := 0; first < corpora; first += group {
+			t.Run(strconv.Itoa(first), func(t *testing.T) {
+				t.Parallel()
+				for n := first; n < first+group; n++ {
+					found.Add(worktimeCorpus(t, n))
 				}
-			}
-			matched = slices.Compact(matched)
-			wantCode, want := exitNone, "tl: no sessions with matching key\n"
-			if len(matched) > 0 {
-				found++
-				wantCode = 0
-				want = strings.Join(matched, "\t15m\n") + "\t15m\ntotal\t" + jiraDuration(time.Duration(len(matched))*15*time.Minute) + "\n"
-			}
-			if code, out := keyAnswer(t, e, key); code != wantCode || out != want {
-				t.Errorf("key %q: got (%d,%q), want (%d,%q)", key, code, out, wantCode, want)
+			})
+		}
+	})
+	if n := found.Load(); n < 100 {
+		t.Fatalf("only %d answers found a key", n)
+	}
+}
+
+// worktimeCorpus checks two keys against corpus n and returns how many of them it has.
+func worktimeCorpus(t *testing.T, n int) (found int32) {
+	const seed = 20261026
+	r := rand.New(rand.NewPCG(seed, uint64(n)))
+	codex := n%3 == 0
+	var lines, hays []string
+	for i := range 8 {
+		lines = append(lines, keyRecord(r, codex, time.Date(2026, 10, 12+i, 10, 0, 0, 0, time.UTC), func() string { return keyText(r) }))
+	}
+	e := keyCorpus(t, codex, lines)
+	var days []string
+	if _, err := transcript.Read(keyCorpusPath(e, codex), nil, func(ev transcript.Event) {
+		if slices.Contains(worktimeKeyRoleList, ev.Role) {
+			hays = append(hays, ev.Who+" "+ev.Shown())
+			days = append(days, ev.Time.Local().Format(time.DateOnly))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		key := keyOf(r, hays)
+		re := regexp.MustCompile("(?i)" + worktimePattern(key))
+		var matched []string
+		for i, hay := range hays {
+			if re.MatchString(hay) {
+				matched = append(matched, days[i])
 			}
 		}
-		if t.Failed() {
-			t.Fatalf("seed %d, corpus %d: %s", seed, n, strings.Join(lines, "\n"))
+		matched = slices.Compact(matched)
+		wantCode, want := exitNone, "tl: no sessions with matching key\n"
+		if len(matched) > 0 {
+			found++
+			wantCode = 0
+			want = strings.Join(matched, "\t15m\n") + "\t15m\ntotal\t" + jiraDuration(time.Duration(len(matched))*15*time.Minute) + "\n"
+		}
+		if code, out := keyAnswer(t, e, key); code != wantCode || out != want {
+			t.Errorf("key %q: got (%d,%q), want (%d,%q)", key, code, out, wantCode, want)
 		}
 	}
-	if found < 100 {
-		t.Fatalf("only %d answers found a key", found)
+	if t.Failed() {
+		t.Fatalf("seed %d, corpus %d: %s", seed, n, strings.Join(lines, "\n"))
 	}
+	return found
 }
 
 // A parent gone from the disk and the database is warned of once, however many of its subagents match.
 func TestDBWorktimeWarnsOfMissingParentOnce(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	dir := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", "90000000-0000-4000-8000-000000000720", "subagents")
 	var paths []string
@@ -441,9 +458,7 @@ func TestDBWorktimeWarnsOfMissingParentOnce(t *testing.T) {
 		writeWorkFile(t, path, []string{workRecord(t, "agent", e.now.Add(time.Duration(i-60)*time.Minute), "ORPHAN-KEY", "")})
 		paths = append(paths, path)
 	}
-	srv := httptest.NewServer(newFakeCH(t, paths, nil))
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, newFakeCH(t, paths, nil))
 	code, out, stderr := runTL(t, e, "--all", "--worktime", "--grep", "ORPHAN-KEY")
 	if code != 0 || strings.Count(stderr, "is missing; subagent uses its own key window") != 1 {
 		t.Errorf("%d %q, stderr %q", code, out, stderr)

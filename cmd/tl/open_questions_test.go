@@ -123,6 +123,7 @@ func TestOpenQuestionsLastParagraphSkipsIndentedListFence(t *testing.T) {
 }
 
 func TestOpenQuestionMalformedAskInputIsIgnored(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"bad","name":"AskUserQuestion","input":{"questions":"not an array"}},{"type":"tool_use","id":"null","name":"AskUserQuestion","input":{"questions":null}},{"type":"tool_use","id":"scalar","name":"AskUserQuestion","input":"not an object"}]}}`,
@@ -135,6 +136,7 @@ func TestOpenQuestionMalformedAskInputIsIgnored(t *testing.T) {
 }
 
 func TestOpenQuestionsCommandJSONL(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"`+strings.Repeat("context ", 35)+`. Ship it?"}]}}`,
@@ -163,6 +165,7 @@ func TestOpenQuestionsCommandJSONL(t *testing.T) {
 }
 
 func TestOpenQuestionsSortByQuestionTime(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:02:00Z","message":{"content":[{"type":"text","text":"Later?"}]}}`,
@@ -176,6 +179,7 @@ func TestOpenQuestionsSortByQuestionTime(t *testing.T) {
 }
 
 func TestOpenQuestionsQueuedReplyUsesFileOrder(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:07Z","message":{"content":[{"type":"text","text":"Stop the worker now?"}]}}`,
@@ -190,6 +194,7 @@ func TestOpenQuestionsQueuedReplyUsesFileOrder(t *testing.T) {
 }
 
 func TestOpenQuestionsIgnoreReminderOnlyReply(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
@@ -202,6 +207,7 @@ func TestOpenQuestionsIgnoreReminderOnlyReply(t *testing.T) {
 }
 
 func TestOpenQuestionsIgnoreAskBlockedByHook(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
@@ -215,6 +221,7 @@ func TestOpenQuestionsIgnoreAskBlockedByHook(t *testing.T) {
 }
 
 func TestOpenQuestionsNonErrorAskResultRemainsOpen(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"Which option?"}]}}]}}`,
@@ -227,6 +234,7 @@ func TestOpenQuestionsNonErrorAskResultRemainsOpen(t *testing.T) {
 }
 
 func TestOpenQuestionsSuppressesOnlyMatchingBlockedAsk(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"tool_use","id":"blocked","name":"AskUserQuestion","input":{"questions":[{"question":"Blocked question?"}]}},{"type":"tool_use","id":"visible","name":"AskUserQuestion","input":{"questions":[{"question":"Visible question?"}]}}]}}`,
@@ -239,6 +247,7 @@ func TestOpenQuestionsSuppressesOnlyMatchingBlockedAsk(t *testing.T) {
 }
 
 func TestOpenQuestionsAskWindowAnswerClosesQuestion(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
@@ -253,6 +262,7 @@ func TestOpenQuestionsAskWindowAnswerClosesQuestion(t *testing.T) {
 }
 
 func TestOpenQuestionsEmptyAskWindowAnswerDoesNotCloseQuestion(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Which option should we choose?"}]}}`,
@@ -266,6 +276,7 @@ func TestOpenQuestionsEmptyAskWindowAnswerDoesNotCloseQuestion(t *testing.T) {
 }
 
 func TestOpenQuestionsIgnoreNonHumanReplies(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeOpenQuestionsTranscript(t,
 		`{"type":"assistant","timestamp":"2026-10-05T10:00:00Z","message":{"content":[{"type":"text","text":"Continue?"}]}}`,
@@ -281,6 +292,7 @@ func TestOpenQuestionsIgnoreNonHumanReplies(t *testing.T) {
 }
 
 func TestOpenQuestionsIgnoreSubagentSources(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	code, out, errs := runFixture(t, e, "--open-questions", paths[2])
 	if code != 0 || out != "" || errs != "" {
@@ -304,6 +316,7 @@ func TestOpenQuestionsFlagCombinations(t *testing.T) {
 }
 
 func TestOpenQuestionsRejectEventReference(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	code, out, errOut := runFixture(t, e, "--open-questions", sessionID+":1")
 	if code == 0 || out != "" || !strings.Contains(errOut, "event reference") {

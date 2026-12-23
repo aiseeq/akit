@@ -10,6 +10,7 @@ import (
 )
 
 func TestMachineHelp(t *testing.T) {
+	t.Parallel()
 	root, restore := machineHelp, machineHelp // each command has its own flags and parser
 	root.Commands, restore.Commands = root.Commands[:1], root.Commands[1:]
 	clihelp.CheckSource(t, ".", root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})

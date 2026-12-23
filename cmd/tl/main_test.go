@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/timearg"
@@ -25,13 +27,12 @@ type dbState = transcriptdb.State
 
 const sessionID = "1a2b3c4d-0000-4000-8000-000000000001"
 
-// fakeHome — домашняя папка с одним транскриптом Claude Code из фикстуры пакета transcript.
+// fakeHome is a home with one Claude Code transcript, the fixture of the transcript package. Nothing of it is in the
+// environment of the process, so its tests can be parallel: the loader state is in the home itself, where tl looks
+// without XDG_STATE_HOME, and serve gives the call its database.
 func fakeHome(t *testing.T) env {
 	t.Helper()
-	t.Setenv("TL_CLICKHOUSE_URL", "http://127.0.0.1:1")
 	home := t.TempDir()
-	stateHome := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", stateHome)
 	dir := filepath.Join(home, ".claude", "projects", "-home-x-proj")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -43,16 +44,43 @@ func fakeHome(t *testing.T) env {
 	if err := os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stateDir := filepath.Join(stateHome, "akit", "tlfeed")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	statePath := dbStatePath(home)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: home})
-	if err := os.WriteFile(filepath.Join(stateDir, "state.json"), state, 0o600); err != nil {
+	if err := os.WriteFile(statePath, state, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	return env{home: home, now: now}
+	return env{
+		home:    home,
+		now:     time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC),
+		connect: noDatabase,
+	}
+}
+
+// noDatabase connects to a port nothing listens on. A closed httptest server does not do for a parallel test: its port
+// may be the next test's.
+func noDatabase() (*chClient, error) { return newCHClient("http://127.0.0.1:1", "tr") }
+
+// serve makes h the database of e alone, with SQL slots of its own.
+func (e *env) serve(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	slots := &dbSlots{dir: t.TempDir(), count: defaultDBSlots, limits: pressure.DefaultLimits}
+	e.connect = func() (*chClient, error) {
+		c, err := transcriptdb.New(srv.URL, "tr")
+		if err != nil {
+			return nil, err
+		}
+		return c.WithTool("tl").WithQueryAdmission(slots.admit), nil
+	}
+	return srv
+}
+
+func dbStatePath(home string) string {
+	return filepath.Join(home, ".local", "state", "akit", "tlfeed", "state.json")
 }
 
 func runTL(t *testing.T, e env, args ...string) (int, string, string) {
@@ -164,8 +192,9 @@ func TestReadDBStateHealth(t *testing.T) {
 }
 
 func TestUnhealthyDBStateRefusesWithoutReadingFiles(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
-	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+	statePath := dbStatePath(e.home)
 	base := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
 	for _, tc := range []struct {
 		name    string
@@ -222,6 +251,7 @@ func TestRoleAliases(t *testing.T) {
 
 // REF без --width печатает событие целиком, даже длиннее ширины списка по умолчанию.
 func TestRefWithoutWidthIsWhole(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	long := strings.Repeat("длинный текст ", 40)
 	line := `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":"2026-10-25T10:00:00.000Z","message":{"role":"user","content":"` + long + `"}}` + "\n"
@@ -236,6 +266,7 @@ func TestRefWithoutWidthIsWhole(t *testing.T) {
 }
 
 func TestConversationByID(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	code, out, errOut := runFixture(t, e, "1a2b3c4d")
 	if code != 0 {
@@ -258,6 +289,7 @@ func TestConversationByID(t *testing.T) {
 }
 
 func TestGrepWithContextAndMax(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	_, out, _ := runFixture(t, e, "1a2b3c4d", "--role", "all", "--grep", "имя", "-C", "1")
 	// находки — ask (7) и peer (8), окрестность — cmd (6) и queued user (9)
@@ -276,6 +308,7 @@ func TestGrepWithContextAndMax(t *testing.T) {
 }
 
 func TestAllSinceAndNone(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	code, out, _ := runFixture(t, e, "--all", "--role", "user", "--grep", "СДЕЛАЙ SUB")
 	if code != 0 || !strings.Contains(out, "1a2b3c4d:3 user") {
@@ -292,6 +325,7 @@ func TestAllSinceAndNone(t *testing.T) {
 }
 
 func TestSubagentsAndRawFilter(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	parentPath := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
 	subDir := filepath.Join(strings.TrimSuffix(parentPath, ".jsonl"), "subagents")
@@ -336,6 +370,7 @@ func TestSubagentsAndRawFilter(t *testing.T) {
 }
 
 func TestRef(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	code, out, _ := runFixture(t, e, "1a2b3c4d:12")
 	if code != 0 || !strings.Contains(out, "1a2b3c4d:12 user\nсмотри скрин\n[image]") {
@@ -364,6 +399,7 @@ func TestRef(t *testing.T) {
 }
 
 func TestResolveErrors(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	for _, args := range [][]string{{}, {"abc"}, {"deadbeef"}, {"--all", "1a2b3c4d"}} {
 		code, _, errOut := runFixture(t, e, args...)
@@ -377,6 +413,7 @@ func TestResolveErrors(t *testing.T) {
 }
 
 func TestProblemsInSummary(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
@@ -403,6 +440,7 @@ func TestProblemsInSummary(t *testing.T) {
 }
 
 func TestGrepFindsComposedText(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	// текст совпадения — Who, пробел и показанный текст: литерал шаблона может не лежать в сырой строке подряд
 	for pattern, want := range map[string]string{
@@ -478,17 +516,18 @@ func runFixture(t *testing.T, e env, args ...string) (int, string, string) {
 		}
 	}
 	if slices.Contains(args, "--wait") || slices.Contains(args, "--wait-all") || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--wait=") }) {
-		waitServer(t, paths)
+		waitServer(t, &e, paths)
 	} else {
-		probeServe(t, slices.Sorted(maps.Keys(paths)), nil)
+		probeServe(t, &e, slices.Sorted(maps.Keys(paths)), nil)
 	}
 	return runTL(t, e, args...)
 }
 
 func TestAllMissingTranscriptRootsRemainEmpty(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	mustDo(t, os.Rename(filepath.Join(e.home, ".claude", "projects"), filepath.Join(e.home, "archived")))
-	probeServe(t, nil, nil)
+	probeServe(t, &e, nil, nil)
 	code, out, errs := runTL(t, e, "--all", "--codex", "--codex-ext")
 	if code != exitNone || !strings.Contains(out, "no events in 0 transcript") || errs != "" {
 		t.Fatalf("empty catalog: %d %q %q", code, out, errs)
@@ -496,9 +535,10 @@ func TestAllMissingTranscriptRootsRemainEmpty(t *testing.T) {
 }
 
 func TestReadFailureExitCodes(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", sessionID+".jsonl")
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	for _, tc := range []struct {
 		args []string
 		want int

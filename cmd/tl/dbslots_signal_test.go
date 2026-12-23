@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,7 @@ func TestDBSlotSignalOnFullStdout(t *testing.T) {
 	e := fakeHome(t)
 	t.Setenv("TL_DB_SLOTS", "1")
 	t.Setenv("HOME", e.home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(e.home, ".local", "state"))
 	t.Setenv("XDG_CONFIG_HOME", e.home)
 	msg := userRecord("2026-10-25T10:10:00Z", "hello "+strings.Repeat("abc ", 60000))
 	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000006", msg)

@@ -1125,8 +1125,9 @@ func checkRawHiddenSummary(t *testing.T, e env) {
 }
 
 func TestRawHiddenSummaryWithVisibleEventsAndFilters(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
-	probeServe(t, paths, nil)
+	probeServe(t, &e, paths, nil)
 	for _, test := range []struct {
 		name string
 		args []string
@@ -1152,11 +1153,12 @@ func TestRawHiddenSummaryWithVisibleEventsAndFilters(t *testing.T) {
 }
 
 func TestRawHiddenSummaryMergesAcrossFiles(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	second := writeReviewClaude(t, e, "-home-x-other", "7a7b8c9d-0000-4000-8000-000000000004",
 		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"attach-model"}}`)
 	paths = append(paths, second)
-	probeServe(t, paths, nil)
+	probeServe(t, &e, paths, nil)
 	code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|attach-model", "--max", "0")
 	if code != 0 && code != exitNone {
 		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
@@ -1168,11 +1170,12 @@ func TestRawHiddenSummaryMergesAcrossFiles(t *testing.T) {
 }
 
 func TestRawHiddenSummaryDeduplicatesMergedRoles(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	second := writeReviewClaude(t, e, "-home-x-other", "7a7b8c9d-0000-4000-8000-000000000005",
 		`{"type":"assistant","timestamp":"2026-10-25T10:10:03Z","message":{"model":"duplicate-model","content":[{"type":"thinking","thinking":"private synthetic detail"},{"type":"tool_use","name":"Bash","input":{"command":"private synthetic detail"}}]}}`)
 	paths = append(paths, second)
-	probeServe(t, paths, nil)
+	probeServe(t, &e, paths, nil)
 	code, out, errOut := runTL(t, e, "--all", "--raw", "hidden-model|duplicate-model", "--max", "0")
 	if code != 0 && code != exitNone {
 		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
@@ -1263,12 +1266,13 @@ func TestRawLinesSQL(t *testing.T) {
 }
 
 func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000006",
 		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"synthetic attachment body"}}`,
 		`{"timestamp":"2026-10-25T10:10:03Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":73,"window_minutes":10080}}}}`,
 	)
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
 	if code != 0 || errOut != "" {
 		t.Fatalf("raw JSON: exit %d, stderr %q", code, errOut)
@@ -1350,6 +1354,7 @@ func TestRawJSONSkipsInvalidLines(t *testing.T) {
 // lines of one pass over raw; a pattern without matches asks for nothing more, a failed pass or listing reads the
 // files.
 func TestRawLinesReadOncePerCall(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	for _, test := range []struct {
 		name string
@@ -1368,9 +1373,7 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ch := newFakeCH(t, paths, map[string]int{})
 			ch.fail = map[string]bool{test.fail: true}
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			code, out, errOut := runTL(t, e, test.args...)
 			if (code == exitUsage) != (test.fail != "") || test.fail != "" && (out != "" || !strings.Contains(errOut, "synthetic query failure")) {
 				t.Errorf("query %s: %d %q %q", test.fail, code, out, errOut)
@@ -1440,11 +1443,10 @@ func TestParseRawSummary(t *testing.T) {
 }
 
 func TestRawHiddenRoleSummaryDB(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	checkRawHiddenSummary(t, e)
 	if !slices.Contains(ch.requests(), "raw-hidden") {
 		t.Fatal("database did not query the hidden-role aggregate")
@@ -1452,12 +1454,11 @@ func TestRawHiddenRoleSummaryDB(t *testing.T) {
 }
 
 func TestRawHiddenDBFailureKeepsEventsAndReportsProblem(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	ch.fail = map[string]bool{"raw-hidden": true}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, errOut := runTL(t, e, "--all", "--raw", "mixed-model", "--max", "0")
 	if code != 0 || !strings.Contains(out, "event(s)") || !strings.Contains(out, "raw summary unavailable") {
 		t.Fatalf("database raw-summary failure changed event result: exit=%d out=%q stderr=%q", code, out, errOut)
@@ -1465,11 +1466,10 @@ func TestRawHiddenDBFailureKeepsEventsAndReportsProblem(t *testing.T) {
 }
 
 func TestRawHiddenDBUsageSkipsAggregate(t *testing.T) {
+	t.Parallel()
 	e, paths := rawHiddenCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	_, _, errOut := runTL(t, e, "--all", "--usage", "--raw", "model", "--max", "0")
 	if slices.Contains(ch.requests(), "raw-hidden") {
 		t.Fatalf("usage ran the hidden raw aggregate: requests=%v stderr=%q", ch.requests(), errOut)
@@ -1611,9 +1611,7 @@ func TestDBListingForms(t *testing.T) {
 	forms := append(slices.Clone(dbForms), []string{"7f7f7f7f:10"}, []string{"7f7f7f7f", "--role", "all", "--max", "0"},
 		[]string{"--all", "--grep", "ls first|after the calls", "--role", "all", "-C", "1", "--max", "0"})
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	defer func() {
 		// each kind of query is asked: the whole text of a long event, the unparsable lines, the usage records
 		for _, name := range []string{"files", "events", "texts", "bad", "usage", "raw"} {
@@ -1671,6 +1669,7 @@ func checkListingForms(t *testing.T, e env, ch *fakeCH, forms [][]string, check 
 // A long text that flattens to the width is shown whole and read whole; one character more and it is cut from its
 // start. Trailing spaces make the text longer than the cut.
 func TestDBStartOfTextAtTheWidth(t *testing.T) {
+	t.Parallel()
 	const width = 60
 	for _, flat := range []int{width, width + 1} {
 		t.Run(strconv.Itoa(flat), func(t *testing.T) {
@@ -1689,9 +1688,7 @@ func TestDBStartOfTextAtTheWidth(t *testing.T) {
 				t.Fatal(err)
 			}
 			ch := newFakeCH(t, paths, unloaded)
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			args := []string{paths[0], "--grep", marker, "--role", "agent", "--width", strconv.Itoa(width)}
 			code, out, stderr := runTL(t, e, args...)
 			if code != 0 || !strings.Contains(out, maskedShort(text, width)) {
@@ -1726,9 +1723,7 @@ func TestDBMaskedStartReadsWholeText(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "60"}
 	code, out, stderr := runTL(t, e, args...)
 	if code != 0 || !strings.Contains(out, maskedShort(text, 60)) || !strings.Contains(out, "потом") {
@@ -1742,16 +1737,15 @@ func TestDBMaskedStartReadsWholeText(t *testing.T) {
 }
 
 func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	unloaded := map[string]int{paths[1]: 2}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	through := time.Now().Add(-time.Minute).Truncate(time.Second)
 	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Home: e.home}
 	b, _ := json.Marshal(state)
-	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+	statePath := dbStatePath(e.home)
 	if err := os.WriteFile(statePath, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1783,12 +1777,11 @@ func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
 }
 
 func TestDBRejectsMissingFilesTableRow(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	ch.files = ch.files[:1]
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, dbOtherSession[:8], "--role", "all")
 	if code != exitUsage || out != "" || !strings.Contains(stderr, "no transcript with this id in the database") {
 		t.Fatalf("missing row: %d %q %q", code, out, stderr)
@@ -1796,15 +1789,14 @@ func TestDBRejectsMissingFilesTableRow(t *testing.T) {
 }
 
 func TestDBFindRotatedTranscriptByID(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	path := paths[1]
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, args := range [][]string{{dbOtherSession[:8]}, {dbOtherSession[:8] + ":2"}} {
 		code, out, stderr := runTL(t, e, args...)
 		if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(stderr, "no transcript with this id") {
@@ -1814,6 +1806,7 @@ func TestDBFindRotatedTranscriptByID(t *testing.T) {
 }
 
 func TestDBREFBeyondStoredLinesReportsUnloadedLine(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	data, err := os.ReadFile(paths[1])
 	if err != nil {
@@ -1824,9 +1817,7 @@ func TestDBREFBeyondStoredLinesReportsUnloadedLine(t *testing.T) {
 	if err := os.Remove(paths[1]); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, _, stderr := runTL(t, e, dbOtherSession[:8]+":3")
 	if code != exitUsage || !strings.Contains(stderr, "REF ") || strings.Contains(stderr, "no transcript with this id in the database") {
 		t.Fatalf("line beyond stored range: code=%d stderr=%q", code, stderr)
@@ -1834,6 +1825,7 @@ func TestDBREFBeyondStoredLinesReportsUnloadedLine(t *testing.T) {
 }
 
 func TestDBFindPrefersDiskTranscriptToStalePrefix(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	stale := *ch.files[0]
@@ -1844,9 +1836,7 @@ func TestDBFindPrefersDiskTranscriptToStalePrefix(t *testing.T) {
 		t.Fatalf("fixture must have distinct file ids and event data: disk=%+v stale=%+v", ch.files[1], &stale)
 	}
 	ch.files = append(ch.files, &stale)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, dbOtherSession[:8])
 	if code != 0 || !strings.Contains(out, "простое решение") || strings.Contains(out, "привет, сделай sub") || strings.Contains(stderr, "ambiguous") {
 		t.Fatalf("disk transcript did not win over stale row: code=%d out=%q stderr=%q", code, out, stderr)
@@ -1854,6 +1844,7 @@ func TestDBFindPrefersDiskTranscriptToStalePrefix(t *testing.T) {
 }
 
 func TestDBSubagentsUseStoredFilesWhenRotated(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	if err := os.Remove(paths[1]); err != nil {
@@ -1862,9 +1853,7 @@ func TestDBSubagentsUseStoredFilesWhenRotated(t *testing.T) {
 	if err := os.Remove(paths[2]); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, dbOtherSession[:8], "--subagents", "--role", "all", "--max", "0")
 	if code != 0 || !strings.Contains(out, "задача субагенту: sub") {
 		t.Fatalf("rotated db subagent missing: code=%d out=%q stderr=%q", code, out, stderr)
@@ -1881,6 +1870,7 @@ func TestDBSubagentSourceFallsBackToPathID(t *testing.T) {
 }
 
 func TestDBFindAmbiguousRotatedPrefix(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
 	stale := *ch.files[1]
@@ -1890,9 +1880,7 @@ func TestDBFindAmbiguousRotatedPrefix(t *testing.T) {
 	if err := os.Remove(paths[1]); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, _, stderr := runTL(t, e, dbOtherSession[:8])
 	if code != exitUsage || !strings.Contains(stderr, "ambiguous") {
 		t.Fatalf("two rotated matches: code=%d stderr=%q", code, stderr)
@@ -1900,11 +1888,10 @@ func TestDBFindAmbiguousRotatedPrefix(t *testing.T) {
 }
 
 func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, _, stderr := runTL(t, e, "ffffff00")
 	if code == 0 || !strings.Contains(stderr, "no transcript with this id in the database") {
 		t.Fatalf("missing ID error changed: code=%d stderr=%q", code, stderr)
@@ -1920,12 +1907,11 @@ func TestDBFindMissingIDKeepsExistingError(t *testing.T) {
 }
 
 func TestDBDoesNotReadUnloadedTail(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	unloaded := map[string]int{paths[1]: 2}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, "--all", "--role", "all", "--grep", "хвост", "--max", "0")
 	if code != exitNone || strings.Contains(out, " user хвост:") {
 		t.Fatalf("db included un-ingested tail: code=%d out=%q stderr=%q", code, out, stderr)
@@ -1959,9 +1945,7 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "33000"}
 	code, out, stderr := runTL(t, e, args...)
 	wantWhole := strconv.Itoa(max(wholeText, textCut(33000)))
@@ -1977,6 +1961,7 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 
 // A row without flat_len and shorter than wholeText is returned whole, without computing its flattened length.
 func TestDBShortCutReadsWholeText(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	marker := " unique-tail-marker"
 	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0)
@@ -1990,9 +1975,7 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, unloaded)
 	ch.noFlatLen = true
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "80"}
 	code, out, stderr := runTL(t, e, args...)
 	if code != 0 || !strings.Contains(out, maskedShort(text, 80)) {
@@ -2011,6 +1994,7 @@ func TestDBShortCutReadsWholeText(t *testing.T) {
 // A row with flat_len comes as the start of its text when the text is longer than the cut, below wholeText too:
 // the listing cuts it by the stored length and prints what the files give, without reading the text again.
 func TestDBCutsByStoredFlatLen(t *testing.T) {
+	t.Parallel()
 	e, paths, unloaded := dbCorpus(t)
 	marker := "stored-length-fixture "
 	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0)
@@ -2024,9 +2008,7 @@ func TestDBCutsByStoredFlatLen(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := newFakeCH(t, paths, unloaded)
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, width := range []string{"60", "80", "200"} {
 		args := []string{paths[0], "--grep", marker, "--role", "user", "--width", width}
 		w, _ := strconv.Atoi(width)
@@ -2048,10 +2030,9 @@ func TestDBCutsByStoredFlatLen(t *testing.T) {
 }
 
 func TestDBUnavailableRefuses(t *testing.T) {
+	t.Parallel()
 	e, _, _ := dbCorpus(t)
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.connect = noDatabase
 	args := []string{"--all", "--grep", "sub"}
 	codeD, outD, errD := runTL(t, e, args...)
 	if codeD != exitUsage || outD != "" || !strings.Contains(errD, "database unavailable") {
@@ -2062,10 +2043,8 @@ func TestDBUnavailableRefuses(t *testing.T) {
 func TestDBHungServerRefuses(t *testing.T) {
 	e, _, _ := dbCorpus(t)
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer srv.Close()
 	defer close(release)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	old := filesTimeout
 	filesTimeout = 200 * time.Millisecond
 	defer func() { filesTimeout = old }()
@@ -2080,12 +2059,11 @@ func TestDBHungServerRefuses(t *testing.T) {
 }
 
 func TestDBServerErrorRefuses(t *testing.T) {
+	t.Parallel()
 	e, _, _ := dbCorpus(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	e.serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "Code: 60. DB::Exception: Unknown table expression identifier 'files'", http.StatusNotFound)
 	}))
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
 	code, out, errOut := runTL(t, e, sessionID[:8])
 	if code != exitUsage || out != "" || !strings.Contains(errOut, "code") {
 		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
@@ -2093,17 +2071,16 @@ func TestDBServerErrorRefuses(t *testing.T) {
 }
 
 func TestDBUsageIncompleteSessionRefuses(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	rollout := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199bbbb-0000-7000-8000-000000000001.jsonl")
 	writeWorkFile(t, rollout, extRolloutRows("/work/extproj", "внешний запуск"))
 	ch := newFakeCH(t, append(paths, rollout), map[string]int{})
 	ch.legacyUsage = true
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
 	b, _ := json.Marshal(state)
-	statePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "tlfeed", "state.json")
+	statePath := dbStatePath(e.home)
 	if err := os.WriteFile(statePath, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2129,6 +2106,7 @@ func usageAnswer(t *testing.T, e env, args ...string) (int, string) {
 // A window counts a reply by its events inside the window alone: one is enough, and the tokens are of the event with
 // the most output among them, the first of equal ones.
 func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	project := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	at := func(record, clock string) string { return strings.ReplaceAll(record, "10:00:00Z", clock) }
@@ -2149,9 +2127,7 @@ func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
 	returns := session(6, version("10:00:00.000Z", 100, 20), version("10:01:00.000Z", 200, 20), version("10:02:00.000Z", 100, 20))
 	outOfOrder := session(5, version("10:01:00.000Z", 200, 20), version("10:00:00.000Z", 100, 20))
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 
 	const day = "2026-10-25T"
 	for _, tc := range []struct {
@@ -2203,6 +2179,7 @@ func TestDBUsageWindowSelectsReplyVersionsByEventTime(t *testing.T) {
 // A reply belongs to the session that has its first event in the window, whichever session has the most output;
 // replies without ids are counted at every event, a repeated token report of Codex is not a call.
 func TestDBUsageCountsReplies(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	project := filepath.Join(e.home, ".claude", "projects", "-home-x-proj")
 	at := func(record, clock string) string { return strings.ReplaceAll(record, "10:00:00Z", clock) }
@@ -2232,9 +2209,7 @@ func TestDBUsageCountsReplies(t *testing.T) {
 	rollout := extRolloutRows("/work/proj", "запуск")
 	writeWorkFile(t, paths[4], append(rollout, rollout[len(rollout)-1]))
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	for _, tc := range []struct {
 		replies string
 		args    []string
@@ -2261,11 +2236,10 @@ func TestDBUsageCountsReplies(t *testing.T) {
 
 // Every form of a session and of a reference means the same.
 func TestDBSessionReferencePrefixes(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	id, tilded := dbOtherSession[:8], "~/"+strings.TrimPrefix(paths[1], e.home+string(filepath.Separator))
 	for _, tc := range []struct {
 		arg  string
@@ -2298,11 +2272,10 @@ func TestDBSessionReferencePrefixes(t *testing.T) {
 }
 
 func TestDBReferenceRangesThroughTL(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	id := dbOtherSession[:8]
 	for _, tc := range []struct {
 		ref  string
@@ -2338,6 +2311,7 @@ func shortOutput(s string) string {
 }
 
 func TestTLRejectsInvalidReferenceRanges(t *testing.T) {
+	t.Parallel()
 	e, _, _ := dbCorpus(t)
 	for _, ref := range []string{"abcdef12:3-2", "abcdef12:1..100002", "abcdef12:0,2"} {
 		code, out, errOut := runTL(t, e, ref)
@@ -2354,11 +2328,10 @@ func TestTLRejectsInvalidReferenceRanges(t *testing.T) {
 }
 
 func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, errOut := runTL(t, e, "1211-0127")
 	if code != exitUsage || out != "" || !strings.Contains(errOut, "id:line") {
 		t.Fatalf("unknown session = (%d,%q,%q)", code, out, errOut)
@@ -2376,14 +2349,13 @@ func TestDBRejectsUnknownBareSessionWithoutFileFallback(t *testing.T) {
 }
 
 func TestDBReferenceRejectsUnloadedID(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	newID := "abcdef12-0000-4000-8000-000000000099"
 	newPath := filepath.Join(e.home, ".claude", "projects", "-home-x-proj", newID+".jsonl")
 	writeWorkFile(t, newPath, []string{userRecord("2026-10-25T10:10:50.000Z", "fresh transcript event")})
 	ch := newFakeCH(t, paths, map[string]int{})
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, errOut := runTL(t, e, newID[:8]+":1")
 	if code != exitUsage || out != "" || !strings.Contains(errOut, "in the database") {
 		t.Fatalf("unloaded ID = (%d,%q,%q)", code, out, errOut)
@@ -2391,14 +2363,13 @@ func TestDBReferenceRejectsUnloadedID(t *testing.T) {
 }
 
 func TestDBReferenceFailureIgnoresUnindexedDuplicate(t *testing.T) {
+	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	writeReviewClaude(t, e, "-home-x-proj", dbOtherSession[:8]+"-0000-4000-8000-000000000099",
 		userRecord("2026-10-25T10:10:51.000Z", "unindexed duplicate prefix"))
 	ch := newFakeCH(t, paths, map[string]int{})
 	ch.fail = map[string]bool{"raw": true}
-	srv := httptest.NewServer(ch)
-	defer srv.Close()
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	code, out, stderr := runTL(t, e, dbOtherSession[:8]+":2")
 	if code != exitUsage || out != "" || !strings.Contains(stderr, "synthetic query failure") {
 		t.Fatalf("REF query failure = (%d,%q,%q)", code, out, stderr)
@@ -2406,14 +2377,13 @@ func TestDBReferenceFailureIgnoresUnindexedDuplicate(t *testing.T) {
 }
 
 func TestDBDataQueryErrorsRefuse(t *testing.T) {
+	t.Parallel()
 	for _, query := range []string{"events", "link_names"} {
 		t.Run(query, func(t *testing.T) {
 			e, paths, unloaded := dbCorpus(t)
 			ch := newFakeCH(t, paths, unloaded)
 			ch.fail = map[string]bool{query: true}
-			srv := httptest.NewServer(ch)
-			defer srv.Close()
-			t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+			e.serve(t, ch)
 			args := []string{"--all", "--role", "all", "--grep", "sub", "--max", "0"}
 			codeD, outD, errD := runTL(t, e, args...)
 			if codeD != exitUsage || outD != "" || !strings.Contains(errD, "synthetic query failure") {
@@ -2591,7 +2561,7 @@ func TestFakeGrepFoldedAlternateKeepsUnfoldableBranch(t *testing.T) {
 
 func rawSummaryLine(t *testing.T, e env, paths []string, args ...string) string {
 	t.Helper()
-	probeServe(t, paths, nil)
+	probeServe(t, &e, paths, nil)
 	code, out, errOut := runTL(t, e, args...)
 	if code != 0 && code != exitNone {
 		t.Fatalf("exit %d: %s\n%s", code, errOut, out)
@@ -2602,6 +2572,7 @@ func rawSummaryLine(t *testing.T, e env, paths []string, args ...string) string 
 
 // TestRawSummaryKeepsToTheWindow: the summary of a window does not change when matched lines are added outside it.
 func TestRawSummaryKeepsToTheWindow(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-window", "6a7b8c9d-0000-4000-8000-000000000007",
 		rawModelRecord("2026-10-01T10:00:00Z", "window-model", false),
@@ -2619,6 +2590,7 @@ func TestRawSummaryKeepsToTheWindow(t *testing.T) {
 // TestRawSummaryMatchesLinesWithoutNewline: the summary applies --raw to a line without its newline, as the event
 // listing and the database loader do.
 func TestRawSummaryMatchesLinesWithoutNewline(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-newline", "6a7b8c9d-0000-4000-8000-000000000008",
 		`{"type":"api-request","model":"empty-model"}`,
@@ -2638,11 +2610,12 @@ func TestRawSummaryMatchesLinesWithoutNewline(t *testing.T) {
 
 // The mask must reach stdout: a secret in a matched line is absent from the decoded --json output.
 func TestRawJSONMasksSecretOnTheWayToStdout(t *testing.T) {
+	t.Parallel()
 	e := fakeHome(t)
 	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000007",
 		`{"type":"attachment","timestamp":"2026-10-25T10:10:02Z","attachment":{"type":"hook_success","stdout":"hello"},"password":"prefix\u0022hunter2pass"}`,
 	)
-	probeServe(t, []string{path}, nil)
+	probeServe(t, &e, []string{path}, nil)
 	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment", "--json", "--max", "0")
 	if code != 0 || strings.TrimSpace(out) == "" {
 		t.Fatalf("raw JSON: exit %d, stdout %q, stderr %q", code, out, errOut)
