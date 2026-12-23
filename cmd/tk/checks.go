@@ -61,7 +61,7 @@ type checkQuestion struct {
 	Text string `json:"text"`
 }
 
-// checkFix is a remark that returned a draft. The ticket is written after the fix and does not hold it, so without the
+// checkFix is a remark to fix; whether it returned the draft tells the verdict of the row. The ticket is written after the fix and does not hold it, so without the
 // journal nobody can tell later whether the remark was right.
 type checkFix struct {
 	Reason string `json:"reason,omitempty"`

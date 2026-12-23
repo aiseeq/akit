@@ -60,4 +60,8 @@ func TestCardsAreSyncedOnceInAWhile(t *testing.T) {
 	synced("a stamp of the future", true)
 	age(inventory, time.Second)
 	synced("a newer program", true)
+	program("sleep 0.05; touch '" + inventory + "'; sleep 0.05")
+	age(stamp, -cardSyncEvery)
+	synced("a program replaced while it runs", true)
+	synced("after the replacement", true)
 }
