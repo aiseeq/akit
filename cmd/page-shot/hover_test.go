@@ -539,13 +539,10 @@ html{font:16px sans-serif}.wrap{position:relative;height:120px;width:100%}
 	if result.themes[1].overlap != nil || result.themes[1].overflow == nil {
 		t.Fatalf("тёмная тема должна убрать пару и дать скролл: %#v", result.themes[1])
 	}
-	for _, file := range []string{"800x600.png", "800x600-dark.png"} {
+	for _, file := range []string{"800x600.png", "800x600-dark.png", "800x600-full.png", "800x600-dark-full.png"} {
 		if _, err := os.Stat(filepath.Join(out, file)); err != nil {
 			t.Fatalf("нет кадра %s: %v", file, err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(out, "800x600-dark-full.png")); !os.IsNotExist(err) {
-		t.Fatalf("полный тёмный кадр не должен сниматься, stat err=%v", err)
 	}
 }
 

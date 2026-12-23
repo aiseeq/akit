@@ -35,20 +35,30 @@ const elementsJS = `[...document.querySelectorAll(%s)].map(el => {
   return {id: el.id, x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height};
 })`
 
+// errNoFrame: the page has nothing to shoot in this theme, the other one may.
+var errNoFrame = errors.New("снимать нечего")
+
 // safeID - id, годный в имя файла как есть.
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // elementNames - имена png по порядку элементов: <id>.png, у элемента без id, с id не для имени файла или
-// с повтором id - el-<n>.png, n - номер элемента среди найденных с 1.
-func elementNames(els []element) []string {
+// с повтором id - el-<n>.png, n - номер элемента среди найденных с 1; занятое имя получает ещё «_». suffix
+// добавляется к имени; taken - имена уже снятых кадров: id «a-dark» светлой темы не затирается тёмным кадром «a».
+func elementNames(els []element, suffix string, taken []string) []string {
 	names := make([]string, len(els))
 	used := map[string]bool{}
+	for _, name := range taken {
+		used[name] = true
+	}
 	for i, el := range els {
-		names[i] = "el-" + strconv.Itoa(i+1) + ".png"
-		if safeID.MatchString(el.ID) && !used[el.ID] {
-			names[i] = el.ID + ".png"
+		names[i] = el.ID + suffix + ".png"
+		if !safeID.MatchString(el.ID) || used[names[i]] {
+			names[i] = "el-" + strconv.Itoa(i+1) + suffix + ".png"
 		}
-		used[el.ID] = true
+		for used[names[i]] {
+			names[i] = "_" + names[i]
+		}
+		used[names[i]] = true
 	}
 	return names
 }
@@ -74,7 +84,8 @@ func (el element) screenshot() chromedp.Action[[]byte] {
 }
 
 // shootElements снимает каждый элемент по селектору целиком, даже выше окна, на одном окне в последний момент
-// съёмки и пишет <id>.png в dir. Элемент нулевого размера (скрыт) пропускается с пометкой в stderr.
+// съёмки и пишет <id>.png в dir, при признаках тёмной темы ещё <id>-dark.png. Элемент нулевого размера (скрыт)
+// пропускается с пометкой в stderr.
 func shootElements(allocCtx context.Context, target, dir, selector string, moment time.Duration) error {
 	tabCtx, cancel := chromedp.NewContext(allocCtx)
 	defer cancel()
@@ -83,17 +94,9 @@ func shootElements(allocCtx context.Context, target, dir, selector string, momen
 	if err := chromedp.Do(tabCtx, emulate, chromedp.Navigate(target), chromedp.Sleep(moment)); err != nil {
 		return fmt.Errorf("открыть страницу: %w", err)
 	}
-	js, err := json.Marshal(selector)
-	if err != nil {
-		return fmt.Errorf("--element: %w", err)
-	}
-	quoted := string(js)
-	els, err := chromedp.Run(tabCtx, chromedp.Evaluate[[]element](fmt.Sprintf(elementsJS, quoted)))
-	if err != nil {
-		return fmt.Errorf("--element %s: %w", quoted, err)
-	}
-	if len(els) == 0 {
-		return fmt.Errorf("--element %s: на странице нет таких элементов", quoted)
+	names, lightErr := captureElements(tabCtx, dir, selector, "", nil)
+	if lightErr != nil && !errors.Is(lightErr, errNoFrame) {
+		return lightErr
 	}
 	tips, err := checkTitles(tabCtx)
 	if err != nil {
@@ -102,23 +105,76 @@ func shootElements(allocCtx context.Context, target, dir, selector string, momen
 	if tips != nil {
 		fmt.Fprint(os.Stderr, tips.report())
 	}
+	needsDark, err := hasDarkTheme(tabCtx)
+	if err != nil {
+		return err
+	}
+	if !needsDark {
+		return lightErr
+	}
+	darkCtx, cancelDark, err := openTab(tabCtx)
+	if err != nil {
+		return err
+	}
+	defer cancelDark()
+	if err := chromedp.Do(darkCtx, emulate); err != nil {
+		return fmt.Errorf("тёмное окно %s: %w", vp.name(), err)
+	}
+	if err := setColorScheme(darkCtx, "dark"); err != nil {
+		return err
+	}
+	if err := chromedp.Do(darkCtx, chromedp.Navigate(target), chromedp.Sleep(moment)); err != nil {
+		return fmt.Errorf("открыть страницу в тёмной теме: %w", err)
+	}
+	_, darkErr := captureElements(darkCtx, dir, selector, "-dark", names)
+	if darkErr != nil {
+		darkErr = fmt.Errorf("тёмная тема: %w", darkErr)
+	}
+	// An element of one theme alone, such as its logo: the frames of that theme are what was asked for.
+	switch {
+	case lightErr != nil && darkErr != nil:
+		return errors.Join(lightErr, darkErr)
+	case errors.Is(darkErr, errNoFrame):
+		fmt.Fprintf(os.Stderr, "page-shot: %v\n", darkErr)
+		return nil
+	case lightErr != nil:
+		fmt.Fprintf(os.Stderr, "page-shot: светлая тема: %v\n", lightErr)
+	}
+	return darkErr
+}
+
+// captureElements returns the names of the frames it was to save; suffix and taken are for elementNames.
+func captureElements(tabCtx context.Context, dir, selector, suffix string, taken []string) ([]string, error) {
+	js, err := json.Marshal(selector)
+	if err != nil {
+		return nil, fmt.Errorf("--element: %w", err)
+	}
+	quoted := string(js)
+	els, err := chromedp.Run(tabCtx, chromedp.Evaluate[[]element](fmt.Sprintf(elementsJS, quoted)))
+	if err != nil {
+		return nil, fmt.Errorf("--element %s: %w", quoted, err)
+	}
+	if len(els) == 0 {
+		return nil, fmt.Errorf("%w: --element %s: на странице нет таких элементов", errNoFrame, quoted)
+	}
 	shot := 0
-	for i, name := range elementNames(els) {
+	names := elementNames(els, suffix, taken)
+	for i, name := range names {
 		if els[i].Width == 0 || els[i].Height == 0 {
 			fmt.Fprintf(os.Stderr, "page-shot: %s: элемент нулевого размера, не снят\n", name)
 			continue
 		}
 		buf, err := chromedp.Run(tabCtx, els[i].screenshot())
 		if err != nil {
-			return fmt.Errorf("снимок %s: %w", name, err)
+			return nil, fmt.Errorf("снимок %s: %w", name, err)
 		}
 		if err := save(tabCtx, filepath.Join(dir, name), buf); err != nil {
-			return err
+			return nil, err
 		}
 		shot++
 	}
 	if shot == 0 {
-		return errors.New("--element: все найденные элементы нулевого размера")
+		return nil, fmt.Errorf("%w: --element %s: все найденные элементы нулевого размера", errNoFrame, quoted)
 	}
-	return nil
+	return names, nil
 }

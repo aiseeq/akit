@@ -715,10 +715,12 @@ func finishTheme(ctx context.Context, dir string, vp viewport, theme string, fon
 		return themeLayout{}, nil, err
 	}
 	lay.fonts = fonts
-	if theme == "light" {
-		if err := save(ctx, filepath.Join(dir, vp.name()+"-full.png"), fullFrame); err != nil {
-			return themeLayout{}, nil, err
-		}
+	name := vp.name()
+	if theme == "dark" {
+		name += "-dark"
+	}
+	if err := save(ctx, filepath.Join(dir, name+"-full.png"), fullFrame); err != nil {
+		return themeLayout{}, nil, err
 	}
 	return lay, titles, nil
 }
@@ -729,12 +731,12 @@ func finishThemeInspections(
 	titlesCheck func(context.Context) (*titleTips, error),
 	fullScreenshot func(context.Context) ([]byte, error),
 ) (*titleTips, []byte, error) {
-	if theme != "light" {
-		return nil, nil, nil
-	}
-	titles, err := titlesCheck(ctx)
-	if err != nil {
-		return nil, nil, err
+	var titles *titleTips
+	if theme == "light" { // the tooltips do not depend on the theme
+		var err error
+		if titles, err = titlesCheck(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 	frame, err := fullScreenshot(ctx)
 	if err != nil {
@@ -1065,5 +1067,5 @@ func windowsHelp() string {
 		names[i] = vp.name()
 	}
 	return "Окна (CSS px, @ - масштаб экрана): " + strings.Join(names, ", ") +
-		"; на каждом кадры моментов --at (<окно>.png, при нескольких моментах <окно>-<момент>.png) и <окно>-full.png полной высоты, при признаках тёмной темы ещё кадры моментов с суффиксом -dark."
+		"; на каждом кадры моментов --at (<окно>.png, при нескольких моментах <окно>-<момент>.png) и <окно>-full.png полной высоты, при признаках тёмной темы то же самое в ней с суффиксом -dark: <окно>-dark.png, <окно>-dark-full.png."
 }

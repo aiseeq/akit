@@ -191,6 +191,7 @@ window.
     page-shot --element '#noticed article.note' --out shots page.html
                                         # each matching element whole, 1536×860 at 1.25 only:
                                         # <id>.png (el-<n>.png without an id), paths in stdout
+                                        # a page with a dark theme gives the same frames in it: -dark
     page-shot --polished 0 --by NAME page.html
                                         # record that polishing the page found 0 faults and say
                                         # whether the next delivery can skip polishing
