@@ -133,10 +133,14 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit
 	if err != nil {
 		return noGroup(err.Error())
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return noGroup(err.Error())
+	}
 	for len(edits) > 0 && !r.stopped {
-		named, err := relative(edits)
-		if err != nil {
-			return noGroup(err.Error())
+		named := make([]edit.Edit, len(edits))
+		for i, e := range edits {
+			named[i] = e.Relative(cwd)
 		}
 		text, err := group{Edits: named, Many: r.many, Baseline: r.baseline, RedNamed: r.redNamed}.encode()
 		if err != nil {
@@ -185,27 +189,6 @@ func self() (string, error) {
 	return os.Executable()
 }
 
-// relative gives the files of the edits from the working directory: the tree may lie elsewhere on the other machine.
-func relative(edits []edit.Edit) ([]edit.Edit, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, fmt.Errorf("find the working directory: %w", err)
-	}
-	out := slices.Clone(edits)
-	for i, e := range out {
-		out[i].Files = slices.Clone(e.Files)
-		for j, file := range e.Files {
-			if !filepath.IsAbs(file) {
-				continue
-			}
-			if rel, err := filepath.Rel(cwd, file); err == nil {
-				out[i].Files[j] = rel
-			}
-		}
-	}
-	return out, nil
-}
-
 // runGroup passes on what the inner mut prints and returns how many mutants it judged, or why it did not start.
 // It puts back a file the inner mut had no time to restore: graft may have killed it together with the tests. An
 // inner mut that came to its end has restored its files or told why not.
@@ -231,11 +214,8 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 			reason = text
 		}
 	})
-	if !ended && current >= 0 && files[current] != nil {
-		if err := putBack(files[current], edits[current]); err != nil {
-			fmt.Fprintf(r.stdout, "error: %v\n", err)
-			r.hadError, r.stopped = true, true
-		}
+	if !ended && current >= 0 {
+		r.putBack(files[current], edits[current])
 	}
 	exit := ""
 	if run.err != nil {
@@ -262,8 +242,19 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 	return end.Done, ""
 }
 
-// putBack restores the file if it holds the mutant, and tells of a file that someone else has changed.
-func putBack(f *mutation, e edit.Edit) error {
+// putBack restores the file of the mutant the group broke off at; a file that stays as it is ends the run.
+func (r *runner) putBack(f *mutation, e edit.Edit) {
+	if f == nil {
+		return
+	}
+	if err := restoreMutant(f, e); err != nil {
+		fmt.Fprintf(r.stdout, "error: %v\n", err)
+		r.hadError, r.stopped = true, true
+	}
+}
+
+// restoreMutant restores the file if it holds the mutant, and tells of a file that someone else has changed.
+func restoreMutant(f *mutation, e edit.Edit) error {
 	current, err := os.ReadFile(f.path)
 	if err != nil {
 		return fmt.Errorf("read %s after the group: %w", f.path, err)
@@ -271,7 +262,7 @@ func putBack(f *mutation, e edit.Edit) error {
 	if bytes.Equal(current, f.original) {
 		return nil
 	}
-	if !bytes.Equal(current, mutate(f.original, e)) {
+	if !bytes.Equal(current, e.Apply(f.original)) {
 		return errors.New(notRestored(f.path, sourceCopy(f.original)))
 	}
 	if err := restore(f.path, f.original, f.mode, f.mtime); err != nil {

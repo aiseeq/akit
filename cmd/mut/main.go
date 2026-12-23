@@ -486,11 +486,7 @@ func prepare(e edit.Edit) (*mutation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	return &mutation{path, original, mutate(original, e), st.Mode(), st.ModTime(), line}, nil
-}
-
-func mutate(original []byte, e edit.Edit) []byte {
-	return bytes.Replace(original, []byte(e.Old), []byte(e.New), e.Want)
+	return &mutation{path, original, e.Apply(original), st.Mode(), st.ModTime(), line}, nil
 }
 
 func mutant(graft graftCall, e edit.Edit, args []string, baseline **verdict, sigc <-chan os.Signal) (result verdict, resultLine int) {

@@ -25,6 +25,25 @@ type Edit struct {
 	Create bool   // New — всё содержимое одного отсутствующего или пустого обычного файла; Old пуст
 }
 
+// Apply — содержимое файла после правки: первые Want вхождений Old заменены на New.
+func (e Edit) Apply(content []byte) []byte {
+	return bytes.Replace(content, []byte(e.Old), []byte(e.New), e.Want)
+}
+
+// Relative — та же правка с путями файлов от папки dir: в другой копии дерева абсолютный путь неверен.
+func (e Edit) Relative(dir string) Edit {
+	e.Files = slices.Clone(e.Files)
+	for i, file := range e.Files {
+		if !filepath.IsAbs(file) {
+			continue
+		}
+		if rel, err := filepath.Rel(dir, file); err == nil {
+			e.Files[i] = rel
+		}
+	}
+	return e
+}
+
 // Маркеры блока — как в SEARCH/REPLACE-блоках aider: этот вид агентам привычен.
 const (
 	markSearch  = "<<<<<<< SEARCH"
