@@ -155,7 +155,7 @@ func TestFindReadsTheLineInSimpleMarkup(t *testing.T) {
 		"**Тикет:** " + ref, "**Тикет**: " + ref, "**Тикет: " + ref + "**", "__Тикет:__ " + ref, "*Тикет: " + ref + "*\r", "_Тикет: " + ref + "_",
 		"`Тикет: " + ref + "`", "Тикет: `" + ref + "`", "**Тикет:** `" + ref + "`", "Тикет: **" + ref + "**", "```Тикет: " + ref + "```",
 		"- Тикет: " + ref, "* Тикет: " + ref, "+ Тикет: " + ref, "1. Тикет: " + ref, "2) Тикет: " + ref, "- **Тикет:** " + ref,
-		"# Тикет: " + ref, "## Тикет: " + ref, "###### **Тикет:** " + ref, "  Тикет: " + ref, "\tТикет: " + ref, "    - Тикет: " + ref + "  ",
+		"# Тикет: " + ref, "## Тикет: " + ref, "###### **Тикет:** " + ref, "  Тикет: " + ref, "   - Тикет: " + ref + "  ", "- - Тикет: " + ref, "-\tТикет: " + ref,
 	} {
 		got, err := Find("Do the work.\n"+line+"\nThe end.", "nova")
 		if err != nil || got.Ticket != ref {
@@ -189,6 +189,11 @@ func TestFindTellsCodeBlocksFromCodeInALine(t *testing.T) {
 		"```\n```echo x```\n```\n" + line,
 		"> ```\n> quote\n\n" + line,
 		line + "\n```\n" + line,
+		"- step\n\n    " + line,
+		"- step\n    - part\n        - " + line,
+		"1. step\n   - part\n\n   " + line,
+		"   ```\n   echo x\n```\n" + line,
+		"# ```\n" + line,
 	} {
 		if _, err := Find(text, "nova"); err != nil {
 			t.Errorf("%q: %v", text, err)
@@ -201,6 +206,25 @@ func TestFindTellsCodeBlocksFromCodeInALine(t *testing.T) {
 		"```\n" + line + "\n```\n```\necho x":        "code block that opens at line 1: put",
 		"~~~\n```\n" + line:                          "code block that opens at line 1 and is not closed: put",
 		"Do it.\n\n```\n" + line + "\n```\nThe end.": "code block that opens at line 3: put",
+	} {
+		_, err := Find(text, "nova")
+		if refusal := wantReason(t, text, err, NoTicketLine); !strings.Contains(fmt.Sprint(refusal.Err), want) {
+			t.Errorf("%q: %v, want %q", text, refusal.Err, want)
+		}
+	}
+	for text, want := range map[string]string{
+		"```\necho x\n    ```\n" + line + "\n```":     "code block that opens at line 1: put",
+		"```\necho x\n\t```\n" + line + "\n```":       "code block that opens at line 1: put",
+		"   ```\necho x\n    ```\n" + line + "\n```":  "code block that opens at line 1: put",
+		"- ```\n  echo x\n      ```\n  " + line:       "code block that opens at line 1 and is not closed: put",
+		"# ```\n```\n" + line + "\n```":               "code block that opens at line 2: put",
+		"An example:\n\n    " + line:                  "at line 3 is indented as code",
+		"An example:\n\n\t" + line:                    "at line 3 is indented as code",
+		"An example:\n\n    - " + line:                "at line 3 is indented as code",
+		"- step\n\n      " + line:                     "at line 3 is indented as code",
+		"- step\n\nAn example:\n\n    " + line:        "at line 5 is indented as code",
+		"- step\n  - part\n\n  text\n\n      " + line: "at line 6 is indented as code",
+		"- - -\n\n    " + line:                        "at line 3 is indented as code",
 	} {
 		_, err := Find(text, "nova")
 		if refusal := wantReason(t, text, err, NoTicketLine); !strings.Contains(fmt.Sprint(refusal.Err), want) {

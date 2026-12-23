@@ -157,8 +157,11 @@ func grantOf(grants []Grant, model string) (Grant, bool) {
 	return Grant{}, false
 }
 
-// markersRE is what may stand before the text of a line: an indent, list markers and the mark of a heading.
-var markersRE = regexp.MustCompile(`^[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)]|#{1,6})[ \t]+)*`)
+// listRE is the markers of list items before the text of a line. More than four spaces after a marker begin code.
+var listRE = regexp.MustCompile(`^(?:(?:[-*+]|[0-9]{1,9}[.)])(?: {1,4}|\t))+`)
+
+// headingRE is the mark of a heading.
+var headingRE = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
 // ticketLineRE takes bold, italic and code marks around the prefix or the whole line. An underscore right after the
 // colon is a mark only before a space: the name of a project may begin with one.
@@ -173,38 +176,91 @@ func ticketLine(line string) (value string, ok bool) {
 	return strings.TrimSpace(strings.TrimRight(strings.TrimLeft(strings.TrimSpace(m[1]), "*`"), "*_`")), true
 }
 
+// codeIndent is how much deeper than the text around it a line has to stand to be code.
+const codeIndent = 4
+
+// blocks follows the lists and the code blocks of a Markdown text line by line.
+type blocks struct {
+	items  []int  // the columns where the text of the open list items begins, the outer first
+	fence  string // what opened the code block the line is in, empty outside one
+	opened int    // the line of that fence
+}
+
+// next is the text of the line without its indent and markers, and whether it is code: in a block or by its indent.
+// The lines that open and close a block have no text.
+func (b *blocks) next(line string, number int) (text string, code bool) {
+	text = strings.TrimSpace(line)
+	if text == "" {
+		return "", false
+	}
+	indent := line[:strings.Index(line, text)]
+	for b.fence == "" && len(b.items) > 0 && column(indent) < b.items[len(b.items)-1] {
+		b.items = b.items[:len(b.items)-1]
+	}
+	base := 0
+	if len(b.items) > 0 {
+		base = b.items[len(b.items)-1]
+	}
+	code = column(indent) >= base+codeIndent
+	if b.fence != "" && !code && closesFence(text, b.fence) {
+		b.fence = ""
+		return "", false
+	}
+	list := listRE.FindString(text)
+	text = text[len(list):]
+	if b.fence == "" && !code {
+		if list != "" && strings.Trim(text, "-* \t") != "" { // a row of marks alone is a rule across the page
+			b.items = append(b.items, column(indent+list))
+		}
+		if b.fence = openingFence(text); b.fence != "" {
+			b.opened = number
+			return "", false
+		}
+	}
+	return text[len(headingRE.FindString(text)):], code || b.fence != ""
+}
+
+// column is the width of text with its tabs, which lead to the next multiple of four.
+func column(text string) int {
+	width := 0
+	for _, char := range text {
+		width++
+		if char == '\t' {
+			width = (width + 3) / 4 * 4
+		}
+	}
+	return width
+}
+
 // ticketOf is the reference in the only ticket line of text.
 func ticketOf(text string) (string, error) {
 	var values []string
-	fence, opened, hidden := "", 0, 0 // the open code block, its line, and the line of the block that has a ticket line
+	var b blocks
+	hidden, indented := 0, 0 // the line of the block that has a ticket line, and a ticket line that is code by its indent
 	number := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		number++
-		content := line[len(markersRE.FindString(line)):]
-		if fence == "" {
-			if fence = openingFence(content); fence != "" {
-				opened = number
-				continue
-			}
-		} else if closesFence(line, fence) {
-			fence = ""
-			continue
-		}
+		content, code := b.next(line, number)
 		value, ok := ticketLine(content)
 		switch {
-		case ok && fence == "":
+		case !ok:
+		case !code:
 			values = append(values, value)
-		case ok:
-			hidden = opened
+		case b.fence != "":
+			hidden = b.opened
+		default:
+			indented = number
 		}
 	}
 	switch {
 	case len(values) == 0 && hidden > 0:
 		state := ""
-		if fence != "" && hidden == opened {
+		if b.fence != "" && hidden == b.opened {
 			state = " and is not closed"
 		}
 		return "", &Refusal{Reason: NoTicketLine, Err: fmt.Errorf("the line «%s …» is inside the code block that opens at line %d%s: put it outside", TicketPrefix, hidden, state)}
+	case len(values) == 0 && indented > 0:
+		return "", &Refusal{Reason: NoTicketLine, Err: fmt.Errorf("the line «%s …» at line %d is indented as code: put it at the start of the line", TicketPrefix, indented)}
 	case len(values) == 0:
 		return "", &Refusal{Reason: NoTicketLine, Err: errors.New("the text has no line «" + TicketPrefix + " PROJECT/SLUG»")}
 	case len(values) > 1:
@@ -228,10 +284,9 @@ func openingFence(content string) string {
 	return ""
 }
 
-// closesFence tells whether the line is a run of the same character, no shorter than the one that opened the block.
-func closesFence(line, fence string) bool {
-	line = strings.TrimSpace(line)
-	return strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == ""
+// closesFence tells whether text is a run of the same character, no shorter than the one that opened the block.
+func closesFence(text, fence string) bool {
+	return strings.HasPrefix(text, fence) && strings.Trim(text, fence[:1]) == ""
 }
 
 // mainTree leads from a linked worktree to the main one, where tk model writes.
