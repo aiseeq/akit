@@ -25,7 +25,7 @@ func TestMachineHelp(t *testing.T) {
 	if _, err := parseArgs([]string{"--"}, now); err == nil {
 		t.Error("parseArgs accepted --")
 	}
-	values := map[string]string{"--runnable": "2", "--mem-some": "5", "--io-full": "5", "--dirty-mb": "10", "--window": "1s", "--proc": "/proc", "--half-until": "14:45", "--half": "1h", "--quiet-until": "14:45", "--quiet": "1h", "--why": "test", "--rush": repo, "--ticket": "ticket"}
+	values := map[string]string{"--runnable": "2", "--mem-some": "5", "--io-full": "5", "--dirty-mb": "10", "--window": "1s", "--proc": "/proc", "--half-until": "14:45", "--half": "1h", "--quiet-until": "14:45", "--quiet": "1h", "--why": "test", "--rush": repo, "--ticket": "ticket", "--branch": "hotfix/*"}
 	clihelp.CheckFlags(t, machineHelp, func(flag string) []string {
 		if flag == "--ticket" {
 			return []string{"--rush", repo, flag, "ticket"}
@@ -36,6 +36,9 @@ func TestMachineHelp(t *testing.T) {
 		}
 		if flag == "--rush" {
 			args = append(args, "--ticket", "ticket")
+		}
+		if flag == "--branch" {
+			args = append([]string{"--rush", repo, "--ticket", "ticket"}, args...)
 		}
 		if flag == "--why" {
 			args = append([]string{"--quiet", "1h"}, args...)

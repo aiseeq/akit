@@ -1,6 +1,7 @@
 package pressure
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -491,5 +492,144 @@ func TestReadRushAtomicReplacementAndCorruptJSON(t *testing.T) {
 	}
 	if _, active, err := CurrentRush(now); active || err == nil {
 		t.Fatalf("corrupt JSON: active=%v err=%v", active, err)
+	}
+}
+
+func TestRushOnlyForMatchingBranches(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	base := t.TempDir()
+	main, other := filepath.Join(base, "main"), filepath.Join(base, "other")
+	for _, repo := range []string{main, other} {
+		initRepo(t, repo)
+		commitRepo(t, repo)
+	}
+	git(t, other, "checkout", "-q", "-b", "hotfix/x")
+	makeTicket(t, main, "20261201-1000-HIGH-ARCH-fix.md", "в работе", "")
+	tree := func(name string, args ...string) string {
+		dir := filepath.Join(base, name)
+		git(t, main, append([]string{"worktree", "add", "-q", dir}, args...)...)
+		return dir
+	}
+	hotfix, feature := tree("hot", "-b", "hotfix/x"), tree("feature", "-b", "feature/y")
+	deep, detached := tree("deep", "-b", "hotfix/a/b"), tree("detached", "--detach")
+	nested := filepath.Join(hotfix, "nested")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := mustRushPath(t)
+	set := func(branches ...string) {
+		t.Helper()
+		if err := SetRush(path, Rush{Project: main, Ticket: "fix", TicketStamp: "20261201-1000", Since: time.Now(), Branches: branches}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(dir string, want RushDecision) {
+		t.Helper()
+		decision, rush, err := InRush(dir, time.Now())
+		if err != nil || decision != want {
+			t.Fatalf("%s with branches %q = %v, %v; want %v", filepath.Base(dir), rush.Branches, decision, err, want)
+		}
+		covered, err := rush.Covers(dir)
+		if err != nil || covered != (want == RushEligible || want == RushQuiet) {
+			t.Fatalf("%s with branches %q: covers = %v, %v", filepath.Base(dir), rush.Branches, covered, err)
+		}
+	}
+
+	set()
+	for _, dir := range []string{main, hotfix, nested, feature, deep, detached} {
+		check(dir, RushEligible)
+	}
+	check(other, RushOtherProject)
+
+	set("hotfix/*")
+	for _, dir := range []string{hotfix, nested} {
+		check(dir, RushEligible)
+	}
+	for _, dir := range []string{main, feature, deep, detached, other, base} {
+		check(dir, RushOtherProject)
+	}
+
+	set("*")
+	check(detached, RushOtherProject)
+
+	set("release/*", "feature/y")
+	check(feature, RushEligible)
+	check(hotfix, RushOtherProject)
+
+	named := func(dir, branch string, want RushDecision) {
+		t.Helper()
+		decision, rush, err := InRushBranch(dir, branch, time.Now())
+		if err != nil || decision != want {
+			t.Fatalf("%s for branch %q with branches %q = %v, %v; want %v", filepath.Base(dir), branch, rush.Branches, decision, err, want)
+		}
+		covered, err := rush.CoversBranch(dir, branch)
+		if err != nil || covered != (want == RushEligible) {
+			t.Fatalf("%s for branch %q with branches %q: covers = %v, %v", filepath.Base(dir), branch, rush.Branches, covered, err)
+		}
+	}
+	set("*", "hotfix/*")
+	named(detached, "hotfix/x", RushEligible)
+	named(hotfix, "feature/y", RushOtherProject)
+	named(hotfix, "", RushOtherProject)
+	named(other, "hotfix/x", RushOtherProject)
+	set()
+	named(detached, "", RushEligible)
+
+	set("hotfix/*")
+	git(t, feature, "checkout", "-q", "-b", "hotfix/late")
+	check(feature, RushEligible)
+
+	quiet, err := QuietPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetQuiet(quiet, QuietNote{Until: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	check(hotfix, RushQuiet)
+	check(detached, RushOtherProject)
+}
+
+func TestRushRejectsBadBranchPatterns(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	project := filepath.Join(t.TempDir(), "repo")
+	initRepo(t, project)
+	path := mustRushPath(t)
+	for _, bad := range []string{"", " ", "hotfix/* release/*", "refs/heads/hotfix/*", "hotfix/["} {
+		rush := Rush{Project: project, Ticket: "fix", TicketStamp: "20261201-1000", Since: time.Now(), Branches: []string{"ok/*", bad}}
+		if err := SetRush(path, rush); err == nil {
+			t.Errorf("SetRush accepted the pattern %q", bad)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("state after the rejected pattern %q: %v", bad, err)
+		}
+		rush.ID, rush.Project, rush.Root = "x", mustCommonDir(t, project), project
+		data, err := json.Marshal(rush)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "rush")
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRush(file); err == nil {
+			t.Errorf("ReadRush accepted the pattern %q", bad)
+		}
+	}
+}
+
+// With the reftable format HEAD holds a stub instead of the branch: an error, not a wrong answer.
+func TestRushBranchOfReftableIsAnError(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "repo")
+	initRepo(t, project)
+	if err := os.WriteFile(filepath.Join(project, ".git", "HEAD"), []byte("ref: refs/heads/.invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rush := Rush{Project: mustCommonDir(t, project), Branches: []string{"*"}}
+	if covered, err := rush.Covers(project); err == nil || covered {
+		t.Fatalf("covers = %v, %v; want an error", covered, err)
+	}
+	if covered, err := rush.CoversBranch(project, "main"); err != nil || !covered {
+		t.Fatalf("covers the named branch = %v, %v", covered, err)
 	}
 }

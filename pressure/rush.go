@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
@@ -31,6 +33,89 @@ type Rush struct {
 	Since       time.Time `json:"since"`
 	By          string    `json:"by,omitempty"`
 	Why         string    `json:"why,omitempty"`
+	// Branches are path.Match patterns: the rush is for the work trees whose current branch matches one of them.
+	// Empty means every work tree of the project.
+	Branches []string `json:"branches,omitempty"`
+}
+
+// CheckRushBranch tells why pattern cannot select branches.
+func CheckRushBranch(pattern string) error {
+	if pattern == "" {
+		return errors.New("must not be empty")
+	}
+	if strings.ContainsFunc(pattern, unicode.IsSpace) {
+		return errors.New("a branch name has no spaces: one pattern each")
+	}
+	if strings.HasPrefix(pattern, "refs/") {
+		return errors.New("must match the short branch name, without refs/heads/")
+	}
+	_, err := path.Match(pattern, "")
+	return err
+}
+
+func checkRushBranches(patterns []string) error {
+	for _, pattern := range patterns {
+		if err := CheckRushBranch(pattern); err != nil {
+			return fmt.Errorf("rush mode branch %q: %w", pattern, err)
+		}
+	}
+	return nil
+}
+
+// Covers reports whether the rush is for the work tree dir is in: a tree of its repository and, when the rush names
+// Branches, on a matching branch. A tree with a detached HEAD is on none. Quiet mode is not considered.
+func (r Rush) Covers(dir string) (bool, error) { return r.covers(dir, headBranch) }
+
+// CoversBranch is Covers for a tree that works for branch whatever its HEAD is, such as the detached tree in which a
+// merge of the branch is checked. An empty branch means none.
+func (r Rush) CoversBranch(dir, branch string) (bool, error) {
+	return r.covers(dir, func(repository) (string, error) { return branch, nil })
+}
+
+func (r Rush) covers(dir string, branchOf func(repository) (string, error)) (bool, error) {
+	repo, err := rushRepository(dir)
+	if errors.Is(err, ErrNotRepository) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if repo.common != r.Project {
+		return false, nil
+	}
+	if len(r.Branches) == 0 {
+		return true, nil
+	}
+	branch, err := branchOf(repo)
+	if err != nil || branch == "" {
+		return false, err
+	}
+	for _, pattern := range r.Branches {
+		matched, err := path.Match(pattern, branch)
+		if err != nil {
+			return false, fmt.Errorf("branch pattern %q: %w", pattern, err)
+		}
+		if matched {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// headBranch is the current branch of a work tree, empty with a detached HEAD.
+func headBranch(repo repository) (string, error) {
+	head, err := os.ReadFile(filepath.Join(repo.gitDir, "HEAD"))
+	if err != nil {
+		return "", fmt.Errorf("read HEAD: %w", err)
+	}
+	branch, ok := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+	if !ok {
+		return "", nil
+	}
+	if branch == ".invalid" {
+		return "", fmt.Errorf("%s: the branch is not in HEAD with the reftable format", repo.tree)
+	}
+	return branch, nil
 }
 
 // RushPath returns the configured path of the rush state file.
@@ -40,6 +125,9 @@ func RushPath() (string, error) { return StatePath("rush") }
 func SetRush(path string, rush Rush) error {
 	if rush.Ticket == "" || rush.TicketStamp == "" || rush.Since.IsZero() {
 		return errors.New("rush mode: ticket, ticket stamp and since are required")
+	}
+	if err := checkRushBranches(rush.Branches); err != nil {
+		return err
 	}
 	root, err := RushProject(rush.Project)
 	if err != nil {
@@ -129,6 +217,9 @@ func ReadRush(path string) (Rush, error) {
 	if rush.ID == "" || rush.Project == "" || rush.Root == "" || rush.Ticket == "" || rush.TicketStamp == "" || rush.Since.IsZero() {
 		return Rush{}, fmt.Errorf("rush mode state %s: id, project, root, ticket, ticket_stamp and since are required", path)
 	}
+	if err := checkRushBranches(rush.Branches); err != nil {
+		return Rush{}, fmt.Errorf("%s: %w", path, err)
+	}
 	common, err := canonicalCommonDir(rush.Project)
 	if err != nil {
 		return Rush{}, fmt.Errorf("rush mode state project: %w", err)
@@ -144,34 +235,38 @@ func ReadRush(path string) (Rush, error) {
 
 // RushProject returns the primary working tree root for the git common dir containing dir.
 func RushProject(dir string) (string, error) {
-	common, markerRoot, err := rushRepository(dir)
+	repo, err := rushRepository(dir)
 	if err != nil {
 		return "", err
 	}
-	return primaryRoot(common, markerRoot)
+	return primaryRoot(repo.common, repo.tree)
 }
 
 // RushCommonDir returns the canonical git common directory identifying dir's project.
 func RushCommonDir(dir string) (string, error) {
-	common, _, err := rushRepository(dir)
-	return common, err
+	repo, err := rushRepository(dir)
+	return repo.common, err
 }
 
-func rushRepository(dir string) (common, markerRoot string, err error) {
+// repository is the git metadata of one work tree: tree is its root, gitDir its own metadata (HEAD), common what all
+// trees of the repository share.
+type repository struct{ tree, gitDir, common string }
+
+func rushRepository(dir string) (repository, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve directory %s: %w", dir, err)
+		return repository{}, fmt.Errorf("resolve directory %s: %w", dir, err)
 	}
 	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve directory %s: %w", abs, err)
+		return repository{}, fmt.Errorf("resolve directory %s: %w", abs, err)
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return "", "", fmt.Errorf("stat directory %s: %w", abs, err)
+		return repository{}, fmt.Errorf("stat directory %s: %w", abs, err)
 	}
 	if !info.IsDir() {
-		return "", "", fmt.Errorf("%s: %w", abs, ErrNotRepository)
+		return repository{}, fmt.Errorf("%s: %w", abs, ErrNotRepository)
 	}
 	for current := abs; ; current = filepath.Dir(current) {
 		marker := filepath.Join(current, ".git")
@@ -179,25 +274,25 @@ func rushRepository(dir string) (common, markerRoot string, err error) {
 		if err == nil {
 			empty, err := emptyDir(marker)
 			if err != nil {
-				return "", "", fmt.Errorf("git metadata %s: %w", marker, err)
+				return repository{}, fmt.Errorf("git metadata %s: %w", marker, err)
 			}
 			if !empty {
-				_, common, err := readGitDirs(marker)
+				gitDir, common, err := readGitDirs(marker)
 				if err != nil {
-					return "", "", fmt.Errorf("git metadata %s: %w", marker, err)
+					return repository{}, fmt.Errorf("git metadata %s: %w", marker, err)
 				}
-				return common, current, nil
+				return repository{tree: current, gitDir: gitDir, common: common}, nil
 			}
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", "", fmt.Errorf("inspect git marker %s: %w", marker, err)
+			return repository{}, fmt.Errorf("inspect git marker %s: %w", marker, err)
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
 			break
 		}
 	}
-	return "", "", fmt.Errorf("%s: %w", abs, ErrNotRepository)
+	return repository{}, fmt.Errorf("%s: %w", abs, ErrNotRepository)
 }
 
 // emptyDir reports whether path is a directory with nothing in it. Git takes an empty .git for no repository and looks
@@ -467,11 +562,11 @@ type RushDecision uint8
 const (
 	// RushInactive means no valid, open rush ticket is configured.
 	RushInactive RushDecision = iota
-	// RushEligible means the rush applies to this project's repository.
+	// RushEligible means the rush applies to this work tree.
 	RushEligible
-	// RushQuiet means this project has the rush, but quiet mode takes precedence over it.
+	// RushQuiet means this work tree has the rush, but quiet mode takes precedence over it.
 	RushQuiet
-	// RushOtherProject means the active rush belongs to another repository.
+	// RushOtherProject means the active rush belongs to another repository or to other branches of this one.
 	RushOtherProject
 )
 
@@ -496,9 +591,19 @@ func CurrentRush(_ time.Time) (Rush, bool, error) {
 	return rush, true, nil
 }
 
-// InRush distinguishes quiet override and a different common dir from an applicable rush. Rush concerns only its own
-// project: any other directory gets RushOtherProject in quiet mode too, and obeys quiet by its own admission.
+// InRush distinguishes quiet override and a work tree the rush is not for from an applicable rush. Rush concerns only
+// its own project and branches: any other directory gets RushOtherProject in quiet mode too, and obeys quiet by its own
+// admission.
 func InRush(dir string, now time.Time) (RushDecision, Rush, error) {
+	return inRush(now, func(rush Rush) (bool, error) { return rush.Covers(dir) })
+}
+
+// InRushBranch is InRush for a tree that works for branch whatever its HEAD is (Rush.CoversBranch).
+func InRushBranch(dir, branch string, now time.Time) (RushDecision, Rush, error) {
+	return inRush(now, func(rush Rush) (bool, error) { return rush.CoversBranch(dir, branch) })
+}
+
+func inRush(now time.Time, covers func(Rush) (bool, error)) (RushDecision, Rush, error) {
 	rush, active, err := CurrentRush(now)
 	if err != nil {
 		return RushInactive, rush, err
@@ -506,14 +611,11 @@ func InRush(dir string, now time.Time) (RushDecision, Rush, error) {
 	if !active {
 		return RushInactive, rush, nil
 	}
-	common, err := RushCommonDir(dir)
-	if errors.Is(err, ErrNotRepository) {
-		return RushOtherProject, rush, nil
-	}
+	covered, err := covers(rush)
 	if err != nil {
 		return RushInactive, rush, err
 	}
-	if common != rush.Project {
+	if !covered {
 		return RushOtherProject, rush, nil
 	}
 	quietPath, err := QuietPath()

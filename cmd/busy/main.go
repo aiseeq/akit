@@ -29,7 +29,7 @@ Usage:
   busy [--runnable N] [--mem-some P] [--io-full P] [--dirty-mb M] [--window D] [--proc DIR] [--ignore-quiet]
   busy (--half-until TIME | --half D) [--why TEXT] | --half-off
   busy (--quiet-until TIME | --quiet D) [--why TEXT] | --quiet-off
-  busy --rush PROJECT --ticket ID [--why TEXT] | --rush-off
+  busy --rush PROJECT --ticket ID [--branch PATTERN]... [--why TEXT] | --rush-off
 
 Busy when quiet mode is on, the tasks ready to run now (procs_running, one reading, without busy
 itself) or the 1-minute load average are at or above the machine's threads, disk IO pressure is at or above 9.6%
@@ -63,7 +63,9 @@ Quiet mode does not silence the watchdog's messages to sessions: that is "aguard
 
 Rush mode gives one git project priority until its ticket closes. It is stored as JSON in
 $XDG_STATE_HOME/akit/rush (~/.local/state/akit/rush). Quiet mode overrides rush; half mode does not
-change admission for the rush project. Disk IO, memory and disk freeze checks still apply to all work.
+change admission for the work trees in rush. Disk IO, memory and disk freeze checks still apply to all work.
+With --branch the priority is only for the work trees on a matching branch; the other trees of the project, and those
+with a detached HEAD, wait like any other project.
 
 Flags:
   --runnable N    busy at N runnable tasks or 1-minute load (default: the machine's threads)
@@ -82,11 +84,13 @@ Flags:
   --quiet-off     end quiet mode
   --rush PROJECT  select a git project by name in ~/work or ~/git, or by path inside its repository
   --ticket ID    keep rush active until this open ticket closes
+  --branch PATTERN  rush only for work trees whose current branch matches: 'hotfix/*'; may be repeated. * does not
+                  match a slash: 'hotfix/*' matches hotfix/a, not hotfix/a/b. Without it: the whole project
   --rush-off     end rush mode
   --ignore-quiet  judge by the measurements alone, as if quiet mode were off (for a measurement
                   that runs inside quiet mode); the line still names the quiet mode
 
-Mode order: quiet overrides rush; half has no effect on the project in rush; IO, memory and disk freeze
+Mode order: quiet overrides rush; half has no effect on the work trees in rush; IO, memory and disk freeze
 checks apply to all projects. Half changes the CPU threshold only; quiet makes the machine busy regardless
 of its measurements.
 
@@ -110,6 +114,7 @@ type options struct {
 	rushProject string
 	rushTicket  string
 	rushStamp   string
+	rushBranch  []string
 	rushOn      bool
 	rushOff     bool
 	rushStatus  bool
@@ -120,7 +125,7 @@ type options struct {
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
 var machineHelp = func() clihelp.Help {
-	help := clihelp.NewRoot("busy", []string{"-h", "--help", "--help-json", "--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--half-off", "--quiet-until", "--quiet", "--why", "--quiet-off", "--rush", "--ticket", "--rush-off", "--ignore-quiet"}, []string{"--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--quiet-until", "--quiet", "--why", "--rush", "--ticket"}, "none", "is the machine busy by the shared rule (akit/pressure), in one line")
+	help := clihelp.NewRoot("busy", []string{"-h", "--help", "--help-json", "--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--half-off", "--quiet-until", "--quiet", "--why", "--quiet-off", "--rush", "--ticket", "--branch", "--rush-off", "--ignore-quiet"}, []string{"--runnable", "--mem-some", "--io-full", "--dirty-mb", "--window", "--proc", "--half-until", "--half", "--quiet-until", "--quiet", "--why", "--rush", "--ticket", "--branch"}, "none", "is the machine busy by the shared rule (akit/pressure), in one line")
 	help.Commands[0].NoDashdash = true
 	return help
 }()
@@ -264,6 +269,9 @@ func (o *options) checkRushMode() error {
 	if o.rushTicket != "" && !o.rushOn {
 		return errors.New("--ticket needs --rush PROJECT")
 	}
+	if len(o.rushBranch) > 0 && !o.rushOn {
+		return errors.New("--branch needs --rush PROJECT")
+	}
 	if o.ignoreQuiet && (o.rushOn || o.rushOff) {
 		return errors.New("--ignore-quiet cannot be combined with rush mode changes")
 	}
@@ -326,6 +334,10 @@ func (opts *options) set(name, value string, now time.Time) error {
 			err = errors.New("must not be empty")
 		} else {
 			opts.rushTicket = value
+		}
+	case "--branch":
+		if err = pressure.CheckRushBranch(value); err == nil {
+			opts.rushBranch = append(opts.rushBranch, value)
 		}
 	case "--half-until", "--half":
 		opts.half, err = parseModeUntil(name, value, now)
@@ -425,7 +437,7 @@ func runRushMode(opts options, stdout, stderr io.Writer) int {
 		if sessionErr != nil {
 			err = sessionErr
 		} else {
-			err = pressure.SetRush(path, pressure.Rush{Project: opts.rushProject, Ticket: opts.rushTicket, TicketStamp: opts.rushStamp, Since: opts.now, By: by, Why: opts.why})
+			err = pressure.SetRush(path, pressure.Rush{Project: opts.rushProject, Ticket: opts.rushTicket, TicketStamp: opts.rushStamp, Since: opts.now, By: by, Why: opts.why, Branches: opts.rushBranch})
 		}
 	}
 	if err != nil {
@@ -435,7 +447,7 @@ func runRushMode(opts options, stdout, stderr io.Writer) int {
 	if opts.rushOff {
 		fmt.Fprintln(stdout, "rush mode off")
 	} else {
-		printRush(opts.rushProject, opts.rushTicket, opts.why, stdout)
+		printRush(pressure.Rush{Root: opts.rushProject, Ticket: opts.rushTicket, Why: opts.why, Branches: opts.rushBranch}, stdout)
 	}
 	return 0
 }
@@ -455,6 +467,8 @@ func warnRushReplacement(path string, opts options, stderr io.Writer) error {
 	if old.Project != "" && old.Project != common {
 		oldRoot := old.Root
 		fmt.Fprintf(stderr, "busy: warning: replacing rush for %s (%s) with %s (%s)\n", filepath.Base(oldRoot), oldRoot, filepath.Base(opts.rushProject), opts.rushProject)
+	} else if len(old.Branches) > 0 && len(opts.rushBranch) == 0 {
+		fmt.Fprintf(stderr, "busy: warning: rush was only for branches %s, now it is for the whole project\n", strings.Join(old.Branches, " "))
 	}
 	return nil
 }
@@ -466,7 +480,7 @@ func printRushStatus(now time.Time, stdout, stderr io.Writer) {
 		return
 	}
 	if active {
-		printRush(rush.Root, rush.Ticket, rush.Why, stdout)
+		printRush(rush, stdout)
 	} else if rush.Project != "" {
 		clearClosedRushWith(rush, stderr)
 	}
@@ -505,10 +519,14 @@ func clearClosedRushWith(rush pressure.Rush, stderr io.Writer) {
 var beforeClearClosedRush func()
 var currentRush = pressure.CurrentRush
 
-func printRush(project, ticket, why string, stdout io.Writer) {
-	fmt.Fprintf(stdout, "rush: %s до закрытия %s", filepath.Base(project), ticket)
-	if why != "" {
-		fmt.Fprintf(stdout, " (%s)", why)
+func printRush(rush pressure.Rush, stdout io.Writer) {
+	fmt.Fprintf(stdout, "rush: %s", filepath.Base(rush.Root))
+	if len(rush.Branches) > 0 {
+		fmt.Fprintf(stdout, ", только ветки %s,", strings.Join(rush.Branches, " "))
+	}
+	fmt.Fprintf(stdout, " до закрытия %s", rush.Ticket)
+	if rush.Why != "" {
+		fmt.Fprintf(stdout, " (%s)", rush.Why)
 	}
 	fmt.Fprintln(stdout)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -359,6 +360,36 @@ func TestRushSetReplaceOffAndClosedStatus(t *testing.T) {
 	}
 	if code, out, errOut := set("--rush", "demo", "--ticket", "rush-ticket", "--why", "TEST rollout"); code != 0 || !strings.Contains(out, "rush: demo до закрытия rush-ticket (TEST rollout)") || errOut != "" {
 		t.Fatalf("set rush: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := set("--rush", "demo", "--ticket", "rush-ticket", "--branch", "hotfix/*", "--branch=release/1", "--why", "TEST"); code != 0 || out != "rush: demo, только ветки hotfix/* release/1, до закрытия rush-ticket (TEST)\n" || errOut != "" {
+		t.Fatalf("set rush of branches: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, out, errOut := set(); !strings.Contains(out, "rush: demo, только ветки hotfix/* release/1, до закрытия rush-ticket (TEST)\n") || errOut != "" {
+		t.Fatalf("status of branches: out=%q err=%q", out, errOut)
+	}
+	statePath, err := pressure.RushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--rush", "akit", "--ticket", "rush-ticket", "--branch", "hotfix/["},
+		{"--rush", "akit", "--ticket", "rush-ticket", "--branch", ""},
+		{"--branch", "hotfix/*"},
+		{"--rush-off", "--branch", "hotfix/*"},
+	} {
+		if _, err := parseArgsWithCleanup(args, now, io.Discard); err == nil {
+			t.Errorf("%q accepted", args)
+		}
+	}
+	if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("state after rejected arguments = %q, %v; want %q", after, err, before)
+	}
+	if code, _, errOut := set("--rush", "demo", "--ticket", "rush-ticket"); code != 0 || errOut != "busy: warning: rush was only for branches hotfix/* release/1, now it is for the whole project\n" {
+		t.Fatalf("rush widened: code=%d err=%q", code, errOut)
 	}
 	if code, out, errOut := set("--rush", "akit", "--ticket", "rush-ticket"); code != 0 || !strings.Contains(errOut, "replacing rush for demo ("+repoA+")") || !strings.Contains(out, "rush: akit до закрытия rush-ticket") {
 		t.Fatalf("replace rush: code=%d out=%q err=%q", code, out, errOut)
