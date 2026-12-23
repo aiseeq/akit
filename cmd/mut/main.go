@@ -520,6 +520,9 @@ func mutant(graft graftCall, e edit.Edit, args []string, baseline **verdict, sig
 		if reverted, revertErr := revertInPlace(m, e); reverted && revertErr == nil {
 			return verdictOf(fmt.Sprintf("error: %s changed during the run; mutant reverted in place, other changes kept (source copy: %s)", e.Files[0], copyPath), 2, false), resultLine
 		}
+		if !errors.Is(err, errFileChanged) {
+			return verdictOf(fmt.Sprintf("error: check %s after the run: %v; the mutant may still be in the file (source copy: %s)", e.Files[0], err, copyPath), 2, false), resultLine
+		}
 		return verdictOf("error: "+notRestored(e.Files[0], copyPath), 2, false), resultLine
 	}
 	if err = restore(m.path, m.original, m.mode, m.mtime); err != nil {

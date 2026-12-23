@@ -75,7 +75,7 @@ func decodeGroup(text string) (group, error) {
 	if err != nil {
 		return g, fmt.Errorf("%s: %w", groupFlag, err)
 	}
-	if err := gob.NewDecoder(zip).Decode(&g); err != nil {
+	if err := errors.Join(gob.NewDecoder(zip).Decode(&g), zip.Close()); err != nil {
 		return g, fmt.Errorf("%s: %w", groupFlag, err)
 	}
 	return g, nil
@@ -125,22 +125,36 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit
 		// files there, restored or not.
 		return edits
 	}
+	noGroup := func(why string) []edit.Edit {
+		fmt.Fprintf(os.Stderr, "mut: no group run (%s), the mutants queue one by one\n", why)
+		return edits
+	}
+	inner, err := self()
+	if err != nil {
+		return noGroup(err.Error())
+	}
 	for len(edits) > 0 && !r.stopped {
-		text, err := group{Edits: relative(edits), Many: r.many, Baseline: r.baseline, RedNamed: r.redNamed}.encode()
-		if err != nil || len(text) > maxGroupText {
-			return edits
+		named, err := relative(edits)
+		if err != nil {
+			return noGroup(err.Error())
+		}
+		text, err := group{Edits: named, Many: r.many, Baseline: r.baseline, RedNamed: r.redNamed}.encode()
+		if err != nil {
+			return noGroup(err.Error())
+		}
+		if len(text) > maxGroupText {
+			return noGroup("the mutants are too long for one command")
 		}
 		files := originals(edits)
 		if !slices.ContainsFunc(files, func(f *mutation) bool { return f != nil }) { // such mutants run no test
 			return edits
 		}
-		argv := slices.Concat(o.groupArgs(), []string{"--", self()}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
+		argv := slices.Concat(o.groupArgs(), []string{"--", inner}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
 		cmd := exec.Command(graftPath, argv...)
 		cmd.Env = withoutAdmitted(os.Environ())
 		done, why := r.runGroup(cmd, edits, files)
 		if why != "" {
-			fmt.Fprintf(os.Stderr, "mut: no group run (%s), the mutants queue one by one\n", why)
-			return edits
+			return noGroup(why)
 		}
 		edits = edits[min(done, len(edits)):]
 	}
@@ -153,35 +167,29 @@ func originals(edits []edit.Edit) []*mutation {
 	files := make([]*mutation, len(edits))
 	byPath := map[string]*mutation{}
 	for i, e := range edits {
-		m, err := prepare(e)
-		if err != nil {
-			continue
+		if m, err := prepare(e); err == nil { // judge tells the error of such an edit
+			if byPath[m.path] == nil {
+				byPath[m.path] = m
+			}
+			files[i] = byPath[m.path]
 		}
-		if byPath[m.path] == nil {
-			byPath[m.path] = m
-		}
-		files[i] = byPath[m.path]
 	}
 	return files
 }
 
 // self is the command that starts this mut. A bare name is looked up on the machine graft chooses.
-func self() string {
+func self() (string, error) {
 	if !strings.ContainsRune(os.Args[0], filepath.Separator) {
-		return os.Args[0]
+		return os.Args[0], nil
 	}
-	path, err := os.Executable()
-	if err != nil {
-		return os.Args[0]
-	}
-	return path
+	return os.Executable()
 }
 
 // relative gives the files of the edits from the working directory: the tree may lie elsewhere on the other machine.
-func relative(edits []edit.Edit) []edit.Edit {
+func relative(edits []edit.Edit) ([]edit.Edit, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return edits
+		return nil, fmt.Errorf("find the working directory: %w", err)
 	}
 	out := slices.Clone(edits)
 	for i, e := range out {
@@ -195,7 +203,7 @@ func relative(edits []edit.Edit) []edit.Edit {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // runGroup passes on what the inner mut prints and returns how many mutants it judged, or why it did not start.

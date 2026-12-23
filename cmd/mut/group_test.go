@@ -194,7 +194,10 @@ func TestGroupNamesFilesFromTheWorkingDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	given := []edit.Edit{{Files: []string{filepath.Join(dir, "sub", "a.go")}}, {Files: []string{"b.go"}}}
-	got := relative(given)
+	got, err := relative(given)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got[0].Files[0] != filepath.Join("sub", "a.go") || got[1].Files[0] != "b.go" {
 		t.Errorf("files %v %v", got[0].Files, got[1].Files)
 	}
