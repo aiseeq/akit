@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/proc"
 )
 
@@ -5229,8 +5230,8 @@ func TestGitMainRootOfPlainBareIsEmpty(t *testing.T) {
 	src, _ := sharedTasksRepo(t, true)
 	bare := filepath.Join(t.TempDir(), "plain.git")
 	gitTest(t, src, "clone", "-q", "--bare", src, bare)
-	got, err := gitMainRoot(bare)
+	got, err := gitroot.MainRoot(bare)
 	if err != nil || got != "" {
-		t.Fatalf("gitMainRoot(bare) = %q, %v; want empty main", got, err)
+		t.Fatalf("MainRoot(bare) = %q, %v; want empty main", got, err)
 	}
 }

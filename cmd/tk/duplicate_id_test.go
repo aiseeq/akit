@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 func duplicateIDTicket(t *testing.T, repo, slug, status, stamp string) string {
@@ -97,7 +99,7 @@ func TestQualifiedShowIncludesArchivedTickets(t *testing.T) {
 	beta := filepath.Join(home, "git", "beta")
 	stamp := time.Now().Format("20060102-1504")
 	archived := duplicateIDTicket(t, beta, "shared-key", "готово", stamp)
-	archive, err := archiveDir(beta)
+	archive, err := ticketref.ArchiveDir(beta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestQualifiedShowAcceptsArchivedFullFilenameID(t *testing.T) {
 	current := filepath.Join(home, "work", "current")
 	beta := filepath.Join(home, "git", "beta")
 	archived := duplicateIDTicket(t, beta, "shared-key", "готово", time.Now().Format("20060102-1504"))
-	archive, err := archiveDir(beta)
+	archive, err := ticketref.ArchiveDir(beta)
 	if err != nil {
 		t.Fatal(err)
 	}

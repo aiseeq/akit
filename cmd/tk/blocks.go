@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 const blockedPrefix = "Заблокирован: "
@@ -74,12 +75,17 @@ func ticketRef(from, to, slug string) (string, error) {
 	if fromRoot == toRoot {
 		return slug, nil
 	}
+	return fullTicketRef(toRoot, slug)
+}
+
+// fullTicketRef names the ticket of a project from anywhere; toRoot is a normalizedRoot.
+func fullTicketRef(toRoot, slug string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("determine project roots: %w", err)
 	}
-	for _, root := range rootNames {
-		base, err := normalizedRoot(rootPath(home, root))
+	for _, root := range ticketref.RootNames {
+		base, err := normalizedRoot(ticketref.RootPath(home, root))
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return "", fmt.Errorf("resolve %s project root: %w", root, err)
@@ -110,75 +116,14 @@ func ticketRef(from, to, slug string) (string, error) {
 // twoPartReferenceProject is the folder NAME/SLUG names: home, git and work are the folders with tickets of their own,
 // unless a project of that name has tickets too.
 func twoPartReferenceProject(name string) (string, error) {
-	if !slices.Contains(rootNames, name) {
+	if !slices.Contains(ticketref.RootNames, name) {
 		project, err := destinationProject(name)
 		if err != nil {
 			return "", fmt.Errorf("%w; a ticket is named SLUG, git/PROJECT/SLUG or work/PROJECT/SLUG, and in the folders ~, ~/git and ~/work themselves home/SLUG, git/SLUG and work/SLUG", err)
 		}
 		return project, nil
 	}
-	found, err := rootReferenceFolders(name)
-	if err != nil {
-		return "", err
-	}
-	switch len(found) {
-	case 0:
-		return "", fmt.Errorf("%s has neither docs/tasks nor an archive", rootPath("~", name))
-	case 1:
-		return found[0], nil
-	}
-	return "", fmt.Errorf("ticket reference %q is ambiguous among %s", name, strings.Join(found, ", "))
-}
-
-// rootReferenceFolders are the folders with tickets a name of rootNames may stand for.
-func rootReferenceFolders(name string) ([]string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("determine ticket reference root: %w", err)
-	}
-	var found []string
-	for _, path := range []string{rootPath(home, name), filepath.Join(home, "git", name), filepath.Join(home, "work", name)} {
-		ok, err := hasTaskStore(path)
-		if err != nil {
-			return nil, fmt.Errorf("inspect tickets of %s: %w", path, err)
-		}
-		if ok {
-			found = append(found, path)
-		}
-	}
-	return found, nil
-}
-
-// rootNames are the names of the folders with tickets of their own that are no project.
-var rootNames = []string{"home", "git", "work"}
-
-func rootPath(home, name string) string {
-	if name == "home" {
-		return home
-	}
-	return filepath.Join(home, name)
-}
-
-func hasTaskStore(project string) (bool, error) {
-	tasks, err := os.Stat(filepath.Join(project, "docs", "tasks"))
-	if err == nil && tasks.IsDir() {
-		return true, nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	archive, err := archiveDir(project)
-	if err != nil {
-		return false, err
-	}
-	info, err := os.Stat(archive)
-	if err == nil {
-		return info.IsDir(), nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
+	return ticketref.RootFolder(name)
 }
 
 func resolveBlockTarget(o options, raw string) (blockTarget, error) {
@@ -189,7 +134,7 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 	t, err := readTaskLocked(dir, id)
 	if err != nil {
 		parts := strings.Split(raw, "/")
-		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(rootNames, parts[0]) {
+		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(ticketref.RootNames, parts[0]) {
 			return blockTarget{}, fmt.Errorf("ticket %q not found in %s", raw, dir)
 		}
 		if errors.Is(err, os.ErrNotExist) {
@@ -210,8 +155,8 @@ func rootTicketHint(raw string) string {
 		return ""
 	}
 	var hint strings.Builder
-	for _, root := range rootNames {
-		folders, err := rootReferenceFolders(root)
+	for _, root := range ticketref.RootNames {
+		folders, err := ticketref.RootFolders(root)
 		if err == nil && len(folders) == 1 { // of several folders the reference would name none
 			_, err = findWithArchive(filepath.Join(folders[0], "docs", "tasks"), raw)
 			if err == nil {
@@ -246,7 +191,7 @@ func resolveBlockLocation(o options, raw string) (string, string, string, string
 	} else if len(parts) != 1 {
 		return "", "", "", "", fmt.Errorf("invalid ticket reference %q", raw)
 	}
-	if !slugRE.MatchString(id) {
+	if !ticketref.ValidSlug(id) {
 		return "", "", "", "", fmt.Errorf("invalid ticket slug %q", id)
 	}
 	if project == "" {
@@ -272,7 +217,7 @@ func linkedPath(project, ref string) (string, string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return dir, "", err
 	}
-	archive, archiveErr := archiveDir(dirProject(dir))
+	archive, archiveErr := ticketref.ArchiveDir(dirProject(dir))
 	if archiveErr != nil {
 		return dir, "", archiveErr
 	}
@@ -292,7 +237,7 @@ func linkedPath(project, ref string) (string, string, error) {
 func referenceLocation(project, ref string) (string, string, error) {
 	parts := strings.Split(ref, "/")
 	id := ref
-	if len(parts) == 2 && slices.Contains(rootNames, parts[0]) {
+	if len(parts) == 2 && slices.Contains(ticketref.RootNames, parts[0]) {
 		resolved, err := twoPartReferenceProject(parts[0])
 		if err != nil {
 			return "", "", err
@@ -313,7 +258,7 @@ func referenceLocation(project, ref string) (string, string, error) {
 	} else if len(parts) != 1 {
 		return "", "", fmt.Errorf("unresolved project reference %s", ref)
 	}
-	if !validID(id) {
+	if !ticketref.ValidID(id) {
 		return "", "", fmt.Errorf("invalid ticket reference %s", ref)
 	}
 	return filepath.Join(project, "docs/tasks"), id, nil
@@ -327,7 +272,7 @@ func findWithArchive(dir, id string) (task, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return task{}, err
 	}
-	archive, err := archiveDir(dirProject(dir))
+	archive, err := ticketref.ArchiveDir(dirProject(dir))
 	if err != nil {
 		return task{}, err
 	}
@@ -335,7 +280,7 @@ func findWithArchive(dir, id string) (task, error) {
 }
 
 func isArchivedTask(path string) bool {
-	archive, err := archiveDir(taskProject(path))
+	archive, err := ticketref.ArchiveDir(taskProject(path))
 	if err != nil {
 		return false
 	}

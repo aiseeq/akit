@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/queuegate"
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 func TestCloseBlockingRelations(t *testing.T) {
@@ -168,7 +169,7 @@ func TestRaiseLogsBlockedTicketReferenceFromBlocker(t *testing.T) {
 
 func TestPropagationSkipsArchivedNeighbor(t *testing.T) {
 	root, dir := blockTestProject(t)
-	archive, err := archiveDir(root)
+	archive, err := ticketref.ArchiveDir(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -995,7 +996,7 @@ func TestManualPriorityFloorAllowsClosedArchivedAndMissingBlockers(t *testing.T)
 			blockTestWrite(t, dir, slug, "HIGH", "# closed\n\nСтатус: готово\n")
 		}
 		if slug == "archived" {
-			archive, err := archiveDir(root)
+			archive, err := ticketref.ArchiveDir(root)
 			if err != nil {
 				t.Fatal(err)
 			}

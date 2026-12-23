@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/agentend"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/transcript"
 )
@@ -585,7 +586,7 @@ func briefTextFragment(text string) string {
 }
 
 // agentTail — сколько рун конца ответа агента показывать перед репликой.
-const agentTail = 1500
+const agentTail = agentend.Runes
 
 const stamp = "02.01 15:04:05"
 
@@ -754,35 +755,14 @@ func foldedRunesWithPositions(text string) (string, []int) {
 }
 
 func showEarlierQuestions(w io.Writer, text []rune) {
-	showMessageQuestions(w, text, false, "--- questions earlier in the same message:")
+	showMessageQuestions(w, agentend.Before(text), "--- questions earlier in the same message:")
 }
 
 func showLaterQuestions(w io.Writer, text []rune) {
-	showMessageQuestions(w, text, true, "--- questions later in the same message:")
+	showMessageQuestions(w, agentend.After(text), "--- questions later in the same message:")
 }
 
-func showMessageQuestions(w io.Writer, text []rune, after bool, header string) {
-	rows := strings.Split(string(text), "\n")
-	if !after && len(rows) > 1 {
-		rows = rows[:len(rows)-1] // The excerpt may begin in the middle of a line.
-	}
-	if after && len(rows) > 1 {
-		rows = rows[1:] // The excerpt may end in the middle of a line.
-	}
-	var questions []string
-	for _, row := range rows {
-		row = strings.TrimSpace(row)
-		if strings.HasSuffix(row, "?") {
-			runes := []rune(row)
-			if len(runes) > 300 {
-				runes = append(runes[:299], '?')
-			}
-			questions = append(questions, string(runes))
-			if len(questions) == 5 {
-				break
-			}
-		}
-	}
+func showMessageQuestions(w io.Writer, questions []string, header string) {
 	if len(questions) == 0 {
 		return
 	}

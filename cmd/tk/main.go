@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -34,6 +33,7 @@ import (
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/akit/v2/taskroots"
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/akit/v2/timearg"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -45,6 +45,7 @@ Usage:
   tk set ID [--prio P] [--diff D] [--why TEXT] [--title TEXT] [--back NAME] [--by NAME] [--journal] [--text FILE|-] [--blocks ID] [--unblocks ID]
   tk set JIRA-123 --unblocks ID
   tk ls [--all] [--status STATUS] [--slug PREFIX] [--root DIR] [--by NAME] [--due] [--json]
+  tk model ID MODEL --word SESSION:LINE [--id MODEL_ID] [--by NAME]   let the work on this ticket run on a model outside the approved list
   tk note ID TEXT [--by NAME]
   tk note ID --text FILE|- [--by NAME]
   tk plan ID --add 'NAME: COMMAND' [--required] [--by NAME]
@@ -118,6 +119,15 @@ Flags:
   --add TEXT     plan: add a named command to the ticket plan (required)
   --required     plan: the item cannot be skipped (tk skip refuses, exit 2), dropped from the plan or given another command; command syntax is checked with bash -n
   --repin TEXT   plan: replace a required command from another session; current and previous executors and pin authors are refused; the session and old/new commands are journaled
+  --word REF     model: the line of a session's transcript, SESSION:LINE as tl prints it, where the user allows the model.
+                 The line must be the user's own: typed, queued or an answer in a question window. The words of an
+                 agent, a letter of another session, tool output, a sub-agent and a Codex transcript are refused.
+                 Whether the words allow this model tk does not judge: it prints them and the end of the agent's
+                 message before them and journals both, secrets hidden. The grant is the header line «Модель: …» of an open
+                 ticket in the main tree; a second grant of the same model replaces it. Then the text of the call names
+                 the ticket in one line of its own, «Тикет: PROJECT/SLUG», which tk model prints; in a quote or a code
+                 block it does not count
+  --id ID        model: the model id for the provider, for callers that need more than the name
   --until TEXT   wait: time or condition to wait for (required)
   --older D      archive: closed tickets older than D (default 14d; supports Go durations and d)
   --timeout D    check, done: warn when each plan command has run this long, done: also graft gate (default 8m); keep waiting
@@ -141,10 +151,8 @@ const (
 	fileMode  = 0644
 )
 
-var slugRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 var slugPrefixRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*-?$`)
 var nameRE = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._:@-]*$`)
-var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARCH)-)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\.md)?$`)
 var planNameRE = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 const mandatoryWhySince = "20261104-0000" // с этого штампа причина обязательна
@@ -194,6 +202,7 @@ type options struct {
 	// the statement a start or a transfer was let through with.
 	despite, draftNote, draftHash string
 	textPath                      string // the file of --text, whose content o.text becomes
+	model, modelID, word          string // of tk model
 }
 
 // planLimit — предел пункта плана: --timeout или умолчание.
@@ -592,7 +601,7 @@ func parseNoGateOption(args []string, i *int, o *options) error {
 var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption, "--since": parseSinceOption}
 
 func parseOptions(args []string, o *options) ([]string, error) {
-	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--despite": &o.despite}
+	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--despite": &o.despite, "--word": &o.word, "--id": &o.modelID}
 	flags := map[string]func(){"--all": func() { o.all = true }, "--due": func() { o.due = true }, "--json": func() { o.json = true }, "--required": func() { o.required = true }, "--take": func() { o.take = true }, "--reopen": func() { o.reopen = true }, "--journal": func() { o.journal = true }, "--head": func() { o.head = true }}
 	var pos []string
 	seen := map[string]bool{}
@@ -664,13 +673,15 @@ func validateCommand(o *options, pos []string) error {
 		return validateNoteCommand(o, pos)
 	case "transfer":
 		return validateTransfer(o, pos)
+	case "model":
+		return validateModel(o, pos)
 	default:
 		return validateSimpleCommand(o, pos)
 	}
 }
 
 func validateCommandFlags(o *options) error {
-	checks := []func(*options) error{validateTakeFlag, validateReopenFlag, validateDestinationFlags, validateJournalFlag, validateTextFlag, validatePriorityFlags, validateWhyFlag, validateJSONFlag, validateDraftFlags}
+	checks := []func(*options) error{validateTakeFlag, validateReopenFlag, validateDestinationFlags, validateJournalFlag, validateTextFlag, validatePriorityFlags, validateWhyFlag, validateJSONFlag, validateDraftFlags, validateModelFlags}
 	for _, check := range checks {
 		if err := check(o); err != nil {
 			return err
@@ -779,7 +790,7 @@ func validateNoteCommand(o *options, pos []string) error {
 	if o.text != "" && len(pos) != 1 {
 		return errors.New("note needs a ticket ID and text (TEXT or --text FILE|-)")
 	}
-	if !validTicketReference(pos[0]) {
+	if !ticketref.Valid(pos[0]) {
 		return errors.New("ID is the ticket slug (e.g. graft-hooks) or its file name")
 	}
 	o.id = pos[0]
@@ -807,7 +818,7 @@ func parseEstimateOption(args []string, i *int, o *options) error {
 }
 
 func validateTransfer(o *options, pos []string) error {
-	if len(pos) != 1 || !validID(pos[0]) {
+	if len(pos) != 1 || !ticketref.ValidID(pos[0]) {
 		return errors.New("transfer needs a ticket ID")
 	}
 	if o.estimate == "" {
@@ -865,7 +876,7 @@ func validateSimpleCommand(o *options, pos []string) error {
 }
 
 func validatePlanCommand(o *options, pos []string) error {
-	if len(pos) != 1 || !validTicketReference(pos[0]) {
+	if len(pos) != 1 || !ticketref.Valid(pos[0]) {
 		return errors.New("plan needs a ticket ID")
 	}
 	o.id = pos[0]
@@ -883,7 +894,7 @@ func validatePlanCommand(o *options, pos []string) error {
 }
 
 func validateSkipCommand(o *options, pos []string) error {
-	if len(pos) != 2 || !validTicketReference(pos[0]) {
+	if len(pos) != 2 || !ticketref.Valid(pos[0]) {
 		return fmt.Errorf("%s needs a ticket ID and plan name", o.cmd)
 	}
 	o.id, o.item = pos[0], pos[1]
@@ -894,7 +905,7 @@ func validateSkipCommand(o *options, pos []string) error {
 }
 
 func validateCheckCommand(o *options, pos []string) error {
-	if len(pos) != 1 || !validID(pos[0]) {
+	if len(pos) != 1 || !ticketref.ValidID(pos[0]) {
 		return errors.New("check needs a ticket ID")
 	}
 	o.id = pos[0]
@@ -909,7 +920,7 @@ func validateActorFlag(o *options) error {
 }
 
 func validateNew(o *options, pos []string) error {
-	if len(pos) != 1 || !slugRE.MatchString(o.id) {
+	if len(pos) != 1 || !ticketref.ValidSlug(o.id) {
 		return errors.New("new needs a lowercase slug")
 	}
 	if o.prio == "" {
@@ -948,7 +959,7 @@ func validateList(o *options, pos []string) error {
 }
 
 func validateTicketAction(o *options, pos []string) error {
-	valid := validTicketReference(o.id)
+	valid := ticketref.Valid(o.id)
 	jiraUnblock := o.cmd == "set" && jiraKeyRE.MatchString(o.id) && len(o.unblocks) > 0
 	if jiraUnblock {
 		valid = true
@@ -978,7 +989,7 @@ func validateActionIdentity(o *options) error {
 	if o.doer != "" && !nameRE.MatchString(o.doer) {
 		return errors.New("--doer must be a name without spaces; use --doer NAME")
 	}
-	if o.glintDebt != "" && (!slugRE.MatchString(o.glintDebt) || o.cmd != "done") {
+	if o.glintDebt != "" && (!ticketref.ValidSlug(o.glintDebt) || o.cmd != "done") {
 		return errors.New("--glint-debt needs a ticket slug and is only valid for done")
 	}
 
@@ -1013,17 +1024,6 @@ func validatePriorityOptions(o *options) error {
 	}
 	return nil
 }
-func validID(id string) bool {
-	return slugRE.MatchString(id) || ticketIDRE.MatchString(id)
-}
-
-// validTicketReference: an ID, or one after a project: git, work, NAME, git/NAME or work/NAME.
-func validTicketReference(ref string) bool {
-	parts := strings.Split(ref, "/")
-	known := len(parts) < 3 || len(parts) == 3 && (parts[0] == "git" || parts[0] == "work")
-	return known && fs.ValidPath(ref) && validID(parts[len(parts)-1])
-}
-
 func normalizePrio(p string) string {
 	if p == "MEDIUM" {
 		return "MED"
@@ -1176,28 +1176,9 @@ func treeOfSameRepository(dir, root string) (string, error) {
 // enterProject goes to the project a ticket reference names and returns the ticket's ID: the command is the one given
 // there, but for the file of --text, read before from where the caller is.
 func enterProject(ref string) (string, error) {
-	name, id := filepath.Dir(ref), filepath.Base(ref)
-	home, err := os.UserHomeDir()
+	project, id, err := ticketref.Resolve(ref)
 	if err != nil {
-		return "", fmt.Errorf("home directory: %w", err)
-	}
-	project := filepath.Join(home, name)
-	if !strings.Contains(name, "/") {
-		if slices.Contains(rootNames, name) {
-			project, err = twoPartReferenceProject(name)
-			if err != nil {
-				return "", err
-			}
-		} else {
-			found, ok, err := resolveWaitProject(name)
-			if err != nil {
-				return "", err
-			}
-			if !ok {
-				return "", fmt.Errorf("project %s: want one under git or work", name)
-			}
-			project = found
-		}
+		return "", err
 	}
 	return id, os.Chdir(project)
 }
@@ -1344,6 +1325,8 @@ func runBaseCommand(root, dir string, o options, out, errout io.Writer) (int, bo
 		return archive(root, dir, o, out, errout), true
 	case "next":
 		return nextTask(root, o.mainRoot, dir, o, out, errout), true
+	case "model":
+		return grantModel(root, o, out, errout), true
 	default:
 		return 0, false
 	}
@@ -1356,7 +1339,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 		if err != nil {
 			return fail(errout, err)
 		}
-		if root, main, err = mainProject(filepath.Clean(target)); err != nil {
+		if root, main, err = gitroot.MainProject(filepath.Clean(target)); err != nil {
 			return fail(errout, err)
 		}
 		dir = filepath.Join(root, "docs/tasks")
@@ -1374,7 +1357,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	if project != root {
-		if root, main, err = mainProject(project); err != nil {
+		if root, main, err = gitroot.MainProject(project); err != nil {
 			return fail(errout, err)
 		}
 		dir = filepath.Join(root, "docs/tasks")
@@ -1387,19 +1370,6 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	return createWithDraftCheck(dir, main, o, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
-}
-
-// mainProject: a path in a repository leads to its main tree whatever the tickets are.
-func mainProject(path string) (root, main string, err error) {
-	main, err = gitMainRoot(path)
-	if err != nil || main == "" || main == path {
-		return path, main, err
-	}
-	bare, err := bareRepository(main)
-	if err != nil || bare {
-		return path, main, err
-	}
-	return main, main, nil
 }
 
 func createProject(root, main string, o options, errout io.Writer) (string, error) {
@@ -1479,19 +1449,6 @@ func finishCreateAtBase(root, dir string, t task, o options, out, errout io.Writ
 	}
 	_, _ = relationOutput.WriteTo(out)
 	return code
-}
-
-func gitMainRoot(target string) (string, error) {
-	b, err := exec.Command("git", "-C", target, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 128 {
-			return "", nil
-		}
-		return "", fmt.Errorf("git rev-parse in %s: %w", target, err)
-	}
-	common := strings.TrimSpace(string(b))
-	return gitroot.MainFromCommon(common), nil
 }
 
 func destinationProject(name string) (string, error) {
@@ -2009,14 +1966,6 @@ func insertTicketSection(doc *ticketDocument, section ticketSection) {
 	doc.sections[at] = section
 }
 
-func bareRepository(main string) (bool, error) {
-	bare, err := exec.Command("git", "-C", main, "rev-parse", "--is-bare-repository").Output()
-	if err != nil {
-		return false, fmt.Errorf("git rev-parse in %s: %w", main, err)
-	}
-	return strings.TrimSpace(string(bare)) == "true", nil
-}
-
 // sharedTaskRoot возвращает основное дерево main, если tk запущен из другого
 // его worktree и в основном дереве docs/tasks — симлинк на хранилище или
 // игнорируется: тогда тикеты лежат там одни на все ветки. Иначе — пусто, тикеты
@@ -2026,7 +1975,7 @@ func sharedTaskRoot(root, main string) (string, error) {
 		return "", nil
 	}
 	// Каталог .git бывает и bare-репо (рабочего дерева у него нет): тогда тикеты в worktree.
-	bare, err := bareRepository(main)
+	bare, err := gitroot.Bare(main)
 	if err != nil {
 		return "", err
 	}
@@ -2299,7 +2248,7 @@ func prepareTaskDirectory(target, knownMain string) error {
 	main := knownMain
 	if main == "" {
 		var err error
-		main, err = gitMainRoot(target)
+		main, err = gitroot.MainRoot(target)
 		if err != nil || main == "" {
 			return err
 		}
@@ -4474,7 +4423,7 @@ func ownWaitHint(t task, value string) (string, error) {
 }
 
 func hasOwnWaitQualifiedReference(value, project string) (bool, error) {
-	refs, err := waitReferencesUsing(value, resolveWaitProject)
+	refs, err := waitReferencesUsing(value, ticketref.FindProject)
 	if err != nil {
 		return false, err
 	}
@@ -4482,7 +4431,7 @@ func hasOwnWaitQualifiedReference(value, project string) (bool, error) {
 		if !strings.Contains(ref, "/") {
 			continue
 		}
-		target, id, ok, err := waitReferenceTargetErrUsing(project, ref, resolveWaitProject)
+		target, id, ok, err := waitReferenceTargetErrUsing(project, ref, ticketref.FindProject)
 		if err != nil {
 			return false, err
 		}
@@ -4811,12 +4760,16 @@ var renameTaskFile = os.Rename
 const noteIndent = "      "
 
 func journalNoteLine(stamp, actor, note string) string {
-	lines := strings.Split(note, "\n")
+	return journalTextRecord(stamp, "note", actor, note)
+}
+
+// journalTextRecord is a journal record of many lines: only the first one starts at the margin.
+func journalTextRecord(stamp, kind, actor, text string) string {
+	lines := strings.Split(text, "\n")
 	for i := 1; i < len(lines); i++ {
 		lines[i] = noteIndent + lines[i]
 	}
-	note = strings.Join(lines, "\n")
-	return fmt.Sprintf("- %s note — %s: %s", stamp, actor, note)
+	return fmt.Sprintf("- %s %s — %s: %s", stamp, kind, actor, strings.Join(lines, "\n"))
 }
 
 func addNote(t task, o options, out, errout io.Writer) int {
@@ -5593,7 +5546,7 @@ func addWaitContextReferences(value string, add func(string)) {
 			continue
 		}
 		slug := value[indices[2]:indices[3]]
-		if slugRE.MatchString(slug) && waitSlugHasLetterRE.MatchString(slug) {
+		if ticketref.ValidSlug(slug) && waitSlugHasLetterRE.MatchString(slug) {
 			add(strings.ToLower(slug))
 		}
 		for end := indices[1]; end < len(value); {
@@ -5606,7 +5559,7 @@ func addWaitContextReferences(value string, add func(string)) {
 				end += continuation[1]
 				continue
 			}
-			if slugRE.MatchString(continued) && waitSlugHasLetterRE.MatchString(continued) {
+			if ticketref.ValidSlug(continued) && waitSlugHasLetterRE.MatchString(continued) {
 				add(strings.ToLower(continued))
 			}
 			end += continuation[1]
@@ -5641,7 +5594,7 @@ func (index *waitReferenceIndex) resolveProject(name string) (string, bool, erro
 	if result, ok := index.projectLookups[name]; ok {
 		return result.path, result.ok, result.err
 	}
-	path, ok, err := resolveWaitProject(name)
+	path, ok, err := ticketref.FindProject(name)
 	index.projectLookups[name] = waitProjectResolution{path: path, ok: ok, err: err}
 	return path, ok, err
 }
@@ -5790,7 +5743,7 @@ func (index *waitReferenceIndex) lookupErr(project, id string) (*task, bool, err
 	}
 	if !entry.archiveLoaded {
 		entry.archiveLoaded = true
-		archive, err := archiveDir(project)
+		archive, err := ticketref.ArchiveDir(project)
 		if err != nil {
 			entry.archiveErr = err
 		} else {
@@ -5922,9 +5875,9 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 		var root string
 		var ok bool
 		var err error
-		if slices.Contains(rootNames, parts[0]) {
+		if slices.Contains(ticketref.RootNames, parts[0]) {
 			var found []string
-			if found, err = rootReferenceFolders(parts[0]); len(found) == 1 {
+			if found, err = ticketref.RootFolders(parts[0]); len(found) == 1 {
 				root, ok = found[0], true
 			}
 		} else {
@@ -5941,7 +5894,7 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 		}
 		project, id = root, parts[1]
 	} else if len(parts) == 3 && (parts[0] == "git" || parts[0] == "work") {
-		if parts[1] == "" || parts[1] == "." || parts[1] == ".." || !validWaitProjectName(parts[1]) {
+		if parts[1] == "" || parts[1] == "." || parts[1] == ".." || !ticketref.ValidProjectName(parts[1]) {
 			return "", "", false, nil
 		}
 		home, err := os.UserHomeDir()
@@ -5950,42 +5903,10 @@ func waitReferenceTargetErrUsing(project, ref string, resolve func(string) (stri
 		}
 		project, id = filepath.Join(home, parts[0], parts[1]), parts[2]
 	}
-	if !validID(id) {
+	if !ticketref.ValidID(id) {
 		return "", "", false, nil
 	}
 	return project, id, true, nil
-}
-
-func resolveWaitProject(name string) (string, bool, error) {
-	if !validWaitProjectName(name) {
-		return "", false, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", false, fmt.Errorf("resolve project for wait reference: %w", err)
-	}
-	gitPath, workPath := filepath.Join(home, "git", name), filepath.Join(home, "work", name)
-	gitInfo, gitErr := os.Stat(gitPath)
-	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
-		return "", false, gitErr
-	}
-	workInfo, workErr := os.Stat(workPath)
-	if workErr != nil && !errors.Is(workErr, os.ErrNotExist) {
-		return "", false, workErr
-	}
-	gitOK := gitErr == nil && gitInfo.IsDir()
-	workOK := workErr == nil && workInfo.IsDir()
-	if gitOK == workOK {
-		return "", false, nil
-	}
-	if gitOK {
-		return gitPath, true, nil
-	}
-	return workPath, true, nil
-}
-
-func validWaitProjectName(name string) bool {
-	return len(name) <= 255
 }
 
 func isJournal(t task) bool {
@@ -6479,20 +6400,6 @@ func lintCompletion(body, shown string) []string {
 	return nil
 }
 
-// archiveDir — куда tk archive переносит закрытые тикеты репо. docs/tasks-симлинк
-// ведёт в отдельное хранилище: архив — внутри него (docs/tasks/archive), иначе
-// он лёг бы в само репо мимо хранилища.
-func archiveDir(repo string) (string, error) {
-	info, err := os.Lstat(filepath.Join(repo, "docs/tasks"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return filepath.Join(repo, "docs/tasks", "archive"), nil
-	}
-	return filepath.Join(repo, "docs/tasks-archive"), nil
-}
-
 func archive(root, _ string, o options, out, errout io.Writer) int {
 	repos, err := taskRepos(root, o.root)
 	if err != nil {
@@ -6534,7 +6441,7 @@ func archiveRepo(repo, base string, cut time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	dstDir, err := archiveDir(repo)
+	dstDir, err := ticketref.ArchiveDir(repo)
 	if err != nil {
 		return nil, err
 	}

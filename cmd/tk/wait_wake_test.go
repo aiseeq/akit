@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 func mustWaitReferences(t *testing.T, value string) []string {
 	t.Helper()
-	refs, err := waitReferencesUsing(value, resolveWaitProject)
+	refs, err := waitReferencesUsing(value, ticketref.FindProject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +321,7 @@ func TestNextWakesOnClosedLocalReferencesAndDueListsUndatedWait(t *testing.T) {
 			t.Errorf("explicit project reference %q parsed as %q", ref, got)
 		}
 	}
-	if _, _, ok, err := waitReferenceTargetErrUsing(project, "git/../evil-x", resolveWaitProject); err != nil || ok {
+	if _, _, ok, err := waitReferenceTargetErrUsing(project, "git/../evil-x", ticketref.FindProject); err != nil || ok {
 		t.Fatal("traversal project reference was accepted")
 	}
 	if got := mustWaitReferences(t, "после blk и p2/xblk"); len(got) != 2 || !slices.Contains(got, "blk") || !slices.Contains(got, "p2/xblk") {
@@ -378,11 +379,11 @@ func TestResolveWaitProjectRejectsOverlongNames(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if project, ok, err := resolveWaitProject(strings.Repeat("x", 300)); err != nil || ok || project != "" {
+	if project, ok, err := ticketref.FindProject(strings.Repeat("x", 300)); err != nil || ok || project != "" {
 		t.Fatalf("overlong project name resolved: project=%q ok=%v err=%v", project, ok, err)
 	}
 	for _, prefix := range []string{"git", "work"} {
-		_, _, ok, err := waitReferenceTargetErrUsing("/project", prefix+"/"+strings.Repeat("x", 300)+"/ticket", resolveWaitProject)
+		_, _, ok, err := waitReferenceTargetErrUsing("/project", prefix+"/"+strings.Repeat("x", 300)+"/ticket", ticketref.FindProject)
 		if err != nil || ok {
 			t.Errorf("overlong %s path resolved: ok=%v err=%v", prefix, ok, err)
 		}
@@ -463,14 +464,14 @@ func TestNextWakesOnClosedCrossProjectWaitReference(t *testing.T) {
 	if lookupErr != nil || !ok || !taskstate.ClosedStatus(linked.status) {
 		t.Fatal("closed work/project/slug reference was not resolved")
 	}
-	if _, ok, err := resolveWaitProject("other"); err != nil || !ok {
+	if _, ok, err := ticketref.FindProject("other"); err != nil || !ok {
 		t.Fatal("project existing in exactly one root was not resolved")
 	}
 	t.Setenv("HOME", home)
 	if err := os.MkdirAll(filepath.Join(home, "work", "other"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := resolveWaitProject("other"); err != nil || ok {
+	if _, ok, err := ticketref.FindProject("other"); err != nil || ok {
 		t.Fatalf("ambiguous git/work project resolved: ok=%v err=%v", ok, err)
 	}
 	if err := os.Remove(filepath.Join(home, "work", "other")); err != nil {
@@ -512,16 +513,16 @@ func TestSpacedWaitProjectReportsLookupErrorsAndSkipsMissingProjects(t *testing.
 	if err := os.Symlink(filepath.Join(blockedParent, "child"), filepath.Join(gitRoot, "broken")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := waitSpacedProjectSlugsUsing("broken sample-slug", resolveWaitProject); err == nil {
+	if _, err := waitSpacedProjectSlugsUsing("broken sample-slug", ticketref.FindProject); err == nil {
 		t.Fatal("spaced-project parser dropped resolver error")
 	}
-	if err := addWaitSpacedProjectReferencesUsing("broken sample-slug", func(string) {}, resolveWaitProject); err == nil {
+	if err := addWaitSpacedProjectReferencesUsing("broken sample-slug", func(string) {}, ticketref.FindProject); err == nil {
 		t.Fatal("spaced-project reference parser dropped resolver error")
 	}
-	if _, err := waitSpacedProjectSlugsUsing("missing sample-slug", resolveWaitProject); err != nil {
+	if _, err := waitSpacedProjectSlugsUsing("missing sample-slug", ticketref.FindProject); err != nil {
 		t.Fatalf("missing project should be skipped: %v", err)
 	}
-	if err := addWaitSpacedProjectReferencesUsing("missing sample-slug", func(string) {}, resolveWaitProject); err != nil {
+	if err := addWaitSpacedProjectReferencesUsing("missing sample-slug", func(string) {}, ticketref.FindProject); err != nil {
 		t.Fatalf("missing project should be skipped: %v", err)
 	}
 }
