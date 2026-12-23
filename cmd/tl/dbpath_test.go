@@ -49,6 +49,7 @@ type fakeCH struct {
 	eventFlatLen int      // rows for which the event listing computes flat_len
 	contextFiles [][]string
 	usageSQL     []string
+	linkIDs      []string      // the ids each link_names query asked for, in order
 	gate         chan struct{} // when set, requests wait for it to close
 	gateName     string
 	eventStarted chan struct{}
@@ -378,17 +379,20 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
-		if !strings.HasPrefix(sql, "SELECT path FROM files FINAL WHERE kind != 'codex-ext'") {
-			s.t.Errorf("link_names reads more than the paths, or other files: %s", sql)
+		if sql != linkNamesSQL+" FORMAT TabSeparated" {
+			s.t.Errorf("link_names is asked by another query: %s", sql)
 		}
 		if q.Get("max_threads") != "1" {
 			s.t.Errorf("link_names runs on %s threads, want 1", q.Get("max_threads"))
 		}
+		s.mu.Lock()
+		s.linkIDs = append(s.linkIDs, strings.Join(chArray(param("ids")), " "))
+		s.mu.Unlock()
 		for _, f := range s.files {
-			if f.kind == transcriptdb.KindCodexExt && strings.Contains(sql, "WHERE kind != 'codex-ext'") {
-				continue
+			if f.kind != transcriptdb.KindCodexExt &&
+				(slices.Contains(chArray(param("ids")), f.session) || strconv.Itoa(len(f.session)) != param("length")) {
+				row(f.path)
 			}
-			row(f.path)
 		}
 	case "usage":
 		for _, u := range s.usageAnswer(q, sql) {

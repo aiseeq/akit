@@ -20,6 +20,9 @@ const sinceDefault = 7 * 24 * time.Hour
 
 const idPrefix = "id:"
 
+// linkLength is the length of the id in a link unless another id starts the same.
+const linkLength = 8
+
 func sourceFullID(src source) string {
 	base := filepath.Base(src.Path)
 	if id := transcript.FindSessionID(base); id != "" {
@@ -47,16 +50,20 @@ func liveSessionNames(home string) (map[string]bool, error) {
 	return names, err
 }
 
-// sourceLinkIDs assigns each selected path the shortest prefix unique in find's full search area.
-func sourceLinkIDs(sources []source, allPaths []string, home string, liveNames map[string]bool) map[string]string {
-	fullIDs := make(map[string]string, len(allPaths)+len(sources))
-	searchable := make(map[string]bool, len(allPaths))
-	for _, path := range allPaths {
+// sourceLinkIDs assigns each of sources the shortest prefix of its id that is unique in find's full search area:
+// paths, which has at least every name whose id starts as one of theirs, and selected, the other transcripts of the
+// call.
+func sourceLinkIDs(sources, selected []source, paths []string, home string, liveNames map[string]bool) map[string]string {
+	fullIDs := make(map[string]string, len(paths)+len(selected)+len(sources))
+	searchable := make(map[string]bool, len(paths))
+	for _, path := range paths {
 		searchable[path] = true
 		fullIDs[path] = sourceFullID(source{Path: path, ID: path})
 	}
-	for _, src := range sources {
-		fullIDs[src.Path] = sourceFullID(src)
+	for _, list := range [][]source{selected, sources} {
+		for _, src := range list {
+			fullIDs[src.Path] = sourceFullID(src)
+		}
 	}
 	counts := make(map[string]int, len(fullIDs))
 	unique := make([]string, 0, len(fullIDs))
@@ -83,7 +90,7 @@ func sourceLinkIDs(sources []source, allPaths []string, home string, liveNames m
 			ids[path] = tilde(path, home)
 			continue
 		}
-		length := min(8, len(id))
+		length := min(linkLength, len(id))
 		at := sort.SearchStrings(unique, id)
 		common := 0
 		if at > 0 {

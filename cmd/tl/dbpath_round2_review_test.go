@@ -76,17 +76,18 @@ func TestDBShortLinksUseNamesOutsideFilteredFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &dbPath{c: c, ctx: context.Background()}
-	names, err := d.linkNames()
+	shown := []source{{Path: extra, ID: "01a20453"}}
+	names, err := d.linkNames(shown)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNames := append(slices.Clone(paths), extra, extra2)
-	slices.Sort(wantNames)
+	wantNames := []string{extra2, extra}
+	slices.Sort(names)
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("link names = %v, want both colliding names %v", names, wantNames)
 	}
-	want := sourceLinkIDs([]source{{Path: extra, ID: "01a20453"}}, names, e.home, nil)[extra]
-	withoutExtra2 := sourceLinkIDs([]source{{Path: extra, ID: "01a20453"}}, []string{extra}, e.home, nil)[extra]
+	want := sourceLinkIDs(shown, nil, names, e.home, nil)[extra]
+	withoutExtra2 := sourceLinkIDs(shown, nil, []string{extra}, e.home, nil)[extra]
 	if want == "01a20453:" || !strings.Contains(want, "-") || want == withoutExtra2 {
 		t.Fatalf("link id %q did not use both full database names (without second name: %q)", want, withoutExtra2)
 	}

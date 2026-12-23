@@ -206,11 +206,7 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.json {
-		hits := res.hits
-		if opts.max > 0 && len(hits) > opts.max {
-			hits = hits[len(hits)-opts.max:]
-		}
-		return d.writeRawJSON(rawRefsForHits(hits, d.files), stdout, stderr)
+		return d.writeRawJSON(rawRefsForHits(listedHits(res.hits, opts), d.files), stdout, stderr)
 	}
 	if opts.usage {
 		return reportUsage(res, sources, opts, e, stdout), nil
@@ -778,13 +774,34 @@ func (d *dbPath) find(arg string) (string, error) {
 	return src.Path, nil
 }
 
-// linkNames includes files outside this call's project and time window: short links
-// must be unique across all indexed sessions.
-func (d *dbPath) linkNames() ([]string, error) {
-	// External Codex links use paths.
-	// One thread: more of them split the parts for FINAL, read more and take twice the CPU for the same time.
-	rows, err := d.query(chQuery{Name: "link_names", SQL: "SELECT path FROM files FINAL WHERE kind != '" + transcriptdb.KindCodexExt + "'",
-		Settings: url.Values{"max_threads": {"1"}}})
+// linkNamesSQL reads the paths of the files whose session is one of ids, or is no id of linkLength characters. It
+// takes the newest version of each by argMax: FINAL would merge the parts whole to read the same few files.
+const linkNamesSQL = "SELECT argMax(path, ver) FROM files WHERE file_id IN (SELECT file_id FROM files WHERE " +
+	"session IN {ids:Array(String)} OR length(session) != {length:Int32}) " +
+	"GROUP BY file_id HAVING argMax(kind, ver) != '" + transcriptdb.KindCodexExt + "'"
+
+// linkNames are the paths whose ids may start as the links of sources do. They include files outside this call's
+// project and time window: short links must be unique across all indexed sessions. The session column holds the first
+// linkLength characters of an id: a session that starts otherwise cannot make a link longer. External Codex links are
+// paths and need no names.
+func (d *dbPath) linkNames(sources []source) ([]string, error) {
+	starts := map[string]bool{}
+	params := map[string]string{"length": strconv.Itoa(linkLength)}
+	for _, src := range sources {
+		if f := d.files[src.Path]; f != nil && f.kind == transcriptdb.KindCodexExt {
+			continue
+		}
+		id := sourceFullID(src)
+		if len(id) < linkLength {
+			params["length"] = "-1" // any longer id may start with this one: every session is asked for
+		}
+		starts[id[:min(linkLength, len(id))]] = true
+	}
+	if len(starts) == 0 {
+		return nil, nil
+	}
+	params["ids"] = chStrings(slices.Sorted(maps.Keys(starts)))
+	rows, err := d.query(chQuery{Name: "link_names", SQL: linkNamesSQL, Params: params, Settings: url.Values{"max_threads": {"1"}}})
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +812,6 @@ func (d *dbPath) linkNames() ([]string, error) {
 		}
 		names = append(names, row[0])
 	}
-	sort.Strings(names)
 	return names, nil
 }
 
@@ -948,64 +964,37 @@ type stored struct {
 
 // result combines the matching events with link IDs and diagnostics.
 func (d *dbPath) result(sources []source) (result, error) {
-	// The link ids and the events do not depend on each other: the ids are worked out while the server answers.
-	links := make(chan result, 1)
-	var linkErr error
-	go func() {
-		start := time.Now()
-		names, err := d.linkNames()
-		if err != nil {
-			linkErr = err
-			links <- result{}
-			return
+	res := result{names: map[string]string{}, files: len(sources)}
+	for path, f := range d.files {
+		if f.name != "" {
+			res.names[path] = f.name
 		}
-		liveNames, liveErr := liveSessionNames(d.e.home)
-		res := result{names: map[string]string{}, linkIDs: sourceLinkIDs(sources, names, d.e.home, liveNames),
-			searchPaths: names, liveNames: liveNames, liveErr: liveErr, files: len(sources)}
-		for path, f := range d.files {
-			if f.name != "" {
-				res.names[path] = f.name
-			}
-		}
-		d.tracef("link ids", start, len(res.linkIDs))
-		links <- res
-	}()
+	}
 	var inDB []stored
-	var missing error
 	for _, src := range sources {
 		f := d.files[src.Path]
 		if f == nil {
-			missing = fmt.Errorf("transcript %s is not in the database", src.Path)
-			break
+			return result{}, fmt.Errorf("transcript %s is not in the database", src.Path)
 		}
 		inDB = append(inDB, stored{src: src, file: f})
 	}
 	var all []sortedHit
-	var hitsErr error
-	var raw rawSummary
-	if missing == nil && len(inDB) > 0 {
-		all, raw, hitsErr = d.hitsAndRaw(inDB)
+	if len(inDB) > 0 {
+		var err error
+		if all, res.raw, err = d.hitsAndRaw(inDB); err != nil {
+			return result{}, err
+		}
 	}
-	res := <-links
-	if linkErr != nil {
-		return result{}, linkErr
-	}
-	if missing != nil {
-		return res, missing
-	}
-	if hitsErr != nil {
-		return res, hitsErr
-	}
-	res.raw = raw
 	bad := map[string]badLines{}
 	if err := d.badLines(inDB, bad); err != nil {
-		return res, err
+		return result{}, err
 	}
+	firstBad := ""
 	for _, src := range sources {
 		b := bad[src.Path]
 		res.bad += b.n
-		if b.first != nil && res.firstBad == nil {
-			res.firstBad = fmt.Errorf("%s %w", res.linkIDs[src.Path], b.first)
+		if b.first != nil && firstBad == "" {
+			firstBad = src.Path
 		}
 	}
 	start := time.Now()
@@ -1015,7 +1004,28 @@ func (d *dbPath) result(sources []source) (result, error) {
 	for i := range all {
 		res.hits[i] = all[i].hit
 	}
+	if err := d.linkIDs(&res, sources, firstBad); err != nil {
+		return result{}, err
+	}
+	if firstBad != "" {
+		res.firstBad = fmt.Errorf("%s %w", res.linkIDs[firstBad], bad[firstBad].first)
+	}
 	return res, nil
+}
+
+// linkIDs gives res the link ids of the transcripts its answer names.
+func (d *dbPath) linkIDs(res *result, sources []source, firstBad string) error {
+	start := time.Now()
+	linked := linkedSources(res.hits, firstBad, d.opts)
+	names, err := d.linkNames(linked)
+	if err != nil {
+		return err
+	}
+	var liveNames map[string]bool
+	liveNames, res.liveErr = liveSessionNames(d.e.home)
+	res.linkIDs = sourceLinkIDs(linked, sources, names, d.e.home, liveNames)
+	d.tracef("link ids", start, len(res.linkIDs))
+	return nil
 }
 
 // hitsAndRaw are the events of the sources and, under --raw, what it matched beyond them; both take the lines of

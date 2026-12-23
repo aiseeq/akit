@@ -21,6 +21,7 @@ type stateFile struct {
 	WaitError string `json:"wait_error"`  // the last refusal of an insert into wait_complete_files, empty when it goes in
 	BlobsLeft *int   `json:"blobs_left"`  // files stored whole that wait to be looked at or stored; null until they are listed
 	BlobError string `json:"blob_error"`  // files stored whole that the last try did not store, empty when none
+	MergedAt  string `json:"merged_at"`   // when the last daily merge of files was started, empty — never
 	PID       int    `json:"pid"`
 }
 
@@ -39,6 +40,7 @@ type status struct {
 	blobsLeft *int
 	blobErr   string
 	dbThrough time.Time
+	merged    time.Time // when the last daily merge of files was started
 	home      string
 }
 
@@ -57,6 +59,9 @@ func newStatus(path string) *status {
 			}
 			if at, err := time.Parse(stampFormat, old.DBThrough); err == nil {
 				s.dbThrough = at
+			}
+			if at, err := time.Parse(stampFormat, old.MergedAt); err == nil {
+				s.merged = at
 			}
 			s.home = old.Home
 		}
@@ -116,6 +121,18 @@ func (s *status) completedPass(start time.Time, lag int64) {
 	s.mu.Unlock()
 }
 
+// takeFilesMerge reports whether the daily merge of files is due at now and marks it as started. A mark ahead of now is
+// one of a clock since set back: it does not count.
+func (s *status) takeFilesMerge(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path == "" || !s.merged.Before(mergeSlot(now)) && !s.merged.After(now) {
+		return false
+	}
+	s.merged = now
+	return true
+}
+
 func stamp(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -130,7 +147,7 @@ func (s *status) write(now time.Time) error {
 	}
 	s.mu.Lock()
 	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, WaitError: s.waitErr,
-		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, PID: s.pid}
+		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, MergedAt: stamp(s.merged), PID: s.pid}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)
 	if err != nil {

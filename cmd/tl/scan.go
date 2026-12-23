@@ -30,17 +30,15 @@ type hit struct {
 }
 
 type result struct {
-	hits        []hit
-	raw         rawSummary      // --raw: what matched beyond the listed events
-	waits       []time.Duration // --wait: ожидания вывода команд
-	waitRows    []waitSample
-	names       map[string]string // path → имя сессии
-	linkIDs     map[string]string // path → уникальный id для ссылок в этой выборке
-	searchPaths []string          // all transcript names reachable by find
-	liveNames   map[string]bool   // names that take precedence in find
-	liveErr     error             // registry records not read: links may coincide with their names
-	files       int
-	bad         int // строк, которые не разобрать, по всем файлам
+	hits     []hit
+	raw      rawSummary      // --raw: what matched beyond the listed events
+	waits    []time.Duration // --wait: ожидания вывода команд
+	waitRows []waitSample
+	names    map[string]string // path → имя сессии
+	linkIDs  map[string]string // path → id of its links, for the transcripts the answer names (linkedSources)
+	liveErr  error             // registry records not read: links may coincide with their names
+	files    int
+	bad      int // строк, которые не разобрать, по всем файлам
 	// firstBad — первая из них с id файла, чтобы было куда смотреть.
 	firstBad error
 }
@@ -508,6 +506,48 @@ func (res result) problems() string {
 	return s
 }
 
+// listedHits are the events the answer shows: the last --max of them; --usage counts them all.
+func listedHits(hits []hit, opts options) []hit {
+	if opts.usage || opts.max <= 0 || len(hits) <= opts.max {
+		return hits
+	}
+	return hits[len(hits)-opts.max:]
+}
+
+// listedParentPath is the transcript the header of a subagent names as its parent.
+func listedParentPath(src source) string {
+	return strings.TrimSuffix(filepath.Dir(src.Path), string(filepath.Separator)+"subagents") + ".jsonl"
+}
+
+// linkedSources are the transcripts the answer names by a link id: those of the shown events, the parents of the
+// subagents among them and firstBad, the path of the first unparsable line, empty when there is none. --json names none.
+func linkedSources(hits []hit, firstBad string, opts options) []source {
+	if opts.json {
+		return nil
+	}
+	var linked []source
+	seen := map[string]bool{}
+	add := func(src source) {
+		if !seen[src.Path] {
+			seen[src.Path] = true
+			linked = append(linked, src)
+		}
+	}
+	shown := listedHits(hits, opts)
+	for i := range shown {
+		src := shown[i].src
+		add(src)
+		if src.ParentID != "" && !opts.usage {
+			parent := listedParentPath(src)
+			add(source{Path: parent, ID: parent})
+		}
+	}
+	if firstBad != "" {
+		add(source{Path: firstBad, ID: firstBad})
+	}
+	return linked
+}
+
 // report печатает события: сначала id и пути файлов, где они нашлись, затем по строке на событие.
 func report(res result, opts options, e env, w io.Writer) int {
 	buffered := bufio.NewWriterSize(w, 64<<10)
@@ -518,11 +558,8 @@ func report(res result, opts options, e env, w io.Writer) int {
 		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(), res.problems())
 		return exitNone
 	}
-	skipped := 0
-	if opts.max > 0 && len(hits) > opts.max {
-		skipped = len(hits) - opts.max
-		hits = hits[skipped:]
-	}
+	hits = listedHits(hits, opts)
+	skipped := len(res.hits) - len(hits)
 	seen := map[string]bool{}
 	for i := range hits {
 		h := &hits[i]
@@ -533,13 +570,9 @@ func report(res result, opts options, e env, w io.Writer) int {
 		id := res.linkIDs[h.src.Path]
 		name := res.names[h.src.Path]
 		if h.src.ParentID != "" {
-			parentPath := strings.TrimSuffix(filepath.Dir(h.src.Path), string(filepath.Separator)+"subagents") + ".jsonl"
+			parentPath := listedParentPath(h.src)
 			parentName := res.names[parentPath]
 			parentID := res.linkIDs[parentPath]
-			if parentID == "" {
-				parent := source{Path: parentPath, ID: parentPath}
-				parentID = sourceLinkIDs([]source{parent}, res.searchPaths, e.home, res.liveNames)[parentPath]
-			}
 			if parentName != "" {
 				parentName = " " + parentName
 			}

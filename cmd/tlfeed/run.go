@@ -191,6 +191,7 @@ func (l *loader) follow() error {
 		if err := l.pass(full); err != nil {
 			return err
 		}
+		l.startFilesMerge()
 	}
 }
 
