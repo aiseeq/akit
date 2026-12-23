@@ -63,9 +63,8 @@ At start the rows of wait_calls of another generation than their file (written b
 gen, or kept after a stop mid-batch) are compared with raw, files for about 0.5s a pass (--once: all of them):
 those that agree take the generation of their file, the rest go, and tl reads the lines of such a file.
 
-Once a day, from 05:00 local time or when the machine is next awake, the followed table files is merged into
-one part beside the passes: old versions of its rows cost every search. The log says how it ended; a failed merge
-waits for the next day and holds no lines back. With --state '' there is none: its time is kept there.
+At its start a following loader has the table files merged into one part beside the passes: old versions of its rows
+cost every search. The log says how it ended; a failed merge waits for the next start and holds no lines back.
 
 Flags:
   --url URL        ClickHouse HTTP interface (default http://127.0.0.1:18123)
@@ -93,8 +92,7 @@ home (transcript root), last_row_at (when a line was last inserted), lag_bytes (
 confirmed by the server), files, error (last error or empty), pid, blobs_left (tool results and subagent
 metadata that wait to be looked at or stored; null until they are listed after a start), blob_error (those
 the last try did not store, or empty; each is tried again in 5 minutes; --once does not try again: it ends with
-an error, at once when an insert of them gets no answer), merged_at (when the last daily merge
-of files was started, empty when never).
+an error, at once when an insert of them gets no answer).
 `
 
 var dbName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

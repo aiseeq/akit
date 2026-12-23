@@ -418,6 +418,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.rows[m[1]] = kept
+	case q == "OPTIMIZE TABLE tq.files FINAL": // the versions stay: a reader takes the newest
 	case filesSelRe.MatchString(q):
 		for _, row := range f.latestFiles() {
 			fmt.Fprintln(w, escapeRow(row))

@@ -44,6 +44,7 @@ type loader struct {
 	srv   *server
 	stop  <-chan struct{}
 	log   io.Writer
+	logMu sync.Mutex // the merge of files logs beside the passes
 	now   func() time.Time
 	files map[string]*file // by path
 	all   []*file          // every file known, gone ones too: ids, renames, the sweep
@@ -145,6 +146,8 @@ func (l *loader) killOthers() error {
 }
 
 func (l *loader) logf(format string, args ...any) {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
 	fmt.Fprintf(l.log, "tlfeed: "+format+"\n", args...)
 }
 

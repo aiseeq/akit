@@ -17,18 +17,17 @@ import (
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
-// linkServer serves the transcripts to runTL and returns the server, which keeps the ids link_names asked for.
-func linkServer(t *testing.T, paths []string) *fakeCH {
+// linkServer makes the transcripts the database of e and returns it: it keeps the ids link_names asked for.
+func linkServer(t *testing.T, e *env, paths []string) *fakeCH {
 	t.Helper()
 	ch := newFakeCH(t, paths, nil)
-	srv := httptest.NewServer(ch)
-	t.Cleanup(srv.Close)
-	t.Setenv("TL_CLICKHOUSE_URL", srv.URL)
+	e.serve(t, ch)
 	return ch
 }
 
 // The names are asked for the ids the answer shows and no others; an answer without links asks for none.
 func TestLinkNamesAskForShownIDs(t *testing.T) {
+	t.Parallel()
 	const oldID, newID, badID = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002", "33333333-0000-4000-8000-000000000003"
 	const childID = "a4444444444444444"
 	e := reviewHome(t)
@@ -53,7 +52,7 @@ func TestLinkNamesAskForShownIDs(t *testing.T) {
 		{"unparsable line alone", "33333333", exitNone, "first: 33333333 ", []string{"--project", "broken"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ch := linkServer(t, append(slices.Clone(paths), broken))
+			ch := linkServer(t, &e, append(slices.Clone(paths), broken))
 			args := append([]string{"--all", "--since", "2026-11-12T00:00:00Z"}, tc.args...)
 			if tc.name != "unparsable line alone" {
 				args = append(args, "--project", "synthetic")
@@ -75,13 +74,14 @@ func TestLinkNamesAskForShownIDs(t *testing.T) {
 
 // --usage names every session it counts, whatever --max would show of a listing.
 func TestLinkNamesOfUsage(t *testing.T) {
+	t.Parallel()
 	e := reviewHome(t)
 	var paths []string
 	for i := range 3 {
 		paths = append(paths, writeReviewClaude(t, e, "synthetic", fmt.Sprintf("0000000%d-0000-4000-8000-000000000001", i+1),
 			usageRecord(fmt.Sprintf("m%d", i), "claude-test-opus", "reply", 10, 0, 0, 5)))
 	}
-	ch := linkServer(t, paths)
+	ch := linkServer(t, &e, paths)
 	opts := []string{"--all", "--usage", "--since", "2026-10-01T00:00:00Z"}
 	code, out, stderr := runTL(t, e, opts...)
 	for i := range paths {
@@ -99,6 +99,7 @@ func TestLinkNamesOfUsage(t *testing.T) {
 
 // An id that is the start of another, or one shorter than a link, is found out by a transcript outside the answer.
 func TestLinkNamesOfShortAgentIDs(t *testing.T) {
+	t.Parallel()
 	const parentID = "11111111-0000-4000-8000-000000000001"
 	for _, tc := range []struct{ name, id, other, link string }{
 		{"short alone", "abc", "abd", "abc:1 "},
@@ -110,7 +111,7 @@ func TestLinkNamesOfShortAgentIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := reviewHome(t)
 			dir := filepath.Join("synthetic", parentID, "subagents")
-			linkServer(t, []string{
+			linkServer(t, &e, []string{
 				writeReviewClaude(t, e, dir, "agent-"+tc.id, userRecord("2026-11-13T07:00:00Z", "shown marker")),
 				writeReviewClaude(t, e, filepath.Join("other", parentID, "subagents"), "agent-"+tc.other, userRecord("2026-11-13T07:00:00Z", "outside")),
 			})
@@ -125,12 +126,13 @@ func TestLinkNamesOfShortAgentIDs(t *testing.T) {
 // A rollout copied into a folder outside worker shares its id with the original: the link of the original is its path
 // while the copy is among the transcripts of the call, shown or not.
 func TestLinkOfRolloutWithSelectedCopy(t *testing.T) {
+	t.Parallel()
 	const id = "12345678-0001-7000-8000-000000000001"
 	e := reviewHome(t)
 	original := writeReviewCodex(t, e, "synthetic", id, "original marker", e.now)
 	copied := filepath.Join(e.home, ".codex", "sessions", "2026", "11", "14", filepath.Base(original))
 	writeWorkFile(t, copied, []string{`{"timestamp":"2026-11-14T07:00:00Z","type":"session_meta","payload":{"id":"` + id + `"}}`})
-	ch := linkServer(t, []string{original, copied})
+	ch := linkServer(t, &e, []string{original, copied})
 	args := []string{"--all", "--codex", "--grep", "original", "--since", "2026-11-13T00:00:00Z"}
 	if _, out, _ := runTL(t, e, args...); !strings.Contains(out, " "+id[:8]+":2 ") {
 		t.Errorf("a copy outside the call changes the link: %q", out)
@@ -140,6 +142,25 @@ func TestLinkOfRolloutWithSelectedCopy(t *testing.T) {
 	}
 	if want := []string{id[:8], id[:8]}; !slices.Equal(ch.linkIDs, want) {
 		t.Errorf("asked for %q, want %q", ch.linkIDs, want)
+	}
+}
+
+// The parent a subagent names may be no transcript of the database. It takes no short link from a session of the same id
+// that is one, and its own link is its path.
+func TestLinkBesideMissingParent(t *testing.T) {
+	t.Parallel()
+	const id = "cccccccc-0000-4000-8000-000000000001"
+	e := reviewHome(t)
+	linkServer(t, &e, []string{
+		writeReviewClaude(t, e, "one", id, userRecord("2026-11-13T07:00:00Z", "marker")),
+		writeReviewClaude(t, e, filepath.Join("one", id, "subagents"), "agent-a1111111111111111", userRecord("2026-11-13T07:00:01Z", "marker")),
+		writeReviewClaude(t, e, filepath.Join("two", id, "subagents"), "agent-a2222222222222222", userRecord("2026-11-13T07:00:02Z", "marker")),
+	})
+	code, out, stderr := runTL(t, e, "--all", "--since", "2026-11-12T00:00:00Z")
+	for _, want := range []string{" cccccccc:1 ", "== a1111111 sub of cccccccc ", "== a2222222 sub of ~/.claude/projects/two/" + id + ".jsonl "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("exit %d, no %q in %q, stderr %q", code, want, out, stderr)
+		}
 	}
 }
 
@@ -207,7 +228,7 @@ func TestLinkNamesGiveLinksOfAllNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := sourceLinkIDs(selected, nil, all, "/home", nil)
+		want := sourceLinkIDs(selected, selected, all, "/home", nil)
 		for path, got := range sourceLinkIDs(shown, selected, names, "/home", nil) {
 			if got != want[path] {
 				t.Errorf("%s: link %q from %d names, %q from all", path, got, len(names), want[path])

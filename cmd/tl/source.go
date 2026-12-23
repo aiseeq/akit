@@ -51,19 +51,17 @@ func liveSessionNames(home string) (map[string]bool, error) {
 }
 
 // sourceLinkIDs assigns each of sources the shortest prefix of its id that is unique in find's full search area:
-// paths, which has at least every name whose id starts as one of theirs, and selected, the other transcripts of the
-// call.
+// paths, which has at least every name whose id starts as one of theirs, and selected, the transcripts of the call. A
+// source in neither, a parent that is no transcript of the database, gets its path and counts against no id.
 func sourceLinkIDs(sources, selected []source, paths []string, home string, liveNames map[string]bool) map[string]string {
-	fullIDs := make(map[string]string, len(paths)+len(selected)+len(sources))
+	fullIDs := make(map[string]string, len(paths)+len(selected))
 	searchable := make(map[string]bool, len(paths))
 	for _, path := range paths {
 		searchable[path] = true
 		fullIDs[path] = sourceFullID(source{Path: path, ID: path})
 	}
-	for _, list := range [][]source{selected, sources} {
-		for _, src := range list {
-			fullIDs[src.Path] = sourceFullID(src)
-		}
+	for _, src := range selected {
+		fullIDs[src.Path] = sourceFullID(src)
 	}
 	counts := make(map[string]int, len(fullIDs))
 	unique := make([]string, 0, len(fullIDs))

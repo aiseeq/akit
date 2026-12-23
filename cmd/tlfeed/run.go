@@ -168,6 +168,7 @@ func (l *loader) follow() error {
 		return err
 	}
 	l.logf("following %d files (%d known in %s.files), inotify %t", len(paths), len(l.all), l.cfg.db, l.dirs.w.active())
+	defer l.startFilesMerge()()
 	err = l.visitAll(paths)
 	l.firstCWD = nil // the prefetch is for the first pass; later describes read the file
 	if err != nil {
@@ -191,7 +192,6 @@ func (l *loader) follow() error {
 		if err := l.pass(full); err != nil {
 			return err
 		}
-		l.startFilesMerge()
 	}
 }
 

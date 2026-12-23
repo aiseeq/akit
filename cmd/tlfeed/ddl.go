@@ -60,8 +60,9 @@ func eventWithinRetentionAt(column string, at time.Time, days int) string {
 // Layout (role, kind, file_id, line) with a time-ordered file id and granule 1024 is the one measured as the best
 // on the corpus; raw keeps every line as is, so a file is rebuilt from it byte for byte.
 // files is rewritten for the newest file ids on every pass, so its newest part takes a merge per insert; the merge cap
-// bounds that part: once it passes 512 KiB it stays as is and a new small one starts. Old versions left in capped
-// parts are a few dozen rows, FINAL drops them; the daily merge takes them out (merge.go).
+// bounds that part: once it passes 512 KiB it stays as is and a new small one starts. FINAL drops the old versions left
+// in capped parts, about a thousand rows a day and one for each file loaded anew; the merge at the start of a following
+// loader takes them out (merge.go).
 //
 //nolint:sql-runtime-ddl the loader owns its schema: idempotent CREATE ... IF NOT EXISTS run at every start
 const schema = `
