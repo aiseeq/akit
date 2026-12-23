@@ -42,6 +42,8 @@ tasks:
     deps: [build, test-heavy]
     run:
       - {install: bin/*}
+      # The loader runs from ~/bin all the time: without a restart it stays on the version before.
+      - sh: if systemctl --user is-active --quiet tlfeed.service; then systemctl --user restart tlfeed.service; fi
   glint:
     desc: static analysis
     heavy: true
