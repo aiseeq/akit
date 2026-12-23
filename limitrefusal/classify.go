@@ -5,7 +5,9 @@ package limitrefusal
 import "regexp"
 
 var (
-	tempoPattern          = regexp.MustCompile(`(?i)rate limit|\b429\b|too many requests`)
+	// The name rate_limit alone is a refusal, while rate_limits is the usage report of an accepted request.
+	tempoPattern = regexp.MustCompile(`(?i)rate limit|rate[-_]?limit(?:ed|[-_]?error|[-_]?exceeded)?\b|\b429\b|` +
+		`too many requests|freeusagelimit|free usage exceeded`)
 	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|quota`)
 	gatewayBalancePattern = regexp.MustCompile(`(?i)\b402\b|insufficient_funds`)
 )
