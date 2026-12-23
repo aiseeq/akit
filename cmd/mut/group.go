@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ const maxGroupText = 100_000
 const (
 	groupMark    = "#mut-group "
 	groupStarted = groupMark + "started"
+	groupMutant  = groupMark + "mutant " // with the number of the mutant about to go into its file
 	groupDone    = groupMark + "done "
 )
 
@@ -46,6 +48,8 @@ type group struct {
 	Edits []edit.Edit
 	// Many: the caller gave several mutants, so each verdict names its place, even in a group of one.
 	Many bool
+	// Baseline is the run without a mutant, if a group before this one needed it.
+	Baseline *verdict
 	// RedNamed: the tests that fail without the mutant are named already.
 	RedNamed bool
 }
@@ -82,6 +86,7 @@ type groupEnd struct {
 	Done     int
 	Code     int // the exit code mut would have after these mutants
 	Stopped  bool
+	Baseline *verdict
 	RedNamed bool
 }
 
@@ -95,9 +100,15 @@ func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) 
 	}
 	fmt.Fprintln(stdout, groupStarted)
 	start := time.Now()
-	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: g.Many, redNamed: g.RedNamed}
-	done := r.judge(g.Edits, func(done int) bool { return done == 0 || time.Since(start) < groupTime })
-	end, err := json.Marshal(groupEnd{Done: done, Code: r.exitCode(), Stopped: r.stopped, RedNamed: r.redNamed})
+	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: g.Many, baseline: g.Baseline, redNamed: g.RedNamed}
+	done := r.judge(g.Edits, func(done int) bool {
+		if done > 0 && time.Since(start) >= groupTime {
+			return false
+		}
+		fmt.Fprintf(stdout, "%s%d\n", groupMutant, done)
+		return true
+	})
+	end, err := json.Marshal(groupEnd{Done: done, Code: r.exitCode(), Stopped: r.stopped, Baseline: r.baseline, RedNamed: r.redNamed})
 	if err != nil {
 		fmt.Fprintf(stdout, "error: %v\n", err)
 		return 2
@@ -115,18 +126,18 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit
 		return edits
 	}
 	for len(edits) > 0 && !r.stopped {
-		text, err := group{Edits: relative(edits), Many: r.many, RedNamed: r.redNamed}.encode()
+		text, err := group{Edits: relative(edits), Many: r.many, Baseline: r.baseline, RedNamed: r.redNamed}.encode()
 		if err != nil || len(text) > maxGroupText {
 			return edits
 		}
-		files := mutatedFiles(edits)
-		if len(files) == 0 { // a mutant that does not fit its file runs no test
+		files := originals(edits)
+		if !slices.ContainsFunc(files, func(f *mutation) bool { return f != nil }) { // such mutants run no test
 			return edits
 		}
 		argv := slices.Concat(o.groupArgs(), []string{"--", self()}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
 		cmd := exec.Command(graftPath, argv...)
 		cmd.Env = withoutAdmitted(os.Environ())
-		done, why := r.runGroup(cmd, files)
+		done, why := r.runGroup(cmd, edits, files)
 		if why != "" {
 			fmt.Fprintf(os.Stderr, "mut: no group run (%s), the mutants queue one by one\n", why)
 			return edits
@@ -136,27 +147,20 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit
 	return nil
 }
 
-// mutatedFile is a file of the group as it was, with its mutants.
-type mutatedFile struct {
-	*mutation // the first one; the bytes of all would take as many copies of the file
-	edits     []edit.Edit
-}
-
-func mutatedFiles(edits []edit.Edit) []*mutatedFile {
-	var files []*mutatedFile
-	byPath := map[string]*mutatedFile{}
-	for _, e := range edits {
+// originals gives the file of each edit as it is now, nil for an edit that does not fit its file. The edits of one
+// file share its first mutation: the bytes of each would take as many copies of the file.
+func originals(edits []edit.Edit) []*mutation {
+	files := make([]*mutation, len(edits))
+	byPath := map[string]*mutation{}
+	for i, e := range edits {
 		m, err := prepare(e)
 		if err != nil {
 			continue
 		}
-		f := byPath[m.path]
-		if f == nil {
-			f = &mutatedFile{mutation: m}
-			byPath[m.path] = f
-			files = append(files, f)
+		if byPath[m.path] == nil {
+			byPath[m.path] = m
 		}
-		f.edits = append(f.edits, e)
+		files[i] = byPath[m.path]
 	}
 	return files
 }
@@ -197,26 +201,29 @@ func relative(edits []edit.Edit) []edit.Edit {
 // runGroup passes on what the inner mut prints and returns how many mutants it judged, or why it did not start.
 // It puts back a file the inner mut had no time to restore: graft may have killed it together with the tests. An
 // inner mut that came to its end has restored its files or told why not.
-func (r *runner) runGroup(cmd *exec.Cmd, files []*mutatedFile) (done int, notStarted string) {
+func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (done int, notStarted string) {
 	started, ended := false, false
+	current := -1
 	var end groupEnd
 	run := runRelayed(cmd, r.sigc, func(line []byte) {
 		text := string(line)
 		switch {
 		case text == groupStarted:
 			started = true
+		case strings.HasPrefix(text, groupMutant):
+			if n, err := strconv.Atoi(strings.TrimPrefix(text, groupMutant)); err == nil && n < len(edits) {
+				current = n
+			}
 		case strings.HasPrefix(text, groupDone):
 			ended = json.Unmarshal([]byte(strings.TrimPrefix(text, groupDone)), &end) == nil
 		case started:
 			fmt.Fprintln(r.stdout, text)
 		}
 	})
-	if started && !ended {
-		for _, f := range files {
-			if err := f.putBack(); err != nil {
-				fmt.Fprintf(r.stdout, "error: %v\n", err)
-				r.hadError, r.stopped = true, true
-			}
+	if !ended && current >= 0 && files[current] != nil {
+		if err := putBack(files[current], edits[current]); err != nil {
+			fmt.Fprintf(r.stdout, "error: %v\n", err)
+			r.hadError, r.stopped = true, true
 		}
 	}
 	exit := ""
@@ -234,7 +241,7 @@ func (r *runner) runGroup(cmd *exec.Cmd, files []*mutatedFile) (done int, notSta
 		r.stopped = true
 	case ended && end.Done > 0:
 		r.count(end.Code)
-		r.redNamed, r.stopped = end.RedNamed, r.stopped || end.Stopped
+		r.baseline, r.redNamed, r.stopped = end.Baseline, end.RedNamed, r.stopped || end.Stopped
 	case started:
 		fmt.Fprintf(r.stdout, "error: the group run broke off, %s\n", exit)
 		r.hadError, r.stopped = true, true
@@ -244,8 +251,8 @@ func (r *runner) runGroup(cmd *exec.Cmd, files []*mutatedFile) (done int, notSta
 	return end.Done, ""
 }
 
-// putBack restores the file if it holds one of its mutants, and tells of a file that someone else has changed.
-func (f *mutatedFile) putBack() error {
+// putBack restores the file if it holds the mutant, and tells of a file that someone else has changed.
+func putBack(f *mutation, e edit.Edit) error {
 	current, err := os.ReadFile(f.path)
 	if err != nil {
 		return fmt.Errorf("read %s after the group: %w", f.path, err)
@@ -253,13 +260,11 @@ func (f *mutatedFile) putBack() error {
 	if bytes.Equal(current, f.original) {
 		return nil
 	}
-	for _, e := range f.edits {
-		if bytes.Equal(current, mutate(f.original, e)) {
-			if err := restore(f.path, f.original, f.mode, f.mtime); err != nil {
-				return fmt.Errorf("restore %s: %w", f.path, err)
-			}
-			return nil
-		}
+	if !bytes.Equal(current, mutate(f.original, e)) {
+		return errors.New(notRestored(f.path, sourceCopy(f.original)))
 	}
-	return errors.New(notRestored(f.path, sourceCopy(f.original)))
+	if err := restore(f.path, f.original, f.mode, f.mtime); err != nil {
+		return fmt.Errorf("restore %s: %w", f.path, err)
+	}
+	return nil
 }

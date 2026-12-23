@@ -100,7 +100,7 @@ func TestRestOfAGroupQueuesAgain(t *testing.T) {
 	f := newFixture(t, goodTest)
 	log := filepath.Join(f.dir, "groups")
 	f.graftScript(t, "while [ \"$1\" != --group ]; do shift; done\necho \"$2\" >> '"+log+"'\n"+
-		"echo '"+groupStarted+"'\necho verdict\necho '"+groupDone+"{\"Done\":2,\"Code\":1,\"RedNamed\":true}'\n")
+		"echo '"+groupStarted+"'\necho verdict\necho '"+groupDone+"{\"Done\":2,\"Code\":1,\"Baseline\":{\"Text\":\"base\",\"Failures\":[{\"PackageName\":\"p\",\"TestName\":\"TestRed\"}]},\"RedNamed\":true}'\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
 	if code != 1 || out != "verdict\nverdict\nverdict" {
 		t.Errorf("got %d %q", code, out)
@@ -116,8 +116,11 @@ func TestRestOfAGroupQueuesAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		left = append(left, len(g.Edits))
-		if !g.Many || g.RedNamed != (i > 0) {
+		if !g.Many || g.RedNamed != (i > 0) || (g.Baseline != nil) != (i > 0) {
 			t.Errorf("group %d: %+v", i, g)
+		}
+		if i > 0 && (g.Baseline.Text != "base" || failureNames(g.Baseline.Failures) != "TestRed (p)") {
+			t.Errorf("group %d: baseline %+v", i, g.Baseline)
 		}
 	}
 	if !slices.Equal(left, []int{5, 3, 1}) {
@@ -138,7 +141,7 @@ func TestJudgeStopsWhenItsTimeIsOver(t *testing.T) {
 // A graft that kills the inner mut leaves the mutant in the file.
 func TestKilledGroupRestoresTheFile(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\necho 'calc.go:2 killed: FAIL TestAdd'\n"+
+	f.graftScript(t, "echo '"+groupStarted+"'\necho '"+groupMutant+"0'\necho 'calc.go:2 killed: FAIL TestAdd'\necho '"+groupMutant+"4'\n"+
 		"sed -i 's/a + b/a * b/' calc.go\necho 'out of memory' >&2\nexit 137\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
 	if code != 2 || out != "calc.go:2 killed: FAIL TestAdd\nerror: the group run broke off, exit 137: out of memory" {
@@ -147,10 +150,20 @@ func TestKilledGroupRestoresTheFile(t *testing.T) {
 	f.unchanged(t)
 }
 
-// Someone changed the file besides the mutant: mut leaves it, says so, and gives a copy of the original.
+// Someone changed the file besides the mutant: mut leaves it, says so, and gives a copy of the original. The text of
+// another mutant is someone's edit too.
 func TestKilledGroupTellsOfAForeignEdit(t *testing.T) {
+	for name, script := range map[string]string{
+		"besides the mutant": "echo '" + groupMutant + "4'\nsed -i 's/a + b/a * b/' calc.go\necho '// theirs' >> calc.go\n",
+		"as another mutant":  "echo '" + groupMutant + "0'\nsed -i 's/a + b/a * b/' calc.go\n",
+	} {
+		t.Run(name, func(t *testing.T) { killedAfterForeignEdit(t, script) })
+	}
+}
+
+func killedAfterForeignEdit(t *testing.T, script string) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\nsed -i 's/a + b/a * b/' calc.go\necho '// theirs' >> calc.go\nexit 137\n")
+	f.graftScript(t, "echo '"+groupStarted+"'\n"+script+"exit 137\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
 	_, rest, told := strings.Cut(out, "calc.go changed during the run, not restored: ")
 	if code != 2 || !told {
@@ -160,7 +173,7 @@ func TestKilledGroupTellsOfAForeignEdit(t *testing.T) {
 	if saved, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(saved, f.original) {
 		t.Errorf("copy %s: %q, %v", copyPath, saved, err)
 	}
-	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "// theirs") {
+	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "a * b") {
 		t.Errorf("the file holds %q, %v", now, err)
 	}
 }
@@ -168,7 +181,7 @@ func TestKilledGroupTellsOfAForeignEdit(t *testing.T) {
 // The inner mut came to its end and restored the file; what is there now is the caller's, a mutant's text or not.
 func TestEndedGroupLeavesTheFileAlone(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\nsed -i 's/a + b/a * b/' calc.go\necho '"+groupDone+"{\"Done\":5}'\n")
+	f.graftScript(t, "echo '"+groupStarted+"'\necho '"+groupMutant+"4'\nsed -i 's/a + b/a * b/' calc.go\necho '"+groupDone+"{\"Done\":5}'\n")
 	if out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./..."); code != 0 || out != "" {
 		t.Errorf("got %d %q", code, out)
 	}

@@ -125,20 +125,20 @@ func (o *opts) withEnv(args []string) []string {
 
 type event struct{ Action, Package, ImportPath, Test, Output, FailedBuild string }
 type verdict struct {
-	text     string
-	code     int
-	killed   bool
-	memory   bool
-	failures []failure
+	Text     string
+	Code     int
+	Killed   bool
+	Memory   bool
+	Failures []failure
 }
 type failure struct {
-	packageName string
-	testName    string
-	output      string
+	PackageName string
+	TestName    string
+	Output      string
 }
 
 func verdictOf(text string, code int, killed bool) verdict {
-	return verdict{text: text, code: code, killed: killed}
+	return verdict{Text: text, Code: code, Killed: killed}
 }
 
 func main() {
@@ -365,17 +365,17 @@ func (r *runner) judge(edits []edit.Edit, more func(done int) bool) int {
 		}
 		v, line := mutant(r.graft, e, r.args, &r.baseline, r.sigc)
 		if r.many {
-			fmt.Fprintf(r.stdout, "%s:%d %s\n", e.Files[0], line, v.text)
+			fmt.Fprintf(r.stdout, "%s:%d %s\n", e.Files[0], line, v.Text)
 		} else {
-			fmt.Fprintln(r.stdout, v.text)
+			fmt.Fprintln(r.stdout, v.Text)
 		}
-		if v.killed && r.baseline != nil && len(r.baseline.failures) > 0 && !r.redNamed {
-			fmt.Fprintf(r.stdout, "fail without the mutant too: %s\n", failureNames(r.baseline.failures))
+		if v.Killed && r.baseline != nil && len(r.baseline.Failures) > 0 && !r.redNamed {
+			fmt.Fprintf(r.stdout, "fail without the mutant too: %s\n", failureNames(r.baseline.Failures))
 			r.redNamed = true
 		}
-		r.count(v.code)
-		r.survived = r.survived || strings.HasPrefix(v.text, "survived:")
-		if strings.Contains(v.text, "changed during the run") || strings.HasPrefix(v.text, "error: restore ") {
+		r.count(v.Code)
+		r.survived = r.survived || strings.HasPrefix(v.Text, "survived:")
+		if strings.Contains(v.Text, "changed during the run") || strings.HasPrefix(v.Text, "error: restore ") {
 			r.hadError, r.stopped = true, true
 		}
 	}
@@ -526,8 +526,8 @@ func mutant(graft graftCall, e edit.Edit, args []string, baseline **verdict, sig
 		return verdictOf("error: restore "+e.Files[0]+": "+err.Error(), 2, false), resultLine
 	}
 	restored = true
-	if result.code == exitInterrupt || result.code == exitTerminate || result.code == exitHangup {
-		return verdictOf(fmt.Sprintf("error: interrupted, %s restored", e.Files[0]), result.code, false), resultLine
+	if result.Code == exitInterrupt || result.Code == exitTerminate || result.Code == exitHangup {
+		return verdictOf(fmt.Sprintf("error: interrupted, %s restored", e.Files[0]), result.Code, false), resultLine
 	}
 	return baselineCheck(result, graft, args, baseline, sigc), resultLine
 }
@@ -582,7 +582,7 @@ func emergencyRestore(m *mutation, runStarted bool) error {
 	return restore(m.path, m.original, m.mode, m.mtime)
 }
 func baselineCheck(result verdict, graft graftCall, args []string, baseline **verdict, sigc <-chan os.Signal) verdict {
-	if !result.killed {
+	if !result.Killed {
 		return result
 	}
 	if *baseline == nil {
@@ -590,57 +590,57 @@ func baselineCheck(result verdict, graft graftCall, args []string, baseline **ve
 		*baseline = &b
 	}
 	b := **baseline
-	if b.code == exitInterrupt || b.code == exitTerminate || b.code == exitHangup {
-		return verdictOf(fmt.Sprintf("error: interrupted, source restored (%s)", signalName(b.code)), b.code, false)
+	if b.Code == exitInterrupt || b.Code == exitTerminate || b.Code == exitHangup {
+		return verdictOf(fmt.Sprintf("error: interrupted, source restored (%s)", signalName(b.Code)), b.Code, false)
 	}
-	if b.code == 2 || b.memory || result.memory && b.killed {
-		return verdictOf("error: fails without the mutant: "+b.text, 2, false)
+	if b.Code == 2 || b.Memory || result.Memory && b.Killed {
+		return verdictOf("error: fails without the mutant: "+b.Text, 2, false)
 	}
-	if result.memory {
-		if b.code == 1 {
+	if result.Memory {
+		if b.Code == 1 {
 			return result
 		}
-		return verdictOf("error: fails without the mutant: "+b.text, 2, false)
+		return verdictOf("error: fails without the mutant: "+b.Text, 2, false)
 	}
 	var novel []failure
-	for _, candidate := range result.failures {
-		if !hasFailure(b.failures, candidate) {
+	for _, candidate := range result.Failures {
+		if !hasFailure(b.Failures, candidate) {
 			novel = append(novel, candidate)
 		}
 	}
 	if len(novel) > 0 {
 		first := novel[0]
 		var text string
-		if first.testName != "" {
-			text = fmt.Sprintf("killed: FAIL %s (%s)", first.testName, first.packageName)
+		if first.TestName != "" {
+			text = fmt.Sprintf("killed: FAIL %s (%s)", first.TestName, first.PackageName)
 		} else {
-			message := first.output
+			message := first.Output
 			if message == "" {
 				message = "test process failed"
 			}
-			text = fmt.Sprintf("killed: FAIL %s: %s", first.packageName, message)
+			text = fmt.Sprintf("killed: FAIL %s: %s", first.PackageName, message)
 		}
 		if len(novel) > 1 {
 			text += fmt.Sprintf(" +%d more", len(novel)-1)
 		}
-		return verdict{text: text, killed: true, failures: novel}
+		return verdict{Text: text, Killed: true, Failures: novel}
 	}
-	return verdictOf("error: fails without the mutant: "+b.text, 2, false)
+	return verdictOf("error: fails without the mutant: "+b.Text, 2, false)
 }
 
 // failureNames lists the failed tests with their packages; a package without a failed test goes by its name.
 func failureNames(failures []failure) string {
 	tested := map[string]bool{}
 	for _, f := range failures {
-		tested[f.packageName] = tested[f.packageName] || f.testName != ""
+		tested[f.PackageName] = tested[f.PackageName] || f.TestName != ""
 	}
 	var names []string
 	for _, f := range failures {
 		switch {
-		case f.testName != "":
-			names = append(names, fmt.Sprintf("%s (%s)", f.testName, f.packageName))
-		case !tested[f.packageName]:
-			names = append(names, f.packageName)
+		case f.TestName != "":
+			names = append(names, fmt.Sprintf("%s (%s)", f.TestName, f.PackageName))
+		case !tested[f.PackageName]:
+			names = append(names, f.PackageName)
 		}
 	}
 	return strings.Join(names, ", ")
@@ -648,7 +648,7 @@ func failureNames(failures []failure) string {
 
 func hasFailure(failures []failure, want failure) bool {
 	for _, have := range failures {
-		if have.packageName == want.packageName && have.testName == want.testName {
+		if have.PackageName == want.PackageName && have.TestName == want.TestName {
 			return true
 		}
 	}
@@ -956,7 +956,7 @@ func classify(events []event, stderr string, exit int) verdict {
 		clean := strings.TrimPrefix(line, "graft: ")
 		// Только сообщения graft об убитых процессах: строку о размере потолка он пишет на каждом прогоне.
 		if strings.Contains(line, "hit its memory ceiling") || strings.Contains(line, "the kernel killed") {
-			return verdict{text: "killed: memory ceiling (" + strings.TrimSpace(clean) + ")", killed: true, memory: true}
+			return verdict{Text: "killed: memory ceiling (" + strings.TrimSpace(clean) + ")", Killed: true, Memory: true}
 		}
 	}
 	if len(s.buildOrder) > 0 {
@@ -971,19 +971,19 @@ func classify(events []event, stderr string, exit int) verdict {
 		failures := collectFailures(s)
 		first := failures[0]
 		var text string
-		if first.testName != "" {
-			text = fmt.Sprintf("killed: FAIL %s (%s)", first.testName, first.packageName)
+		if first.TestName != "" {
+			text = fmt.Sprintf("killed: FAIL %s (%s)", first.TestName, first.PackageName)
 		} else {
-			message := first.output
+			message := first.Output
 			if message == "" {
 				message = "test process failed"
 			}
-			text = fmt.Sprintf("killed: FAIL %s: %s", first.packageName, message)
+			text = fmt.Sprintf("killed: FAIL %s: %s", first.PackageName, message)
 		}
 		if len(failures) > 1 {
 			text += fmt.Sprintf(" +%d more", len(failures)-1)
 		}
-		return verdict{text: text, killed: true, failures: failures}
+		return verdict{Text: text, Killed: true, Failures: failures}
 	}
 	if exit == 125 || exit == 126 || exit == 127 {
 		last := ""
@@ -1078,7 +1078,7 @@ func collectFailures(s testSummary) []failure {
 		key := p + "\x00" + name
 		if !seen[key] {
 			seen[key] = true
-			failures = append(failures, failure{packageName: p, testName: name})
+			failures = append(failures, failure{PackageName: p, TestName: name})
 		}
 	}
 	for _, e := range s.packageFails {
@@ -1095,7 +1095,7 @@ func collectFailures(s testSummary) []failure {
 		if lines := s.outputs[p]; len(lines) > 0 {
 			message = lines[0]
 		}
-		failures = append(failures, failure{packageName: p, output: message})
+		failures = append(failures, failure{PackageName: p, Output: message})
 	}
 	return failures
 }

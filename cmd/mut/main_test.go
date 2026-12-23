@@ -271,7 +271,7 @@ func TestBuildFailedWordsInTestOutput(t *testing.T) {
 func TestBuildFailedByWords(t *testing.T) {
 	for _, words := range []string{"[build failed]", "[setup failed]"} {
 		events := []event{{Action: "output", Package: "x", Output: "FAIL\tx " + words + "\n"}, {Action: "fail", Package: "x"}}
-		if v := classify(events, "", 1); v.code != 2 || !strings.Contains(v.text, "build failed") {
+		if v := classify(events, "", 1); v.Code != 2 || !strings.Contains(v.Text, "build failed") {
 			t.Errorf("%s: %+v", words, v)
 		}
 	}
@@ -334,11 +334,11 @@ func TestRefusedRunShowsReason(t *testing.T) {
 		}
 		f.unchanged(t)
 	}
-	if v := classify(nil, "graft: exec: heavy\ngraft: no such profile\n", 2); v.code != 2 || !strings.Contains(v.text, "no such profile") {
+	if v := classify(nil, "graft: exec: heavy\ngraft: no such profile\n", 2); v.Code != 2 || !strings.Contains(v.Text, "no such profile") {
 		t.Errorf("refused by graft: %+v", v)
 	}
 	// what go says before the reason does not hide it
-	if v := classify(nil, strings.Repeat("go: downloading x v1.0.0\n", 9)+"go: x v1.0.0: checksum mismatch\n", 1); !strings.Contains(v.text, "checksum mismatch") {
+	if v := classify(nil, strings.Repeat("go: downloading x v1.0.0\n", 9)+"go: x v1.0.0: checksum mismatch\n", 1); !strings.Contains(v.Text, "checksum mismatch") {
 		t.Errorf("a reason after other lines: %+v", v)
 	}
 }
@@ -410,7 +410,7 @@ func TestFailsWithoutMutant(t *testing.T) {
 	f.unchanged(t)
 }
 func TestFailureNames(t *testing.T) {
-	got := failureNames([]failure{{packageName: "a", testName: "TestOne"}, {packageName: "a"}, {packageName: "b"}, {packageName: "a", testName: "TestTwo"}})
+	got := failureNames([]failure{{PackageName: "a", TestName: "TestOne"}, {PackageName: "a"}, {PackageName: "b"}, {PackageName: "a", TestName: "TestTwo"}})
 	if want := "TestOne (a), b, TestTwo (a)"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -494,7 +494,7 @@ func TestSignalWaitsForGraftButNotItsDetachedChild(t *testing.T) {
 		signal.Notify(signals, syscall.SIGTERM)
 		defer signal.Stop(signals)
 		verdict := runTests(graftCall{argv: []string{os.Getenv("MUT_FAKE_GRAFT")}}, []string{"./..."}, signals)
-		os.Exit(verdict.code)
+		os.Exit(verdict.Code)
 	}
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
@@ -566,7 +566,7 @@ func TestSignalAfterInterruptReachesGraft(t *testing.T) {
 	signals <- syscall.SIGTERM
 	select {
 	case got := <-result:
-		if got.code != 130 || !strings.Contains(got.text, "interrupted") {
+		if got.Code != 130 || !strings.Contains(got.Text, "interrupted") {
 			t.Fatalf("verdict %+v", got)
 		}
 	case <-time.After(5 * time.Second):
