@@ -340,6 +340,79 @@ func TestAReopenedBlockerKeepsTheWaitUntilClosedAgain(t *testing.T) {
 	}
 }
 
+// A hand-written header may name what is no ticket: it neither holds the wait nor fails it.
+// A ticket of another project moved to a tracker is found by the short name too.
+func TestABlockerThatIsNoTicketDoesNotHoldTheWait(t *testing.T) {
+	for _, c := range []struct {
+		ref   string
+		wakes bool
+	}{
+		{"p2/ghost", true},
+		{"nowhere/ghost", true},
+		{"ответ заказчика", true},
+		{"ABC-7 https://tracker.example/ABC-7", true},
+		{"p2/moved", false},
+		{"git/p2/moved", false},
+	} {
+		t.Run(c.ref, func(t *testing.T) {
+			q := newUnblockQueue(t)
+			q.ticket(q.dir, "other-job", "в работе")
+			q.waiting("waiter", "после other-job\nЗаблокирован: "+c.ref)
+			ledger := `{"slug":"moved","stem":"20260101-1000-MED-moved","key":"ABC-8","url":"https://tracker.example/ABC-8"}` + "\n"
+			if err := os.WriteFile(filepath.Join(q.home, "git", "p2", "docs", "tasks", ".transferred.jsonl"), []byte(ledger), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			q.done("other-job")
+			if got := q.wakes("waiter"); got != c.wakes {
+				t.Fatalf("wakes = %v, want %v", got, c.wakes)
+			}
+		})
+	}
+}
+
+// A blocker opened again or moved to a tracker holds the wait whatever other ticket its text names;
+// a date that has come still wakes it.
+func TestAHoldingBlockerOutweighsAClosedTicketNamedInTheText(t *testing.T) {
+	move := func(q unblockQueue) {
+		if err := os.WriteFile(filepath.Join(q.dir, ".transferred.jsonl"), []byte(`{"slug":"first-job","stem":"20260101-1000-MED-first-job","key":"ABC-7","url":"https://tracker.example/ABC-7"}`+"\n"), 0o644); err != nil {
+			q.t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(q.dir, "20260101-1000-MED-first-job.md")); err != nil {
+			q.t.Fatal(err)
+		}
+	}
+	reopen := func(q unblockQueue) {
+		q.done("first-job")
+		q.run("start", "first-job", "--reopen")
+	}
+	for _, c := range []struct {
+		state string
+		off   func(q unblockQueue)
+		wakes []bool // by the texts below
+	}{
+		{"open", func(unblockQueue) {}, []bool{false, false, false, true}},
+		{"reopened", reopen, []bool{false, false, false, true}},
+		{"transferred", move, []bool{false, false, false, true}},
+		{"closed", func(q unblockQueue) { q.done("first-job") }, []bool{true, true, true, true}},
+		{"unlinked", func(q unblockQueue) { q.run("set", "first-job", "--unblocks", "waiter") }, []bool{true, true, false, true}},
+	} {
+		for i, until := range []string{"проверки", "после other-job", "после first-job и other-job", "2026-01-02 12:00 или после other-job"} {
+			t.Run(c.state+"/"+until, func(t *testing.T) {
+				q := newUnblockQueue(t)
+				q.ticket(q.dir, "first-job", "в работе")
+				q.ticket(q.dir, "other-job", "в работе")
+				q.waiting("waiter", until)
+				q.run("set", "first-job", "--blocks", "waiter")
+				c.off(q)
+				q.done("other-job")
+				if got := q.wakes("waiter"); got != c.wakes[i] {
+					t.Fatalf("wakes = %v, want %v", got, c.wakes[i])
+				}
+			})
+		}
+	}
+}
+
 func TestADeletedOrArchivedBlockerStillWakes(t *testing.T) {
 	for _, archived := range []bool{false, true} {
 		q := newUnblockQueue(t)

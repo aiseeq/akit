@@ -201,7 +201,7 @@ func readTransferLedger(dir string) ([]transferRecord, error) {
 		}
 		var row transferRecord
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("invalid transfer ledger: %w", err)
+			return nil, fmt.Errorf("invalid transfer ledger %s: %w", path, err)
 		}
 		rows = append(rows, row)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,17 +56,15 @@ func taskGoneBlockers(t task) (closed, unlinked []string) {
 // removedBlockerTriggers names the blockers that left the header when that ends the wait.
 // A blocker reopened since does not, though its link is not restored, and a blocker
 // in an external tracker holds it. A date still ahead does not: whichever comes first wakes.
+// held says that such a blocker still holds the wait, whatever else its text names.
 // It leaves out the tickets that named holds by path and adds its own there.
-func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, named map[string]bool) ([]string, error) {
+func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, named map[string]bool) (triggers []string, held bool, err error) {
 	closed, unlinked := taskGoneBlockers(t)
-	if len(closed) == 0 && len(unlinked) == 0 {
-		return nil, nil
-	}
 	keys := slices.Clone(closed) // the path of a ticket, or its name when the queue no longer holds it
 	for i, ref := range closed {
 		refProject, id, ok, err := waitReferenceTargetErrUsing(project, ref, index.resolveProject)
 		if err != nil {
-			return nil, fmt.Errorf("%q: %w", ref, err)
+			return nil, false, fmt.Errorf("%q: %w", ref, err)
 		}
 		if !ok {
 			continue
@@ -73,10 +72,10 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 		// A reopened ticket is never in the archive.
 		linked, ok, err := index.lookupActive(refProject, id)
 		if err != nil {
-			return nil, fmt.Errorf("%q: %w", ref, err)
+			return nil, false, fmt.Errorf("%q: %w", ref, err)
 		}
 		if ok && !taskstate.ClosedStatus(linked.status) {
-			return nil, nil
+			return nil, true, nil
 		}
 		if ok {
 			keys[i] = linked.path
@@ -85,13 +84,12 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 	for _, ref := range taskBlockedBy(t) {
 		transferred, err := transferredBlocker(project, ref, index)
 		if err != nil {
-			return nil, fmt.Errorf("%q: %w", ref, err)
+			return nil, false, fmt.Errorf("%q: %w", ref, err)
 		}
 		if transferred {
-			return nil, nil
+			return nil, true, nil
 		}
 	}
-	triggers := make([]string, 0, len(closed)+len(unlinked))
 	for i, ref := range closed {
 		if key := keys[i]; !named[key] {
 			named[key] = true
@@ -103,21 +101,22 @@ func removedBlockerTriggers(t task, project string, index *waitReferenceIndex, n
 			triggers = append(triggers, trigger)
 		}
 	}
-	return triggers, nil
+	return triggers, false, nil
 }
 
 func transferredBlocker(project, ref string, index *waitReferenceIndex) (bool, error) {
 	if _, ok, err := lookupWaitReferenceErr(project, ref, index); err != nil || ok {
 		return false, err
 	}
-	dir, id, err := referenceLocation(project, ref)
+	// By the rules of the lookup above: what it does not take for a ticket was not moved either.
+	refProject, id, ok, err := waitReferenceTargetErrUsing(project, ref, index.resolveProject)
+	if err != nil || !ok {
+		return false, err
+	}
+	rows, err := readTransferLedger(filepath.Join(refProject, "docs", "tasks"))
 	if err != nil {
 		return false, err
 	}
-	rows, err := readTransferLedger(dir)
-	if err != nil {
-		return false, err
-	}
-	_, ok := transferredRecord(rows, id)
-	return ok, nil
+	_, moved := transferredRecord(rows, id)
+	return moved, nil
 }

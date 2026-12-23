@@ -5325,8 +5325,8 @@ func waitTriggersErr(t task) ([]string, error) {
 			}
 		}
 	}
-	gone, err := removedBlockerTriggers(t, project, index, named)
-	if err != nil {
+	gone, held, err := removedBlockerTriggers(t, project, index, named)
+	if err != nil || held {
 		return nil, err
 	}
 	found = append(found, gone...)
