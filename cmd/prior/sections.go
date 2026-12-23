@@ -266,7 +266,9 @@ func syncCards(w io.Writer, inventory string) {
 		return
 	}
 	stamp, started := cachePath(cardSyncStamp), time.Now()
-	if cardsSynced(stamp, info, started) {
+	synced, err := cardsSynced(stamp, info, started)
+	logCacheError(err)
+	if synced {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), inventoryWait)
@@ -289,16 +291,16 @@ func syncCards(w io.Writer, inventory string) {
 }
 
 // cardsSynced — прошлая сверка прошла без замечаний меньше cardSyncEvery назад и сделана этой же программой.
-func cardsSynced(stamp string, inventory os.FileInfo, now time.Time) bool {
+func cardsSynced(stamp string, inventory os.FileInfo, now time.Time) (bool, error) {
 	last, err := os.Stat(stamp)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			logCacheError(err)
-		}
-		return false
+		return false, fmt.Errorf("read the stamp of the card sync: %w", err)
 	}
 	age := now.Sub(last.ModTime())
-	return age >= 0 && age < cardSyncEvery && inventory.ModTime().Before(last.ModTime())
+	return age >= 0 && age < cardSyncEvery && inventory.ModTime().Before(last.ModTime()), nil
 }
 
 // stampCardSync ставит метку временем начала сверки: правка источника во время неё могла в сверку не попасть.
