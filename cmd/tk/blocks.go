@@ -209,17 +209,20 @@ func rootTicketHint(raw string) string {
 	if strings.Contains(raw, "/") {
 		return ""
 	}
-	var refs []string
+	var hint strings.Builder
 	for _, root := range rootNames {
-		ref := root + "/" + raw
-		if _, path, err := linkedPath("", ref); err == nil && path != "" {
-			refs = append(refs, ref)
+		folders, err := rootReferenceFolders(root)
+		if err == nil && len(folders) == 1 { // of several folders the reference would name none
+			_, err = findWithArchive(filepath.Join(folders[0], "docs", "tasks"), raw)
+			if err == nil {
+				fmt.Fprintf(&hint, "; there is %s/%s", root, raw)
+			}
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(&hint, "; %s/%s not checked: %v", root, raw, err)
 		}
 	}
-	if len(refs) == 0 {
-		return ""
-	}
-	return "; there is " + strings.Join(refs, ", ")
+	return hint.String()
 }
 
 func resolveBlockLocation(o options, raw string) (string, string, string, string, error) {

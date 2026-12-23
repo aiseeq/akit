@@ -657,18 +657,23 @@ func draftPath(d draft) (string, error) {
 }
 
 // useDraftFile takes the kept draft that --text has named as the file of this run, so that an edit does not leave a
-// copy at each check. A folder that cannot be used is reported by save.
-func (d *draft) useDraftFile(o options) {
+// copy at each check.
+func (d *draft) useDraftFile(o options) error {
 	if o.textPath == "" {
-		return
+		return nil
 	}
 	dir, err := stateDir("drafts")
 	if err != nil {
-		return
+		return err
 	}
-	if path, err := filepath.Abs(o.textPath); err == nil && filepath.Dir(path) == dir {
+	path, err := filepath.Abs(o.textPath)
+	if err != nil {
+		return fmt.Errorf("find the draft file: %w", err)
+	}
+	if filepath.Dir(path) == dir {
 		d.file, d.written = path, o.text
 	}
+	return nil
 }
 
 // save puts the text into its file; a file that is there has this text or a newer edit of the author.
@@ -818,7 +823,9 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		return fail(errout, err)
 	}
 	d := newDraft(dir, main, o.id, body)
-	d.useDraftFile(o)
+	if err := d.useDraftFile(o); err != nil {
+		fmt.Fprintf(errout, "tk: %v\n", err) // the draft goes on without the file
+	}
 	if o.despite != "" {
 		return createDespite(d, o, errout, create)
 	}
