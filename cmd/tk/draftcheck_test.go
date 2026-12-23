@@ -498,7 +498,7 @@ func TestDraftHashFollowsTheStatementOnly(t *testing.T) {
 
 func TestJournalOfChecksKeepsTheRemarks(t *testing.T) {
 	answer, err := parseDraftAnswer([]byte(`{"verdict":"fix+question","remarks":[` +
-		`{"kind":"fix","reason":"premise","text":"the file\\nis gone","source":"a.go:7"},{"kind":"question","text":"WHICH","to":"user"}]}`))
+		`{"kind":"fix","reason":"premise","text":"the file\nis gone","source":"a.go:7"},{"kind":"question","text":"WHICH","to":"user"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
