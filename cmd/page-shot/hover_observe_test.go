@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chromedp/chromedp"
 )
 
 const themedHoverStyle = `<style>:root{background:#fff;color:#111;font:14px sans-serif}@media(prefers-color-scheme:dark){:root{background:#111;color:#eee}}</style>`
@@ -16,6 +18,32 @@ func checkHoverPage(t *testing.T, name, page, theme string) []hoverWarning {
 	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
 	defer cancel()
 	warnings, _, err := checkHoverBubbles(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return warnings
+}
+
+// checkHoverPageUpTo is checkHoverPage that ends with the candidate that matches selector: the hovers after it can only
+// add findings, and a page of many cells has up to maxHoverCandidates of them. No such candidate fails the test.
+func checkHoverPageUpTo(t *testing.T, name, page, theme, selector string) []hoverWarning {
+	t.Helper()
+	browser := newLayoutTestBrowser(t)
+	path := writeLayoutTestPage(t, name, page)
+	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
+	defer cancel()
+	candidates, err := findHoverCandidates(ctx, theme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(`window.__pageShotHover.nodes.findIndex(el=>el.matches(%q))`, selector)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last < 0 || last >= len(candidates) {
+		t.Fatalf("%s is not among the %d hover candidates", selector, len(candidates))
+	}
+	warnings, _, err := scanHoverCandidates(ctx, theme, 600, filepath.Join(t.TempDir(), "frame.png"), candidates[:last+1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +66,7 @@ func TestDelegatingContainerCellWithTooltipIsHovered(t *testing.T) {
 				cells = marked
 			}
 			page := `<!doctype html>` + themedHoverStyle + `<div id=root>` + cells + tc.tipCell + `</div><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>root.addEventListener('pointerover',e=>{if(e.target.matches('` + tc.match + `')){p.textContent='delegated light tip';p.style.opacity=1}else p.style.opacity=0})</script>`
-			warnings := checkHoverPage(t, "root-delegate", page, "dark")
+			warnings := checkHoverPageUpTo(t, "root-delegate", page, "dark", tc.match)
 			if warningWithText(warnings, "delegated light tip") == nil {
 				t.Fatalf("the one cell of 300 with a tooltip must be among the hovered candidates: %#v", warnings)
 			}
@@ -83,7 +111,7 @@ func TestCellPickedByItsOwnClassIsHovered(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			page := `<!doctype html>` + themedHoverStyle + `<div id=root>` + cells.String() + `</div><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>root.addEventListener('pointerover',e=>{if(e.target.matches('.c-41')){p.textContent='delegated light tip';p.style.opacity=1}else p.style.opacity=0})</script>`
-			warnings := checkHoverPage(t, "own-class", page, "dark")
+			warnings := checkHoverPageUpTo(t, "own-class", page, "dark", ".c-41")
 			if warningWithText(warnings, "delegated light tip") == nil {
 				t.Fatalf("the cell the handler picks by its own class must be among the hovered candidates: %#v", warnings)
 			}

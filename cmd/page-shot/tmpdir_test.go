@@ -37,7 +37,7 @@ func runInTmpdir(t *testing.T, n int) []string {
 	t.Setenv("TMPDIR", tmp)
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
-	os.Args = []string{"page-shot", "--element", "p", "--out", out, page}
+	os.Args = []string{"page-shot", "--at", "0s", "--element", "p", "--out", out, page}
 	if err := run(); err != nil {
 		t.Fatalf("TMPDIR of %d bytes: %v", n, err)
 	}

@@ -16,41 +16,33 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser checks run in graft test-heavy")
 	}
+	// One run checks several states where it can: each state shows a text of its own, and the report must name them all.
 	cases := []struct {
-		name string
-		page string
-		args []string
+		name  string
+		page  string
+		args  []string
+		texts []string
 	}{
 		{
-			// The font is gone 4s after the page starts: the first moment sees it on a slow machine too, the last never.
-			name: "earlier --at moment",
-			page: `<!doctype html><meta charset=utf-8><style>body{font-family:"Golos Text",sans-serif}</style><p id=early style="font-family:Georgia">early moment</p><script>window.Gazette={};setTimeout(()=>{early.style.fontFamily='"Golos Text"'},4000)</script>`,
-			args: []string{"--at", "0s,4500ms"},
+			// The font of the first text is gone 4s after the page starts: the first moment sees it on a slow machine too,
+			// the last never. The windows are lower than 1000 px, so the other two show only at the full height.
+			name:  "earlier --at moment, full height by min-height query and by resize event",
+			page:  `<!doctype html><meta charset=utf-8><style>html,body{margin:0}body{min-height:1400px;font-family:"Golos Text",sans-serif}#early{font-family:Georgia}#tall,#resized{display:none;font-family:Georgia}@media (min-height:1000px){#tall{display:block}}</style><p id=early>early moment</p><p id=tall>revealed by query</p><p id=resized>revealed by event</p><script>window.Gazette={};setTimeout(()=>{early.style.fontFamily='"Golos Text"'},4000);addEventListener('resize',()=>{resized.style.display='block'})</script>`,
+			args:  []string{"--at", "0s,4500ms"},
+			texts: []string{"early moment", "revealed by query", "revealed by event"},
 		},
 		{
-			name: "full height, min-height query",
-			page: `<!doctype html><style>html,body{margin:0}body{min-height:1400px;font-family:"Golos Text",sans-serif}#late{display:none;font-family:Georgia}@media (min-height:1000px){#late{display:block}}</style><script>window.Gazette={}</script><p id=late>revealed on resize</p>`,
-			args: []string{"--at", "0s"},
+			name:  "hover bubble",
+			page:  `<!doctype html><meta charset=utf-8><style>body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='bubble text<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
+			args:  []string{"--at", "0s"},
+			texts: []string{"bubble text"},
 		},
 		{
-			name: "full height, resize event",
-			page: `<!doctype html><style>html,body{margin:0}body{min-height:1400px;font-family:"Golos Text",sans-serif}#late{display:none;font-family:Georgia}</style><script>window.Gazette={};addEventListener('resize',()=>{late.style.display='block'})</script><p id=late>revealed on resize</p>`,
-			args: []string{"--at", "0s"},
-		},
-		{
-			name: "dark theme",
-			page: `<!doctype html><meta charset=utf-8><style>body{font-family:"Golos Text",sans-serif}@media(prefers-color-scheme:dark){body{color-scheme:dark}#dark{font-family:Georgia}}</style><p id=dark>dark only</p><script>window.Gazette={}</script>`,
-			args: []string{"--at", "0s"},
-		},
-		{
-			name: "hover bubble",
-			page: `<!doctype html><meta charset=utf-8><style>body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
-			args: []string{"--at", "0s"},
-		},
-		{
-			name: "hover bubble in the dark theme",
-			page: `<!doctype html><meta charset=utf-8><style>@media(prefers-color-scheme:dark){body{color-scheme:dark}}body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
-			args: []string{"--at", "0s"},
+			// The hover hides the first text, so that the frames before it are the only ones to show it.
+			name:  "dark theme, hover bubble in it",
+			page:  `<!doctype html><meta charset=utf-8><style>body,button{font:16px "Golos Text"}@media(prefers-color-scheme:dark){body{color-scheme:dark}#dark{font-family:Georgia}}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><p id=dark>dark only</p><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{dark.hidden=true;tip.innerHTML='bubble text<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
+			args:  []string{"--at", "0s"},
+			texts: []string{"dark only", "bubble text"},
 		},
 	}
 
@@ -74,6 +66,12 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 			}
 			if !strings.Contains(stderr.String(), "шрифт вне набора") || !strings.Contains(stderr.String(), "Georgia") {
 				t.Fatalf("missing font finding in stderr: %q", stderr.String())
+			}
+			// The quote starts the text of a font finding; the warning about the bubble itself has it in other quotes.
+			for _, text := range tc.texts {
+				if !strings.Contains(stderr.String(), `"`+text) {
+					t.Errorf("no font finding for %q in stderr: %q", text, stderr.String())
+				}
 			}
 		})
 	}

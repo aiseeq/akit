@@ -302,19 +302,12 @@ body{font-family:"Golos Text",sans-serif}.sc{height:100px;overflow-y:auto}.item{
 
 func TestBodyScrollerDocumentWidthIncludesViewport(t *testing.T) {
 	browserCtx := newLayoutTestBrowser(t)
-	path := filepath.Join(t.TempDir(), "body-scroll-wide-viewport.html")
 	page := `<!doctype html><html><head><style>
 body{font-family:"Golos Text",sans-serif;font-size:16px}
 html{overflow:hidden}body{margin:0;width:300px;overflow-x:auto}.wide{width:1000px;height:40px}.ab{position:absolute;left:1000px;top:60px;font-family:Georgia}
 </style></head><body><p>Top</p><div class=wide></div><span class=ab>abs on screen right of body</span></body></html>`
-	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+	tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, "body-scroll-wide-viewport", page), 1440, 900)
 	defer cancelTab()
-	if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(1440, 900), chromedp.Navigate("file://"+path)); err != nil {
-		t.Fatal(err)
-	}
 	res, err := checkFonts(tabCtx)
 	if err != nil {
 		t.Fatal(err)
@@ -326,20 +319,13 @@ html{overflow:hidden}body{margin:0;width:300px;overflow-x:auto}.wide{width:1000p
 
 func TestLegacyBoxNegativeScrollRange(t *testing.T) {
 	browserCtx := newLayoutTestBrowser(t)
-	path := filepath.Join(t.TempDir(), "legacy-box-negative-scroll.html")
 	page := `<!doctype html><html><head><style>
 body{font-family:"Golos Text",sans-serif;font-size:16px}
 .sc{display:-webkit-box;overflow-x:auto;width:300px;height:60px}.it{width:120px;height:40px;flex:none}
 .g{font-family:Georgia}.sc{-webkit-box-orient:horizontal;-webkit-box-direction:reverse}
 </style></head><body><div class=sc id=s><div class=it>1</div><div class=it>2</div><div class=it>3</div><div class="it g" id=t>item 4</div><div class=it>5</div><div class=it>6</div><div class=it>7</div><div class=it>last</div></div><script>s.scrollLeft=-300</script></body></html>`
-	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+	tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, "legacy-box-negative-scroll", page), 800, 600)
 	defer cancelTab()
-	if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
-		t.Fatal(err)
-	}
 	state, err := chromedp.Run(tabCtx, chromedp.Evaluate[string](`JSON.stringify([s.scrollLeft,s.scrollWidth,s.clientWidth,getComputedStyle(s).display,t.getBoundingClientRect().left,t.getBoundingClientRect().right])`))
 	if err != nil {
 		t.Fatal(err)
@@ -369,15 +355,8 @@ func TestDocumentScrollDimensionsIncludeBothRoots(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), tc.name+".html")
-			if err := os.WriteFile(path, []byte(tc.page), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+			tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, tc.name, tc.page), 800, 600)
 			defer cancelTab()
-			if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
-				t.Fatal(err)
-			}
 			res, err := checkFonts(tabCtx)
 			if err != nil {
 				t.Fatal(err)
