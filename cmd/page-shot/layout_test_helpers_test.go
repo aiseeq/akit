@@ -61,6 +61,9 @@ type layoutTestCase struct {
 	contains   string
 }
 
+// removedAtExit are the folders that go after the last test of the package.
+var removedAtExit []string
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if sharedTestCancel != nil {
@@ -68,7 +71,9 @@ func TestMain(m *testing.M) {
 		sharedAllocCancel()
 		sharedRootCancel()
 	}
-	removeChromeTmp(sharedChromeTmp)
+	for _, dir := range append(removedAtExit, sharedChromeTmp) {
+		removeChromeTmp(dir)
+	}
 	os.Exit(code)
 }
 

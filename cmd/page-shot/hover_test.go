@@ -632,7 +632,8 @@ func writeLayoutTestPage(t *testing.T, name, html string) string {
 func newLayoutTestTab(t *testing.T, browserCtx context.Context, path string, width, height int64) (context.Context, context.CancelFunc) {
 	t.Helper()
 	tab := takeTestTab(browserCtx)
-	// What a page does not take with it when the tab leaves it: the emulated theme and the place of the mouse.
+	// The emulated theme and the place of the mouse stay when the tab leaves a page. So do window.name and
+	// sessionStorage, which are not reset: no test page uses them.
 	err := setColorScheme(tab.ctx, "")
 	if err == nil {
 		err = chromedp.Do(tab.ctx, chromedp.MouseEvent(chromedp.MouseMoved, 0, 0), chromedp.EmulateViewport(width, height), chromedp.Navigate("file://"+path))
