@@ -327,59 +327,82 @@ func TestWorktimeKeySearchProperty(t *testing.T) {
 	if testing.Short() {
 		t.Skip("property check runs in graft test-heavy")
 	}
+	t.Parallel()
+	const files, group = 4000, 250
+	var matches atomic.Int32
+	t.Run("files", func(t *testing.T) { // returns when all its groups are done
+		for first := 0; first < files; first += group {
+			t.Run(strconv.Itoa(first), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				for n := first; n < first+group; n++ {
+					matches.Add(worktimeKeyFile(t, dir, n))
+				}
+			})
+		}
+	})
+	if n := matches.Load(); n < files {
+		t.Fatalf("%d matches in %d files: the keys hardly match anything", n, files)
+	}
+}
+
+// worktimeKeyFile checks four keys against the events of file n and returns how many matches they have.
+func worktimeKeyFile(t *testing.T, dir string, n int) (matches int32) {
 	const seed = 20261025
-	files, matches := 4000, 0
-	dir := t.TempDir()
-	for n := range files {
-		r := rand.New(rand.NewPCG(seed, uint64(n)))
-		codex := n%3 == 0
-		name := keyClaude
-		if codex {
-			name = keyCodex
+	r := rand.New(rand.NewPCG(seed, uint64(n)))
+	codex := n%3 == 0
+	name := keyClaude
+	if codex {
+		name = keyCodex
+	}
+	path := filepath.Join(dir, name)
+	var lines []string
+	for i := range 6 {
+		lines = append(lines, keyRecord(r, codex, time.Date(2026, 10, 10+i, 10, 0, 0, 0, time.UTC), func() string { return keyText(r) }))
+	}
+	writeWorkFile(t, path, lines)
+	var hays []string
+	if _, err := transcript.Read(path, nil, func(ev transcript.Event) {
+		if slices.Contains(worktimeKeyRoleList, ev.Role) {
+			hays = append(hays, ev.Who+" "+ev.Shown())
 		}
-		path := filepath.Join(dir, name)
-		var lines []string
-		for i := range 6 {
-			lines = append(lines, keyRecord(r, codex, time.Date(2026, 10, 10+i, 10, 0, 0, 0, time.UTC), func() string { return keyText(r) }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		key := keyOf(r, hays)
+		pattern := "(?i)" + worktimePattern(key)
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			t.Fatalf("key %q: %v", key, err)
 		}
-		writeWorkFile(t, path, lines)
-		var hays []string
-		if _, err := transcript.Read(path, nil, func(ev transcript.Event) {
-			if slices.Contains(worktimeKeyRoleList, ev.Role) {
-				hays = append(hays, ev.Who+" "+ev.Shown())
-			}
-		}); err != nil {
+		cond, params, err := worktimeCondition(key)
+		if err != nil {
 			t.Fatal(err)
 		}
-		for range 4 {
-			key := keyOf(r, hays)
-			re, err := regexp.Compile("(?i)" + worktimePattern(key))
-			if err != nil {
-				t.Fatalf("key %q: %v", key, err)
+		prefilter := serverPrefilter(t, cond, func(name string) string { return params[name] })
+		grep := tsvUnescape(params["grep"])
+		serverMatch := func(text string) bool { return re2Match(grep, text) }
+		if grep == "(?-s)"+pattern {
+			// (?-s) only takes the default of the server back: this is the regexp above, and compiling its classes
+			// once more is most of the time of the test
+			serverMatch = re.MatchString
+		}
+		for _, text := range hays {
+			match := re.MatchString(text)
+			if match {
+				matches++
 			}
-			cond, params, err := worktimeCondition(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			param := func(name string) string { return params[name] }
-			for _, text := range hays {
-				match := re.MatchString(text)
-				if match {
-					matches++
-				}
-				got := hayPrefilterHolds(t, cond, lowerUTF8(text), param) && re2Match(tsvUnescape(params["grep"]), text)
-				if got != match {
-					t.Errorf("key %q: database=%v for %q, regexp=%v (%s %v)", key, got, text, match, cond, params)
-				}
+			got := prefilter(lowerUTF8(text)) && serverMatch(text)
+			if got != match {
+				t.Errorf("key %q: database=%v for %q, regexp=%v (%s %v)", key, got, text, match, cond, params)
 			}
 		}
-		if t.Failed() {
-			t.Fatalf("seed %d, file %d", seed, n)
-		}
 	}
-	if matches < files {
-		t.Fatalf("%d matches in %d files: the keys hardly match anything", matches, files)
+	if t.Failed() {
+		t.Fatalf("seed %d, file %d", seed, n)
 	}
+	return matches
 }
 
 // Each record has its own day. Each matching day contributes a rounded quarter hour.

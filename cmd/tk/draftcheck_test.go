@@ -9,11 +9,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 const (
@@ -907,6 +910,13 @@ func TestAnswerCountsWhileAChildHoldsTheOutput(t *testing.T) {
 	w.wantIn(w.ticket("task"), markPublish)
 	if spent := time.Since(started); spent > 10*time.Second {
 		t.Fatalf("the check took %s", spent)
+	}
+	data, err := os.ReadFile(filepath.Join(w.home, "child"))
+	w.must(err)
+	child, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	w.must(err)
+	if stat, err := proc.ReadStat("/proc", child); err == nil && !stat.Ended() {
+		t.Fatalf("the child %d of the check outlives it: %+v", child, stat)
 	}
 	w.answer("half {")
 	w.create(0, "torn")

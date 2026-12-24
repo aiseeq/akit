@@ -37,6 +37,12 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("XDG_CONFIG_HOME", config); err != nil {
 		panic(err)
 	}
+	// The commits of the tests start no housekeeping of their repositories, which live for a second.
+	for name, value := range map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"} {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
+	}
 	code := m.Run()
 	if err := os.RemoveAll(config); err != nil {
 		panic(err)
@@ -1786,8 +1792,8 @@ func TestPlanTimeoutFlag(t *testing.T) {
 func TestPlanItemStopsLeftoverChild(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 3 & echo $! >pid; echo first >&2"}, 5*time.Second, io.Discard)
-	if elapsed := time.Since(start); elapsed > 2*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
+	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 60 & echo $! >pid; echo first >&2"}, 50*time.Second, io.Discard)
+	if elapsed := time.Since(start); elapsed > 30*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
 		t.Fatalf("leftover child: %v %#v", elapsed, result)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "pid"))

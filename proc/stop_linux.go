@@ -53,6 +53,11 @@ func StopChildGroup(cmd *exec.Cmd, grace time.Duration, sig syscall.Signal) (Sto
 	}
 	self := os.Getpid()
 	beforeStopChildGroupTree(pid)
+	if errors.Is(unix.Kill(pid, 0), unix.ESRCH) && errors.Is(unix.Kill(-pid, 0), unix.ESRCH) {
+		// Neither the command nor a member of its group is left, not even a zombie: the scans of /proc, which read
+		// every process of the machine, would find nobody.
+		return StopResult{AlreadyExited: true}, nil
+	}
 	initial, err := discoverCommandTargets("/proc", self, pid)
 	if err != nil {
 		return StopResult{}, err

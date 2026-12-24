@@ -118,7 +118,7 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if i > 0 {
 				out.WriteByte('\t')
 			}
-			out.WriteString(tsvEscape(fmt.Sprint(v)))
+			out.WriteString(serverEscape.Replace(fmt.Sprint(v)))
 		}
 		out.WriteByte('\n')
 	}

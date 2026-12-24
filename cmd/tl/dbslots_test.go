@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -28,6 +29,9 @@ import (
 // It also takes the state of the user's own HOME away: a parallel test cannot set the environment, so what tl looks up
 // by it (the half mode of the machine) comes from the empty home here, and the loader state from the home of the test.
 func TestMain(m *testing.M) {
+	// The live heap is small, and by default up to half of the CPU time goes to its collections.
+	debug.SetGCPercent(400)
+	debug.SetMemoryLimit(512 << 20) // past it the collector works as often as it has to
 	dbWaitPause = time.Millisecond
 	const shared = "TL_TEST_IDLE_PROC" // a test process started by a test may be killed: the directory is its parent's
 	if dir := os.Getenv(shared); dir != "" {

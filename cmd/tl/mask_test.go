@@ -300,12 +300,13 @@ func TestTruncatedLineMasksKeyFirst(t *testing.T) {
 	if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	probeServe(t, &e, []string{filepath.Join(filepath.Dir(path), sessionID+".jsonl"), path}, nil)
 	for width := 6; width <= 40; width++ {
 		for _, args := range [][]string{
 			{"9f8e7d6c", "--width", strconv.Itoa(width)},
 			{"9f8e7d6c:1", "--width", strconv.Itoa(width)},
 		} {
-			code, out, errOut := runFixture(t, e, args...)
+			code, out, errOut := runTL(t, e, args...)
 			if code != 0 {
 				t.Errorf("tl %v: code %d", args, code)
 				continue
@@ -348,12 +349,13 @@ func TestTruncatedLineMasksKeysPastShrunkWindow(t *testing.T) {
 	if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	probeServe(t, &e, []string{filepath.Join(filepath.Dir(path), sessionID+".jsonl"), path}, nil)
 	for width := 20; width <= 400; width += 7 {
 		for _, args := range [][]string{
 			{"9f8e7d6c", "--width", strconv.Itoa(width)},
 			{"9f8e7d6c:1", "--width", strconv.Itoa(width)},
 		} {
-			code, out, errOut := runFixture(t, e, args...)
+			code, out, errOut := runTL(t, e, args...)
 			if code != 0 {
 				t.Errorf("tl %v: code %d", args, code)
 				continue

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -32,15 +31,16 @@ func TestDirtyMainMatrix(t *testing.T) {
 	ch.row = func(_ string, _ int, f *chFile, r *waitFileRow) {
 		r.dirty, r.ingested, r.size = f.dirty, int(f.ingested), int(f.size)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	dbOnlyEnvironment(t, e, "")
+	// One pool of connections for all calls: with a pool of its own each call leaves its idle connections behind, and
+	// the collector walks the stacks of thousands of their goroutines.
+	serveInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has("param_file") {
 			ch.fakeCH.ServeHTTP(w, r)
 			return
 		}
 		ch.ServeHTTP(w, r)
 	}))
-	defer srv.Close()
-	dbOnlyEnvironment(t, e, srv.URL)
 	t.Setenv("TL_DB_TRACE", "")
 	nameLiveSession(t, e.home, "matrix-session", dbOtherSession)
 	const codex = "0199aaaa-0000-7000-8000-000000000001"

@@ -222,6 +222,9 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 	return s
 }
 
+// serverEscape writes a field as the server does in TabSeparated.
+var serverEscape = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`, "\b", `\b`, "\f", `\f`, "\a", `\a`, "\v", `\v`)
+
 func (s *fakeCH) requests() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -302,7 +305,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if i > 0 {
 				out.WriteByte('\t')
 			}
-			out.WriteString(tsvEscape(fmt.Sprint(f)))
+			out.WriteString(serverEscape.Replace(fmt.Sprint(f)))
 		}
 		out.WriteByte('\n')
 	}
@@ -967,36 +970,66 @@ var (
 	hayGroupRe  = regexp.MustCompile(`\(` + hayChoiceSQL + `(?: OR ` + hayChoiceSQL + `)*\)`)
 )
 
-// hayPrefilterHolds is the prefilter of grepCondition over hay: every parenthesized group of choices joined by OR
-// holds when one of them does. A LIKE is LIKE; hasAllTokens holds when every token is three characters of hay, as
-// the ngrams(3) tokenizer of the index cuts it.
+var serverRegexps struct {
+	mu sync.Mutex
+	m  map[string]*regexp.Regexp
+}
+
+// serverRegexp compiles a pattern once for the texts it is asked about in a row: a query asks the same few of every
+// event. The patterns of random keys never end, so a full table starts over.
+func serverRegexp(pattern string) *regexp.Regexp {
+	serverRegexps.mu.Lock()
+	defer serverRegexps.mu.Unlock()
+	re := serverRegexps.m[pattern]
+	if re == nil {
+		if re = regexp.MustCompile(pattern); serverRegexps.m == nil || len(serverRegexps.m) >= 256 {
+			serverRegexps.m = map[string]*regexp.Regexp{}
+		}
+		serverRegexps.m[pattern] = re
+	}
+	return re
+}
+
+// hayPrefilterHolds is the prefilter of grepCondition over hay, as serverPrefilter reads it.
 func hayPrefilterHolds(t *testing.T, sql, hay string, param func(string) string) bool {
+	t.Helper()
+	return serverPrefilter(t, sql, param)(hay)
+}
+
+// serverPrefilter reads the prefilter of grepCondition: every parenthesized group of choices joined by OR holds when one
+// of them does. A LIKE is LIKE; hasAllTokens holds when every token is three characters of hay, as the ngrams(3)
+// tokenizer of the index cuts it.
+func serverPrefilter(t *testing.T, sql string, param func(string) string) func(hay string) bool {
+	t.Helper()
 	groups := hayGroupRe.FindAllString(sql, -1)
 	if n, m := len(hayChoiceRe.FindAllString(sql, -1)), len(hayChoiceRe.FindAllString(strings.Join(groups, " "), -1)); n != m {
 		t.Errorf("%d of %d prefilter choices outside a group: %s", n-m, n, sql)
 	}
-	for _, g := range groups {
-		holds := false
+	parsed := make([][]func(hay string) bool, len(groups))
+	for i, g := range groups {
 		for _, m := range hayChoiceRe.FindAllStringSubmatch(g, -1) {
 			if m[1] != "" {
-				holds = holds || likeMatch(hay, tsvUnescape(param(m[1])))
+				parsed[i] = append(parsed[i], likeRegexp(tsvUnescape(param(m[1]))).MatchString)
 				continue
 			}
-			all := true
-			for _, tok := range chArray(param(m[2])) {
-				all = all && utf8.RuneCountInString(tok) == 3 && strings.Contains(hay, tok)
-			}
-			holds = holds || all
-		}
-		if !holds {
-			return false
+			tokens := chArray(param(m[2]))
+			parsed[i] = append(parsed[i], func(hay string) bool {
+				return !slices.ContainsFunc(tokens, func(tok string) bool { return utf8.RuneCountInString(tok) != 3 || !strings.Contains(hay, tok) })
+			})
 		}
 	}
-	return true
+	return func(hay string) bool {
+		for _, choices := range parsed {
+			if !slices.ContainsFunc(choices, func(holds func(string) bool) bool { return holds(hay) }) {
+				return false
+			}
+		}
+		return true
+	}
 }
 
-// likeMatch is LIKE: % any run, _ any one character, a backslash escapes.
-func likeMatch(s, like string) bool {
+// likeRegexp is LIKE: % any run, _ any one character, a backslash escapes.
+func likeRegexp(like string) *regexp.Regexp {
 	var re strings.Builder
 	re.WriteString("(?s)^")
 	for i := 0; i < len(like); i++ {
@@ -1015,15 +1048,15 @@ func likeMatch(s, like string) bool {
 		}
 	}
 	re.WriteString("$")
-	return regexp.MustCompile(re.String()).MatchString(s)
+	return serverRegexp(re.String())
 }
 
 // re2Match is the server's match: RE2 where a dot matches a newline unless the pattern turns it off.
-func re2Match(pattern, s string) bool { return regexp.MustCompile("(?s)" + pattern).MatchString(s) }
+func re2Match(pattern, s string) bool { return serverRegexp("(?s)" + pattern).MatchString(s) }
 
 // hyperscanMatch is multiMatchAny: a dot matches a newline, and $ matches before a final newline too.
 func hyperscanMatch(pattern, s string) bool {
-	re := regexp.MustCompile("(?s)" + pattern)
+	re := serverRegexp("(?s)" + pattern)
 	return re.MatchString(s) || strings.HasSuffix(s, "\n") && re.MatchString(strings.TrimSuffix(s, "\n"))
 }
 

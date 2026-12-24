@@ -512,11 +512,10 @@ func TSVUnescape(s string) string {
 	return b.String()
 }
 
+var tsvEscapes = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`, "\b", `\b`, "\f", `\f`, "\a", `\a`, "\v", `\v`)
+
 // TSVEscape encodes a TabSeparated field.
-func TSVEscape(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`, "\b", `\b`, "\f", `\f`, "\a", `\a`, "\v", `\v`)
-	return r.Replace(s)
-}
+func TSVEscape(s string) string { return tsvEscapes.Replace(s) }
 
 // String encodes a String query parameter value.
 func String(s string) string { return TSVEscape(s) }
