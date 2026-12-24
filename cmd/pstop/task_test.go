@@ -80,7 +80,7 @@ func TestTaskAdvice(t *testing.T) {
 		{"gone", nil, mineSession, []string{""}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := taskAdvice(fakeProc(t, tc.procs...), 77, tc.session)
+			got := taskAdvice(fakeProc(t, tc.procs...), 77, tc.session, false)
 			if tc.want[0] == "" && got != "" {
 				t.Errorf("advice without a task: %q", got)
 			}
@@ -130,14 +130,14 @@ func TestTaskAdviceSaysWhenItCannotTell(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil { // not a link: readlink fails
 		t.Fatal(err)
 	}
-	if got := taskAdvice(root, 77, mineSession); !strings.Contains(got, "unknown: output of PID 77: ") {
+	if got := taskAdvice(root, 77, mineSession, false); !strings.Contains(got, "unknown: output of PID 77: ") {
 		t.Errorf("advice = %q", got)
 	}
 	root = fakeProc(t, fakeProcess{20, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{77, 20, "sleep", ""})
 	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := taskAdvice(root, 77, mineSession); !strings.Contains(got, "task_id b1") {
+	if got := taskAdvice(root, 77, mineSession, false); !strings.Contains(got, "task_id b1") {
 		t.Errorf("the shell above tells the task, advice = %q", got)
 	}
 }
@@ -148,5 +148,44 @@ func TestRefusalWithoutOwnSession(t *testing.T) {
 	if got := refusal(root, 77, proc.ErrNotDescendant); !errors.Is(got, proc.ErrNotDescendant) ||
 		!strings.Contains(got.Error(), "of session "+otherSession) || strings.Contains(got.Error(), "TaskStop") {
 		t.Errorf("unknown caller: %v", got)
+	}
+}
+
+// --own-unit refuses a process whose shell still runs: the answer names the task that TaskStop stops. After its own
+// refusal --own-unit is not the advice again.
+func TestOwnUnitRefusalNamesTheTask(t *testing.T) {
+	oldOwn, oldRoot := stopOwnUnitAction, procRoot
+	defer func() { stopOwnUnitAction, procRoot = oldOwn, oldRoot }()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", mineSession)
+	stopOwnUnitAction = func(int, time.Duration, unix.Signal) (proc.StopResult, error) {
+		return proc.StopResult{}, fmt.Errorf("%w: reason", proc.ErrOwnUnitIneligible)
+	}
+	stderrOf := func(procs ...fakeProcess) string {
+		procRoot = fakeProc(t, procs...)
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"--own-unit", "77"}, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+			t.Errorf("run = %d, stdout %q", code, stdout.String())
+		}
+		return stderr.String()
+	}
+	got := stderrOf(fakeProcess{20, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{77, 20, "sleep", "/tmp/log"})
+	if !strings.Contains(got, "reason; it belongs to background task b1") || !strings.Contains(got, "TaskStop") {
+		t.Errorf("a process of a running task: %q", got)
+	}
+	oldSelf := self
+	defer func() { self = oldSelf }()
+	self = 90
+	call := []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {90, 20, "pstop", "/tmp/log"}}
+	got = stderrOf(append(call, fakeProcess{77, 20, "sleep", "/tmp/log"})...)
+	if !strings.Contains(got, "pstop 77, without --own-unit") || strings.Contains(got, "TaskStop") {
+		t.Errorf("a process of the same call: %q", got)
+	}
+	got = stderrOf(fakeProcess{77, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{90, 77, "pstop", "/tmp/log"})
+	if want := "pstop: process is not eligible for own-unit stop: reason\n"; got != want {
+		t.Errorf("an ancestor: %q, want %q", got, want)
+	}
+	got = stderrOf(fakeProcess{77, 5, "sleep", outputOf(mineSession, "b1")})
+	if want := "pstop: process is not eligible for own-unit stop: reason\n"; got != want {
+		t.Errorf("a process without a parent: %q, want %q", got, want)
 	}
 }

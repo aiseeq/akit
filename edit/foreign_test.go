@@ -76,6 +76,28 @@ func TestUnrecognizedSpecKeepsNoBlocksErrorAndExample(t *testing.T) {
 	}
 }
 
+// Input without the marks of a block gives the plain example: its lines in the place of a path or of a text would make
+// a block that fails again.
+func TestExampleTakesNothingFromUnmarkedInput(t *testing.T) {
+	for _, spec := range []string{
+		"FILE: x.go\nOLD: a\nNEW: b\n",
+		"*** Begin Patch\n*** Update File: x.go\n-a\n+b\n*** End Patch\n",
+		"just a line\n",
+		"",
+		"=== dir/y.go\n-a\n+b\n",
+		"dir/y.go\n-a\n+b\n",
+	} {
+		for fixed, path := range map[string]string{"": "path/to/file", "dir/y.go": "dir/y.go"} {
+			if strings.Contains(spec, "dir/y.go") {
+				path = "dir/y.go" // the file that the input names stays
+			}
+			if got, want := foreignExample([]byte(spec), fixed), canonical(path, "old text", "new text"); got != want {
+				t.Errorf("example for %q, file %q:\n%s\nwant:\n%s", spec, fixed, got, want)
+			}
+		}
+	}
+}
+
 // A line END closing a NEW block is a terminator this form does not have: refused, not written into the file,
 // and the example drops it. END inside the text stays text.
 func TestFileOldNewTrailingEndRefused(t *testing.T) {

@@ -25,8 +25,6 @@ type trackedOwnedProcess struct {
 	killed    bool
 }
 
-var errOwnUnitIneligible = errors.New("process is not eligible for own-unit stop")
-
 var afterDescendantPidfdOpen = func(int) {}
 var afterOwnUnitAncestryRead = func(int) {}
 var readSessionStat = ReadStat
@@ -180,14 +178,14 @@ func validateOwnUnitTarget(root string, self, pid int, cg string, clPID, uid int
 		return fmt.Errorf("read target cgroup: %w", err)
 	}
 	if targetCG != cg {
-		return fmt.Errorf("%w: different cgroup: target %q, caller %q", errOwnUnitIneligible, targetCG, cg)
+		return fmt.Errorf("%w: different cgroup: target %q, caller %q", ErrOwnUnitIneligible, targetCG, cg)
 	}
 	if clPID != 0 && pid == clPID {
-		return fmt.Errorf("%w: refusing scope launcher PID %d", errOwnUnitIneligible, pid)
+		return fmt.Errorf("%w: refusing scope launcher PID %d", ErrOwnUnitIneligible, pid)
 	}
 	for ancestor := self; ancestor > 1; {
 		if ancestor == pid {
-			return fmt.Errorf("%w: refusing ancestor PID %d", errOwnUnitIneligible, pid)
+			return fmt.Errorf("%w: refusing ancestor PID %d", ErrOwnUnitIneligible, pid)
 		}
 		st, statErr := ReadStat(root, ancestor)
 		if statErr != nil {
@@ -200,10 +198,10 @@ func validateOwnUnitTarget(root string, self, pid int, cg string, clPID, uid int
 		return err
 	}
 	if targetTGID != pid {
-		return fmt.Errorf("%w: PID %d is a thread ID (TID), not a process ID", errOwnUnitIneligible, pid)
+		return fmt.Errorf("%w: PID %d is a thread ID (TID), not a process ID", ErrOwnUnitIneligible, pid)
 	}
 	if targetUID != uid {
-		return fmt.Errorf("%w: different uid: target %d, caller %d", errOwnUnitIneligible, targetUID, uid)
+		return fmt.Errorf("%w: different uid: target %d, caller %d", ErrOwnUnitIneligible, targetUID, uid)
 	}
 	return nil
 }
@@ -255,7 +253,7 @@ func ownUnitDescendantPIDs(root, cgRoot string, self, target int, targetStart, c
 			continue
 		}
 		if err := validateOwnUnitTarget(root, self, pid, cg, clPID, uid); err != nil {
-			if errors.Is(err, errOwnUnitIneligible) || Gone(err) {
+			if errors.Is(err, ErrOwnUnitIneligible) || Gone(err) {
 				continue
 			}
 			return nil, fmt.Errorf("verify own-unit cgroup member PID %d: %w", pid, err)
@@ -348,7 +346,7 @@ func ownUnitTargetHasManagerParent(root string, pid int) error {
 	}
 	parent, err := ReadStat(root, target.Ppid)
 	if err != nil || !serviceManager(target.Ppid, parent) {
-		return fmt.Errorf("%w: target PID %d parent %d is not a process manager", errOwnUnitIneligible, pid, target.Ppid)
+		return fmt.Errorf("%w: target PID %d parent %d is not a process manager", ErrOwnUnitIneligible, pid, target.Ppid)
 	}
 	return nil
 }

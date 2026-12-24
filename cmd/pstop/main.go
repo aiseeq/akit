@@ -34,7 +34,7 @@ PID must identify the original process when pstop starts: a PID reused before
 then cannot be distinguished. Descendants already reparented before discovery
 or created and reparented between scans may escape; use a dedicated cgroup for
 strict tree containment. pidfd support is required.
-The refusal of a process that is not a descendant names the background task of
+A refusal to stop a process names the background task of
 Claude Code it runs in, when there is one, and who stops that task.
 
 Grace defaults to 2s, accepts 0 through 24h; signal defaults to TERM.
@@ -50,6 +50,7 @@ It is a convenience guard, not a security boundary.
 var stopFromShellAction = proc.StopFromShell
 var stopOwnUnitAction = proc.StopOwnUnit
 var procRoot = "/proc"
+var self = os.Getpid()
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -94,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if result.Killed > 0 {
 			fmt.Fprintln(stdout, killedLine(pid, result.Killed, *grace))
 		}
-		if errors.Is(err, proc.ErrNotDescendant) {
+		if errors.Is(err, proc.ErrNotDescendant) || errors.Is(err, proc.ErrOwnUnitIneligible) {
 			err = refusal(procRoot, pid, err)
 		}
 		fmt.Fprintln(stderr, "pstop:", err)
