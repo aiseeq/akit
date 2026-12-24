@@ -334,7 +334,11 @@ func run(q query, home string, w io.Writer) {
 		fmt.Fprintf(&answer, "\n== %s\n", remainder(q.show))
 	}
 	const notes = 500 // эта строка и строки stderr — в том же выводе инструмента
-	whole := q.show != fullLimits && hints.Len()+answer.Len()+notes <= bashReply
+	whole := false
+	if q.show != fullLimits {
+		text, fits := shorten(answer.String(), bashReply-notes-hints.Len())
+		answer, whole = *bytes.NewBufferString(text), fits
+	}
 	if _, err := hints.WriteTo(w); err != nil {
 		fmt.Fprintf(os.Stderr, "prior: write hints: %v\n", err)
 	}
