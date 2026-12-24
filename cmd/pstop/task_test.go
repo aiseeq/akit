@@ -60,7 +60,7 @@ func TestTaskAdvice(t *testing.T) {
 		not     []string
 	}{
 		{"own task", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", outputOf(mineSession, "b1")}}, mineSession,
-			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task", "if you started it", "without TaskStop gives the task_id to the one that started it"}, []string{"--own-unit"}},
+			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task", "if you started it", "without TaskStop gives the task_id to the agent that launched it"}, []string{"--own-unit"}},
 		{"redirected output", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
 			[]string{"task_id b1"}, nil},
 		{"deleted output file", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1") + " (deleted)"}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
