@@ -1269,6 +1269,40 @@ func TestRawLinesSQL(t *testing.T) {
 	}
 }
 
+// TestRawLinesInPasses: the files of a long period go in several queries, each of a bounded size, and the lines of all
+// of them come back.
+func TestRawLinesInPasses(t *testing.T) {
+	var passes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		files := r.URL.Query().Get("param_files")
+		passes = append(passes, files+r.URL.Query().Get("param_file_lines"))
+		for _, id := range chArray(files) {
+			_, _ = io.WriteString(w, id+"\t[1]\n")
+		}
+	}))
+	defer srv.Close()
+	c, err := newCHClient(srv.URL, "tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const half = rawPassBytes / 2
+	var inDB []stored
+	byID := map[uint64]*dbFile{}
+	for _, f := range []dbFile{{id: 15, lines: 5, size: 1}, {id: 11, lines: 1, size: half}, {id: 13, lines: 3, size: 2 * rawPassBytes},
+		{id: 12, lines: 2, size: half}, {id: 14, lines: 4, size: half}} {
+		inDB = append(inDB, stored{file: &f})
+		byID[f.id] = &f
+	}
+	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: "model"}, filesByID: byID}
+	got, err := d.readRawLines(inDB)
+	if want := "11\t[1]\n12\t[1]\n13\t[1]\n14\t[1]\n15\t[1]\n"; err != nil || got.TSV != want {
+		t.Errorf("raw lines = %+v, %v, want %q", got, err, want)
+	}
+	if want := []string{"[11,12][1,2]", "[13][3]", "[14,15][4,5]"}; !slices.Equal(passes, want) {
+		t.Errorf("passes %q, want %q", passes, want)
+	}
+}
+
 func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 	t.Parallel()
 	e := fakeHome(t)

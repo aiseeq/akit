@@ -899,34 +899,57 @@ const (
 
 // readRawLines reads the raw lines of the files once and returns the lines --raw matched as a table to send with the
 // queries over the events: raw has no text index, so a pass over it costs far more than sending the numbers, a few
-// bytes a line even when a common word matches most of them. No match is a table without rows.
+// bytes a line even when a common word matches most of them. No match is a table without rows. The time of a query is
+// limited, so the files go in passes of at most rawPassBytes: a search over months takes more passes, not a longer one.
 func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 	cond, params, err := rawCondition(d.opts.raw)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uint64, len(inDB))
-	for i, s := range inDB {
-		ids[i] = s.file.id
-	}
-	params["files"] = chUints(ids)
-	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond
-	lines := d.snapshotLineParams(ids, false)
-	params["file_lines"] = chUints(lines)
-	sql += " AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))"
-	sql += " GROUP BY file_id"
-	rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql, Params: params, Settings: rawSettings})
-	if err != nil {
-		return nil, err
-	}
+	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond +
+		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))" +
+		" GROUP BY file_id"
 	var tsv strings.Builder
-	for _, row := range rows {
-		if len(row) != 2 {
-			return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+	for _, ids := range rawPasses(inDB) {
+		params["files"] = chUints(ids)
+		params["file_lines"] = chUints(d.snapshotLineParams(ids, false))
+		rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql, Params: params, Settings: rawSettings})
+		if err != nil {
+			return nil, err
 		}
-		tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+		for _, row := range rows {
+			if len(row) != 2 {
+				return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+			}
+			tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+		}
 	}
 	return &transcriptdb.Table{Name: rawLinesTable, Columns: rawLinesColumns, TSV: tsv.String()}, nil
+}
+
+// rawPassBytes is what one query over raw reads: a quiet machine searches 1–2 GiB a second, and the server has 30
+// seconds to start the answer.
+const rawPassBytes = 8 << 30
+
+// rawPasses splits the files into passes of at most rawPassBytes, a larger file alone. The files go in the order of
+// raw, by ID, so neighbour passes do not read the same blocks.
+func rawPasses(inDB []stored) [][]uint64 {
+	files := make([]*dbFile, len(inDB))
+	for i, s := range inDB {
+		files[i] = s.file
+	}
+	slices.SortFunc(files, func(a, b *dbFile) int { return cmp.Compare(a.id, b.id) })
+	var passes [][]uint64
+	var size uint64
+	for _, f := range files {
+		if len(passes) == 0 || size+f.size > rawPassBytes {
+			passes, size = append(passes, nil), 0
+		}
+		last := len(passes) - 1
+		passes[last] = append(passes[last], f.id)
+		size += f.size
+	}
+	return passes
 }
 
 // eventFilter is the conditions of --since, --until and --grep over the events table; their parameters go to params.
