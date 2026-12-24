@@ -25,6 +25,14 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	if len(out) >= bashReply || !strings.HasPrefix(out, promise) {
 		t.Errorf("ответ %d байт, у агента помещается %d:\n%.200s", len(out), bashReply, out)
 	}
+	// Подсказки о фразах — в том же выводе: с ними ответ длиннее предела.
+	phrases := []string{"ключслово"}
+	for i := range (bashReply-len(out))/300 + 2 {
+		phrases = append(phrases, fmt.Sprintf("фраза%d ", i)+strings.Repeat("слово ", 30))
+	}
+	if out := runPrior(t, home, phrases...); len(out) <= bashReply || strings.Contains(out, promise) {
+		t.Errorf("ответ с подсказками, %d байт, обещает поместиться в %d:\n%.200s", len(out), bashReply, out)
+	}
 	for title, rest := range map[string]string{
 		"сказанное": "ещё 22)", "инструкции": "(ещё 20)", "снятые": "ещё 27)", "механизмы": "(ещё 22 карточек)",
 		"артефакты": "(ещё 27)", "память": "(ещё 28)", "пробы": "(ещё 118)", "реплики": "ещё 27)",
