@@ -310,8 +310,8 @@ func TestLineWatcherCoalescesWritesToWatchedFile(t *testing.T) {
 	}
 }
 
-// writesToWaiter is how many times waitCostOfWrites writes, a millisecond apart: a waiter that wakes for each write
-// switches context at least as often.
+// writesToWaiter is how many times waitCostOfWrites writes, a millisecond apart. A waiter that a cooldown holds switches
+// context some ten times meanwhile, one that wakes every 5 ms several hundred times.
 const writesToWaiter = 500
 
 const waitHelperEnv = "AKIT_WFOR_WAIT_HELPER"
@@ -336,7 +336,9 @@ func waitAsHelper(watched string) int {
 	return 0
 }
 
-// waitCostOfWrites starts waitAsHelper in a process of its own and gives what the writes to written cost it.
+// waitCostOfWrites starts waitAsHelper in a process of its own and gives what the writes to written cost it once its
+// watcher has started: a watcher begins with a cooldown, after the kernel's word that the folder is no longer watched,
+// and during it no write wakes it whatever the cooldowns after writes are.
 func waitCostOfWrites(t *testing.T, watched, written string) (ticks, switches int) {
 	t.Helper()
 	if err := os.WriteFile(watched, []byte("initial\n"), 0o600); err != nil {
@@ -369,6 +371,7 @@ func waitCostOfWrites(t *testing.T, watched, written string) (ticks, switches in
 		t.Fatal(err)
 	}
 	defer f.Close()
+	time.Sleep(inotifyNoiseCooldown + 100*time.Millisecond)
 	ticks, switches = processCPUTicksForPID(t, pid), processContextSwitchesForPID(t, pid)
 	for range writesToWaiter {
 		if _, err := f.WriteString("other\n"); err != nil {
@@ -1612,31 +1615,21 @@ func TestOk(t *testing.T) {
 func TestOkTimeoutKillsProcessGroup(t *testing.T) {
 	t.Parallel()
 	pidPath := filepath.Join(t.TempDir(), "pid")
-	opts, err := parseArgs([]string{"ok", "sleep 60 & echo $! >" + pidPath + "; wait", "--timeout", "1m"}, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The end of the wait comes when the command runs, not after a time that a busy machine may need to start it.
-	ctx, cancel := context.WithCancel(context.Background())
-	var ended time.Time
-	go func() {
-		defer cancel()
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-			if data, err := os.ReadFile(pidPath); err == nil && bytes.HasSuffix(data, []byte("\n")) {
-				break
-			}
+	var data []byte
+	// A busy machine may not start the command in a short time: then the wait repeats with a longer one.
+	for timeout := 250 * time.Millisecond; len(data) == 0; timeout *= 4 {
+		if timeout > 20*time.Second {
+			t.Fatal("the command did not start before the timeout")
 		}
-		ended = time.Now()
-	}()
-	var out bytes.Buffer
-	code := run(ctx, opts, &out, io.Discard)
-	<-ctx.Done()
-	if elapsed := time.Since(ended); elapsed > 10*time.Second || code != exitTimeout {
-		t.Fatalf("returned %s after the end of the wait with code %d: %s", elapsed, code, out.String())
-	}
-	data, err := os.ReadFile(pidPath)
-	if err != nil {
-		t.Fatalf("command did not start before timeout: %v", err)
+		start := time.Now()
+		code, out, _ := wfor(t, "ok", "sleep 60 & echo $! >"+pidPath+"; wait", "--timeout", timeout.String())
+		if elapsed := time.Since(start); elapsed > timeout+10*time.Second || code != exitTimeout {
+			t.Fatalf("the timeout of %s returned after %s with code %d: %s", timeout, elapsed, code, out)
+		}
+		var err error
+		if data, err = os.ReadFile(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil {
@@ -1723,14 +1716,19 @@ func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 func TestTime(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	now := at.Add(-time.Hour)
-	opts, err := parseArgs([]string{"time", at.Format(time.RFC3339), "--every", "10ms", "--timeout", "20s"}, func() time.Time { return now })
+	const left = 100 * time.Millisecond
+	var begun time.Time
+	// The clock runs from its first reading, by parseArgs: a delay before that does not make the time a past one.
+	clock := func() time.Time {
+		if begun.IsZero() {
+			begun = time.Now()
+		}
+		return at.Add(time.Since(begun) - left)
+	}
+	opts, err := parseArgs([]string{"time", at.Format(time.RFC3339), "--every", "10ms", "--timeout", "20s"}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const left = 100 * time.Millisecond
-	begun := time.Now()
-	opts.conds[0].(*timeCond).now = func() time.Time { return at.Add(time.Since(begun) - left) }
 	var out bytes.Buffer
 	code := run(context.Background(), opts, &out, io.Discard)
 	if code != 0 || !strings.Contains(out.String(), "(reached)") || time.Since(begun) < left {

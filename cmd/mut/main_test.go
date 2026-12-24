@@ -337,10 +337,17 @@ func TestChdirStaysFirst(t *testing.T) {
 		t.Errorf("%v %s", err, out)
 	}
 	f.unchanged(t)
-	for _, chdir := range [][]string{{"-C", "dir"}, {"-C=dir"}, {"--C", "dir"}, {"--C=dir"}} {
-		got := testArgs(append(slices.Clone(chdir), "-run", "TestAdd", "."), "")
-		if want := append(slices.Clone(chdir), "-timeout=0", "-count=1", "-json", "-run", "TestAdd", "."); !slices.Equal(got, want) {
+	// The other forms go takes: with -n it reads the arguments and finds the package, and builds nothing.
+	for _, chdir := range [][]string{{"-C=" + filepath.Base(f.dir)}, {"--C", filepath.Base(f.dir)}, {"--C=" + filepath.Base(f.dir)}} {
+		got := testArgs(append(slices.Clone(chdir), "-n", "-run", "TestAdd", "."), "")
+		if want := append(slices.Clone(chdir), "-timeout=0", "-count=1", "-json", "-n", "-run", "TestAdd", "."); !slices.Equal(got, want) {
 			t.Errorf("%q: go test %q, want %q", chdir, got, want)
+		}
+		cmd := exec.Command("go", append([]string{"test"}, got...)...)
+		cmd.Dir = filepath.Dir(f.dir)
+		cmd.Env = mutEnv(t, f.bin)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("go test %q: %v %s", got, err, out)
 		}
 	}
 }
@@ -754,8 +761,16 @@ func TestHang(t *testing.T){if hangs{fmt.Print(strings.Repeat("x", 1014));time.S
 		}
 		f.unchanged(t)
 	}
+	// Beside the killed one a package without a test for -run is no error either.
 	f := newFixture(t, goodTest)
-	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "50s", "./..."); code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd ") {
+	sub := filepath.Join(f.dir, "sub")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "sub_test.go"), []byte("package sub\nimport \"testing\"\nfunc TestOther(t *testing.T){}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "50s", "-run", "TestAdd", "./..."); code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd ") {
 		t.Errorf("an ordinary failure under a limit: got %d %q", code, out)
 	}
 	f.unchanged(t)
