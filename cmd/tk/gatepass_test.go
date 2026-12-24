@@ -104,6 +104,10 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 			g := gateOf(r.head(t))
 			r.journal(t, "", gateRecord{Time: g.Time, Kind: "task", Task: "lint", In: "gate", Top: "merge", Exit: 1, Run: g.Run}, g)
 		}},
+		{"merge that failed after its gate", func(t *testing.T, r gateRepo) {
+			g := gateOf(r.head(t))
+			r.journal(t, "", g, gateRecord{Time: g.Time.Add(time.Second), Kind: "command", Top: "merge", Exit: 1, Run: g.Run})
+		}},
 		{"red gate after the green one", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
 			red := g

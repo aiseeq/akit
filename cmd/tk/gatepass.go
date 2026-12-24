@@ -92,20 +92,24 @@ func lastGate(root, head, path string) (gateRecord, error) {
 	}
 	gates, failed := map[string]gateRecord{}, map[string]bool{}
 	for line := range bytes.Lines(b) {
-		var g gateRecord
+		g := gateRecord{Exit: -1}
 		// A torn or foreign line proves nothing: the gate runs if no other is found.
-		if !bytes.Contains(line, []byte(`"gate"`)) || json.Unmarshal(line, &g) != nil {
+		if !bytes.Contains(line, []byte(`"gate"`)) && !bytes.Contains(line, []byte(`"merge"`)) || json.Unmarshal(line, &g) != nil {
 			continue
 		}
-		if g.In == "gate" && g.Exit != 0 {
+		// While a release is frozen graft lets a gate pass over a failed advisory task. A merge runs more checks after
+		// its gate, and they can fail.
+		if g.Run != "" && g.Exit != 0 && (g.In == "gate" || g.Top == "merge") {
 			failed[g.Run] = true
 		}
 		if g.Task == "gate" && g.Commit != "" && (g.Kind == "task" || g.Kind == "cache-hit") {
-			// While a release is frozen graft lets a gate pass over a failed advisory task.
-			if failed[g.Run] {
-				g.Exit = cmp.Or(g.Exit, 1)
-			}
 			gates[g.Commit] = g
+		}
+	}
+	for commit, g := range gates {
+		if failed[g.Run] {
+			g.Exit = cmp.Or(g.Exit, 1)
+			gates[commit] = g
 		}
 	}
 	if len(gates) == 0 {
