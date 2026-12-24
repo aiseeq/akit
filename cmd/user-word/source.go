@@ -19,8 +19,8 @@ import (
 type transcriptFile struct {
 	io.ReaderAt
 	size       int64
-	stream     func() (io.ReadCloser, error) // байты с начала до size
-	sequential func() (io.ReadCloser, error) // stream со сверкой мест строк; nil — читать через ReadAt
+	stream     func() (io.ReadCloser, error)      // байты с начала до size
+	sequential func(int64) (io.ReadCloser, error) // байты с этого места до size одним потоком; nil — читать через ReadAt
 }
 
 var openTranscript = os.Open
@@ -47,7 +47,8 @@ func isTranscriptFileError(err error) bool {
 }
 
 // withTranscript — fn на байтах транскрипта: из базы, а если база не отдаёт его целиком (его нет, файл усечён или
-// переписан, в raw пропуск) или чтение из неё оборвалось — из файла; fn тогда вызывается второй раз.
+// переписан, в raw пропуск) или чтение из неё оборвалось — из файла; fn тогда вызывается снова, как и после сбоя потока
+// sequential.
 func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, error) {
 	var none T
 	if db := workingWordDB(); db != nil {
@@ -59,10 +60,16 @@ func withTranscript[T any](path string, fn func(transcriptFile) (T, error)) (T, 
 			}
 			defer stored.disk.Close() // у невыросшего файла nil: ошибка ErrInvalid и только
 			file := transcriptFile{ReaderAt: stored, size: stored.size, stream: stored.stream}
-			if stored.gone && stored.size > rawBlock { // меньший файл ReadAt держит в block целиком
+			if stored.loaded() > rawBlock { // меньшее ReadAt держит в block целиком
 				file.sequential = stored.sequential
 			}
-			if out, err = fn(file); err == nil && stored.disk != nil {
+			out, err = fn(file)
+			var streamErr briefStreamError
+			if errors.As(err, &streamErr) {
+				file.sequential = nil
+				out, err = fn(file)
+			}
+			if err == nil && stored.disk != nil {
 				err = tailStays(stored.file)
 			}
 			return err
@@ -95,8 +102,7 @@ type storedTranscript struct {
 	file   transcriptdb.File
 	size   int64
 	disk   *os.File // nil — файл не вырос
-	gone   bool     // файла на диске нет
-	starts []int64  // место каждой строки raw в файле; читаются перед первым ReadAt
+	starts []int64  // место каждой строки raw в файле, за ними конец последней; читает places
 	block  []byte   // последние прочитанные строки raw
 	at     int64    // их место
 }
@@ -109,7 +115,7 @@ func (d *wordDB) openStored(path string) (*storedTranscript, error) {
 	}
 	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return &storedTranscript{client: d.client, file: file, size: int64(file.Ingested), gone: true}, nil
+		return &storedTranscript{client: d.client, file: file, size: int64(file.Ingested)}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
@@ -125,30 +131,43 @@ func (s *storedTranscript) loaded() int64 { return int64(s.file.Ingested) }
 
 func (s *storedTranscript) stream() (io.ReadCloser, error) {
 	raw, err := s.client.OpenLoaded(context.Background(), s.file)
-	if err != nil || s.disk == nil {
-		return raw, err
-	}
-	tail := io.NewSectionReader(s.disk, s.loaded(), s.size-s.loaded())
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(raw, tail), raw}, nil
-}
-
-// sequential — stream, строки которого стоят на местах, прочитанных для ReadAt; строка на другом месте — errReadFile:
-// raw перезаписан между чтениями.
-func (s *storedTranscript) sequential() (io.ReadCloser, error) {
-	raw, err := s.stream()
 	if err != nil {
 		return nil, err
 	}
+	return s.withTail(raw, raw, 0), nil
+}
+
+// sequential — байты с места from до size: строки raw одним запросом, за ними хвост с диска. from — начало строки;
+// строка raw не на месте из starts — errReadFile: raw перезаписан между чтениями.
+func (s *storedTranscript) sequential(from int64) (io.ReadCloser, error) {
+	if err := s.places(); err != nil {
+		return nil, err
+	}
+	first := sort.Search(len(s.starts)-1, func(i int) bool { return s.starts[i] >= from })
+	if from < s.loaded() && s.starts[first] != from {
+		return nil, errReadFile
+	}
+	raw, err := s.client.OpenLines(context.Background(), s.file, uint32(first)+1, s.file.Lines)
+	if err != nil {
+		return nil, err
+	}
+	placed := &placedLines{Reader: raw, starts: s.starts, at: s.starts[first], line: first}
+	return s.withTail(placed, raw, from), nil
+}
+
+// withTail — loaded, за ним хвост файла с диска не раньше места from; Close закрывает raw.
+func (s *storedTranscript) withTail(loaded io.Reader, raw io.Closer, from int64) io.ReadCloser {
+	if s.size > s.loaded() {
+		from = max(from, s.loaded())
+		loaded = io.MultiReader(loaded, io.NewSectionReader(s.disk, from, s.size-from))
+	}
 	return struct {
 		io.Reader
 		io.Closer
-	}{&placedLines{Reader: raw, starts: s.starts}, raw}, nil
+	}{loaded, raw}
 }
 
-// placedLines сверяет место каждой строки с starts; последнее в starts — конец файла.
+// placedLines сверяет место каждой строки с starts; последнее в starts — конец строк raw.
 type placedLines struct {
 	io.Reader
 	starts []int64
@@ -200,17 +219,26 @@ func (s *storedTranscript) ReadAt(p []byte, off int64) (int, error) {
 // rawBlock — сколько байт raw берёт одно чтение: гранула таблицы, меньше база с диска не читает.
 const rawBlock = 1 << 20
 
+// places читает starts, если их ещё нет; строк в raw нет — errReadFile.
+func (s *storedTranscript) places() error {
+	if s.starts != nil {
+		return nil
+	}
+	starts, err := s.client.LineOffsets(context.Background(), s.file)
+	if err != nil {
+		return err
+	}
+	if len(starts) == 0 {
+		return fmt.Errorf("%s: the database has no lines of it: %w", s.file.Path, errReadFile)
+	}
+	s.starts = append(starts, s.loaded())
+	return nil
+}
+
 // load читает в block строки, которые покрывают блок с местом off.
 func (s *storedTranscript) load(off int64) error {
-	if s.starts == nil {
-		starts, err := s.client.LineOffsets(context.Background(), s.file)
-		if err != nil {
-			return err
-		}
-		if len(starts) == 0 {
-			return errReadFile
-		}
-		s.starts = append(starts, s.loaded())
+	if err := s.places(); err != nil {
+		return err
 	}
 	from := off - off%rawBlock
 	first := sort.Search(len(s.starts), func(i int) bool { return s.starts[i] > from })

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ func (c *Client) OpenLines(ctx context.Context, f File, first, last uint32) (io.
 	if first > last {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	body, err := c.postRaw(ctx, f, "raw", "raw", first, last)
+	body, err := c.postRaw(ctx, f, "raw", "raw", first, last, rawStream)
 	if err != nil {
 		return nil, err
 	}
@@ -72,11 +73,15 @@ func (c *Client) OpenLines(ctx context.Context, f File, first, last uint32) (io.
 	return &rawReader{closeBody: closeBody, r: bufio.NewReaderSize(body, 1<<16), file: f, last: first - 1, end: last, short: short}, nil
 }
 
+// rawStream is the profile of a stream of raw lines. A line reaches megabytes: with the default blocks and parallel
+// formatting the server holds hundreds of megabytes for one large file, and a program reads several files at once.
+var rawStream = url.Values{"max_threads": {"1"}, "output_format_parallel_formatting": {"0"}, "max_block_size": {"1024"}}
+
 // postRaw asks for a column of the lines first to last of a file, in order.
-func (c *Client) postRaw(ctx context.Context, f File, name, column string, first, last uint32) (io.ReadCloser, error) {
+func (c *Client) postRaw(ctx context.Context, f File, name, column string, first, last uint32, settings url.Values) (io.ReadCloser, error) {
 	q := Query{Name: name, SQL: "SELECT line, " + column + " FROM " + c.db + ".raw WHERE file_id = {file_id:UInt64} AND line BETWEEN " +
 		strconv.FormatUint(uint64(first), 10) + " AND {lines:UInt32} ORDER BY line FORMAT RowBinary",
-		Params: map[string]string{"file_id": strconv.FormatUint(f.ID, 10), "lines": strconv.FormatUint(uint64(last), 10)}}
+		Params: map[string]string{"file_id": strconv.FormatUint(f.ID, 10), "lines": strconv.FormatUint(uint64(last), 10)}, Settings: settings}
 	resp, err := c.post(ctx, q)
 	if errors.Is(err, io.EOF) { // the connection was closed: not the end of the transcript
 		return nil, sourceErr("transcript %s: %s: %w: %s", f.Path, name, ErrUnavailable, err)
@@ -96,7 +101,7 @@ func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
 	if f.Lines == 0 {
 		return nil, nil
 	}
-	body, err := c.postRaw(ctx, f, "raw_offsets", "off", 1, f.Lines)
+	body, err := c.postRaw(ctx, f, "raw_offsets", "off", 1, f.Lines, nil)
 	if err != nil {
 		return nil, err
 	}
