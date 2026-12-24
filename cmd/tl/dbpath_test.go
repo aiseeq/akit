@@ -1289,16 +1289,16 @@ func TestRawLinesInPasses(t *testing.T) {
 	var inDB []stored
 	byID := map[uint64]*dbFile{}
 	for _, f := range []dbFile{{id: 15, lines: 5, size: 1}, {id: 11, lines: 1, size: half}, {id: 13, lines: 3, size: 2 * rawPassBytes},
-		{id: 12, lines: 2, size: half}, {id: 14, lines: 4, size: half}} {
+		{id: 12, lines: 2, size: half}, {id: 14, lines: 4, size: half}, {id: 16, lines: 6, size: half}} {
 		inDB = append(inDB, stored{file: &f})
 		byID[f.id] = &f
 	}
 	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: "model"}, filesByID: byID}
 	got, err := d.readRawLines(inDB)
-	if want := "11\t[1]\n12\t[1]\n13\t[1]\n14\t[1]\n15\t[1]\n"; err != nil || got.TSV != want {
+	if want := "11\t[1]\n12\t[1]\n13\t[1]\n14\t[1]\n15\t[1]\n16\t[1]\n"; err != nil || got.TSV != want {
 		t.Errorf("raw lines = %+v, %v, want %q", got, err, want)
 	}
-	if want := []string{"[11,12][1,2]", "[13][3]", "[14,15][4,5]"}; !slices.Equal(passes, want) {
+	if want := []string{"[11,12][1,2]", "[13][3]", "[14,15][4,5]", "[16][6]"}; !slices.Equal(passes, want) {
 		t.Errorf("passes %q, want %q", passes, want)
 	}
 }
