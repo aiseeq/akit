@@ -151,10 +151,12 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit
 		argv := slices.Concat(o.groupArgs(), []string{"--", inner}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
 		cmd := exec.Command(graftPath, argv...)
 		cmd.Env = withoutAdmitted(os.Environ())
-		done, why := r.runGroup(cmd, edits, files)
+		done, repeated, why := r.runGroup(cmd, edits, files)
 		if why != "" {
 			return noGroup(why)
 		}
+		// Tests that write into the tree run on the other machine in vain, and so would the next group.
+		o.local = o.local || repeated
 		edits = edits[min(done, len(edits)):]
 	}
 	return nil
@@ -185,9 +187,10 @@ func self() (string, error) {
 }
 
 // runGroup passes on what the inner mut prints and returns how many mutants it judged, or why it did not start.
+// repeated: the tests wrote into the tree on the other machine, and graft ran the group once more on this one.
 // It puts back a file the inner mut had no time to restore: graft may have killed it together with the tests. An
 // inner mut that came to its end has restored its files or told why not.
-func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (done int, notStarted string) {
+func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (done int, repeated bool, notStarted string) {
 	started, ended := false, false
 	current := -1
 	reason := "" // what the inner mut printed last before it started: its own error goes to stdout
@@ -196,7 +199,11 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 		text := string(line)
 		switch {
 		case text == groupStarted:
-			started = true
+			if started {
+				repeated = true
+				fmt.Fprintln(r.stdout, "graft repeats the group on this machine, its verdicts count")
+			}
+			started, ended, current, end = true, false, -1, groupEnd{} // what the first run said does not hold for the second
 		case strings.HasPrefix(text, groupMutant):
 			if n, err := strconv.Atoi(strings.TrimPrefix(text, groupMutant)); err == nil && n < len(edits) {
 				current = n
@@ -232,9 +239,9 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 		fmt.Fprintf(r.stdout, "error: the group run broke off, %s\n", exit)
 		r.hadError, r.stopped = true, true
 	case !r.stopped:
-		return 0, exit
+		return 0, repeated, exit
 	}
-	return end.Done, ""
+	return end.Done, repeated, ""
 }
 
 // putBack restores the file of the mutant the group broke off at; a file that stays as it is ends the run.
