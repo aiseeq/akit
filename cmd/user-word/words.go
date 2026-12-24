@@ -982,20 +982,20 @@ var markerDate = regexp.MustCompile(`\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b`)
 // briefWord — слово пользователя, указанное ссылкой или цитатой в брифе. refs — ссылки tl цитаты, которую разбор по
 // дате не узнал (briefref.go), named — бриф называет её словами пользователя, hit — найденная по ссылке реплика.
 type briefWord struct {
-	raw          string
-	path         string
-	fragment     string
-	question     string
-	day          time.Time
-	markedAt     time.Time
-	window       time.Duration
-	isQuote      bool
-	unquoted     bool // пометка с датой, цитаты у которой нет
-	at, end      int  // место цитаты в абзаце, у unquoted — пометки
-	refs         []string
-	named        bool
-	hit          *hit
-	badDateCause string
+	raw      string
+	path     string
+	fragment string
+	question string
+	day      time.Time
+	markedAt time.Time
+	window   time.Duration
+	isQuote  bool
+	unquoted bool // пометка с датой, цитаты у которой нет
+	at, end  int  // место цитаты в абзаце, у unquoted — пометки
+	refs     []string
+	named    bool
+	hit      *hit
+	badCause string
 }
 
 type briefTranscript struct {
@@ -1057,7 +1057,7 @@ func briefQuoteHitsByDay(words []briefWord, e env, until time.Time) (map[string]
 	recordWindows := make(map[string]markerRecordInterval)
 	for wordAt := range words {
 		word := &words[wordAt]
-		if word.isQuote && word.badDateCause == "" && word.hit == nil {
+		if word.isQuote && word.badCause == "" && word.hit == nil {
 			if word.markedAt.IsZero() {
 				key := markerRecordDayKey(word.day)
 				recordWindows[key] = markerRecordInterval{start: word.day, end: word.day.AddDate(0, 0, 1)}
@@ -1930,18 +1930,18 @@ func extractBriefLinks(row string) []briefWord {
 		parsed[match[0]] = true
 		fragment, end, ok := shellWord(row, match[1])
 		if !ok {
-			words = append(words, briefWord{raw: row[match[0]:match[1]], badDateCause: "link fragment is not a shell quoted word"})
+			words = append(words, briefWord{raw: row[match[0]:match[1]], badCause: "link fragment is not a shell quoted word"})
 			continue
 		}
 		if strings.TrimSpace(fragment) == "" {
-			words = append(words, briefWord{raw: row[match[0]:end], badDateCause: "empty link fragment"})
+			words = append(words, briefWord{raw: row[match[0]:end], badCause: "empty link fragment"})
 			continue
 		}
 		words = append(words, briefWord{raw: row[match[0]:end], path: row[match[2]:match[3]], fragment: fragment})
 	}
 	for _, match := range briefLinkLike.FindAllStringIndex(row, -1) {
 		if !parsed[match[0]] {
-			words = append(words, briefWord{raw: row[match[0]:match[1]], badDateCause: "link not in the form user-word /path.jsonl 'fragment' (absolute or ~/ path, quoted fragment)"})
+			words = append(words, briefWord{raw: row[match[0]:match[1]], badCause: "link not in the form user-word /path.jsonl 'fragment' (absolute or ~/ path, quoted fragment)"})
 		}
 	}
 	return words
@@ -2018,9 +2018,9 @@ func extractBriefQuotes(row string, until time.Time, loc *time.Location) []brief
 				break
 			}
 			fragment := row[pos+len("«") : end-len("»")]
-			word := briefWord{raw: row[marker[0]:end], fragment: fragment, question: answerQuestion, day: day, markedAt: markedAt, window: window, isQuote: true, at: pos, end: end, badDateCause: cause}
+			word := briefWord{raw: row[marker[0]:end], fragment: fragment, question: answerQuestion, day: day, markedAt: markedAt, window: window, isQuote: true, at: pos, end: end, badCause: cause}
 			if emptyQuote(fragment) {
-				word.badDateCause = "empty quote"
+				word.badCause = "empty quote"
 			}
 			words = append(words, word)
 			lastEnd = end
@@ -2061,7 +2061,7 @@ func unquotedMarker(row string, start, after int) briefWord {
 	if rawEnd > after {
 		cause = "saw „…“ but expected «…»"
 	}
-	return briefWord{raw: row[start:rawEnd], isQuote: true, unquoted: true, at: start, end: after, badDateCause: cause}
+	return briefWord{raw: row[start:rawEnd], isQuote: true, unquoted: true, at: start, end: after, badCause: cause}
 }
 
 func briefQuestionAnswer(row string, start int) (int, bool, string) {
@@ -2430,8 +2430,8 @@ func markerTimeAndZone(prefix string, day time.Time, window time.Duration) (time
 const cestOffsetSeconds = 2 * 60 * 60
 
 func briefHitsUntil(word briefWord, e env, contexts map[string][]line, cached map[string][]hit, recordDays map[string]bool, until time.Time) ([]hit, string, error) {
-	if word.badDateCause != "" {
-		return nil, word.badDateCause, nil
+	if word.badCause != "" {
+		return nil, word.badCause, nil
 	}
 	if word.hit != nil {
 		return []hit{*word.hit}, "", nil

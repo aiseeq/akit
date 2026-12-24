@@ -159,7 +159,7 @@ func withBriefRefs(text string, from, to int, dated []briefWord) []briefWord {
 		word := briefWord{raw: paragraph[q.open:q.end] + " (tl " + strings.Join(q.refs, ", ") + ")", fragment: q.words(paragraph), isQuote: true,
 			refs: q.refs, named: named, at: q.open, end: q.end}
 		if emptyQuote(word.fragment) {
-			word.badDateCause = "empty quote"
+			word.badCause = "empty quote"
 		}
 		if named {
 			words = p.withoutExplained(q, words)
@@ -525,14 +525,14 @@ func (event briefRefEvent) line() line {
 }
 
 // checkBriefRefs сверяет цитаты со ссылкой tl с их строками, с каждой и со всеми вместе: hit — реплика найдена (у
-// цитаты из нескольких — первая), badDateCause — почему нет. Чужая
+// цитаты из нескольких — первая), badCause — почему нет. Чужая
 // цитата, которую бриф не называет словами пользователя, из слов уходит.
 func checkBriefRefs(words []briefWord, e env, until time.Time) ([]briefWord, error) {
 	read := make(map[string]briefRefEvent)
 	kept := make([]briefWord, 0, len(words))
 	for i := range words {
 		word := words[i]
-		if word.refs == nil || word.badDateCause != "" {
+		if word.refs == nil || word.badCause != "" {
 			kept = append(kept, word)
 			continue
 		}
@@ -551,11 +551,11 @@ func checkBriefRefs(words []briefWord, e env, until time.Time) ([]briefWord, err
 			cause, alien := word.checkRef(event, until)
 			foreign = foreign && alien
 			if cause == "" {
-				word.badDateCause = ""
+				word.badCause = ""
 				break
 			}
-			if word.badDateCause == "" {
-				word.badDateCause = "tl " + ref + ": " + cause
+			if word.badCause == "" {
+				word.badCause = "tl " + ref + ": " + cause
 			}
 			if event.words != nil && !event.words.Time.After(until) {
 				l := event.line()
@@ -566,7 +566,7 @@ func checkBriefRefs(words []briefWord, e env, until time.Time) ([]briefWord, err
 			}
 		}
 		if word.hit == nil && len(together) > 1 && hasWords(briefTextFragment(strings.Join(together, "\n")), briefQuoteFragment(word.fragment)) {
-			word.hit, word.badDateCause = first, ""
+			word.hit, word.badCause = first, ""
 		}
 		if word.hit != nil || !foreign || word.named {
 			kept = append(kept, word)
