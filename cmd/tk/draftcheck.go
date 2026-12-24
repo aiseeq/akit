@@ -751,7 +751,7 @@ func saveReturned(d draft, answer draftAnswer, open []string, errout io.Writer) 
 func dropDraft(d draft, errout io.Writer) {
 	path, err := draftPath(d)
 	if err == nil {
-		err = removeFile(path + ".json")
+		err = errors.Join(removeFile(path+".json"), removeFile(remarksFile(path)))
 	}
 	if d.file != "" {
 		data, rerr := os.ReadFile(d.file)
@@ -861,9 +861,15 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 			fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
 		}
 		fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
-		printLines(errout, slices.Concat(answer.lines(false), answer.lines(true)))
 		fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, d.slug)
 		printDisagreement(errout)
+		lines := slices.Concat(answer.lines(false), answer.lines(true))
+		path, err := keepRemarks(d, lines)
+		if err != nil {
+			fmt.Fprintf(errout, "tk: замечания не записаны в файл: %v\n", err)
+			path = "выше"
+		}
+		printRefusalRemarks(lines, path, errout)
 		return exitDraft
 	}
 	printRemarks(answer, errout)
@@ -887,6 +893,25 @@ func printRemarks(answer draftAnswer, errout io.Writer) {
 		fmt.Fprintf(errout, "tk: замечания к постановке, работу не останавливают: %s\n", oneLine(answer.Summary))
 		printLines(errout, fixes)
 	}
+}
+
+// remarksFile is where the remarks to a returned draft are kept as text; path is of draftPath.
+func remarksFile(path string) string { return path + ".remarks.txt" }
+
+func keepRemarks(d draft, lines []string) (string, error) {
+	path, err := draftPath(d)
+	if err != nil {
+		return "", err
+	}
+	path = remarksFile(path)
+	return path, writeTask(path, strings.Join(lines, "\n\n")+"\n")
+}
+
+// printRefusalRemarks ends the output of a refusal: authors often read only the end of it, and a remark they have not
+// seen costs one more check. The last line counts the remarks and names the place that has them whole.
+func printRefusalRemarks(lines []string, where string, errout io.Writer) {
+	printLines(errout, lines)
+	fmt.Fprintf(errout, "tk: замечаний: %d, целиком — %s; прочти все до правки\n", len(lines), where)
 }
 
 func printDisagreement(errout io.Writer) {
@@ -1156,8 +1181,8 @@ func printReturned(slug string, o options, record string, errout io.Writer) int 
 	head, _, _ := strings.Cut(record, "\n")
 	_, summary, _ := strings.Cut(head, "] — ")
 	fmt.Fprintf(errout, "tk: %s возвращён на правку: %s\n", slug, summary)
-	printLines(errout, draftMark{record: record}.remarks(""))
 	fmt.Fprintf(errout, "tk: поправь постановку: tk set %[1]s --text FILE, заголовок — tk set %[1]s --title TEXT, потом tk %[2]s %[1]s; или откажись: tk reject %[1]s --why TEXT\n", slug, o.cmd)
 	printDisagreement(errout)
+	printRefusalRemarks(draftMark{record: record}.remarks(""), "tk show "+slug+" --section Журнал", errout)
 	return exitDraft
 }

@@ -615,7 +615,7 @@ func TestDraftsOfTwoSessionsWithOneName(t *testing.T) {
 	w.hook("rm -f \"$XDG_STATE_HOME\"/tk/drafts/*.md\n")
 	w.create(exitDraft, "task", "--title", "of the first")
 	mine := w.drafts("*")
-	if len(mine) != 2 {
+	if len(mine) != 3 { // the text, the returned version and the remarks
 		t.Fatalf("drafts of a returned ticket: %q, stderr: %s", mine, w.err)
 	}
 	w.wantIn(w.err, mine[0])
@@ -679,6 +679,41 @@ func TestReturnedDraftIsCorrectedInItsFile(t *testing.T) {
 	w.run(0, "new", "next", "--text", mine)
 	if left := w.drafts("*"); len(left) != 0 {
 		t.Fatalf("files left of the created tickets: %q", left)
+	}
+}
+
+// Authors read the end of the output: the remarks are the last there, and the last line counts them and says where they are whole.
+func TestRefusalEndsWithItsRemarks(t *testing.T) {
+	const answer = `{"verdict":"fix+question","summary":"both","remarks":[{"kind":"fix","text":"FIRST"},{"kind":"question","text":"SECOND","to":"admin"},{"kind":"fix","text":"THIRD"}]}`
+	w := newDraftWorld(t)
+	w.answer(answer)
+	ending := func(where string) {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(w.err), "\n")
+		w.wantIn(strings.Join(lines[max(0, len(lines)-4):], "\n"), "FIRST", "SECOND", "THIRD")
+		w.wantIn(lines[len(lines)-1], "замечаний: 3", where)
+	}
+
+	w.create(exitDraft, "task")
+	files := w.drafts("*-task.remarks.txt")
+	if len(files) != 1 {
+		t.Fatalf("files of remarks: %q", files)
+	}
+	ending(files[0])
+	kept, err := os.ReadFile(files[0])
+	w.must(err)
+	w.wantIn(string(kept), "FIRST", "SECOND", "THIRD")
+
+	w.put("old", "work", "")
+	w.run(exitDraft, "start", "old")
+	ending("tk show old --section Журнал")
+	w.run(0, "show", "old", "--section", "Журнал")
+	w.wantIn(w.out, "FIRST", "SECOND", "THIRD")
+
+	w.answer(publishAnswer)
+	w.create(0, "task")
+	if left := w.drafts("*-task.*"); len(left) != 0 {
+		t.Fatalf("files left of the created ticket: %q", left)
 	}
 }
 
@@ -988,7 +1023,7 @@ func TestOldDraftsAreRemoved(t *testing.T) {
 	named := w.drafts("*-recent.*.md")[0]
 	w.must(os.Chtimes(named, time.Time{}, time.Now().AddDate(0, 0, -31)))
 	w.run(exitDraft, "new", "recent", "--text", named)
-	if got := []int{len(w.drafts("*-old.*")), len(w.drafts("*-recent.*")), len(w.drafts("*-new.*"))}; !slices.Equal(got, []int{0, 2, 2}) {
+	if got := []int{len(w.drafts("*-old.*")), len(w.drafts("*-recent.*")), len(w.drafts("*-new.*"))}; !slices.Equal(got, []int{0, 3, 3}) {
 		t.Fatalf("files left of the old, recent and new drafts: %v", got)
 	}
 }
