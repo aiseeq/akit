@@ -601,7 +601,27 @@ func parseNoGateOption(args []string, i *int, o *options) error {
 }
 
 // ownParsers — options with their own value rules.
-var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption, "--since": parseSinceOption}
+var ownParsers = map[string]func([]string, *int, *options) error{"--tail": parseTailOption, "--no-gate": parseNoGateOption, "--estimate": parseEstimateOption, "--since": parseSinceOption, "--older": parseDurationOption, "--timeout": parseDurationOption}
+
+func parseDurationOption(args []string, i *int, o *options) error {
+	name := args[*i]
+	if *i+1 == len(args) {
+		return fmt.Errorf("%s needs a value", name)
+	}
+	*i++
+	d, err := duration(args[*i])
+	switch {
+	case err != nil:
+		return err
+	case name == "--older":
+		o.older = d
+	case d <= 0:
+		return errors.New("--timeout must be positive")
+	default:
+		o.timeout = d
+	}
+	return nil
+}
 
 func parseOptions(args []string, o *options) ([]string, error) {
 	values := map[string]*string{"--prio": &o.prio, "--diff": &o.diff, "--to": &o.to, "--back": &o.back, "--title": &o.title, "--by": &o.by, "--note": &o.note, "--check": &o.check, "--doer": &o.doer, "--why": &o.why, "--status": &o.status, "--slug": &o.slug, "--root": &o.root, "--until": &o.until, "--text": &o.text, "--glint-debt": &o.glintDebt, "--add": &o.add, "--repin": &o.repin, "--parent": &o.parent, "--despite": &o.despite, "--word": &o.word, "--id": &o.modelID}
@@ -636,24 +656,6 @@ func parseOptions(args []string, o *options) ([]string, error) {
 			}
 			i++
 			*p = args[i]
-			continue
-		}
-		if v == "--older" || v == "--timeout" {
-			if i+1 == len(args) {
-				return nil, fmt.Errorf("%s needs a value", v)
-			}
-			i++
-			d, err := duration(args[i])
-			if err != nil {
-				return nil, err
-			}
-			if v == "--older" {
-				o.older = d
-			} else if d <= 0 {
-				return nil, errors.New("--timeout must be positive")
-			} else {
-				o.timeout = d
-			}
 			continue
 		}
 		if strings.HasPrefix(v, "-") {
