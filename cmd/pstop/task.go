@@ -30,9 +30,9 @@ func taskAdvice(root string, pid int, session string) string {
 	case task.session != session:
 		return fmt.Sprintf("it belongs to background task %s of another session, %s: leave it to that session", task.id, task.session)
 	case orphan:
-		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: pstop --own-unit %d is the mode for such a process", task.id, pid)
+		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: if you started it and not another agent of the session, pstop --own-unit %d is the mode for it", task.id, pid)
 	}
-	return fmt.Sprintf("it belongs to background task %s of this session: the TaskStop tool with task_id %s stops it, the whole task and not this process alone", task.id, task.id)
+	return fmt.Sprintf("it belongs to background task %s of this session: if you started it and not another agent of the session, the TaskStop tool with task_id %s stops it, the whole task and not this process alone", task.id, task.id)
 }
 
 // findTask looks for the task in the process and in its ancestors below the service manager: a process with

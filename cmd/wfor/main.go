@@ -48,7 +48,8 @@ Conditions:
 Flags:
   --timeout D     stop after D (default 30m) and say what is still missing;
                   to wait longer run the same wfor again; if the end of a background
-                  task wakes you, run it as one (not with &) and end your turn
+                  task wakes you, run it as one (not with &) and end your turn;
+                  in the foreground keep D below the limit of your call
   --every D       check interval (default 1s; ok commands 10s)
   --any           done when one condition is met
   --new           line: only lines appended after the start count (not one begun before it)

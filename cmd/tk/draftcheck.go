@@ -776,6 +776,11 @@ func removeFile(path string) error {
 	return nil
 }
 
+// deadline tells how long the check may take: a caller with a shorter limit of its own cuts it off.
+func (j *draftJudge) deadline() string {
+	return fmt.Sprintf("ответ идёт до %s, не обрывай его раньше", j.timeout)
+}
+
 // consult asks the check with the version it has returned before, records the answer among the checks and keeps a
 // returned draft for the next one.
 func (j *draftJudge) consult(ctx context.Context, d draft, cmd string, errout io.Writer) draftAnswer {
@@ -853,7 +858,7 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
 	}
-	fmt.Fprintf(errout, "tk: черновик на время проверки — %s; ответ идёт до %s, не обрывай его раньше\n", d.file, judge.timeout)
+	fmt.Fprintf(errout, "tk: черновик на время проверки — %s; %s\n", d.file, judge.deadline())
 	answer := judge.consult(ctx, d, o.cmd, errout)
 	if answer.returned() {
 		// Another run with the same text could have removed the named file meanwhile.
@@ -1128,6 +1133,7 @@ func (j *draftJudge) pass(t task, d draft, o options, errout io.Writer) int {
 	}
 	ctx, stop := holdSignals()
 	defer stop()
+	fmt.Fprintf(errout, "tk: %s: идёт проверка постановки, %s\n", t.slug, j.deadline())
 	answer := j.consult(ctx, d, o.cmd, errout)
 	note := answer.note(d)
 	if code := j.record(d, o, note, errout); code != 0 {

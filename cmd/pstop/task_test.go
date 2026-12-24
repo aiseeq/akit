@@ -60,7 +60,7 @@ func TestTaskAdvice(t *testing.T) {
 		not     []string
 	}{
 		{"own task", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", outputOf(mineSession, "b1")}}, mineSession,
-			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task"}, []string{"--own-unit"}},
+			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task", "if you started it"}, []string{"--own-unit"}},
 		{"redirected output", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
 			[]string{"task_id b1"}, nil},
 		{"deleted output file", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1") + " (deleted)"}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
@@ -72,7 +72,7 @@ func TestTaskAdvice(t *testing.T) {
 		{"unknown caller", []fakeProcess{{20, 10, "bash", outputOf(otherSession, "b2")}, {77, 20, "sleep", "/tmp/log"}}, "",
 			[]string{"task b2 of session " + otherSession}, []string{"TaskStop", "--own-unit", "this session"}},
 		{"own orphan", []fakeProcess{{77, 5, "sleep", outputOf(mineSession, "b1")}}, mineSession,
-			[]string{"task b1 of this session", "parent has exited", "pstop --own-unit 77"}, []string{"TaskStop"}},
+			[]string{"task b1 of this session", "parent has exited", "if you started it", "pstop --own-unit 77"}, []string{"TaskStop"}},
 		{"nested agent", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {30, 20, "agent", outputOf(mineSession, "b1")},
 			{40, 30, "bash", outputOf(otherSession, "b2")}, {77, 40, "sleep", "/tmp/log"}}, mineSession,
 			[]string{"task b2", "another session"}, []string{"TaskStop"}},

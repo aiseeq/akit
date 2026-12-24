@@ -317,6 +317,7 @@ func TestStartRefusesStatementChangedDuringCheck(t *testing.T) {
 	w.put("task", "first", "")
 	w.hook("sed -i 's/^first$/second/' \"$HOME\"/git/tasks/store-name/*-task.md\n")
 	w.run(exitNone, "start", "task")
+	w.wantIn(w.err, "идёт проверка постановки, ответ идёт до 5m0s")
 	w.wantIn(w.err, "постановка изменилась, повтори")
 	w.wantIn(w.ticket("task"), "Статус: открыт")
 	if marks := draftMarks(w.ticket("task")); len(marks) != 0 {
