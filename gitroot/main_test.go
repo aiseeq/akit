@@ -127,3 +127,26 @@ func TestMainWorktreeOutput(t *testing.T) {
 		})
 	}
 }
+
+// The folder above a bare .git holds no files of the repository: its linked tree stays the root.
+func TestMainProjectOfABareDotGit(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, linked := filepath.Join(base, "project"), filepath.Join(base, "linked")
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", filepath.Join(project, ".git")},
+		{"-C", filepath.Join(project, ".git"), "worktree", "add", "-q", "--orphan", "-b", "linked", linked},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	root, main, err := MainProject(linked)
+	if root != linked || main != project || err != nil {
+		t.Fatalf("MainProject(%s) = %q, %q, %v; want %q, %q", linked, root, main, err, linked, project)
+	}
+}
