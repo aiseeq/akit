@@ -48,9 +48,12 @@ func Connect(tool, home string) (*Client, State, error) {
 	return c.WithTool(tool), state, nil
 }
 
+// FilesInstead ends the warning of a tool that turns from the database to the files: what it no longer sees.
+const FilesInstead = "reading files instead; transcripts deleted from the disk are not read"
+
 // Backend is the start of a tool that reads the database unless TL_BACKEND=files: the client and the loader state,
 // or a nil client when the tool reads the files. Why the database is not used goes to warn as one line of the tool:
-// an unknown TL_BACKEND ("…; reading files"), an unhealthy loader or a bad address ("…; reading files instead").
+// an unknown TL_BACKEND ("…; reading files"), an unhealthy loader or a bad address ("…; "+FilesInstead).
 // TL_BACKEND=files is not a warning.
 func Backend(ctx context.Context, tool, home string, warn io.Writer) (*Client, State) {
 	src, err := SourceFromEnv()
@@ -64,7 +67,7 @@ func Backend(ctx context.Context, tool, home string, warn io.Writer) (*Client, S
 	c, state, err := Connect(tool, home)
 	if err != nil {
 		if !NoLoader(ctx, err) {
-			fmt.Fprintf(warn, "%s: database: %v; reading files instead\n", tool, err)
+			fmt.Fprintf(warn, "%s: database: %v; %s\n", tool, err, FilesInstead)
 		}
 		return nil, State{}
 	}

@@ -573,7 +573,7 @@ func workingWordDB() *wordDB {
 // fail снимает запуск с базы: она не отвечает, отвечает ошибкой или ответ оборван.
 func (d *wordDB) fail(err error) {
 	if !d.failed.Swap(true) {
-		fmt.Fprintf(d.stderr, "user-word: database: %v; reading files instead\n", err)
+		fmt.Fprintf(d.stderr, "user-word: database: %v; %s\n", err, transcriptdb.FilesInstead)
 	}
 }
 
