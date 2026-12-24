@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,14 +49,20 @@ func dbClient(t *testing.T, url string) *transcriptdb.Client {
 	return c.WithTool("prior")
 }
 
-func replyHeads(out string) []string {
-	var heads []string
+var replyLineRe = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\dZ `)
+
+// unopenedRe — сессия реплики, чей транскрипт не открылся: ссылки tl нет, есть путь.
+var unopenedRe = regexp.MustCompile(` · tl: .*/([0-9a-f]{8})-0000-`)
+
+// replyLines — реплики краткого ответа, каждая одной строкой.
+func replyLines(out string) []string {
+	var lines []string
 	for _, l := range sectionOf(out, "реплики") {
-		if strings.HasPrefix(l, "### ") {
-			heads = append(heads, l)
+		if replyLineRe.MatchString(l) {
+			lines = append(lines, l)
 		}
 	}
-	return heads
+	return lines
 }
 
 // База отвечает номером строки первой реплики (не тем, что в файле: видно, что ответ взят из базы); вторую она
@@ -102,17 +110,17 @@ func TestPriorReplyLinesFromDatabase(t *testing.T) {
 	var stderr bytes.Buffer
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
-	got := replyHeads(runPrior(t, home, "ключслово"))
+	got := replyLines(runPrior(t, home, "ключслово"))
 	if _, err := os.Stat(cachePath("reply-prewarm.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("reply lines prewarmed from the files with the database: %v", err)
 	}
 	want := []string{
-		"### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude " + dbSession + " · tl 1234abcd:5",
-		"### 2026-10-06T08:00:00Z (06.10 10:00 CEST) · ~/x · claude " + dbSession + " · tl 1234abcd:3",
-		"### 2026-10-07T08:00:00Z (07.10 10:00 CEST) · ~/x · claude " + dbSession + " · tl 1234abcd:4",
+		"2026-10-05T08:07Z ~/x · tl 1234abcd:5 · первый ключслово",
+		"2026-10-06T08:00Z ~/x · tl 1234abcd:3 · второй ключслово",
+		"2026-10-07T08:00Z ~/x · tl 1234abcd:4 · третий ключслово",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("заголовки:\n%s", strings.Join(got, "\n"))
+		t.Errorf("реплики:\n%s", strings.Join(got, "\n"))
 	}
 	if strings.Join(queries, ",") != "prior:reply_events,prior:reply_lines" {
 		t.Errorf("queries %v", queries)
@@ -134,17 +142,13 @@ func TestPriorReplyLinesFromDatabaseWithoutTranscriptFile(t *testing.T) {
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
-	heads := replyHeads(out)
+	lines := replyLines(out)
 	want := []string{
-		" · tl 1234abcd:2", " · tl 1234abcd:3", " · tl 1234abcd:4",
+		"2026-10-05T08:07Z ~/x · tl 1234abcd:2 · первый ключслово", "2026-10-06T08:00Z ~/x · tl 1234abcd:3 · второй ключслово",
+		"2026-10-07T08:00Z ~/x · tl 1234abcd:4 · третий ключслово",
 	}
-	if len(heads) != len(want) {
-		t.Fatalf("reply heads = %q, want %d\n%s", heads, len(want), out)
-	}
-	for i, suffix := range want {
-		if !strings.HasSuffix(heads[i], suffix) {
-			t.Errorf("reply %d = %q, want suffix %q", i, heads[i], suffix)
-		}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("replies = %q, want %q\n%s", lines, want, out)
 	}
 	if strings.Contains(out, "транскриптов сессии") || strings.Contains(stderr.String(), "reading files instead") {
 		t.Fatalf("removed transcript did not resolve cleanly: stdout=%s stderr=%s", out, stderr.String())
@@ -214,15 +218,13 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
 	var printed []string
-	for _, head := range replyHeads(out) {
-		head, _, _ = strings.Cut(head, " · tl")
-		m := replyHeader.FindStringSubmatch(head)
-		if m != nil {
-			printed = append(printed, m[2])
+	for _, line := range replyLines(out) {
+		if m := unopenedRe.FindStringSubmatch(line); m != nil {
+			printed = append(printed, m[1])
 		}
 	}
 	if len(printed) != briefLimits.replies {
-		t.Fatalf("printed replies = %d, want %d; queries=%v", len(printed), briefLimits.replies, ch.queries)
+		t.Fatalf("printed replies = %d, want %d; queries=%v\n%s", len(printed), briefLimits.replies, ch.queries, out)
 	}
 	if len(ch.ids) != 1 || ch.ids[0] != transcriptdb.Strings(printed) {
 		t.Fatalf("lookup requests ids=%v, printed ids=%v; queries=%v", ch.ids, printed, ch.queries)
@@ -242,7 +244,7 @@ func TestPriorReplyPathsFailureFallsBackToFiles(t *testing.T) {
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
-	if len(replyHeads(out)) != 3 || !strings.Contains(stderr.String(), transcriptdb.FilesInstead) || activePriorDB != nil {
+	if len(replyLines(out)) != 3 || !strings.Contains(stderr.String(), transcriptdb.FilesInstead) || activePriorDB != nil {
 		t.Fatalf("stdout %s\nstderr %q", out, stderr.String())
 	}
 }

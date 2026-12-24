@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 // saidSupersedeName — имя служебной строки said.tsv, которая лишь помечает прежнюю запись ошибочной (aguard said supersede).
@@ -29,17 +30,18 @@ type saidEntry struct {
 // said — указатель сказанного (~/.claude/said.tsv, пишет наблюдатель): дословные правила, решения и обещания
 // пользователя. Файл только дописывается; запись отменена, если у более поздней supersedes — её ref. Порядок —
 // действующие выше отменённых, затем больший вес совпавших слов (редкое слово весит больше частого), при равенстве
-// свежие сверху; на запись — время, сессия, тип, область, цитата и ссылка для tl. Испорченные строки — числом с первой,
-// чтобы молчание не читалось как «не было».
-func said(w io.Writer, q query, path string) {
+// свежие сверху; на запись — время, сессия, тип, область, ссылка для tl, пометка об отмене и цитата. Испорченные
+// строки — числом с первой, чтобы молчание не читалось как «не было». Возвращает реплики, из которых взяты показанные
+// записи.
+func said(w io.Writer, q query, path string) map[replyAt]bool {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(w, "(нет указателя)")
-		return
+		return nil
 	}
 	if err != nil {
 		fmt.Fprintf(w, "(не прочитался: %v)\n", err)
-		return
+		return nil
 	}
 	hits, weights, bad, firstBad := saidHits(string(data), q)
 	if bad > 0 {
@@ -47,13 +49,17 @@ func said(w io.Writer, q query, path string) {
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
-		return
+		return nil
 	}
 	if rest := q.left(len(hits) - q.show.said); rest > 0 {
 		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших, ещё %d)\n", len(hits), q.show.said, rest)
 		hits = hits[:q.show.said]
 	}
+	shown := make(map[replyAt]bool, len(hits))
 	for _, e := range hits {
+		if at, ok := newReplyAt(e.ref, e.time); ok {
+			shown[at] = true
+		}
 		where := e.scope
 		if e.project != "" && e.project != e.scope {
 			where += ", сказано в " + e.project
@@ -63,9 +69,30 @@ func said(w io.Writer, q query, path string) {
 			note = " ОТМЕНЕНА или изменена записью " + e.changedBy
 		}
 		at, _, _ := strings.Cut(e.ref, "#") // <id>:<строка>#2 — вторая запись той же реплики; tl знает строку
-		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s\n  %s\n", e.time, e.name, e.kind, where, at, note,
-			q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width))
+		quote := q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width)
+		if q.show.oneLine {
+			day, _, _ := strings.Cut(e.time, "T")
+			if note != "" {
+				note += ":"
+			}
+			fmt.Fprintf(w, "%s %s %s %s (tl %s)%s %s\n", day, e.name, e.kind, where, at, note, quote)
+			continue
+		}
+		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s\n  %s\n", e.time, e.name, e.kind, where, at, note, quote)
 	}
+	return shown
+}
+
+// replyAt — реплика пользователя по сессии и секунде: указатель сказанного и журнал реплик пишут время в разных
+// поясах и с разной точностью.
+type replyAt struct {
+	session string
+	second  int64
+}
+
+func newReplyAt(session, stamp string) (replyAt, bool) {
+	at, err := time.Parse(time.RFC3339, stamp)
+	return replyAt{session: shortID(session), second: at.Unix()}, err == nil
 }
 
 // saidHits — совпавшие записи по порядку выдачи, веса слов запроса, число испорченных строк и номер первой.

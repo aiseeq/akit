@@ -385,6 +385,8 @@ type replyHit struct {
 	head, ctx string
 	lines     []string
 	matched   []int
+	// contextOnly — в словах пользователя ни одного слова запроса, совпала только фраза агента.
+	contextOnly bool
 }
 
 // replyBlocks — блоки журнала, где совпало хоть что-то: один блок - одно место в выводе, даже если совпали и фраза
@@ -402,7 +404,7 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 	seen := make([]bool, len(q.words))
 	flush := func() {
 		if matched {
-			if len(cur.lines) == 0 && first != "" {
+			if cur.contextOnly = len(cur.lines) == 0; cur.contextOnly && first != "" {
 				cur.lines = []string{first}
 			}
 			hits = append(hits, cur)
@@ -515,8 +517,10 @@ func appendReplies(daydigest, journal string) string {
 	return ""
 }
 
-// replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка.
-func replies(w io.Writer, q query, s paths) {
+// replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка; в
+// кратком ответе — одной строкой (oneLine). Реплику, которая уже показана в сказанном, краткий ответ не повторяет, если
+// в ней самой есть слово запроса: найденную только по фразе агента без этой фразы не понять, а сказанное её не печатает.
+func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt]bool) {
 	fmt.Fprint(w, s.appendReplies())
 	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
@@ -535,10 +539,7 @@ func replies(w io.Writer, q query, s paths) {
 		counts.add(h.matched)
 	}
 	weights := counts.weights(len(hits))
-	if rest := q.left(len(hits) - q.show.replies); rest > 0 {
-		fmt.Fprintf(w, "(совпадений %d, ниже %d с наибольшим числом слов темы в блоке (вопрос агента и ответ), при равенстве - свежие; ещё %d)\n", len(hits), q.show.replies, rest)
-		hits = topReplies(hits, q.show.replies)
-	}
+	hits = shownReplies(w, q, hits, inSaid)
 	transcripts := indexTranscripts(s.projects)
 	addDatabaseReplyTranscripts(hits, transcripts)
 	if activePriorDB == nil && full != nil {
@@ -572,6 +573,10 @@ func replies(w io.Writer, q query, s paths) {
 		if err != nil {
 			ref = " · tl: " + err.Error()
 		}
+		if q.show.oneLine {
+			fmt.Fprintln(w, q.replyLine(h, ref, weights))
+			continue
+		}
 		fmt.Fprintln(w, h.head+ref)
 		if h.ctx != "" {
 			fmt.Fprintln(w, "  "+q.window(h.ctx, weights, q.show.width))
@@ -583,6 +588,72 @@ func replies(w io.Writer, q query, s paths) {
 			fmt.Fprintf(w, "  (ещё совпавших строк: %d)\n", rest)
 		}
 	}
+}
+
+// shownReplies — реплики, которые покажет раздел; сколько осталось и сколько уже показано в сказанном, пишет пометкой.
+func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[replyAt]bool) []replyHit {
+	var notes []string
+	repeats := 0
+	if q.show.oneLine {
+		all := len(hits)
+		hits = withoutRepeats(hits, <-inSaid)
+		repeats = all - len(hits)
+	}
+	if rest := q.left(len(hits) - q.show.replies); rest > 0 {
+		notes = append(notes, fmt.Sprintf("совпадений %d, ниже %d с наибольшим числом слов темы в блоке (вопрос агента и ответ), при равенстве - свежие; ещё %d",
+			len(hits), q.show.replies, rest))
+		hits = topReplies(hits, q.show.replies)
+	}
+	if repeats > 0 {
+		notes = append(notes, fmt.Sprintf("уже показаны в сказанном: %d", repeats))
+	}
+	if len(notes) > 0 {
+		fmt.Fprintf(w, "(%s)\n", strings.Join(notes, "; "))
+	}
+	return hits
+}
+
+// withoutRepeats — реплики без показанных в сказанном; найденные только по фразе агента остаются.
+func withoutRepeats(hits []replyHit, inSaid map[replyAt]bool) []replyHit {
+	return slices.DeleteFunc(hits, func(h replyHit) bool {
+		m := replyHeader.FindStringSubmatch(h.head)
+		if m == nil || h.contextOnly {
+			return false
+		}
+		at, ok := newReplyAt(m[2], m[1])
+		return ok && inSaid[at]
+	})
+}
+
+// replyHead — заголовок блока журнала по частям: время, место и сессия claude.
+var replyHead = regexp.MustCompile(`^### (\S+)(?: \([^)]*\))?(?: ·)? (.*?)(?:( · claude [0-9a-f]{8})[0-9a-f-]*)?$`)
+
+// replyLine — реплика одной строкой: время UTC до минуты, место, ссылка tl, слова пользователя и фраза агента, на которую он
+// ответил. Нет строки транскрипта — видна сессия: по ней реплику можно найти.
+func (q query) replyLine(h replyHit, ref string, weights []float64) string {
+	head := strings.TrimPrefix(h.head, "### ")
+	if m := replyHead.FindStringSubmatch(h.head); m != nil {
+		stamp := m[1]
+		if at, err := time.Parse(time.RFC3339, stamp); err == nil {
+			stamp = at.UTC().Format("2006-01-02T15:04Z")
+		}
+		head = stamp + " " + m[2]
+		if id := strings.TrimPrefix(m[3], " · claude "); !strings.Contains(ref, id) {
+			head += m[3]
+		}
+	}
+	lines := make([]string, min(len(h.lines), q.show.replyLines))
+	for i := range lines {
+		lines[i] = q.window(strings.TrimSpace(h.lines[i]), weights, q.show.width)
+	}
+	line := head + ref + " · " + strings.Join(lines, " ⏎ ")
+	if h.ctx != "" {
+		line += " ← " + q.window(h.ctx, weights, q.show.width)
+	}
+	if rest := q.left(len(h.lines) - q.show.replyLines); rest > 0 {
+		line += fmt.Sprintf(" (ещё совпавших строк: %d)", rest)
+	}
+	return line
 }
 
 // replyLineIndexes — номера строк реплик в транскриптах. По умолчанию их ищет база; чего она не нашла (строка

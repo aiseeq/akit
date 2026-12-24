@@ -10,10 +10,9 @@ import (
 	"unicode/utf8"
 )
 
-// Все разделы полны, каждая строка длиннее ширины вывода: ответ помещается у агента целиком и говорит об этом, виден
+// Все разделы полны, каждая строка длиннее ширины вывода: ответ помещается у агента целиком, виден
 // каждый раздел, и каждый называет остаток числом. Кириллица занимает вдвое больше байт: её строки укорачиваются.
 func TestWholeReplyFitsBash(t *testing.T) {
-	const promise = "prior: ответ целиком помещается"
 	home, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs")
 	fillEverySection(t, home, "ключслово "+strings.Repeat("длинная строка ", 60))
 	for _, name := range []string{"daydigest", "inventory"} {
@@ -23,7 +22,7 @@ func TestWholeReplyFitsBash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if out := runPrior(t, home, "ключслово"); len(out) > bashReply || !strings.HasPrefix(out, promise) || strings.Count(out, "\n== ") != 9 {
+	if out := runPrior(t, home, "ключслово"); len(out) > bashReply || strings.Count(out, "\n== ") != 9 {
 		t.Errorf("ответ из кириллицы %d байт, помещается %d; разделов %d:\n%s", len(out), bashReply, strings.Count(out, "\n== "), out)
 	}
 	// Ответ собран не с первого раза, а программы разбора работали по разу.
@@ -43,16 +42,17 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	home = t.TempDir()
 	fillEverySection(t, home, "ключслово "+strings.Repeat("a long line ", 60))
 	out := runPrior(t, home, "ключслово")
-	if len(out) >= bashReply || !strings.HasPrefix(out, promise) {
+	if len(out) >= bashReply {
 		t.Errorf("ответ %d байт, у агента помещается %d:\n%.200s", len(out), bashReply, out)
 	}
-	// Подсказки о фразах — в том же выводе: одни они длиннее предела.
+	// Подсказки о фразах — в том же выводе: ответ укорачивается и под них.
 	phrases := []string{"ключслово"}
-	for i := range bashReply/300 + 2 {
+	for i := range 5 {
 		phrases = append(phrases, fmt.Sprintf("фраза%d ", i)+strings.Repeat("слово ", 30))
 	}
-	if out := runPrior(t, home, phrases...); len(out) <= bashReply || strings.Contains(out, promise) {
-		t.Errorf("ответ с подсказками, %d байт, обещает поместиться в %d:\n%.200s", len(out), bashReply, out)
+	hinted := runPrior(t, home, phrases...)
+	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 {
+		t.Errorf("ответ с %d подсказками %d байт, у агента помещается %d:\n%.200s", hints, len(hinted), bashReply, hinted)
 	}
 	for title, rest := range map[string]string{
 		"сказанное": "ещё 22)", "инструкции": "(ещё 20)", "снятые": "ещё 27)", "механизмы": "(ещё 22 карточек)",
@@ -63,7 +63,7 @@ func TestWholeReplyFitsBash(t *testing.T) {
 			t.Errorf("раздел «%s» не называет остаток %q:\n%s", title, rest, strings.Join(lines, "\n"))
 		}
 	}
-	if got := strings.Count(out, "  (ещё совпавших строк: 3)\n"); got != briefLimits.replies {
+	if got := strings.Count(strings.Join(sectionOf(out, "реплики"), "\n")+"\n", " (ещё совпавших строк: 3)\n"); got != briefLimits.replies {
 		t.Errorf("остаток строк ответа назван у %d реплик, ждали %d", got, briefLimits.replies)
 	}
 	cards := strings.Join(sectionOf(out, "механизмы"), "\n")
@@ -148,10 +148,10 @@ func TestSaidRareWordOutweighsCommonOnes(t *testing.T) {
 	}
 	saidIndex(t, home, quotes...)
 	got := sectionOf(runPrior(t, home, "очередь", "тикет", "квазар"), "сказанное")
-	if len(got) != 1+2*briefLimits.said || got[2] != "  редкое квазар" {
+	if len(got) != 1+briefLimits.said || !strings.HasSuffix(got[1], "(tl 3333cccc:1) редкое квазар") {
 		t.Fatalf("запись с редким словом не первая:\n%s", strings.Join(got, "\n"))
 	}
-	if got[4] != "  очередь тикет 19" {
+	if !strings.HasSuffix(got[2], ") очередь тикет 19") {
 		t.Errorf("при равном весе первой стоит не свежая:\n%s", strings.Join(got, "\n"))
 	}
 }
@@ -168,8 +168,8 @@ func TestSaidShowsEveryMatchThatFits(t *testing.T) {
 	}
 	saidIndex(t, home, quotes...)
 	got := sectionOf(runPrior(t, home, "предел", "квазар", "пульсар", "магнетар", "орбита", "затмение", "комета"), "сказанное")
-	if len(got) != 1+2*briefLimits.said || got[0] != "(совпадений 11, ниже 8 лучших, ещё 3)" ||
-		got[2] != "  орбита затмение комета" || got[6] != "  предел 8" {
+	if len(got) != 1+briefLimits.said || got[0] != "(совпадений 11, ниже 8 лучших, ещё 3)" ||
+		!strings.HasSuffix(got[1], ") орбита затмение комета") || !strings.HasSuffix(got[3], ") предел 8") {
 		t.Errorf("записи с одним словом:\n%s", strings.Join(got, "\n"))
 	}
 }
@@ -316,23 +316,5 @@ func TestFull(t *testing.T) {
 	}
 	if out := runPrior(t, home, "нетакогослова"); strings.Contains(out, "== остальное") {
 		t.Errorf("остатка нет, а ответ о нём говорит:\n%s", out)
-	}
-}
-
-// Первая строка краткого ответа велит не резать его; у --full её нет: он в вывод инструмента не помещается.
-func TestFirstLineSaysReadWhole(t *testing.T) {
-	home := t.TempDir()
-	if first, _, _ := strings.Cut(runPrior(t, home, "слово"), "\n"); !strings.Contains(first, "без head, tail и cut") {
-		t.Errorf("первая строка: %q", first)
-	}
-	q, err := newQuery([]string{"слово"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	q.show = fullLimits
-	var b strings.Builder
-	run(q, home, &b)
-	if strings.Contains(b.String(), "без head") {
-		t.Errorf("--full:\n%s", b.String())
 	}
 }

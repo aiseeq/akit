@@ -23,11 +23,17 @@ func write(t *testing.T, path, text string) {
 
 func runPrior(t *testing.T, home string, words ...string) string {
 	t.Helper()
+	return runPriorShowing(t, briefLimits, home, words...)
+}
+
+func runPriorShowing(t *testing.T, show limits, home string, words ...string) string {
+	t.Helper()
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	q, err := newQuery(words)
 	if err != nil {
 		t.Fatal(err)
 	}
+	q.show = show
 	var b bytes.Buffer
 	run(q, home, &b)
 	return b.String()
@@ -135,7 +141,7 @@ func TestSources(t *testing.T) {
 	if got := sectionOf(out, "пробы"); len(got) != 2 || got[0] != "experiments.tsv:1:probe\tneedle" || got[1] != "approved.md:1:approved needle" {
 		t.Errorf("state: %q", got)
 	}
-	if got := sectionOf(out, "реплики"); len(got) != 3 || got[0] != "(daydigest не дописал журнал - он может отставать: exit status 8)" || got[2] != "  needle reply" {
+	if got := sectionOf(out, "реплики"); len(got) != 2 || got[0] != "(daydigest не дописал журнал - он может отставать: exit status 8)" || got[1] != "2026-10-25T10:00 ~/git/x · needle reply" {
 		t.Errorf("replies: %q", got)
 	}
 	if got := sectionOf(out, "механизмы"); len(got) != 2 || got[0] != "(сверка карточек упала или не уложилась в 5s - статусы ниже могут отставать: exit status 7)" || got[1] != "(нет карточек)" {
@@ -159,8 +165,7 @@ func TestHitsBeforeEmptySections(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/said.tsv"), "")
 	write(t, filepath.Join(home, ".claude/user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\n  находка про ключслово\n")
 	out := runPrior(t, home, "ключслово")
-	_, body, _ := strings.Cut(out, "\n") // первая строка — «читайте целиком»
-	lines := strings.Split(strings.TrimLeft(body, "\n"), "\n")
+	lines := strings.Split(strings.TrimLeft(out, "\n"), "\n")
 	if len(lines) < 2 || !strings.HasPrefix(lines[0], "== реплики пользователя") {
 		t.Fatalf("вывод начинается не с раздела находки:\n%s", out)
 	}
@@ -251,16 +256,23 @@ func TestSaid(t *testing.T) {
 		"2026-10-26T15:00:00+01:00\t2222bbbb-0000\tmain\t~\tglobal\trule\tвопросы\tвопросы можно\t2222bbbb:40#2\t1111aaaa:10\n")
 	got := sectionOf(runPrior(t, home, "вопрос", "указател"), "сказанное")
 	want := []string{"(строк не по формату: 1, первая — 4)",
+		"2026-10-26 main decision global, сказано в ~ (tl 2222bbbb:30) принимаю рекомендацию",
+		"2026-10-26 main rule global, сказано в ~ (tl 2222bbbb:40) вопросы можно",
+		"2026-10-20 main rule global, сказано в ~ (tl 1111aaaa:10) ОТМЕНЕНА или изменена записью 2222bbbb:40#2: Меньше вопросов людям"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("указатель:\n%s\nждали:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	got = sectionOf(runPriorShowing(t, fullLimits, home, "вопрос", "указател"), "сказанное")
+	want = []string{"(строк не по формату: 1, первая — 4)",
 		"2026-10-26T14:01:33+01:00 main decision global, сказано в ~ (tl 2222bbbb:30)", "  принимаю рекомендацию",
 		"2026-10-26T15:00:00+01:00 main rule global, сказано в ~ (tl 2222bbbb:40)", "  вопросы можно",
 		"2026-10-20T10:00:00+02:00 main rule global, сказано в ~ (tl 1111aaaa:10) ОТМЕНЕНА или изменена записью 2222bbbb:40#2",
 		"  Меньше вопросов людям"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("указатель:\n%s\nждали:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		t.Errorf("указатель с --full:\n%s\nждали:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	got = sectionOf(runPrior(t, home, "akit"), "сказанное")
-	if len(got) != 3 || got[1] != "2026-10-25T18:35:00+01:00 2222bbbb decision ~/git/demo, сказано в ~ (tl 2222bbbb:20)" ||
-		got[2] != "  Да, переносим ⏎ и akit" {
+	if len(got) != 2 || got[1] != "2026-10-25 2222bbbb decision ~/git/demo, сказано в ~ (tl 2222bbbb:20) Да, переносим ⏎ и akit" {
 		t.Errorf("без имени и с переводом строки: %q", got)
 	}
 	if got := sectionOf(runPrior(t, t.TempDir(), "x"), "сказанное"); len(got) != 1 || got[0] != "(нет указателя)" {
@@ -271,13 +283,12 @@ func TestSaid(t *testing.T) {
 	}
 }
 
-// Topic words given as one quoted argument form a single phrase that matches
-// only where the whole phrase stands; prior says so at the top. Short phrases,
-// the form the hint itself advises, and alternations of short phrases stay a
-// plain search.
+// Topic words given as one quoted argument form a single phrase, searched whole;
+// prior says so at the top. Short phrases, the form the hint itself advises, and
+// alternations of short phrases stay a plain search.
 func TestPhraseArgumentHint(t *testing.T) {
 	home := t.TempDir()
-	write(t, filepath.Join(home, ".claude", "user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\nстарый секрет клиента удалить позже\n")
+	write(t, filepath.Join(home, ".claude", "user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\nстарый секрет клиента OAuth удалить позже\n")
 	out := runPrior(t, home, "старый секрет клиента OAuth удалить")
 	if !strings.HasPrefix(out, "prior: «старый секрет клиента OAuth удалить» — один аргумент из 5 слов") {
 		t.Errorf("no phrase hint at the top:\n%s", out)
@@ -290,7 +301,7 @@ func TestPhraseArgumentHint(t *testing.T) {
 		{"старый секрет клиента OAuth", "Demo App Client"},
 		{"a b c d|e f", "300 ?тыс", `a\s+b`, "(x|y) z w v"},
 	} {
-		if out := runPrior(t, home, args...); strings.Contains(out, "одной фразой") {
+		if out := runPrior(t, home, args...); strings.Contains(out, "одной фразой") || strings.Contains(out, "фразы целиком") {
 			t.Errorf("%q flagged as a phrase:\n%s", args, out)
 		}
 	}
@@ -342,10 +353,10 @@ func TestRepliesRankedByTopicWords(t *testing.T) {
 	}
 	write(t, filepath.Join(home, ".claude/user-replies.md"), b.String())
 	got := sectionOf(runPrior(t, home, "alpha", "beta"), "реплики")[1:] // первая строка — пометка о daydigest
-	if len(got) != 1+2*briefLimits.replies || !strings.HasPrefix(got[0], "(совпадений 11, ниже 3 с наибольшим числом слов темы") || !strings.HasSuffix(got[0], "ещё 8)") {
+	if len(got) != 1+briefLimits.replies || !strings.HasPrefix(got[0], "(совпадений 11, ниже 3 с наибольшим числом слов темы") || !strings.HasSuffix(got[0], "ещё 8)") {
 		t.Fatalf("реплики:\n%s", strings.Join(got, "\n"))
 	}
-	if got[2] != "  старый ответ: ключ alpha и beta отдельно" || got[len(got)-1] != "  свежая реплика 9 про beta" {
+	if got[1] != "2026-10-01T10:00Z ~/x · старый ответ: ключ alpha и beta отдельно" || got[len(got)-1] != "2026-10-19T10:00Z ~/x · свежая реплика 9 про beta" {
 		t.Errorf("не тот отбор или порядок:\n%s", strings.Join(got, "\n"))
 	}
 	if strings.Contains(strings.Join(got, "\n"), "свежая реплика 7 ") {
@@ -370,9 +381,20 @@ func TestRepliesLinkTranscriptLine(t *testing.T) {
 		write(t, filepath.Join(home, ".claude/projects", p, "5555aaaa-0000-0000-0000-000000000001.jsonl"),
 			`{"type":"user","timestamp":"2026-10-23T09:00:00.000Z"}`+"\n")
 	}
-	var got []string // раздел показывает меньше реплик, чем здесь случаев
+	var got, full []string // раздел показывает меньше реплик, чем здесь случаев
 	for _, word := range []string{"ключслово", "третслово", "другслово"} {
-		got = append(got, sectionOf(runPrior(t, home, word), "реплики")...)
+		got = append(got, replyLines(runPrior(t, home, word))...)
+		full = append(full, sectionOf(runPriorShowing(t, fullLimits, home, word), "реплики")...)
+	}
+	brief := []string{
+		"2026-10-05T08:07Z ~/x · tl 1234abcd:2 · ответ про ключслово",
+		"2026-10-20T09:17Z ~/x · claude 1234abcd · tl: строки с 2026-10-20T09:17:00.000Z в транскрипте нет · ещё ключслово",
+		"2026-10-21T09:00Z ~/x · tl: транскриптов сессии 99999999 найдено 0 · снова третслово",
+		"2026-10-22T09:00Z ~/x · codex 1234abcd-0000-0000-0000-000000000001 · в codex другслово",
+		"2026-10-23T09:00Z ~/x · tl: транскриптов сессии 5555aaaa найдено 2 · двойной другслово",
+	}
+	if strings.Join(got, "\n") != strings.Join(brief, "\n") {
+		t.Errorf("реплики:\n%s", strings.Join(got, "\n"))
 	}
 	want := []string{
 		"### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001 · tl 1234abcd:2",
@@ -382,13 +404,13 @@ func TestRepliesLinkTranscriptLine(t *testing.T) {
 		"### 2026-10-23T09:00:00Z (23.10 11:00 CEST) · ~/x · claude 5555aaaa-0000-0000-0000-000000000001 · tl: транскриптов сессии 5555aaaa найдено 2",
 	}
 	var heads []string
-	for _, l := range got {
+	for _, l := range full {
 		if strings.HasPrefix(l, "### ") {
 			heads = append(heads, l)
 		}
 	}
 	if strings.Join(heads, "\n") != strings.Join(want, "\n") {
-		t.Errorf("заголовки:\n%s", strings.Join(heads, "\n"))
+		t.Errorf("заголовки с --full:\n%s", strings.Join(heads, "\n"))
 	}
 }
 
@@ -1148,7 +1170,7 @@ func TestPriorReplyLinkUsesFirstTranscriptMatch(t *testing.T) {
 			write(t, filepath.Join(home, ".claude/user-replies.md"),
 				"### 2026-01-05T00:00:00Z (05.01 00:00 UTC) · ~/x · claude 1234abcd-0000-0000-0000-000000000001\nключслово\n")
 			got := sectionOf(runPrior(t, home, "ключслово"), "реплики")
-			if len(got) < 2 || !strings.HasSuffix(got[1], "· tl 1234abcd:2") {
+			if len(got) < 2 || !strings.HasSuffix(got[1], " · tl 1234abcd:2 · ключслово") {
 				t.Fatalf("prior reply link = %q, want first match tl 1234abcd:2", got)
 			}
 		})
@@ -1170,11 +1192,11 @@ func TestRepliesBlockOnceRankedByBlockWords(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/user-replies.md"), b.String())
 	got := sectionOf(runPrior(t, home, "alpha", "beta"), "реплики")[1:]
 	text := strings.Join(got, "\n")
-	if strings.Count(text, "### 2026-10-01T10:00:00Z") != 1 || strings.Count(text, "### 2026-10-02T10:00:00Z") != 1 {
+	if strings.Count(text, "2026-10-01T10:00Z") != 1 || strings.Count(text, "2026-10-02T10:00Z") != 1 {
 		t.Fatalf("блок с вопросом по теме вытеснен или повторён:\n%s", text)
 	}
-	if !strings.Contains(text, "  да") || strings.Contains(text, "вторая строка ответа") {
-		t.Errorf("под фразой агента не первая строка ответа:\n%s", text)
+	if !strings.Contains(text, " · да ← в ответ на: удалить alpha и beta?") || strings.Contains(text, "вторая строка ответа") {
+		t.Errorf("перед фразой агента не первая строка ответа:\n%s", text)
 	}
 	if strings.Contains(text, "и тут beta") || strings.Contains(text, "про beta 6") || !strings.Contains(text, "про beta 7") {
 		t.Errorf("при равенстве слов вошли не самые свежие:\n%s", text)

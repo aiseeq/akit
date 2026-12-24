@@ -216,15 +216,18 @@ HTML snapshot under that page's artifact directory.
 ## prior
 
 Has this come up before, and what do we already have: one search over what the user has said (rules, decisions and
-promises, word for word), the instructions, the mechanism cards, the nightly review's probes and queues
-and the user's replies, before asking the user or building a new mechanism. Rules the review removed are found in its
+promises, word for word), the user's replies, the instructions, the mechanism cards, the nightly review's probes and
+queues, before asking the user or building a new mechanism. Rules the review removed are found in its
 archive with the reason and the removed text, so they can be brought back. Words are case-insensitive regular
-expressions, any of them matches. The whole answer fits in one tool reply of an agent, so do not cut it with `head`:
-every section has its own cap and names what it left out by number, and of a long line it shows the start and the part
-around the rarest word found in it. `--full` prints more of every section and whole lines, for programs and for what
-was left out. In the user's words and in the instructions a rare word of the query weighs more than a common one.
-Reads the author's setup under `~/.claude`; the nightly review's programs (`inventory` to refresh
-stale cards, `daydigest` to append replies) are called by path in `~/.claude/improve/bin`.
+expressions, any of them matches. A quoted argument of five words or more is searched as one phrase; if no section has
+the whole phrase, `prior` searches its words and says so in the first line. The whole answer fits in one tool reply of
+an agent: every section has its own cap and names what it left out by number, and of a long line it shows the start
+and the part around the rarest word found in it. The user's words come first, one line per record: the date, the
+place, the `tl` link and a mark if it was withdrawn, then the text and, for a reply, the agent's phrase it answers, so
+an answer cut by `head` or `cut` keeps the records and their links. `--full` prints more of every section and whole
+lines, for programs and for what was left out. In the user's words and in the instructions a rare word of the query
+weighs more than a common one. Reads the author's setup under `~/.claude`; the nightly review's programs (`inventory`
+to refresh stale cards, `daydigest` to append replies) are called by path in `~/.claude/improve/bin`.
 
     prior компак compact 'окн[оа] сжатия'
 

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/clihelp"
 )
@@ -30,16 +32,22 @@ const usage = `prior — поиск по инструкциям, механиз�
 
 usage: prior [--full] <слово> [слово…] - слова темы, любое из них (регулярные выражения, без учёта регистра);
        берите разные формы и синонимы: prior компак compact 'окн[оа] сжатия' '300 ?тыс';
-       аргумент в кавычках ищется одной фразой целиком: слова темы - отдельными аргументами
+       аргумент в кавычках ищется одной фразой целиком: слова темы - отдельными аргументами;
+       фраза от пяти слов, которой целиком нет нигде, ищется по её словам, и первая строка ответа об этом говорит
 
-Порядок вывода - по весу источника: сказанное пользователем (правила, решения и обещания дословно), инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и codex/frag),
-снятые правила (архив разбора: место, причина, текст), механизмы (карточки наших инструментов), опубликованные артефакты claude.ai (по названию), память пространств (архив),
-пробы и очереди ночного разбора, реплики (свежие внизу). Сначала разделы с находками, затем разделы
-с одними пометками (источник не прочитан), пустые - одной строкой «== пусто: …» в конце.
+Порядок вывода - по весу источника: сказанное пользователем (правила, решения и обещания дословно), его реплики
+(свежие внизу; с --full они последние), инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и codex/frag),
+снятые правила (архив разбора: место, причина, текст), механизмы (карточки наших инструментов), опубликованные
+артефакты claude.ai (по названию), память пространств (архив),
+пробы и очереди ночного разбора. Сначала разделы с находками, затем разделы с одними пометками (источник не прочитан),
+пустые - одной строкой «== пусто: …» в конце.
 
-Ответ обычно помещается в вывод Bash целиком, тогда об этом говорит строка перед разделами: у каждого раздела свой
-потолок, остаток назван числом. Не режьте его head, tail и cut: пропадут последние разделы. От длинной строки показаны начало и отрезок вокруг самого редкого из
-найденных слов, пропуск отмечен «…»; целиком её покажут tl <ссылка>, файл с номером строки или --full.
+Запись сказанного и реплика занимают по одной строке: дата, место, ссылка tl и пометка об отмене, потом слова
+пользователя, у реплики после «←» - фраза агента, на которую он ответил. Реплика, уже показанная в сказанном, в репликах
+не повторяется; найденная только по фразе агента остаётся.
+Ответ обычно помещается в вывод Bash целиком: у каждого раздела свой потолок, остаток назван числом.
+От длинной строки показаны начало и отрезок вокруг самого редкого из найденных слов, пропуск отмечен «…»;
+целиком её покажут tl <ссылка>, файл с номером строки или --full.
 В сказанном и инструкциях строки с редкими словами запроса стоят выше.
 Нужного нет: отдельный запрос каждым словом (добавленное слово только расширяет поиск) или --full - больше
 строк из каждого раздела и каждая целиком; такой ответ читайте из файла или программой, в вывод Bash он не помещается.
@@ -154,14 +162,14 @@ type query struct {
 	// required — literals required for q.any to match, used to skip lines that cannot match.
 	required     []runNeedle
 	requiredScan *lineScanner
-	// phrases — аргументы, где фраза из phraseWords слов и больше: каждый ищется одной фразой целиком, и слова
-	// темы, отданные одним аргументом в кавычках, молча не находят ничего.
-	phrases []string
-	show    limits
-	cropped *atomic.Bool // какой-то раздел показал не всё; разделы ищут параллельно
+	args         []string      // слова поиска, как они заданы
+	found        []atomic.Bool // какие из них нашлись хотя бы в одном разделе; отмечает wordCounts.add
+	show         limits
+	cropped      *atomic.Bool // какой-то раздел показал не всё; разделы ищут параллельно
 }
 
-// phraseWords — с какого числа слов аргумент считается фразой, о которой стоит предупредить. Короткие фразы
+// phraseWords — с какого числа слов аргумент считается фразой: она ищется целиком, а если её нет нигде — по словам
+// (byWords), и ответ об этом предупреждает. Короткие фразы
 // («окн[оа] сжатия», «Demo App Client», «more than one secret») — обычная форма поиска, её и советует подсказка;
 // слова считаются в самой длинной ветке альтернации: 'a b|c d' — две фразы по два слова.
 const phraseWords = 5
@@ -175,8 +183,68 @@ func phraseLen(arg string) int {
 	return longest
 }
 
+// byWords — запрос, где каждая фраза, которой нет ни в одном разделе, заменена её словами, и сами эти фразы. Зовётся
+// после поиска: слова темы, отданные одним аргументом в кавычках, целиком почти никогда не встречаются.
+func (q query) byWords() (query, []string, error) {
+	var args, split []string
+	add := func(word string) {
+		same := func(arg string) bool { return strings.EqualFold(arg, word) }
+		if !slices.ContainsFunc(args, same) {
+			args = append(args, word)
+		}
+	}
+	for i, arg := range q.args {
+		var words []string
+		if phraseLen(arg) >= phraseWords && !q.found[i].Load() {
+			words = wordsOf(arg)
+		}
+		if len(words) == 0 {
+			add(arg)
+			continue
+		}
+		split = append(split, arg)
+		for _, word := range words {
+			add(word)
+		}
+	}
+	if len(split) == 0 {
+		return q, nil, nil
+	}
+	byWord, err := newQuery(args)
+	if err != nil {
+		return q, nil, err
+	}
+	byWord.show = q.show
+	return byWord, split, nil
+}
+
+// wordsOf — слова фразы: части между пробелами и «|» без знаков препинания по краям. Часть, которая сама по себе не
+// регулярное выражение («(одно» из «(одно два)»), делится на буквы и цифры; предлоги и другие слова короче трёх знаков
+// совпали бы почти со всем.
+func wordsOf(phrase string) []string {
+	const shortest = 3
+	var words []string
+	for _, part := range strings.FieldsFunc(phrase, func(r rune) bool { return r == '|' || unicode.IsSpace(r) }) {
+		pieces := []string{strings.Trim(part, `.,;:!?…«»"'()—–`)}
+		if !isRegexp(pieces[0]) {
+			pieces = strings.FieldsFunc(part, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		}
+		for _, piece := range pieces {
+			if utf8.RuneCountInString(piece) >= shortest {
+				words = append(words, piece)
+			}
+		}
+	}
+	return words
+}
+
+func isRegexp(word string) bool {
+	_, err := regexp.Compile(word)
+	return err == nil
+}
+
 func newQuery(words []string) (query, error) {
-	q := query{literalOnly: true, show: briefLimits, cropped: new(atomic.Bool)}
+	q := query{args: words, found: make([]atomic.Bool, len(words)), literalOnly: true, show: briefLimits, cropped: new(atomic.Bool)}
 	for _, w := range words {
 		re, err := regexp.Compile("(?i)" + w)
 		if err != nil {
@@ -194,9 +262,6 @@ func newQuery(words []string) (query, error) {
 			return q, err
 		}
 		q.wordRuns = append(q.wordRuns, literals)
-		if phraseLen(w) >= phraseWords {
-			q.phrases = append(q.phrases, w)
-		}
 	}
 	q.any = regexp.MustCompile("(?i)(?:" + strings.Join(words, ")|(?:") + ")") // каждое слово уже скомпилировалось
 	q.required = queryRunFilter(words, q.wordRuns)
@@ -297,15 +362,29 @@ func (r *report) print(w io.Writer) {
 }
 
 func run(q query, home string, w io.Writer) {
-	var hints bytes.Buffer
-	for _, p := range q.phrases {
-		fmt.Fprintf(&hints, "prior: «%s» — один аргумент из %d слов, ищется одной фразой целиком; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
-			cut(p, briefLimits.width), phraseLen(p))
-	}
 	s := sources(home)
 	answer := reply(q, home, s)
-	const notes = 500 // эта строка и строки stderr — в том же выводе инструмента
-	whole := false
+	args := q.args
+	byWord, split, err := q.byWords()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "prior: search the phrase by its words: %v\n", err)
+	} else if len(split) > 0 {
+		q = byWord
+		answer = reply(q, home, s)
+	}
+	var hints bytes.Buffer
+	for _, arg := range args {
+		if phraseLen(arg) < phraseWords {
+			continue
+		}
+		how := fmt.Sprintf("один аргумент из %d слов, ищется одной фразой целиком", phraseLen(arg))
+		if slices.Contains(split, arg) {
+			how = "такой фразы целиком нет ни в одном разделе, ниже найденное по её словам"
+		}
+		fmt.Fprintf(&hints, "prior: «%s» — %s; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
+			cut(arg, briefLimits.width), how)
+	}
+	const notes = 500 // строки stderr — в том же выводе инструмента
 	if q.show != fullLimits {
 		room := bashReply - notes - hints.Len()
 		// Ширина считает только текст записи: перед ним стоит путь, после него — ссылка и пометка об отмене.
@@ -313,24 +392,25 @@ func run(q query, home string, w io.Writer) {
 			q.show.width -= 20
 			answer = reply(q, home, s)
 		}
-		whole = len(answer) <= room
 	}
 	if _, err := hints.WriteTo(w); err != nil {
 		fmt.Fprintf(os.Stderr, "prior: write hints: %v\n", err)
-	}
-	if whole {
-		// До разделов: её видит и тот, кто отрезал остальное через head.
-		fmt.Fprintln(w, "prior: ответ целиком помещается в вывод инструмента, читайте его без head, tail и cut")
 	}
 	if _, err := io.WriteString(w, answer); err != nil {
 		fmt.Fprintf(os.Stderr, "prior: write answer: %v\n", err)
 	}
 }
 
-// reply — разделы ответа и строка о том, где взять остаток.
+// reply — разделы ответа и строка о том, где взять остаток. В кратком ответе реплики стоят вторыми: вывод часто режут
+// через head, и последний раздел до читателя не доходит.
 func reply(q query, home string, s paths) string {
 	var r report
 	saidBody := r.section(fmt.Sprintf("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до %d", q.show.said))
+	repliesTitle := fmt.Sprintf("реплики пользователя (~/.claude/user-replies.md), до %d", q.show.replies)
+	var repliesBody *bytes.Buffer
+	if q.show.oneLine {
+		repliesBody = r.section(repliesTitle)
+	}
 	instructionsBody := r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", q.show.instructionLines))
 	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", q.show.removed))
 	mechanismsBody := r.section(fmt.Sprintf("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до %d карточек", q.show.cards))
@@ -341,18 +421,19 @@ func reply(q query, home string, s paths) string {
 		stateTitle += fmt.Sprintf(", до %d строк", q.show.stateLines)
 	}
 	stateBody := r.section(stateTitle)
-	repliesBody := r.section(fmt.Sprintf("реплики пользователя (~/.claude/user-replies.md), до %d", q.show.replies))
+	if !q.show.oneLine {
+		repliesBody = r.section(repliesTitle)
+	}
+	inSaid := make(chan map[replyAt]bool, 1)
 	runSections(
-		func() {
-			said(saidBody, q, s.said)
-		},
+		func() { inSaid <- said(saidBody, q, s.said) },
 		func() { instructions(instructionsBody, q, s.instructionRoots, home, s.instructionNotes) },
 		func() { removed(removedBody, q, s.removed) },
 		func() { mechanisms(mechanismsBody, q, s) },
 		func() { artifacts(artifactsBody, q, s.artifacts) },
 		func() { memories(memoriesBody, q, s.projects) },
 		func() { state(stateBody, q, s.state) },
-		func() { replies(repliesBody, q, s) },
+		func() { replies(repliesBody, q, s, inSaid) },
 	)
 	var answer strings.Builder
 	r.print(&answer)

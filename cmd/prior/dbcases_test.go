@@ -339,11 +339,11 @@ func TestPriorDatabasePrintsAsFiles(t *testing.T) {
 	}
 	defer func() { transcriptScanAfterLineHook = nil }()
 	defer func() { activePriorDB = nil }()
-	var heads []string
+	var printed []string
 	for _, words := range priorCaseQueries {
 		activePriorDB = nil
 		want := runPrior(t, home, words...)
-		heads = append(heads, replyHeads(want)...)
+		printed = append(printed, replyLines(want)...)
 		if !strings.Contains(want, " · tl a1a1a1a1:") && !strings.Contains(want, " · tl b2b2b2b2:") {
 			t.Errorf("%q: no reply the database answers in\n%s", words, want)
 		}
@@ -362,7 +362,7 @@ func TestPriorDatabasePrintsAsFiles(t *testing.T) {
 		// the files are read for the time further up than the window and for the unconfirmed tail, and only for them
 		var read []string
 		for ref, path := range map[string]string{"c3c3c3c3:10": paths[2], "d4d4d4d4:3": paths[3]} {
-			if strings.Contains(want, " · tl "+ref+"\n") {
+			if strings.Contains(want, " · tl "+ref+" · ") {
 				read = append(read, path)
 			}
 		}
@@ -377,8 +377,8 @@ func TestPriorDatabasePrintsAsFiles(t *testing.T) {
 	// the files find the reply before its event, the first of two events, the time further up than the window and
 	// the unconfirmed tail
 	for _, ref := range []string{"a1a1a1a1:1", "a1a1a1a1:5", "b2b2b2b2:2", "c3c3c3c3:5", "c3c3c3c3:10", "d4d4d4d4:1", "d4d4d4d4:3"} {
-		if !slices.ContainsFunc(heads, func(h string) bool { return strings.HasSuffix(h, " · tl "+ref) }) {
-			t.Errorf("no reply at %s in\n%s", ref, strings.Join(heads, "\n"))
+		if !slices.ContainsFunc(printed, func(l string) bool { return strings.Contains(l, " · tl "+ref+" · ") }) {
+			t.Errorf("no reply at %s in\n%s", ref, strings.Join(printed, "\n"))
 		}
 	}
 }

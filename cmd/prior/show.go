@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -16,6 +17,9 @@ type limits struct {
 	artifacts, memories  int
 	stateLines           int
 	replies, replyLines  int // реплик и строк ответа у каждой
+	// oneLine — краткий ответ: запись сказанного и реплика — по одной строке, реплики вторым разделом и без уже
+	// показанных в сказанном. Обрезка по числу строк теряет меньше записей, а ссылка до текста переживает и cut.
+	oneLine bool
 }
 
 // bashReply — сколько байт вывода команды Bash видит агент: вместо более длинного он получает начало и путь к файлу.
@@ -25,7 +29,7 @@ const bashReply = 15000
 // кириллицы занимает два байта. О механизме надо узнать, что он есть и что делает, поэтому
 // карточек с заголовком и строкой «Что» больше, чем карточек с совпавшими строками.
 var briefLimits = limits{width: 140, said: 8, instructionLines: 10, removed: 3, cards: 8, detailedCards: 3, cardHits: 2,
-	artifacts: 3, memories: 2, stateLines: 2, replies: 3, replyLines: 2}
+	artifacts: 3, memories: 2, stateLines: 2, replies: 3, replyLines: 2, oneLine: true}
 
 // fullLimits — вывод с --full: для программ и для остатка, который назвал краткий ответ.
 var fullLimits = limits{said: 40, instructionLines: 40, removed: 10, cards: 40, detailedCards: 40, cardHits: 3,
@@ -107,21 +111,27 @@ func seenWords(seen []bool) []int {
 }
 
 // wordCounts — в скольких записях раздела нашлось каждое слово запроса.
-type wordCounts []int
+type wordCounts struct {
+	records []int
+	found   []atomic.Bool // общее для всех разделов: query.found
+}
 
-func (q query) newCounts() wordCounts { return make(wordCounts, len(q.words)) }
+func (q query) newCounts() wordCounts {
+	return wordCounts{records: make([]int, len(q.words)), found: q.found}
+}
 
 func (c wordCounts) add(matched []int) {
 	for _, i := range matched {
-		c[i]++
+		c.records[i]++
+		c.found[i].Store(true)
 	}
 }
 
 // weights — вес каждого слова по его редкости среди entries записей. Слово из половины записей мало говорит о теме, а
 // слово из трёх почти называет её: по числу слов запись с двумя частыми стояла бы выше записи с одним редким.
 func (c wordCounts) weights(entries int) []float64 {
-	weights := make([]float64, len(c))
-	for i, n := range c {
+	weights := make([]float64, len(c.records))
+	for i, n := range c.records {
 		if n > 0 {
 			weights[i] = math.Log(float64(entries+1) / float64(n))
 		}
