@@ -284,9 +284,10 @@ func main() {
 }
 
 func runMain(args []string, now time.Time, out, errout io.Writer) int {
+	args = commandAliases(args)
 	o, e := parseArgs(args)
 	if errors.Is(e, errHelp) {
-		fmt.Fprint(out, usage)
+		fmt.Fprint(out, helpText(args))
 		return 0
 	}
 	if errors.Is(e, errHelpJSON) {
@@ -300,7 +301,7 @@ func runMain(args []string, now time.Time, out, errout io.Writer) int {
 		return 0
 	}
 	if e != nil {
-		fmt.Fprintf(errout, "tk: %v\n(tk -h for usage)\n", e)
+		fmt.Fprintf(errout, "tk: %v\n%s", e, usageHint(args))
 		return exitUsage
 	}
 	o.timeNow = now
@@ -829,6 +830,12 @@ func validateTransfer(o *options, pos []string) error {
 }
 
 func validateSimpleCommand(o *options, pos []string) error {
+	if o.cmd == "wait" {
+		var err error
+		if pos, err = joinWaitText(o, pos); err != nil {
+			return err
+		}
+	}
 	if len(pos) > 1 {
 		return errors.New("too many arguments")
 	}

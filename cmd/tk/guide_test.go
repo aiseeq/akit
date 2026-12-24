@@ -45,18 +45,17 @@ func TestGuidePrintsBothSections(t *testing.T) {
 }
 
 func TestGuideHelpAndExtraArguments(t *testing.T) {
-	var guideHelp, otherHelp, guideErr, otherErr bytes.Buffer
+	var guideHelp, guideErr bytes.Buffer
 	if code := runMain([]string{"guide", "-h"}, time.Now(), &guideHelp, &guideErr); code != 0 {
 		t.Fatalf("guide -h code=%d stderr=%q", code, guideErr.String())
 	}
-	if code := runMain([]string{"new", "-h"}, time.Now(), &otherHelp, &otherErr); code != 0 {
-		t.Fatalf("new -h code=%d stderr=%q", code, otherErr.String())
+	// Help as of any other command: its own usage line and the way to the rest, not the guide itself.
+	if help := guideHelp.String(); !strings.HasPrefix(help, "  tk guide ") || !strings.HasSuffix(help, wholeHelpHint) || strings.Count(help, "\n") != 2 {
+		t.Fatalf("guide -h = %q", help)
 	}
-	if guideHelp.String() != otherHelp.String() {
-		t.Fatalf("guide -h differs from other subcommand help")
-	}
-	if code := runMain([]string{"guide", "extra"}, time.Now(), &guideHelp, &guideErr); code != exitUsage {
-		t.Fatalf("guide with extra argument code=%d, want %d", code, exitUsage)
+	guideHelp.Reset()
+	if code := runMain([]string{"guide", "extra"}, time.Now(), &guideHelp, &guideErr); code != exitUsage || guideHelp.Len() != 0 {
+		t.Fatalf("guide with extra argument code=%d, want %d, stdout=%q", code, exitUsage, guideHelp.String())
 	}
 }
 

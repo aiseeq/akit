@@ -3129,7 +3129,7 @@ func TestTimeHintIsLastOnlyAfterSuccessfulCommand(t *testing.T) {
 	}
 	var out, errout bytes.Buffer
 	code := runMain([]string{"note"}, now, &out, &errout)
-	if code != exitUsage || strings.Contains(errout.String(), "точное время — из date") || !strings.Contains(errout.String(), "tk -h for usage") {
+	if code != exitUsage || strings.Contains(errout.String(), "точное время — из date") || !strings.Contains(errout.String(), "\n  tk note ID TEXT") || !strings.HasSuffix(errout.String(), "\n(tk -h for usage)\n") {
 		t.Fatalf("failed command hint: code %d, stderr %q", code, errout.String())
 	}
 	if got := markedJournalText(options{timeNow: now}, "06:4x"); got != "06:4x [время требует проверки]" {
