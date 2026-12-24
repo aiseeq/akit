@@ -37,8 +37,8 @@ usage: prior [--full] <слово> [слово…] - слова темы, люб
 пробы и очереди ночного разбора, реплики (свежие внизу). Сначала разделы с находками, затем разделы
 с одними пометками (источник не прочитан), пустые - одной строкой «== пусто: …» в конце.
 
-Ответ помещается в вывод Bash целиком: у каждого раздела свой потолок, остаток назван числом. Не режьте его
-head, tail и cut: пропадут последние разделы. От длинной строки показаны начало и отрезок вокруг самого редкого из
+Ответ обычно помещается в вывод Bash целиком, тогда об этом говорит его первая строка: у каждого раздела свой
+потолок, остаток назван числом. Не режьте его head, tail и cut: пропадут последние разделы. От длинной строки показаны начало и отрезок вокруг самого редкого из
 найденных слов, пропуск отмечен «…»; целиком её покажут tl <ссылка>, файл с номером строки или --full.
 В сказанном и инструкциях строки с редкими словами запроса стоят выше.
 Нужного нет: отдельный запрос каждым словом (добавленное слово только расширяет поиск) или --full - больше
@@ -297,13 +297,10 @@ func (r *report) print(w io.Writer) {
 }
 
 func run(q query, home string, w io.Writer) {
+	var hints bytes.Buffer
 	for _, p := range q.phrases {
-		fmt.Fprintf(w, "prior: «%s» — один аргумент из %d слов, ищется одной фразой целиком; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
+		fmt.Fprintf(&hints, "prior: «%s» — один аргумент из %d слов, ищется одной фразой целиком; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
 			cut(p, briefLimits.width), phraseLen(p))
-	}
-	if q.show != fullLimits {
-		// До разделов: её видит и тот, кто отрезал остальное через head.
-		fmt.Fprintln(w, "prior: ответ целиком помещается в вывод инструмента, читайте его без head, tail и cut")
 	}
 	s := sources(home)
 	var r report
@@ -331,9 +328,22 @@ func run(q query, home string, w io.Writer) {
 		func() { state(stateBody, q, s.state) },
 		func() { replies(repliesBody, q, s) },
 	)
-	r.print(w)
+	var answer bytes.Buffer
+	r.print(&answer)
 	if q.cropped.Load() {
-		fmt.Fprintf(w, "\n== %s\n", remainder(q.show))
+		fmt.Fprintf(&answer, "\n== %s\n", remainder(q.show))
+	}
+	const notes = 500 // эта строка и строки stderr — в том же выводе инструмента
+	whole := q.show != fullLimits && hints.Len()+answer.Len()+notes <= bashReply
+	if _, err := hints.WriteTo(w); err != nil {
+		fmt.Fprintf(os.Stderr, "prior: write hints: %v\n", err)
+	}
+	if whole {
+		// До разделов: её видит и тот, кто отрезал остальное через head.
+		fmt.Fprintln(w, "prior: ответ целиком помещается в вывод инструмента, читайте его без head, tail и cut")
+	}
+	if _, err := answer.WriteTo(w); err != nil {
+		fmt.Fprintf(os.Stderr, "prior: write answer: %v\n", err)
 	}
 }
 
