@@ -79,14 +79,15 @@ const (
 )
 
 type dbPath struct {
-	c         *chClient
-	ctx       context.Context
-	opts      options
-	e         env
-	f         *filter
-	files     map[string]*dbFile
-	filesByID map[uint64]*dbFile
-	tailReads map[string]*dbOnlyTailRead
+	c            *chClient
+	ctx          context.Context
+	opts         options
+	e            env
+	f            *filter
+	files        map[string]*dbFile
+	filesByID    map[uint64]*dbFile
+	tailReads    map[string]*dbOnlyTailRead
+	namedSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
 	trace          io.Writer
@@ -177,6 +178,9 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 		if dirtyErr := d.checkDBOnlyDirty(sources); dirtyErr != nil {
 			return 0, dirtyErr
 		}
+		return 0, err
+	}
+	if err := d.checkDBOnlyDirty(d.namedSources); err != nil {
 		return 0, err
 	}
 	if err := d.checkDBOnlyDirty(sources); err != nil {
@@ -667,6 +671,7 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 			out = append(out, subs...)
 		}
 	}
+	d.namedSources = namedSources
 	return out, nil
 }
 
