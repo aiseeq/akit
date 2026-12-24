@@ -39,6 +39,7 @@ Claude Code it runs in, when there is one, and who stops that task.
 
 Grace defaults to 2s, accepts 0 through 24h; signal defaults to TERM.
 A zombie is reported as already exited; a reaped PID is an error.
+Exit: 0 stopped or already exited, 1 refused or failed, 2 not exactly one PID.
 
 --own-unit is for a reparented background process in your own unit after its
 parent process exited. Accepted cgroup leaves are agents.slice/agent-*.scope,

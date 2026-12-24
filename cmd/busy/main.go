@@ -73,7 +73,7 @@ Flags:
   --io-full P     disk IO pressure limit, % (default 9.6; 100 or more disables disk checks)
   --dirty-mb M    write-out limit: dirty and writeback memory, MiB (default: the background write-out threshold)
   --window D      swapping measured over D (default 1s)
-  --proc DIR      read DIR instead of /proc
+  --proc DIR      read DIR instead of /proc; a check whose file is missing is named "not checked"
   --half-until T half mode until T: 14:45 today, "30.10 09:00", or RFC3339
   --half D       half mode for D from now: 2h, 90m
   --half-off     end half mode

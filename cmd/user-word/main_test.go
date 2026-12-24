@@ -471,3 +471,16 @@ func TestSearchMultilineAskAnswerSeparatesQuestion(t *testing.T) {
 		t.Errorf("ответ целиком должен находиться: code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }
+
+// --project takes a path with ~ also when quotes kept the shell from expanding it.
+func TestSearchProjectWithQuotedTilde(t *testing.T) {
+	e := testEnv(t)
+	writeTranscript(t, e.home, notAlnum.ReplaceAllString(e.home, "-")+"-git-proj", "tilde", human("2026-10-31T10:00:00Z", "оставь кэш"))
+	code, out, errOut := runUW(t, e, "--search", "оставь кэш", "--project", "~/git/proj")
+	if code != 0 || !strings.Contains(out, "оставь кэш") {
+		t.Errorf("code %d, err %q\n%s", code, errOut, out)
+	}
+	if code, _, _ := runUW(t, e, "--search", "оставь кэш", "--project", "~/git/other"); code != exitNone {
+		t.Errorf("another project: code %d", code)
+	}
+}

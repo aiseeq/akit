@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -24,7 +26,7 @@ Usage:
   user-word --brief FILE [--until 'YYYY-MM-DD HH:MM'] [--count]
 
 The first form prints the agent context before the user's matching line. Long
-replies show their last part; questions cut from it are listed above the excerpt.
+replies show their last part; up to 5 cut lines ending in "?" are listed above it.
 The line itself and the user's next lines
 within MINUTES (default 30). Several lines with FRAGMENT: the last one, since
 the sender refers to the fresh decision; for an earlier one, a longer fragment.
@@ -41,14 +43,12 @@ FRAGMENT matches ignoring case, ё/е and line breaks or runs of spaces.
 User lines: typed or queued by the human, and answers in a question dialog.
 Question dialog searches match only the human's answer; the question is shown
 as context. A brief marker zone may follow its date or clock: CET, CEST, UTC,
-GMT, Z, UTC+H (any case, optional parentheses and trailing punctuation). Only
-listed uppercase Latin timezone abbreviations such as MSK, EST, or PST are
-considered zone-like; «мск» and «по Москве» are too, with optional parentheses.
-Known named zones are accepted in any case. Other text after the clock is
-ignored for timezone selection, so the quote is searched in the default timezone.
-If there are no transcript records on the marker day, not found reports this
-reason. Two-digit marker years use the usual 00–68 and 69–99
-year ranges.
+GMT, Z, UTC+H (any case, optional parentheses and trailing punctuation), or a
+named zone such as Europe/Berlin (any case). Other abbreviations, such as MSK, EST
+or «мск», and «по Москве» are refused as an unknown zone. Other text after the
+clock is ignored, so the quote is searched in the default timezone. For a marker
+without a clock, not found says when its day has no transcript records.
+Two-digit marker years use the usual 00–68 and 69–99 year ranges.
 Transcripts are read from the loader database, as by tl: a failing database reads the
 files with a warning on stderr; a machine without the database (no loader state, no
 server answering) reads them quietly; TL_BACKEND=files reads the files only.
@@ -191,6 +191,9 @@ func parseTranscriptArgs(args []string) (options, error) {
 }
 
 func run(opts options, e env, stdout, stderr io.Writer) int {
+	if rest, ok := strings.CutPrefix(opts.project, "~/"); ok { // quotes keep the shell from expanding it
+		opts.project = filepath.Join(e.home, rest)
+	}
 	initWordDB(e, stderr)
 	defer func() { activeWordDB = nil }()
 	if opts.brief {

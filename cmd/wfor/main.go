@@ -31,7 +31,7 @@ Usage:
   wfor [flags] COND [COND...]     all CONDs (with --any: one of them)
 
 Conditions:
-  file PATH       PATH exists and is not empty
+  file PATH       PATH exists and is not empty (a directory: has entries)
   gone PATH       PATH does not exist
   line RE FILE    a line of FILE matches RE (Go regexp); FILE may not exist yet
   exit PID...     the processes have exited (any processes, not only children)
@@ -539,6 +539,7 @@ func waitUntil(arg string, now time.Time) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("time %q: use 14:45, 26.10, \"26.10 09:00\", 2026-10-26T09:00:00Z or 2026-10-26T09:00:00+01:00", arg)
 		}
 	}
+	at = at.In(now.Location())
 	if !at.After(now) {
 		return time.Time{}, fmt.Errorf("time %q is already past (%s); time takes a clock time or a date in the future", arg, at.Format("02.01 15:04:05"))
 	}

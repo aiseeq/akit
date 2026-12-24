@@ -41,6 +41,7 @@ sha256[:12] открытого ключа; проверяет пару серт�
 таблицы, затем add.
 check находит расхождения файлов и строк, широкие права и истекающие
 в ближайшие 30 дней сертификаты.
+Выход: 0 — сделано (find и без совпадений), 1 — находки или ошибка, 2 — неверный вызов.
 `, commandName, commandName, commandName, commandName)
 
 // defaultStatus is the status column value of a row in working use.

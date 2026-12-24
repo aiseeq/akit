@@ -22,9 +22,9 @@ import (
 const usage = `usage: webtext [--json] [--no-direct] [--out FILE] [--timeout 60s] URL
 
 Text of a web page for an agent, when WebFetch could not open it. Steps:
-direct GET under an honest user agent; on a refusal (403, 402, 429, 503, a
-bot check page, no text) the latest Wayback snapshot with status 200. HTML and
-PDF become text. Internal hosts and URLs with tokens never go to Wayback.
+direct GET under an honest user agent; on any failure (an error status, a bot
+check, under 200 characters of text) up to 3 latest Wayback snapshots with status
+200. HTML and PDF become text. Internal hosts, URLs with tokens: never Wayback.
 
 The text goes to a file (default ~/.cache/akit/webtext/<hash>.txt): line 1 the
 title, line 2 "source: <where it came from>", a blank line, the text.
@@ -33,7 +33,7 @@ title, line 2 "source: <where it came from>", a blank line, the text.
   --no-direct   skip the direct GET, go to Wayback at once: the site already
                 answered 429 (to WebFetch) and must not be asked again
   --out FILE    write the text here
-  --timeout D   for all steps together (default 60s)
+  --timeout D   for all steps together (default 60s); one request takes up to 25s
 
 Exit: 0 text saved, 1 the page could not be opened (steps and a hint printed),
 2 usage or write error.
@@ -84,6 +84,10 @@ func runWith(f *fetcher, args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	if *timeout <= 0 {
+		fmt.Fprintf(stderr, "webtext: --timeout %s: want a duration above zero (webtext -h for usage)\n", *timeout)
 		return exitUsage
 	}
 	target, err := parseTarget(fs.Arg(0))
