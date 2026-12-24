@@ -152,7 +152,11 @@ func rawCondition(pattern string) (string, map[string]string, error) {
 	}
 	params := map[string]string{"raw": chString("(?i)" + pattern)}
 	var conds []string
-	if !strings.ContainsAny(pattern, rawOtherForms) {
+	plain, err := syntax.Parse(pattern, syntax.Perl) // without (?i) a rune keeps its form, and \x{…} becomes the rune
+	if err != nil {
+		return "", nil, fmt.Errorf("--raw: %w", err)
+	}
+	if !strings.ContainsAny(plain.String(), rawOtherForms) {
 		for i, needles := range rawSearches(parsed) {
 			name := fmt.Sprintf("rawlit%d", i)
 			params[name] = chStrings(needles)

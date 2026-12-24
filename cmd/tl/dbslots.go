@@ -140,8 +140,8 @@ func withDBTimeout(ctx context.Context, d time.Duration) context.Context {
 
 type longReadKey struct{}
 
-// longReadThreads is what a query of a long read gets where a slot has fewer: such reads are rare, and one waits for
-// the answer for tens of seconds.
+// longReadThreads is what a query of a long read gets where a slot has fewer: a week of --raw is one already, it takes
+// a third less time for about the same CPU, and months take a fifth more CPU.
 const longReadThreads = 8
 
 func withLongRead(ctx context.Context) context.Context {

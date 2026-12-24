@@ -106,6 +106,7 @@ func TestRawSearches(t *testing.T) {
 	for pattern, want := range map[string]string{
 		`us.*id`: "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})",
 		`uſ.*id`: "match(raw, {raw:String})", // the needle "us" would lose the very spelling asked for
+		`u\x{17f}.*id`: "match(raw, {raw:String})",
 	} {
 		if cond, _, err := rawCondition(pattern); err != nil || cond != want {
 			t.Errorf("%s: condition %s, %v, want %s", pattern, cond, err, want)
