@@ -281,3 +281,21 @@ func TestFull(t *testing.T) {
 		t.Errorf("остатка нет, а ответ о нём говорит:\n%s", out)
 	}
 }
+
+// Первая строка краткого ответа велит не резать его; у --full её нет: он в вывод инструмента не помещается.
+func TestFirstLineSaysReadWhole(t *testing.T) {
+	home := t.TempDir()
+	if first, _, _ := strings.Cut(runPrior(t, home, "слово"), "\n"); !strings.Contains(first, "без head, tail и cut") {
+		t.Errorf("первая строка: %q", first)
+	}
+	q, err := newQuery([]string{"слово"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.show = fullLimits
+	var b strings.Builder
+	run(q, home, &b)
+	if strings.Contains(b.String(), "без head") {
+		t.Errorf("--full:\n%s", b.String())
+	}
+}

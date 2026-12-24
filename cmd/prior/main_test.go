@@ -159,7 +159,8 @@ func TestHitsBeforeEmptySections(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/said.tsv"), "")
 	write(t, filepath.Join(home, ".claude/user-replies.md"), "### 2026-10-25T10:00 · ~/git/x\n  находка про ключслово\n")
 	out := runPrior(t, home, "ключслово")
-	lines := strings.Split(strings.TrimLeft(out, "\n"), "\n")
+	_, body, _ := strings.Cut(out, "\n") // первая строка — «читайте целиком»
+	lines := strings.Split(strings.TrimLeft(body, "\n"), "\n")
 	if len(lines) < 2 || !strings.HasPrefix(lines[0], "== реплики пользователя") {
 		t.Fatalf("вывод начинается не с раздела находки:\n%s", out)
 	}

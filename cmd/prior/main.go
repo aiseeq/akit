@@ -301,6 +301,10 @@ func run(q query, home string, w io.Writer) {
 		fmt.Fprintf(w, "prior: «%s» — один аргумент из %d слов, ищется одной фразой целиком; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
 			cut(p, briefLimits.width), phraseLen(p))
 	}
+	if q.show != fullLimits {
+		// До разделов: её видит и тот, кто отрезал остальное через head.
+		fmt.Fprintln(w, "prior: ответ целиком помещается в вывод инструмента, читайте его без head, tail и cut")
+	}
 	s := sources(home)
 	var r report
 	saidBody := r.section(fmt.Sprintf("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до %d", q.show.said))
