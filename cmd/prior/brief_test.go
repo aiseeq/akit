@@ -141,6 +141,38 @@ func TestBriefDoesNotRepeatSaidReply(t *testing.T) {
 	}
 }
 
+// Цитата сказанного бывает куском реплики, а секунда — общей у двух: реплика, чьих слов запроса в напечатанной цитате нет,
+// остаётся.
+func TestBriefKeepsReplyThatSaidShowsInPart(t *testing.T) {
+	for name, block := range map[string]string{
+		"другой кусок":                  "  кэш удаляй\n  индекс оставь\n",
+		"другая реплика той же секунды": "  кэш удаляй\n### 2026-10-09T09:00:05Z (09.10 11:00 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001\n  индекс оставь\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := repeatedReplies(t, "", "кэш удаляй", block)
+			got := strings.Join(sectionOf(runPrior(t, home, "кэш", "индекс"), "реплики"), "\n")
+			if !strings.Contains(got, "индекс оставь") {
+				t.Errorf("реплики:\n%s", got)
+			}
+		})
+	}
+}
+
+// Путь папки не вытесняет из строки ссылку и цитату.
+func TestBriefShortensDeepPlace(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, ".claude/said.tsv"), saidHead+
+		"2026-10-09T11:00:05+02:00\t1234abcd\tmain\t~/a/b/c/d/page\t~\tdecision\t\tкэш удаляй\t1234abcd:40\t\n"+
+		"2026-10-08T11:00:05+02:00\t1234abcd\tmain\t~/a/b/page\t~\tdecision\t\tкэш оставь\t1234abcd:30\t\n")
+	got := strings.Join(sectionOf(runPrior(t, home, "кэш"), "сказанное"), "\n")
+	if !strings.Contains(got, "~, сказано в …/page (tl 1234abcd:40) кэш удаляй") || !strings.Contains(got, "сказано в ~/a/b/page (tl 1234abcd:30)") {
+		t.Errorf("сказанное:\n%s", got)
+	}
+	if full := strings.Join(sectionOf(runPriorShowing(t, fullLimits, home, "кэш"), "сказанное"), "\n"); !strings.Contains(full, "сказано в ~/a/b/c/d/page (") {
+		t.Errorf("сказанное с --full:\n%s", full)
+	}
+}
+
 // «Да» есть и в сказанном, где совпало по словам записи, и в журнале, где совпал только вопрос агента: сказанное
 // вопроса не показывает, поэтому реплика остаётся вместе с ним.
 func TestBriefKeepsSaidReplyFoundByQuestion(t *testing.T) {

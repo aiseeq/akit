@@ -520,7 +520,7 @@ func appendReplies(daydigest, journal string) string {
 // replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка; в
 // кратком ответе — одной строкой (oneLine). Реплику, которая уже показана в сказанном, краткий ответ не повторяет, если
 // в ней самой есть слово запроса: найденную только по фразе агента без этой фразы не понять, а сказанное её не печатает.
-func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt]bool) {
+func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) {
 	fmt.Fprint(w, s.appendReplies())
 	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
@@ -591,12 +591,12 @@ func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt]bool) {
 }
 
 // shownReplies — реплики, которые покажет раздел; сколько осталось и сколько уже показано в сказанном, пишет пометкой.
-func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[replyAt]bool) []replyHit {
+func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[replyAt][]string) []replyHit {
 	var notes []string
 	repeats := 0
 	if q.show.oneLine {
 		all := len(hits)
-		hits = withoutRepeats(hits, <-inSaid)
+		hits = q.withoutRepeats(hits, <-inSaid)
 		repeats = all - len(hits)
 	}
 	if rest := q.left(len(hits) - q.show.replies); rest > 0 {
@@ -613,15 +613,26 @@ func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[reply
 	return hits
 }
 
-// withoutRepeats — реплики без показанных в сказанном; найденные только по фразе агента остаются.
-func withoutRepeats(hits []replyHit, inSaid map[replyAt]bool) []replyHit {
+// withoutRepeats — реплики без показанных в сказанном. Показана та, у которой каждое её слово запроса есть в
+// напечатанной цитате той же секунды: цитатой бывает кусок реплики, а в одну секунду попадают и две разные.
+func (q query) withoutRepeats(hits []replyHit, inSaid map[replyAt][]string) []replyHit {
 	return slices.DeleteFunc(hits, func(h replyHit) bool {
 		m := replyHeader.FindStringSubmatch(h.head)
 		if m == nil || h.contextOnly {
 			return false
 		}
 		at, ok := newReplyAt(m[2], m[1])
-		return ok && inSaid[at]
+		quoted := strings.Join(inSaid[at], "\n")
+		if !ok || quoted == "" {
+			return false
+		}
+		text := strings.Join(h.lines, "\n")
+		for i := range q.words {
+			if q.matchWord(i, text) && !q.matchWord(i, quoted) {
+				return false
+			}
+		}
+		return true
 	})
 }
 

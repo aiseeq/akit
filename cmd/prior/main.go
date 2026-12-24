@@ -424,7 +424,7 @@ func reply(q query, home string, s paths) string {
 	if !q.show.oneLine {
 		repliesBody = r.section(repliesTitle)
 	}
-	inSaid := make(chan map[replyAt]bool, 1)
+	inSaid := make(chan map[replyAt][]string, 1)
 	runSections(
 		func() { inSaid <- said(saidBody, q, s.said) },
 		func() { instructions(instructionsBody, q, s.instructionRoots, home, s.instructionNotes) },

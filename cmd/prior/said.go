@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ import (
 
 // saidSupersedeName — имя служебной строки said.tsv, которая лишь помечает прежнюю запись ошибочной (aguard said supersede).
 const saidSupersedeName = "said-supersede"
+
+// briefPlaceDepth — сколько «/» в пути папки краткий ответ печатает целиком; от более глубокого остаётся последнее имя.
+const briefPlaceDepth = 3
 
 // saidFields — поля строки said.tsv: time session name project scope kind words quote ref supersedes.
 const saidFields = 10
@@ -33,7 +37,7 @@ type saidEntry struct {
 // свежие сверху; на запись — время, сессия, тип, область, ссылка для tl, пометка об отмене и цитата. Испорченные
 // строки — числом с первой, чтобы молчание не читалось как «не было». Возвращает реплики, из которых взяты показанные
 // записи.
-func said(w io.Writer, q query, path string) map[replyAt]bool {
+func said(w io.Writer, q query, path string) map[replyAt][]string {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(w, "(нет указателя)")
@@ -55,14 +59,15 @@ func said(w io.Writer, q query, path string) map[replyAt]bool {
 		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших, ещё %d)\n", len(hits), q.show.said, rest)
 		hits = hits[:q.show.said]
 	}
-	shown := make(map[replyAt]bool, len(hits))
+	shown := make(map[replyAt][]string, len(hits))
 	for _, e := range hits {
-		if at, ok := newReplyAt(e.ref, e.time); ok {
-			shown[at] = true
-		}
 		where := e.scope
 		if e.project != "" && e.project != e.scope {
-			where += ", сказано в " + e.project
+			place := e.project
+			if q.show.oneLine && strings.Count(place, "/") > briefPlaceDepth { // длинный путь вытеснил бы из строки ссылку и слова
+				place = "…/" + filepath.Base(place)
+			}
+			where += ", сказано в " + place
 		}
 		note := ""
 		if e.changedBy != "" {
@@ -70,6 +75,9 @@ func said(w io.Writer, q query, path string) map[replyAt]bool {
 		}
 		at, _, _ := strings.Cut(e.ref, "#") // <id>:<строка>#2 — вторая запись той же реплики; tl знает строку
 		quote := q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width)
+		if at, ok := newReplyAt(e.ref, e.time); ok {
+			shown[at] = append(shown[at], quote)
+		}
 		if q.show.oneLine {
 			day, _, _ := strings.Cut(e.time, "T")
 			if note != "" {
