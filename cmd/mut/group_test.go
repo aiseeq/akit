@@ -61,13 +61,13 @@ func TestGroupQueuesOnceWithTheVerdictsOfSingleRuns(t *testing.T) {
 	spec := f.spec(t, fiveMutants)
 	queue := filepath.Join(f.dir, "queue")
 	count := "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '" + queue + "'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n"
-	run := func(script string) (string, string, int, int) {
+	run := func(script string, flags ...string) (string, string, int, int) {
 		t.Helper()
 		if err := os.WriteFile(queue, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 		f.graftScript(t, count+script)
-		out, stderr, code := f.runWithEnv(t, nil, "--local", "-F", spec, "--", "./...")
+		out, stderr, code := f.runWithEnv(t, nil, append(flags, "-F", spec, "--", "./...")...)
 		admissions, err := os.ReadFile(queue)
 		if err != nil {
 			t.Fatal(err)

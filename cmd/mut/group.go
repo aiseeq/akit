@@ -120,11 +120,6 @@ func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) 
 // queueGroups runs the mutants in groups, one admission each. It returns the mutants left to run one by one: all
 // that remain when the inner mut did not start, as when the machine has an older mut.
 func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) []edit.Edit {
-	if !o.local && !o.testDB {
-		// On the other machine the inner mut writes to a copy of the tree, and graft repeats here a run that wrote
-		// files there, restored or not.
-		return edits
-	}
 	noGroup := func(why string) []edit.Edit {
 		fmt.Fprintf(os.Stderr, "mut: no group run (%s), the mutants queue one by one\n", why)
 		return edits
