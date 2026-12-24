@@ -2139,3 +2139,11 @@ func TestWaitAllSkipsWrapperCallInAndOutOfLoop(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitUnrecordedIncludesLastTranscriptLine(t *testing.T) {
+	files := []waitFile{{row: transcriptdb.File{ID: 7, Lines: 12}}}
+	first, unrecorded := waitUnrecorded(files, map[uint64]uint64{7: 12})
+	if first != "[12]" || unrecorded != "[7]" {
+		t.Fatalf("waitUnrecorded = (%q, %q), want ([12], [7])", first, unrecorded)
+	}
+}

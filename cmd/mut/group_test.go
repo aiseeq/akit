@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/akit/v2/edit"
 )
@@ -200,5 +201,17 @@ func TestEndedGroupLeavesTheFileAlone(t *testing.T) {
 	}
 	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "a * b") {
 		t.Errorf("the file holds %q, %v", now, err)
+	}
+}
+
+func TestGroupTimeLeavesTheRestAfterOneMutant(t *testing.T) {
+	if !groupCanContinue(0, groupTime) {
+		t.Fatal("group stopped before starting its first mutant")
+	}
+	if groupCanContinue(1, groupTime) {
+		t.Fatal("group started another mutant after its time")
+	}
+	if !groupCanContinue(1, groupTime-time.Nanosecond) {
+		t.Fatal("group stopped before its time")
 	}
 }

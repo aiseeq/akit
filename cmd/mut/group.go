@@ -90,6 +90,11 @@ type groupEnd struct {
 	RedNamed bool
 }
 
+// groupCanContinue reports whether the group starts one more mutant: the first one always, others within groupTime.
+func groupCanContinue(done int, elapsed time.Duration) bool {
+	return done == 0 || elapsed < groupTime
+}
+
 // runInner judges the mutants of the group. Its own exit code is 0 whatever the verdicts are: for graft the group
 // has run, and the result is in groupEnd.
 func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) int {
@@ -102,7 +107,7 @@ func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) 
 	start := time.Now()
 	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: g.Many, baseline: g.Baseline, redNamed: g.RedNamed}
 	done := r.judge(g.Edits, func(done int) bool {
-		if done > 0 && time.Since(start) >= groupTime {
+		if !groupCanContinue(done, time.Since(start)) {
 			return false
 		}
 		fmt.Fprintf(stdout, "%s%d\n", groupMutant, done)
