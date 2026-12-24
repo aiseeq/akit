@@ -1023,6 +1023,11 @@ func (d *dbPath) result(sources []source) (result, error) {
 	start := time.Now()
 	sortHits(all)
 	d.tracef("sort", start, len(all))
+	if d.opts.around > 0 {
+		if err := d.aroundTexts(all); err != nil {
+			return result{}, err
+		}
+	}
 	res.hits = make([]hit, len(all))
 	for i := range all {
 		res.hits[i] = all[i].hit
@@ -1450,7 +1455,7 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 	return func(w where) chQuery {
 		projection, matchExpr := "text, 0", ""
-		if d.opts.json {
+		if d.opts.json || d.opts.around > 0 { // aroundTexts reads the texts it cuts
 			projection = "'', 0"
 		} else if width > 0 {
 			projection = eventTextSQL
@@ -1592,53 +1597,60 @@ func contextIndexes(all []sortedHit, n int) []int {
 
 // wholeTexts reads the whole text of the events at idx: masking shrank their start below the cut.
 func (d *dbPath) wholeTexts(hits []sortedHit, idx []int) error {
+	return d.eachText(hits, idx, func(h *sortedHit, text string) { h.ev.Text, h.cut = text, nil })
+}
+
+// eachText reads the whole text of the events at idx and gives them to fn one by one: they are not held together.
+// seq tells the events of one line apart: a part of the table does not, a merge between two reads moves its rows.
+func (d *dbPath) eachText(hits []sortedHit, idx []int, fn func(h *sortedHit, text string)) error {
 	type rowKey struct {
 		file uint64
 		line int
 		role transcript.Role
-		part string
-		off  uint64
+		seq  uint64
+	}
+	if len(idx) == 0 {
+		return nil
 	}
 	var pairs strings.Builder
 	pairs.WriteByte('[')
 	ids := map[uint64]bool{}
+	wanted := make(map[rowKey][]*sortedHit, len(idx)) // a record loaded twice gives two equal events
 	for i, j := range idx {
+		h := &hits[j]
 		if i > 0 {
 			pairs.WriteByte(',')
 		}
-		fmt.Fprintf(&pairs, "(%d,%d)", hits[j].fileID, hits[j].ev.Line)
-		ids[hits[j].fileID] = true
+		fmt.Fprintf(&pairs, "(%d,%d)", h.fileID, h.ev.Line)
+		ids[h.fileID] = true
+		k := rowKey{file: h.fileID, line: h.ev.Line, role: h.ev.Role, seq: h.seq}
+		wanted[k] = append(wanted[k], h)
 	}
 	pairs.WriteByte(']')
-	idList := make([]uint64, 0, len(ids))
-	for id := range ids {
-		idList = append(idList, id)
-	}
-	rows, err := d.query(chQuery{Name: "texts", SQL: "SELECT file_id, line, role, _part, _part_offset, text FROM events WHERE file_id IN {files:Array(UInt64)} " +
-		"AND (file_id, line) IN {pairs:Array(Tuple(UInt64, UInt32))}", Params: map[string]string{"files": chUints(idList), "pairs": pairs.String()}})
-	if err != nil {
-		return err
-	}
-	texts := map[rowKey]string{}
-	for _, row := range rows {
-		if len(row) != 6 {
-			return fmt.Errorf("texts: %d fields in a row, want 6", len(row))
+	start := time.Now()
+	err := d.c.EachTSV(d.ctx, chQuery{Name: "texts", SQL: "SELECT file_id, line, role, seq, text FROM events WHERE file_id IN {files:Array(UInt64)} " +
+		"AND (file_id, line) IN {pairs:Array(Tuple(UInt64, UInt32))}", Params: map[string]string{
+		"files": chUints(slices.Sorted(maps.Keys(ids))), "pairs": pairs.String()}}, func(row []string) error {
+		if len(row) != 5 {
+			return fmt.Errorf("texts: %d fields in a row, want 5", len(row))
 		}
 		p := fields{row: row}
-		k := rowKey{file: p.uint(0), line: p.int(1), role: transcript.Role(row[2]), part: row[3], off: p.uint(4)}
+		k := rowKey{file: p.uint(0), line: p.int(1), role: transcript.Role(row[2]), seq: p.uint(3)}
 		if p.err != nil {
 			return fmt.Errorf("texts: %w", p.err)
 		}
-		texts[k] = row[5]
-	}
-	for _, j := range idx {
-		h := &hits[j]
-		text, ok := texts[rowKey{file: h.fileID, line: h.ev.Line, role: h.ev.Role, part: h.part, off: h.off}]
-		if !ok {
-			// merged between the two reads: the rows of the line moved
-			return fmt.Errorf("texts: the event %s:%d is gone between two reads", h.src.ID, h.ev.Line)
+		for _, h := range wanted[k] {
+			fn(h, row[4])
 		}
-		h.ev.Text, h.cut = text, nil
+		delete(wanted, k)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	d.tracef("texts", start, len(idx))
+	for _, lost := range wanted {
+		return fmt.Errorf("texts: the event %s:%d is gone between two reads", lost[0].src.ID, lost[0].ev.Line)
 	}
 	return nil
 }

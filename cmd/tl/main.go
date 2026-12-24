@@ -57,6 +57,9 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
                 masked like all output (see Masking)
   --json        with --raw: print each matching jsonl line as JSON
+  --around N    with --grep: N characters of text on each side of every match, not the
+                start of the event; near matches share a piece, "…(+K)…" stands for K
+                characters left out. An event without a match in its text (-C) keeps --width
   -C N          with --grep: N events around each hit
   --all         all indexed Claude Code transcripts, including subagents
   --no-subagents with --all: omit subagent transcripts
@@ -132,6 +135,12 @@ think — the agent's thinking (often empty: not saved); cmd — a tool call (Ba
 command as is); out — tool output; attach — a Claude Code attachment (hook,
 diagnostics, …); note — background task notices, compaction, briefs and
 program prompts, Claude Code system records (Who system), codex token counts.
+A word and the text around it, instead of grep '.{0,300}WORD.{0,300}', which can take gigabytes:
+  tl SESSION --role all --grep WORD --around 300         one session, commands and their output too
+  tl DIR/ID.jsonl --role all --grep WORD --around 300    instead of grep over a transcript file
+  tl --all --since 2d --grep WORD --around 300           all sessions
+  rg --no-mmap --dfa-size-limit 10M -o '.{0,300}WORD.{0,300}' FILE    any other file, or stdin without
+                FILE: memory is about twice the longest line plus 30 MiB; secrets are not masked
 Masking: all output, --raw too, has secret values replaced with
 [скрыто:KIND len=N #TAG]: N is the hidden value's length in characters, TAG a
 hash of it under a local key ($XDG_STATE_HOME/akit/mask-key, by default
@@ -167,6 +176,7 @@ type options struct {
 	raw           string
 	json          bool
 	context       int
+	around        int
 	all           bool
 	codex         bool
 	codexExt      bool
@@ -198,7 +208,7 @@ type options struct {
 
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
-var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "-C", "--project", "--wait", "--q", "--max", "--width"}
+var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", "--grep", "--raw", "--around", "-C", "--project", "--wait", "--q", "--max", "--width"}
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --workweek --version --wait-all --json"), valueFlags...)
@@ -455,18 +465,24 @@ func checkWorktimeCombos(opts options) error {
 		return errors.New("--key-gap works with --worktime")
 	}
 	if opts.worktime && worktimeOutputFlagSet(opts) {
-		return errors.New("--worktime cannot be used with --raw, --max, --width, --role or -C")
+		return errors.New("--worktime cannot be used with --raw, --max, --width, --role, --around or -C")
 	}
 	return nil
 }
 
 func worktimeOutputFlagSet(opts options) bool {
-	return opts.raw != "" || opts.maxSet || opts.widthSet || opts.rolesSet || opts.context > 0
+	return opts.raw != "" || opts.maxSet || opts.widthSet || opts.rolesSet || opts.context > 0 || opts.around > 0
 }
 
 func checkEventOutputCombos(opts options) error {
 	if opts.context > 0 && opts.grep == "" {
 		return errors.New("-C works with --grep")
+	}
+	if opts.around > 0 && opts.grep == "" {
+		return errors.New("--around works with --grep, also beside --raw: --raw matches the JSON line, --grep the text to cut")
+	}
+	if opts.around > 0 && opts.usage {
+		return errors.New("--around and --usage cannot be used together")
 	}
 	return nil
 }
@@ -517,6 +533,11 @@ func setOtherFlag(opts *options, name, val string) error {
 		opts.raw = val
 	case "-C":
 		opts.context, err = nonNegative(name, val)
+	case "--around":
+		opts.around, err = nonNegative(name, val)
+		if err == nil && opts.around == 0 {
+			err = errors.New("--around needs a number > 0")
+		}
 	case "--project":
 		opts.project = val
 	case "--wait":
@@ -709,6 +730,9 @@ func runOutput(opts options, e env, stdout io.Writer, stderr *bytes.Buffer) int 
 	}
 	if opts.usage && opts.context > 0 {
 		return refuse(opts, stderr, "--usage with -C is unsupported")
+	}
+	if opts.around > 0 && len(refs) > 0 {
+		return refuse(opts, stderr, "REF combined with --around is unsupported: give the SESSION of the event")
 	}
 	if opts.all && len(refs) > 0 {
 		return refuse(opts, stderr, "REF combined with --all is unsupported")
