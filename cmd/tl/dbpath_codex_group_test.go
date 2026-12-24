@@ -104,6 +104,9 @@ func TestMissingLinesJoinPerTranscript(t *testing.T) {
 	if want := "tl: no event at " + dbGapSession + ":3" + tail; code != exitNone || single != want {
 		t.Fatalf("single reference = %d, %q, want %q", code, single, want)
 	}
+	if _, prefixed, _ := runTL(t, e, idPrefix+dbGapSession+":3"); prefixed != single {
+		t.Errorf("with %s: %q, want %q", idPrefix, prefixed, single)
+	}
 	_, event, _ := runTL(t, e, dbGapSession+":2")
 	code, out, errs := runTL(t, e, dbGapSession+":1-4")
 	if want := event + "tl: no event at " + dbGapSession + ":1,3-4" + tail; code != exitNone || out != want || errs != "" {

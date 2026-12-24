@@ -680,9 +680,6 @@ func canPruneInotifyDirectory(dir string, filePaths map[int]map[string]struct{},
 	for name := range names {
 		path := filepath.Join(dir, name)
 		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return false
-		}
 		if err != nil || !info.Mode().IsRegular() {
 			return false
 		}
@@ -787,9 +784,6 @@ func recordInotifyEvent(fd, wd int, mask uint32, name string, byWD map[int]map[s
 		return false, true
 	}
 	dir := dirWDs[wd]
-	if mask&(unix.IN_DELETE|unix.IN_MOVED_FROM) != 0 {
-		removeFileInotifyWatch(fd, filepath.Join(dir, name), byWD, fileMasks, filePaths)
-	}
 	if fileMask, exists := paths[dir][name]; exists && mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
 		removeFileInotifyWatch(fd, filepath.Join(dir, name), byWD, fileMasks, filePaths)
 		addFileInotifyWatch(fd, filepath.Join(dir, name), fileMask, byWD, fileMasks, filePaths)
@@ -931,9 +925,6 @@ func (c *lineCond) consumed(chunk []byte) {
 		c.head = bytes.Clone(chunk[:min(markLen, len(chunk))])
 	}
 	c.off += int64(len(chunk))
-	if c.eventOff < c.off {
-		c.eventOff = c.off
-	}
 	c.edge = bytes.Clone(chunk[max(0, len(chunk)-markLen):])
 }
 
@@ -966,7 +957,7 @@ func (c *lineCond) check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
-	if c.file != nil && !c.partial && c.eventOff <= c.off && st.Size() == c.off && os.SameFile(c.file, st) && c.file.Size() == st.Size() && c.file.ModTime().Equal(st.ModTime()) {
+	if c.file != nil && st.Size() == c.off && os.SameFile(c.file, st) && c.file.Size() == st.Size() && c.file.ModTime().Equal(st.ModTime()) {
 		c.absent = false
 		return false, nil
 	}
@@ -1458,7 +1449,7 @@ func (c *okCond) check(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("%s: stop leftover processes: %w", c, stopErr)
 		}
 	}
-	if err == nil || errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // ErrWaitDelay: the command itself succeeded
 		c.runs, c.code, c.out = c.runs+1, 0, lastLine(out)
 		return true, nil
 	}

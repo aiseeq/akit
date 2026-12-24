@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,21 @@ func TestWriteMaskedReturnsPieceWriteError(t *testing.T) {
 	err := writeMasked(failedOutput{}, text)
 	if err == nil || !strings.Contains(err.Error(), "synthetic write failure") {
 		t.Fatalf("writeMasked error = %v", err)
+	}
+}
+
+// An answer that was not written is not a success, whatever it was.
+func TestFailedOutputIsAnError(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	e.serve(t, newFakeCH(t, paths, nil))
+	opts, err := parseArgs([]string{"--all"}, e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := run(opts, e, failedOutput{}, &stderr); code != exitRead || !strings.Contains(stderr.String(), "write output: write masked text: synthetic") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
 	}
 }
 

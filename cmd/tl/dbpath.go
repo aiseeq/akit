@@ -79,15 +79,14 @@ const (
 )
 
 type dbPath struct {
-	c            *chClient
-	ctx          context.Context
-	opts         options
-	e            env
-	f            *filter
-	files        map[string]*dbFile
-	filesByID    map[uint64]*dbFile
-	tailReads    map[string]*dbOnlyTailRead
-	namedSources []source
+	c         *chClient
+	ctx       context.Context
+	opts      options
+	e         env
+	f         *filter
+	files     map[string]*dbFile
+	filesByID map[uint64]*dbFile
+	tailReads map[string]*dbOnlyTailRead
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
 	trace          io.Writer
@@ -178,9 +177,6 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 		if dirtyErr := d.checkDBOnlyDirty(sources); dirtyErr != nil {
 			return 0, dirtyErr
 		}
-		return 0, err
-	}
-	if err := d.checkDBOnlyDirty(d.namedSources); err != nil {
 		return 0, err
 	}
 	if err := d.checkDBOnlyDirty(sources); err != nil {
@@ -671,7 +667,6 @@ func (d *dbPath) resolveSessions() ([]source, error) {
 			out = append(out, subs...)
 		}
 	}
-	d.namedSources = namedSources
 	return out, nil
 }
 
@@ -856,6 +851,8 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	w.params["kinds"] = chStrings(kinds)
 	w.params["roles"] = chStrings(roles)
 	conds := []string{"file_id IN {files:Array(UInt64)}", "kind IN {kinds:Array(String)}", "role IN {roles:Array(String)}"}
+	// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its files row
+	// writes it; the listing ends where the files row says, and nothing is read from disk
 	w.params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
 	conds = append(conds, "line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))")
 	filter, err := eventFilter(opts, w.params)
@@ -1530,9 +1527,7 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 			return nil, nil, fmt.Errorf("events: %w", p.err)
 		}
 		s, ok := byID[id]
-		if !ok || line > s.file.evLines {
-			// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its
-			// files row writes it; the listing ends where the files row says, and nothing is read from disk
+		if !ok {
 			continue
 		}
 		h := sortedHit{hit: hit{src: s.src, ev: dbEvent(line, ms, row[4], row[5], row[7])}, seq: seq, rank: roleRank[transcript.Role(row[4])], part: row[9],
@@ -1770,13 +1765,12 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		} else {
 			var err error
 			if result, err = d.showRef(ref, width, stdout, stderr, empty); err != nil {
-				empty.print(stdout, refs[:i])
-				return 0, err
+				return 0, err // the call prints nothing then: runOutput
 			}
 		}
 		code = max(code, result)
 		if group := groups[ref.id]; group[len(group)-1] == i {
-			empty.print(stdout, refs[i:i+1])
+			empty.print(stdout, ref.id)
 		}
 	}
 	return code, nil

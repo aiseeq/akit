@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,19 +139,65 @@ func TestUsageErrors(t *testing.T) {
 	if _, err := parseArgs([]string{"-n"}); err == nil {
 		t.Error("-n without value accepted")
 	}
-	opts, err := parseArgs([]string{"- list item", "-1", "f"})
-	if err != nil || len(opts.args) != 3 {
-		t.Errorf("text starting with - taken as a flag: %+v %v", opts, err)
+	if _, err := parseArgs([]string{"-N", "2"}); err == nil {
+		t.Error("a flag in the wrong case accepted as text")
 	}
-	opts, err = parseArgs([]string{"--", "-x", "y", "f"})
-	if err != nil || len(opts.args) != 3 || opts.args[0] != "-x" {
-		t.Errorf("-- not honoured: %+v %v", opts, err)
+	if _, err := parseArgs([]string{"-n", "all"}); err == nil {
+		t.Error("a count that is no number accepted")
+	}
+	for _, args := range [][]string{{"- list item", "-1", "f"}, {"-", "---rule", "f"}} {
+		opts, err := parseArgs(args)
+		if err != nil || !slices.Equal(opts.args, args) {
+			t.Errorf("text starting with - taken as a flag: %+v %v", opts, err)
+		}
+	}
+	for _, args := range [][]string{{"--", "-x", "y", "f"}, {"-x1", "--", "-y", "f"}} {
+		opts, err := parseArgs(args)
+		if want := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--" }); err != nil || !slices.Equal(opts.args, want) {
+			t.Errorf("-- in %q: args %q, error %v", args, opts.args, err)
+		}
 	}
 	if code, _, _ := runSub(t, "", "a", "b"); code != exitUsage {
 		t.Errorf("two args: code %d", code)
 	}
 	if code, _, _ := runSub(t, "f\n<<<<<<< SEARCH\na\n", "-n", "2"); code != exitUsage {
 		t.Errorf("-n with spec: code %d", code)
+	}
+}
+
+// Without the refusal each of these calls edits something other than what was asked for.
+func TestArgsThatContradictRefused(t *testing.T) {
+	f := tempFile(t, "old\n")
+	spec := f + "\n<<<<<<< SEARCH\nold\n=======\nspec\n>>>>>>> REPLACE\n"
+	specFile := tempFile(t, spec)
+	for name, args := range map[string][]string{
+		"-F with OLD NEW FILE": {"-F", specFile, "old", "args", f},
+		"empty FILE with spec": {""},
+		"empty FILE to create": {"", "new", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, _, errOut := runSub(t, spec, args...)
+			if code != exitUsage || content(t, f) != "old\n" {
+				t.Errorf("code %d, file %q, err %q", code, content(t, f), errOut)
+			}
+		})
+	}
+}
+
+// -F reads the spec from the file and leaves stdin alone; -F - is stdin.
+func TestSpecFromFile(t *testing.T) {
+	for name, args := range map[string]func(spec string) (stdin string, args []string){
+		"-F FILE": func(spec string) (string, []string) { return "not a spec", []string{"-F", tempFile(t, spec)} },
+		"-F=FILE": func(spec string) (string, []string) { return "not a spec", []string{"-F=" + tempFile(t, spec)} },
+		"-F -":    func(spec string) (string, []string) { return spec, []string{"-F", "-"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := tempFile(t, "hello\n")
+			stdin, argv := args(f + "\n<<<<<<< SEARCH\nhello\n=======\nbye\n>>>>>>> REPLACE\n")
+			if code, _, errOut := runSub(t, stdin, argv...); code != 0 || content(t, f) != "bye\n" {
+				t.Errorf("code %d, file %q, err %q", code, content(t, f), errOut)
+			}
+		})
 	}
 }
 
@@ -177,9 +224,11 @@ func TestDryRunRefusesHardLink(t *testing.T) {
 	if err := os.Link(f, f+".link"); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runSub(t, "", "--dry-run", "hello", "bye", f)
-	if code != exitUsage || out != "" || !strings.Contains(errOut, "hard link") {
-		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	for _, args := range [][]string{{"--dry-run", "hello", "bye", f}, {"hello", "bye", f}} {
+		code, out, errOut := runSub(t, "", args...)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, "hard link") {
+			t.Errorf("%q: code %d, out %q, err %q", args, code, out, errOut)
+		}
 	}
 }
 
