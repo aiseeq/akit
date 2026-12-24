@@ -28,7 +28,7 @@ latest row for the provider across all plans is used. Equal dates use the
 last row in rates.tsv. The chosen plan and date are printed below the result;
 when several plans share the latest date, a note names them.
 
-The result has three significant digits, without an exponent.
+The result is rounded to three significant digits, without an exponent.
 
 Unit usd converts API dollars to subscription dollars with
 AMOUNT × cents_per_api_usd / 100 × caution. The rates.tsv header defines
@@ -38,7 +38,7 @@ use api_usd_week directly and do not use caution.
 Rates file: $XDG_CONFIG_HOME/akit/rates.tsv, or ~/.config/akit/rates.tsv.
 Example: %s --usd 10 --provider anthropic
 
-Exit: 0 converted; 1 rates file/provider/plan/data error; 2 invalid invocation.
+Exit: 0 converted; 1 rates file/provider/plan/data or write error; 2 invalid invocation.
 `, commandName, commandName, commandName)
 
 const (
@@ -170,29 +170,12 @@ func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "%s: %v\n", commandName, row.InvalidPlan)
 		return exitData
 	}
-	var result float64
-	switch opts.unit {
-	case "week":
-		if row.InvalidWeek != nil {
-			fmt.Fprintf(errOut, "%s: %v\n", commandName, row.InvalidWeek)
-			return exitData
-		}
-		result = opts.amount / (row.APIUSDWeek * 100 / row.PlanUSDMonth) * 100
-	case "usd":
-		if row.InvalidCents != nil {
-			fmt.Fprintf(errOut, "%s: %v\n", commandName, row.InvalidCents)
-			return exitData
-		}
-		if row.InvalidCaution != nil {
-			fmt.Fprintf(errOut, "%s: %v\n", commandName, row.InvalidCaution)
-			return exitData
-		}
-		if row.CentsPerAPIUSD == 0 || row.Caution == 0 {
-			fmt.Fprintf(errOut, "%s: %s:%d: cents_per_api_usd and caution are required for --unit usd\n", commandName, path, row.Line)
-			return exitData
-		}
-		result = opts.amount * row.CentsPerAPIUSD / 100 * row.Caution
+	result, err := convert(opts, row, path)
+	if err != nil {
+		fmt.Fprintf(errOut, "%s: %v\n", commandName, err)
+		return exitData
 	}
+	var text strings.Builder
 	plan := row.Plan
 	if plan == "" {
 		plan = "(unspecified)"
@@ -200,11 +183,11 @@ func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
 	amount := "$" + strconv.FormatFloat(opts.amount, 'f', -1, 64)
 	formattedResult := significant(result)
 	if opts.unit == "usd" {
-		fmt.Fprintf(out, "%s API = $%s subscription\n", amount, formattedResult)
+		fmt.Fprintf(&text, "%s API = $%s subscription\n", amount, formattedResult)
 	} else {
-		fmt.Fprintf(out, "%s API = %s%% of one $100 %s subscription week\n", amount, formattedResult, opts.provider)
+		fmt.Fprintf(&text, "%s API = %s%% of one $100 %s subscription week\n", amount, formattedResult, opts.provider)
 	}
-	fmt.Fprintf(out, "rate: provider=%s plan=%s valid_from=%s (%s:%d)\n", opts.provider, plan, row.ValidFrom.Format(time.DateOnly), path, row.Line)
+	fmt.Fprintf(&text, "rate: provider=%s plan=%s valid_from=%s (%s:%d)\n", opts.provider, plan, row.ValidFrom.Format(time.DateOnly), path, row.Line)
 	if opts.plan == "" {
 		plans := table.PlansAtLatest(opts.provider)
 		if len(plans) > 1 {
@@ -213,10 +196,34 @@ func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
 					plans[i] = "(unspecified)"
 				}
 			}
-			fmt.Fprintf(out, "note: multiple plans on %s: %s; use --plan to select one\n", row.ValidFrom.Format(time.DateOnly), strings.Join(plans, ","))
+			fmt.Fprintf(&text, "note: multiple plans on %s: %s; use --plan to select one\n", row.ValidFrom.Format(time.DateOnly), strings.Join(plans, ","))
 		}
 	}
+	if _, err := io.WriteString(out, text.String()); err != nil {
+		fmt.Fprintf(errOut, "%s: write result: %v\n", commandName, err)
+		return exitData
+	}
 	return 0
+}
+
+// convert applies the formula of the unit to the row, which must have the numbers that the formula takes.
+func convert(opts options, row rates.Rate, path string) (float64, error) {
+	if opts.unit == "week" {
+		if row.InvalidWeek != nil {
+			return 0, row.InvalidWeek
+		}
+		return opts.amount / (row.APIUSDWeek * 100 / row.PlanUSDMonth) * 100, nil
+	}
+	if row.InvalidCents != nil {
+		return 0, row.InvalidCents
+	}
+	if row.InvalidCaution != nil {
+		return 0, row.InvalidCaution
+	}
+	if row.CentsPerAPIUSD == 0 || row.Caution == 0 {
+		return 0, fmt.Errorf("%s:%d: cents_per_api_usd and caution are required for --unit usd", path, row.Line)
+	}
+	return opts.amount * row.CentsPerAPIUSD / 100 * row.Caution, nil
 }
 
 // significant prints three significant digits without an exponent: a run

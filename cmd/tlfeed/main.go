@@ -92,7 +92,8 @@ home (transcript root), last_row_at (when a line was last inserted), lag_bytes (
 confirmed by the server), files, error (last error or empty), pid, blobs_left (tool results and subagent
 metadata that wait to be looked at or stored; null until they are listed after a start), blob_error (those
 the last try did not store, or empty; each is tried again in 5 minutes; --once does not try again: it ends with
-an error, at once when an insert of them gets no answer).
+an error, at once when an insert of them gets no answer), wait_error (the last refused insert into
+wait_complete_files, or empty).
 `
 
 var dbName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

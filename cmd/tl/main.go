@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,12 +42,12 @@ Usage:
   ID in a link may be longer than 8 characters when needed to distinguish sessions.
   "== ID name" stands before the first event of a session; tl ID --max 1 adds the path of its transcript.
 
-SESSION is a live session name (main), a session id or its prefix, or a .jsonl
+SESSION is a live session name (main), a session id or its prefix (6+), or a .jsonl
 path (Claude Code or codex rollout).
 REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-separated list of lines.
 
-  --role R,R    user ask peer agent cmd out note, or all (assistant = agent,
-                tool = cmd: the names in jsonl)
+  --role R,R    user ask peer agent think cmd out attach note, or all
+                (assistant = agent, tool = cmd: the names in jsonl)
                 (default user,ask,peer,agent: the conversation)
   --since T     from time T: 12:05, 25.10, "25.10 12:05", 2026-10-25T10:05,
                 2026-10-25T10:05:00, 2026-10-25T10:05:00Z, 2026-10-25T10:05:00+01:00,
@@ -157,8 +158,8 @@ If the database is unavailable, stale, unhealthy, or belongs to another home, tl
 For a live Claude session, a REF with its full UUID can also read lines beyond the loaded boundary
 of its latest transcript. Use the line numbers printed by tl. TL_DB_TRACE=1 prints query timings.
 TL_BACKEND was removed in v2. Values db and db-only warn, other nonempty values fail with exit 2.
-Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for --q,
-4 read or write error.
+Exit: 0 found, 1 none (for a REF also a line without an event), 2 usage, no such
+session or a refusal of the database, 3 too few events for --q, 4 read or write error.
 `
 
 const (
@@ -212,7 +213,7 @@ var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", 
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --workweek --version --wait-all --json"), valueFlags...)
-	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
+	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage, no such session or a refusal of the database, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
 		ValueFlags: []string{"--to"}, Rest: "args", Desc: "write a session, a subagent or a codex rollout back from the database; --list prints what it holds", NoDashdash: true})
@@ -316,6 +317,9 @@ func parseArgs(args []string, now time.Time) (options, error) {
 		}
 		if setSwitch(&opts, name) {
 			continue
+		}
+		if !slices.Contains(valueFlags, name) {
+			return opts, unknownFlag(name)
 		}
 		if !hasVal {
 			if i+1 >= len(args) {
@@ -562,12 +566,16 @@ func setOtherFlag(opts *options, name, val string) error {
 		opts.width, err = nonNegative(name, val)
 		opts.widthSet = true
 	default:
-		if countFlags[name] {
-			return fmt.Errorf("unknown flag %s: the number of events is --max N", name)
-		}
-		return fmt.Errorf("unknown flag %s", name)
+		return unknownFlag(name)
 	}
 	return err
+}
+
+func unknownFlag(name string) error {
+	if countFlags[name] {
+		return fmt.Errorf("unknown flag %s: the number of events is --max N", name)
+	}
+	return fmt.Errorf("unknown flag %s", name)
 }
 
 // countFlags — names other tools give to an output limit; tl answers with its own flag instead of a second name for it.

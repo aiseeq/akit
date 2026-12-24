@@ -237,6 +237,18 @@ func TestParseArgsErrors(t *testing.T) {
 	}
 }
 
+// An unknown flag is named as such in the last place too, where a known one would lack its value.
+func TestUnknownLastFlag(t *testing.T) {
+	for _, name := range []string{"--frobnicate", "--limit"} {
+		if _, err := parseArgs([]string{name}, time.Now()); err == nil || !strings.HasPrefix(err.Error(), "unknown flag "+name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := parseArgs([]string{"--since"}, time.Now()); err == nil || err.Error() != "--since needs a value" {
+		t.Errorf("--since: %v", err)
+	}
+}
+
 func TestRoleAliases(t *testing.T) {
 	for alias, role := range map[string]transcript.Role{"assistant": transcript.Agent, "tool": transcript.Cmd, "tool_use": transcript.Cmd, "bash": transcript.Cmd, "result": transcript.Out} {
 		opts, err := parseArgs([]string{"--role", alias}, time.Now())

@@ -229,7 +229,7 @@ func TestRun(t *testing.T) {
 		!strings.Contains(stdout.String(), "direct: 503") || !strings.Contains(stdout.String(), "next: WebSearch") {
 		t.Errorf("закрытая страница: %d %s", code, stdout.String())
 	}
-	for _, args := range [][]string{{}, {"ftp://x/y"}, {"a", "b"}} {
+	for _, args := range [][]string{{}, {"ftp://x/y"}, {"a", "b"}, {"--timeout", "0", fk.srv.URL + "/site"}, {"--timeout", "-1s", fk.srv.URL + "/site"}} {
 		if code := runWith(f, args, &stdout, &stderr); code != exitUsage {
 			t.Errorf("%q: code %d", args, code)
 		}

@@ -54,7 +54,7 @@ calls, err := shellcmd.Calls(`timeout 5 bash -c 'rg pattern file'`)
 
 `Calls` returns every program call; `Find` filters the result by program name. `Call.Offset` is the
 byte offset of the program word in the command, nested scripts included (`-1` for a program taken
-from a variable or a substitution, or written inside `$'…'`); `Call.Redirs` lists redirections with heredoc bodies and their byte bounds; `Call.Loop`
+from a variable or a substitution); `Call.Redirs` lists redirections with heredoc bodies and their byte bounds; `Call.Loop`
 marks calls inside a `while`, `until` or `for` body; `Call.Background` marks calls in a background job.
 Scripts are expanded from `bash -c` (also under an unknown program), a shell heredoc read as stdin, and
 the remote command of `ssh` (`Via` names the way in). A shell heredoc is not treated as a script when
@@ -122,7 +122,7 @@ The client reads `v`, `error`, `at` (RFC 3339 with nanoseconds), `1s`, `5s`, `30
 contains `steps`, `io_full_ms`, `stall_ms`, `write_bps`, `read_bps`, `w_await_ms`, `inflight_max`,
 `cpu_some_ms`, and `runnable_max`, and optionally `capped`: `{"capped":…,"outside_ms":…,"capped_ms":…}`,
 whether only cgroups at their `io.max` caps waited in that window, the largest wait of a cgroup outside
-caps and the wait of leaves at caps, in ms. `open` contains `open`, `ms`, and optionally `capped`,
+caps and the wait of leaves at caps, in ms. `open` contains `open`, `ms`, and optionally `capped`, true or false:
 the same judgement for the freeze in progress; a source that sends `capped` in the 5-second window
 must send it in an open freeze too.
 Extra response fields are ignored.
@@ -205,8 +205,8 @@ again. Both settings are required, in `$XDG_CONFIG_HOME/akit/polish` (`~/.config
 ## page-upd
 
 Compares direct child elements of `main` with a previous HTML snapshot, ignoring `data-upd` while
-comparing normalized markup. Changed or new blocks receive the current local time. Source formatting
-and all bytes outside the changed opening tag are preserved. `--column` accepts a tag, `#id` or
+comparing normalized markup. Changed or new blocks receive the current local time, except a block
+already stamped since the snapshot. Source formatting and all bytes outside the changed opening tag are preserved. `--column` accepts a tag, `#id` or
 `.class`. If the snapshot argument is omitted, `--artifacts DIR/ID` selects the lexically latest
 HTML snapshot under that page's artifact directory.
 
@@ -216,7 +216,7 @@ HTML snapshot under that page's artifact directory.
 ## prior
 
 Has this come up before, and what do we already have: one search over what the user has said (rules, decisions and
-promises, word for word), the instructions, the mechanism cards, the nightly review's probes and queues, its reports
+promises, word for word), the instructions, the mechanism cards, the nightly review's probes and queues
 and the user's replies, before asking the user or building a new mechanism. Rules the review removed are found in its
 archive with the reason and the removed text, so they can be brought back. Words are case-insensitive regular
 expressions, any of them matches. The whole answer fits in one tool reply of an agent, so do not cut it with `head`:
@@ -224,7 +224,7 @@ every section has its own cap and names what it left out by number, and of a lon
 around the rarest word found in it. `--full` prints more of every section and whole lines, for programs and for what
 was left out. In the user's words and in the instructions a rare word of the query weighs more than a common one.
 Reads the author's setup under `~/.claude`; the nightly review's programs (`inventory` to refresh
-stale cards, `daydigest` to append replies) are called by path in `~/.claude/improve/bin`. Reports show at most 3 matches per day, then fill remaining slots in freshness order.
+stale cards, `daydigest` to append replies) are called by path in `~/.claude/improve/bin`.
 
     prior компак compact 'окн[оа] сжатия'
 
@@ -414,8 +414,8 @@ current session name when it can be read from the process cgroup. `tk -h` lists 
 
 Session transcripts for an agent, briefly: a time/role window of one session or a search across
 all projects. Reads Claude Code transcripts, their subagents and codex rollouts. Each event line carries a reference
-`id:line`; `tl id:line` prints that event in full. Exit 0 events found, 1 none, 2 usage or no such session, 3 too few events
-for `--q`, 4 read or write error.
+`id:line`; `tl id:line` prints that event in full. Exit 0 events found, 1 none (for a REF also a line without an event),
+2 usage, no such session or a refusal of the database, 3 too few events for `--q`, 4 read or write error.
 
 `tl` queries the ClickHouse tables populated by `tlfeed`. It reports the freshness of each answer
 and refuses a request with a reason if the database is unavailable, stale or missing required data.
@@ -503,19 +503,17 @@ may follow the date or clock: `CET` and `CEST` mean UTC offsets +1 and +2;
 `UTC`, `GMT`, and `Z` mean UTC, with an offset such as `UTC+3` or `GMT-2:30`;
 all forms accept any case, optional parentheses and trailing punctuation. A zone
 without a clock sets the timezone for the whole day. A clock followed by a zone
-uses it; only listed uppercase Latin timezone abbreviations such as `MSK`,
-`EST`, or `PST` are considered zone-like. `мск` and `по Москве` are too, with
-optional parentheses. Known named zones are accepted in any case. Other text
-after the clock is ignored for timezone selection, so the quote is searched in
-the default timezone. If there are no transcript records on the marker day, not
-found reports this reason. A year after the day (`31.10.2025` or `31.10.25`) is
+uses it. After a clock, `мск`, `по Москве` and common uppercase abbreviations
+(`MSK`, `EST`) are refused as an unknown zone. Anything else, `Europe/Berlin`
+too, is ignored and the quote is searched in the default timezone. For a marker
+without a clock, not found says when its day has no transcript records. A year after the day (`31.10.2025` or `31.10.25`) is
 used; two-digit years follow Go's 00–68 = 2000–2068 and 69–99 = 1969–1999 rule.
 Several consecutive quotes after one marker are checked separately. The quote
 matches whole words; `…` and `[…]` mark omitted text between ordered pieces. More
 than one user line on the marker day, the same text at different times included,
 is shown as ambiguous. Without a clock, the whole marked day is searched.
-A transcript reference counts only when its path starts with `/` or `~/`, ends in
-`.jsonl`, and is followed by a fragment in single or double quotes; several lines
+A transcript reference is written as a `user-word` call: it counts only when its
+path starts with `/` or `~/`, ends in `.jsonl`, and is followed by a fragment in single or double quotes; several lines
 with the fragment give the last one and a note. `~` expands only at the start of
 `~/`. A marker without a quote, an impossible date, an empty quote, or a
 `user-word …jsonl` reference in another form is reported as not found, not skipped.
@@ -537,9 +535,9 @@ failed run. At most the last 64 KiB of stderr is printed, with a note when its b
 Input is empty unless `--stdin FILE` reopens a regular file for every run. `--ok-exit` accepts a
 comma-separated list of successful exit codes; `--fail-on-stderr TEXT` marks a run as failed if stderr
 contains the text. A failed run stops the measurement, prints its stderr and run number, and returns
-its exit code (1 for a stderr match with exit code 0). If the command is killed by a signal, timeit prints
+its exit code (1 if that is 0). If the command is killed by a signal, timeit prints
 `signal NAME` and exits with 128 plus the signal number. Interrupting timeit with SIGINT, SIGTERM, or
-SIGHUP also exits with 128 plus the signal number. Usage and launch errors exit 2.
+SIGHUP also exits with 128 plus the signal number. Usage, launch and write errors exit 2.
 
     timeit --runs 5 --budget 45s --limit 60s -- ./bin/reference --case small
 
@@ -571,7 +569,7 @@ waits the same way and keeps the command in its queue. `wfor -h` prints all flag
 ## webtext
 
 Text of a web page WebFetch could not open (403, 429, a bot check). Direct GET under the honest
-name `akit-webtext/<version>`; on a refusal, the latest Wayback snapshot with status 200. HTML
+name `akit-webtext/<version>`; on any failure, up to 3 latest Wayback snapshots with status 200. HTML
 and PDF (through `pdftotext`) become text in a file; the answer is one line with the source and
 the path, or the steps and what to do next. No disguise: no browser user agent, no fingerprint
 faking, no proxies. Internal hosts and URLs with tokens never go to Wayback.

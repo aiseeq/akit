@@ -16,6 +16,7 @@ const usage = `Mark changed direct children of an HTML column with data-upd.
 Usage: page-upd [--column SELECTOR] [--artifacts DIR/ID] <page.html> [snapshot.html]
 The column defaults to main; SELECTOR supports a tag, #id or .class. Without snapshot.html, --artifacts DIR/ID
 is required; the lexically latest .html file under that directory is used.
+A changed block stamped since the snapshot keeps its stamp. Exit: 0 done, 1 any error.
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, time.Now)) }

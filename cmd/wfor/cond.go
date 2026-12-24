@@ -32,11 +32,14 @@ type cond interface {
 	state() string
 }
 
-// fileCond — файл есть и не пуст.
+// fileCond — файл есть и не пуст; папка не пуста, когда в ней есть хоть одна запись: её собственный размер об этом
+// не говорит (у пустой он 40 байт на tmpfs и 4096 на ext4).
 type fileCond struct {
-	path string
-	size int64
-	seen bool
+	path  string
+	size  int64
+	seen  bool
+	dir   bool
+	ready bool
 }
 
 func (c *fileCond) check(context.Context) (bool, error) {
@@ -48,8 +51,31 @@ func (c *fileCond) check(context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
-	c.seen, c.size = true, st.Size()
-	return st.Size() > 0, nil
+	c.seen, c.size, c.dir, c.ready = true, st.Size(), st.IsDir(), st.Size() > 0
+	if c.dir {
+		c.ready, err = hasEntries(c.path)
+		if errors.Is(err, fs.ErrNotExist) { // removed since the Stat
+			c.seen = false
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", c, err)
+		}
+	}
+	return c.ready, nil
+}
+
+func hasEntries(dir string) (bool, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false, fmt.Errorf("open directory: %w", err)
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read directory: %w", err)
+	}
+	return len(names) > 0, nil
 }
 
 func (c *fileCond) String() string { return "file " + c.path }
@@ -57,6 +83,12 @@ func (c *fileCond) String() string { return "file " + c.path }
 func (c *fileCond) state() string {
 	if !c.seen {
 		return "absent"
+	}
+	if c.dir {
+		if c.ready {
+			return "directory with entries"
+		}
+		return "empty directory"
 	}
 	return fmt.Sprintf("%d bytes", c.size)
 }

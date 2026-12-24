@@ -1969,3 +1969,35 @@ func TestWaitUntilParseErrorNamesOnlyMoments(t *testing.T) {
 		t.Fatalf("parse error = %v; want the moment forms without ago forms", err)
 	}
 }
+
+// A directory counts by its entries: its own size is not zero on most file systems even when it holds nothing.
+func TestFileDirectoryIsEmptyWithoutEntries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := &fileCond{path: dir}
+	if ok, err := c.check(context.Background()); ok || err != nil || c.state() != "empty directory" {
+		t.Errorf("empty directory: %v %v %s", ok, err, c.state())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "entry"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(context.Background()); !ok || err != nil || c.state() != "directory with entries" {
+		t.Errorf("directory with an entry: %v %v %s", ok, err, c.state())
+	}
+}
+
+// A time given in another zone is printed in the zone of the clock, as the rest of the output is.
+func TestTimeIsPrintedInTheZoneOfTheClock(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 3, 10, 0, 0, 0, time.FixedZone("X", 3600))
+	at, err := waitUntil("2026-11-03T09:30:00Z", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (&timeCond{at: at}).String(); got != "time 03.11 10:30:00" {
+		t.Errorf("got %q", got)
+	}
+	if _, err := waitUntil("2026-11-03T08:30:00Z", now); err == nil || !strings.Contains(err.Error(), "already past (03.11 09:30:00)") {
+		t.Errorf("past time: %v", err)
+	}
+}

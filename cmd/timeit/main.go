@@ -65,8 +65,8 @@ Needs perf and kernel.perf_event_paranoid <= 2.
   timeit --instructions --runs 1 -- ./probe-old big.txt
   timeit --instructions --runs 1 -- ./probe-new big.txt
 
-Exit: 0 median written, 1 stderr match with exit 0, command exit code on a failed run,
-2 usage or launch error, 128+signal when the command is killed by a signal
+Exit: 0 median written, command exit code on a failed run (1 if that is 0),
+2 usage, launch or write error, 128+signal when the command is killed by a signal
 (reported as signal NAME), or when timeit is interrupted (SIGINT, SIGTERM, SIGHUP).
 `
 
@@ -362,11 +362,14 @@ func run(opts options, stdout, stderr io.Writer, now func() time.Time, startComm
 			counts = append(counts, res.instructions)
 		}
 	}
+	median := fmt.Sprint(medianMillis(durations))
 	if opts.instructions {
-		fmt.Fprintln(stdout, medianCount(counts))
-		return 0
+		median = fmt.Sprint(medianCount(counts))
 	}
-	fmt.Fprintln(stdout, medianMillis(durations))
+	if _, err := fmt.Fprintln(stdout, median); err != nil {
+		fmt.Fprintf(stderr, "timeit: write median: %v\n", err)
+		return exitError
+	}
 	return 0
 }
 
@@ -414,17 +417,22 @@ func failedRun(stderr io.Writer, res result, runNumber, runs int, text string) i
 	}
 	if text != "" {
 		fmt.Fprintf(stderr, "timeit: run %d of %d: stderr has %q\n", runNumber, runs, text)
-		if res.code == 0 {
-			return 1
-		}
-		return res.code
+		return failureCode(res.code)
 	}
 	if res.signalName != "" {
 		fmt.Fprintf(stderr, "timeit: run %d of %d: signal %s\n", runNumber, runs, res.signalName)
 		return res.code
 	}
 	fmt.Fprintf(stderr, "timeit: run %d of %d: exit %d\n", runNumber, runs, res.code)
-	return res.code
+	return failureCode(res.code)
+}
+
+// failureCode is the exit code for a failed run: that of the command, except 0, which stands for a printed median.
+func failureCode(code int) int {
+	if code == 0 {
+		return 1
+	}
+	return code
 }
 
 func stderrTail(res result) ([]byte, bool, error) {

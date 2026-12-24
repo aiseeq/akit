@@ -492,3 +492,24 @@ func TestFailedRunReportsStderrWriteError(t *testing.T) {
 		t.Errorf("write error not reported: %q", stderr.String())
 	}
 }
+
+// Exit code 0 stands for a printed median: a run that exits 0 when 0 is not among the expected codes has none.
+func TestUnexpectedExitZeroIsAFailure(t *testing.T) {
+	opts := options{runs: 2, budget: time.Minute, limit: time.Minute, okExit: map[int]bool{3: true}}
+	var out, stderr bytes.Buffer
+	code := run(opts, &out, &stderr, time.Now, func(options) (result, time.Duration, error) { return result{}, 0, nil })
+	if code != 1 || out.Len() != 0 || stderr.String() != "timeit: run 1 of 2: exit 0\n" {
+		t.Fatalf("code %d stdout %q stderr %q", code, out.String(), stderr.String())
+	}
+}
+
+func TestMedianWriteErrorIsReported(t *testing.T) {
+	for _, instructions := range []bool{false, true} {
+		opts := options{runs: 1, budget: time.Minute, limit: time.Minute, okExit: map[int]bool{0: true}, instructions: instructions}
+		var stderr bytes.Buffer
+		code := run(opts, &firstWriteFails{}, &stderr, time.Now, func(options) (result, time.Duration, error) { return result{instructions: 7}, 0, nil })
+		if code != exitError || !strings.Contains(stderr.String(), "disk full") {
+			t.Errorf("instructions %v: code %d stderr %q", instructions, code, stderr.String())
+		}
+	}
+}
