@@ -242,7 +242,7 @@ func TestPriorReplyPathsFailureFallsBackToFiles(t *testing.T) {
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
-	if len(replyHeads(out)) != 3 || !strings.Contains(stderr.String(), "reading files instead") || activePriorDB != nil {
+	if len(replyHeads(out)) != 3 || !strings.Contains(stderr.String(), transcriptdb.FilesInstead) || activePriorDB != nil {
 		t.Fatalf("stdout %s\nstderr %q", out, stderr.String())
 	}
 }

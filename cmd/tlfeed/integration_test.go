@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,20 @@ func (p *lossy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.proxy.ServeHTTP(w, r)
+}
+
+// wholeBody reads the request body before h: a transport of a proxy still reading it when the first bytes of the answer
+// go out drops the connection, and the answer comes back cut.
+func wholeBody(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	})
 }
 
 // liveServer — a ClickHouse server for the integration tests (AKIT_CLICKHOUSE_TEST=1, AKIT_CLICKHOUSE_URL or
@@ -108,7 +123,7 @@ func TestLiveServer(t *testing.T) {
 	direct, db := liveServer(t)
 	target, _ := url.Parse(direct.base)
 	loss := &lossy{proxy: httputil.NewSingleHostReverseProxy(target)}
-	ts := httptest.NewServer(loss)
+	ts := httptest.NewServer(wholeBody(loss))
 	t.Cleanup(ts.Close)
 	srv, err := newServer(ts.URL)
 	if err != nil {
@@ -300,7 +315,7 @@ func TestLiveStopBeforeFilesRow(t *testing.T) {
 	target, _ := url.Parse(direct.base)
 	gate := &filesGate{proxy: httputil.NewSingleHostReverseProxy(target)}
 	gate.allow.Store(1) // the dirty row goes
-	ts := httptest.NewServer(gate)
+	ts := httptest.NewServer(wholeBody(gate))
 	t.Cleanup(ts.Close)
 	srv, err := newServer(ts.URL)
 	if err != nil {

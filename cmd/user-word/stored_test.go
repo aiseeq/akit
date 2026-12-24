@@ -619,10 +619,7 @@ func TestStoredOutageEndsDatabase(t *testing.T) {
 	for _, name := range []string{"error", "aborted", "cut"} {
 		for _, args := range [][]string{{"--search", "needle two"}, {"--brief", b, "--until", untilNoon}, {"--brief", tail, "--until", untilNoon}} {
 			grown(args)
-			asked := changedRaw(t, func(w http.ResponseWriter, b []byte) {
-				time.Sleep(50 * time.Millisecond) // остальные чтения успевают начаться
-				brokenRaw[name](w, b)
-			})
+			asked := changedRaw(t, brokenRaw[name])
 			_, _, errOut := runUW(t, e, args...)
 			if n, marks := asked.Load(), strings.Count(errOut, "reading files instead"); n != 1 || marks != 1 {
 				t.Errorf("%s %q: %d queries from the failed one on, %d marks", name, args[:2], n, marks)

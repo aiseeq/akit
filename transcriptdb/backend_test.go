@@ -109,18 +109,18 @@ func TestBackend(t *testing.T) {
 	}
 	t.Setenv("TL_CLICKHOUSE_URL", "not a url")
 	if c, _ := Backend(t.Context(), "tool1", home, &warn); c != nil || !strings.HasPrefix(warn.String(), "tool1: database: bad TL_CLICKHOUSE_URL") ||
-		!strings.HasSuffix(warn.String(), "; reading files instead\n") {
+		!strings.HasSuffix(warn.String(), "; "+FilesInstead+"\n") {
 		t.Fatalf("bad address: %v %q", c, warn.String())
 	}
 	warn.Reset()
 	t.Setenv("TL_CLICKHOUSE_URL", s.URL)
 	loaderState(t, home, time.Now().Add(-time.Hour))
-	if c, _ := Backend(t.Context(), "tool1", home, &warn); c != nil || warn.String() != "tool1: database: tlfeed heartbeat is stale or invalid; reading files instead\n" {
+	if c, _ := Backend(t.Context(), "tool1", home, &warn); c != nil || warn.String() != "tool1: database: tlfeed heartbeat is stale or invalid; "+FilesInstead+"\n" {
 		t.Fatalf("stale loader: %v %q", c, warn.String())
 	}
 	warn.Reset()
 	t.Setenv("TL_BACKEND", "")
-	if c, _ := Backend(t.Context(), "tool1", home, &warn); c != nil || warn.String() != "tool1: database: tlfeed heartbeat is stale or invalid; reading files instead\n" {
+	if c, _ := Backend(t.Context(), "tool1", home, &warn); c != nil || warn.String() != "tool1: database: tlfeed heartbeat is stale or invalid; "+FilesInstead+"\n" {
 		t.Fatalf("stale loader, default: %v %q", c, warn.String())
 	}
 	// Connect does not read TL_BACKEND: the caller has chosen the database.
