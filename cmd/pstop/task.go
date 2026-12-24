@@ -32,7 +32,7 @@ func taskAdvice(root string, pid int, session string) string {
 	case orphan:
 		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: if you started it and not another agent of the session, pstop --own-unit %d is the mode for it", task.id, pid)
 	}
-	return fmt.Sprintf("it belongs to background task %s of this session: if you started it and not another agent of the session, the TaskStop tool with task_id %s stops it, the whole task and not this process alone", task.id, task.id)
+	return fmt.Sprintf("it belongs to background task %s of this session: if you started it and not another agent of the session, the TaskStop tool with task_id %s stops it, the whole task and not this process alone; an agent without TaskStop gives the task_id to the one that started it", task.id, task.id)
 }
 
 // findTask looks for the task in the process and in its ancestors below the service manager: a process with
@@ -84,27 +84,11 @@ func taskOutput(root string, pid int) (agentTask, error) {
 	return agentTask{session: filepath.Base(filepath.Dir(dir)), id: id}, nil
 }
 
-// ownSession is the session of the caller: from the environment, or from the task the caller itself runs in.
-func ownSession(root string) (string, error) {
-	if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
-		return s, nil
-	}
-	task, _, err := findTask(root, os.Getpid())
-	if err != nil {
-		return "", fmt.Errorf("own session is unknown: %w", err)
-	}
-	return task.session, nil
-}
-
 // refusal adds the advice to the error of a process that is not a descendant.
 func refusal(root string, pid int, notDescendant error) error {
-	session, sessionErr := ownSession(root)
-	advice := taskAdvice(root, pid, session)
-	switch {
-	case advice == "":
+	advice := taskAdvice(root, pid, os.Getenv("CLAUDE_CODE_SESSION_ID"))
+	if advice == "" {
 		return notDescendant
-	case sessionErr != nil:
-		return fmt.Errorf("%w; %s (%w)", notDescendant, advice, sessionErr)
 	}
 	return fmt.Errorf("%w; %s", notDescendant, advice)
 }

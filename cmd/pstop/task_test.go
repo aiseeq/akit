@@ -60,7 +60,7 @@ func TestTaskAdvice(t *testing.T) {
 		not     []string
 	}{
 		{"own task", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", outputOf(mineSession, "b1")}}, mineSession,
-			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task", "if you started it"}, []string{"--own-unit"}},
+			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task", "if you started it", "without TaskStop gives the task_id to the one that started it"}, []string{"--own-unit"}},
 		{"redirected output", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
 			[]string{"task_id b1"}, nil},
 		{"deleted output file", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1") + " (deleted)"}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
@@ -142,21 +142,11 @@ func TestTaskAdviceSaysWhenItCannotTell(t *testing.T) {
 	}
 }
 
-func TestOwnSessionFallsBackToOwnTask(t *testing.T) {
+func TestRefusalWithoutOwnSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	self := os.Getpid()
-	root := fakeProc(t, fakeProcess{self, 10, "bash", outputOf(mineSession, "b1")})
-	if got, err := ownSession(root); err != nil || got != mineSession {
-		t.Errorf("session = %q, %v", got, err)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", otherSession)
-	if got, err := ownSession(root); err != nil || got != otherSession {
-		t.Errorf("session from the environment = %q, %v", got, err)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	root = fakeProc(t, fakeProcess{self, 10, "bash", "/dev/pts/1"}, fakeProcess{20, 10, "bash", outputOf(otherSession, "b2")}, fakeProcess{77, 20, "sleep", ""})
-	if got := refusal(root, 77, proc.ErrNotDescendant); !errors.Is(got, proc.ErrNotDescendant) || !strings.Contains(got.Error(), "of session "+otherSession) ||
-		!strings.Contains(got.Error(), "own session is unknown") || strings.Contains(got.Error(), "TaskStop") {
+	root := fakeProc(t, fakeProcess{20, 10, "bash", outputOf(otherSession, "b2")}, fakeProcess{77, 20, "sleep", ""})
+	if got := refusal(root, 77, proc.ErrNotDescendant); !errors.Is(got, proc.ErrNotDescendant) ||
+		!strings.Contains(got.Error(), "of session "+otherSession) || strings.Contains(got.Error(), "TaskStop") {
 		t.Errorf("unknown caller: %v", got)
 	}
 }

@@ -201,10 +201,8 @@ type options struct {
 	// despite is «NAME: WHY» of --despite; draftNote is the check's note for the journal of a new ticket; draftHash is
 	// the statement a start or a transfer was let through with.
 	despite, draftNote, draftHash string
-	// beforeUntil counts the words before --until, the ID among them.
-	beforeUntil          int
-	textPath             string // the file of --text, whose content o.text becomes
-	model, modelID, word string // of tk model
+	textPath                      string // the file of --text, whose content o.text becomes
+	model, modelID, word          string // of tk model
 }
 
 // planLimit — предел пункта плана: --timeout или умолчание.
@@ -651,9 +649,6 @@ func parseOptions(args []string, o *options) ([]string, error) {
 				return nil, fmt.Errorf("%s needs one value", v)
 			}
 			seen[v] = true
-			if v == "--until" {
-				o.beforeUntil = len(pos)
-			}
 			i++
 			*p = args[i]
 			continue
@@ -4298,7 +4293,11 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 	if err := writeRenamedTask(t.path, newPath, body); err != nil {
 		return fail(errout, err)
 	}
-	fmt.Fprintf(out, "%s %s\n", t.slug, next)
+	if o.cmd == "wait" {
+		fmt.Fprintf(out, "%s %s: %s\n", t.slug, next, o.until)
+	} else {
+		fmt.Fprintf(out, "%s %s\n", t.slug, next)
+	}
 	if o.cmd == "start" {
 		fmt.Fprintln(errout, hintAfterStart(t, body, newPath))
 		printOpenQuestions(t.slug, body, errout)
