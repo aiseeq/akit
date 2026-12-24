@@ -1717,16 +1717,22 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		}
 	}
 	code := 0
+	empty := make(emptyLines)
 	for i, ref := range refs {
+		var result int
 		if events, ok := answers[i]; ok {
-			code = max(code, printRef(ref.id, ref.line, width, events, stdout))
-			continue
-		}
-		result, err := d.showRef(ref, width, stdout, stderr)
-		if err != nil {
-			return 0, err
+			result = printRef(ref, width, events, stdout, empty)
+		} else {
+			var err error
+			if result, err = d.showRef(ref, width, stdout, stderr, empty); err != nil {
+				empty.print(stdout, refs[:i])
+				return 0, err
+			}
 		}
 		code = max(code, result)
+		if group := groups[ref.id]; group[len(group)-1] == i {
+			empty.print(stdout, refs[i:i+1])
+		}
 	}
 	return code, nil
 }
@@ -2007,7 +2013,7 @@ func (d *dbPath) lineRef(ref eventRef) string {
 	return fmt.Sprintf("%s:%d", transcript.RefName(ref.id, d.e.home), ref.line)
 }
 
-func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, error) {
+func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer, empty emptyLines) (int, error) {
 	src, _, events, err := d.findEvents(d.lineRef(ref))
 	if errors.Is(err, transcript.ErrEventQuery) {
 		if tail, ok := d.dbOnlyLiveTail([]eventRef{ref}); ok {
@@ -2017,7 +2023,7 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 			if !tail.present[ref.line] {
 				return 0, fmt.Errorf("REF %s:%d: live tail: no line %d in transcript (last line %d)", ref.id, ref.line, ref.line, tail.lastLine)
 			}
-			return printRef(ref.id, ref.line, width, tail.events[ref.line], w), nil
+			return printRef(ref, width, tail.events[ref.line], w, empty), nil
 		}
 	}
 	if dirtyErr := d.checkDBOnlyFile(d.fileAt(src.Path), src.ID); dirtyErr != nil {
@@ -2030,7 +2036,7 @@ func (d *dbPath) showRef(ref eventRef, width int, w, stderr io.Writer) (int, err
 		fmt.Fprintf(stderr, "tl: %v\n", err)
 		return failureCode(err), nil
 	}
-	return printRef(ref.id, ref.line, width, events, w), nil
+	return printRef(ref, width, events, w, empty), nil
 }
 
 // dbOnlyLiveTail reads all requested lines beyond the database boundary in one pass for a full, exactly live Claude session ID.
@@ -2196,11 +2202,11 @@ func (d *dbPath) findEvents(ref string) (transcript.Source, int, []transcript.Ev
 	return src, line, events, err
 }
 
-// printRef prints the events of one line in full, the way showRef does.
-func printRef(ref string, lineNo, width int, found []transcript.Event, w io.Writer) int {
-	ref = strings.TrimPrefix(ref, idPrefix)
+// printRef prints the events of one line in full, the way showRef does. A line without events goes to empty.
+func printRef(line eventRef, width int, found []transcript.Event, w io.Writer, empty emptyLines) int {
+	ref := strings.TrimPrefix(line.id, idPrefix)
 	if len(found) == 0 {
-		fmt.Fprintf(w, "tl: no event at %s:%d (service record, unparsable line or out of range)\n", ref, lineNo)
+		empty.add(line)
 		return exitNone
 	}
 	for i := range found {

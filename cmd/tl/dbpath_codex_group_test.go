@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,8 +42,14 @@ func TestDBCodexReferenceGroups(t *testing.T) {
 			}
 			ch.rawQueries = nil
 			code, out, errs := runTL(t, e, tc.ref)
-			if code != wantCode || out != wantOut.String() || errs != wantErr.String() {
+			wantEvents, missing := splitNotices(t, wantOut.String())
+			events, joined := splitNotices(t, out)
+			if code != wantCode || events != wantEvents || errs != wantErr.String() {
 				t.Errorf("group=(%d,%q,%q), individual=(%d,%q,%q)", code, out, errs, wantCode, wantOut.String(), wantErr.String())
+			}
+			// The lines without an event are the same ones, named in one notice.
+			if len(missing) == 0 || !slices.Equal(slices.Concat(joined...), slices.Concat(missing...)) || len(joined) != 1 {
+				t.Errorf("notices of the group name %v, of the lines %v", joined, missing)
 			}
 			if len(ch.rawQueries) != 1 {
 				t.Errorf("raw queries = %d, want 1", len(ch.rawQueries))
@@ -49,6 +57,67 @@ func TestDBCodexReferenceGroups(t *testing.T) {
 		})
 	}
 }
+
+// splitNotices takes the "no event" notices out of the output of tl; each is given by the lines it names.
+func splitNotices(t *testing.T, out string) (events string, notices [][]int) {
+	t.Helper()
+	var rest strings.Builder
+	for line := range strings.Lines(out) {
+		notice, ok := strings.CutPrefix(line, "tl: no event at ")
+		if !ok {
+			rest.WriteString(line)
+			continue
+		}
+		where, _, _ := strings.Cut(notice, " (")
+		var lines []int
+		for span := range strings.SplitSeq(where[strings.LastIndexByte(where, ':')+1:], ",") {
+			first, last, ok := strings.Cut(span, "-")
+			if !ok {
+				last = first
+			}
+			from, err1 := strconv.Atoi(first)
+			to, err2 := strconv.Atoi(last)
+			if err1 != nil || err2 != nil || to < from {
+				t.Fatalf("notice %q", line)
+			}
+			for n := from; n <= to; n++ {
+				lines = append(lines, n)
+			}
+		}
+		notices = append(notices, lines)
+	}
+	return rest.String(), notices
+}
+
+// Several transcripts in one call: each has one notice, after its last event, whatever the order of the references.
+func TestMissingLinesJoinPerTranscript(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	gap := writeReviewClaude(t, e, "-home-x-gap", dbGapSession,
+		`{"type":"queue-operation"}`,
+		userRecord("2026-10-25T10:10:01.000Z", "gap event"),
+		`{"type":"queue-operation"}`,
+		`{"type":"queue-operation"}`)
+	e.serve(t, newFakeCH(t, append(paths, gap), nil))
+	const tail = " (service record, unparsable line or out of range)\n"
+	code, single, _ := runTL(t, e, dbGapSession+":3")
+	if want := "tl: no event at " + dbGapSession + ":3" + tail; code != exitNone || single != want {
+		t.Fatalf("single reference = %d, %q, want %q", code, single, want)
+	}
+	_, event, _ := runTL(t, e, dbGapSession+":2")
+	code, out, errs := runTL(t, e, dbGapSession+":1-4")
+	if want := event + "tl: no event at " + dbGapSession + ":1,3-4" + tail; code != exitNone || out != want || errs != "" {
+		t.Errorf("range = %d, %q, %q, want %q", code, out, errs, want)
+	}
+	_, other, _ := runTL(t, e, "0199aaaa:5")
+	_, otherMissing, _ := runTL(t, e, "0199aaaa:1")
+	code, out, errs = runTL(t, e, dbGapSession+":1", "0199aaaa:1", dbGapSession+":2-3", "0199aaaa:5")
+	if want := event + "tl: no event at " + dbGapSession + ":1,3" + tail + other + otherMissing; code != exitNone || out != want || errs != "" {
+		t.Errorf("mixed = %d, %q, %q, want %q", code, out, errs, want)
+	}
+}
+
+const dbGapSession = "abcdef00-0000-4000-8000-000000000077"
 
 // A longer prefix shared by a worker rollout and a Claude session stays ambiguous: only the worker's full UUID names
 // it by its file name, as when its lines are read one by one.
