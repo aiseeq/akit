@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,13 +11,33 @@ import (
 )
 
 // Все разделы полны, каждая строка длиннее ширины вывода: ответ помещается у агента целиком и говорит об этом, виден
-// каждый раздел, и каждый называет остаток числом. Ответ из одной кириллицы не поместился бы — и не обещает этого.
+// каждый раздел, и каждый называет остаток числом. Кириллица занимает вдвое больше байт: её строки укорачиваются.
 func TestWholeReplyFitsBash(t *testing.T) {
 	const promise = "prior: ответ целиком помещается"
-	home := t.TempDir()
+	home, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs")
 	fillEverySection(t, home, "ключслово "+strings.Repeat("длинная строка ", 60))
-	if out := runPrior(t, home, "ключслово"); len(out) <= bashReply || strings.Contains(out, promise) {
-		t.Errorf("ответ %d байт обещает поместиться в %d:\n%.200s", len(out), bashReply, out)
+	for _, name := range []string{"daydigest", "inventory"} {
+		path := filepath.Join(home, ".claude/improve/bin", name)
+		write(t, path, "#!/bin/sh\necho "+name+" >> '"+runs+"'\necho note; exit 1\n")
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := runPrior(t, home, "ключслово"); len(out) > bashReply || !strings.HasPrefix(out, promise) || strings.Count(out, "\n== ") != 9 {
+		t.Errorf("ответ из кириллицы %d байт, помещается %d; разделов %d:\n%s", len(out), bashReply, strings.Count(out, "\n== "), out)
+	}
+	// Ответ собран не с первого раза, а программы разбора работали по разу.
+	started, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(started)); len(got) != 2 || got[0] == got[1] {
+		t.Errorf("запуски программ разбора на один ответ: %q", got)
+	}
+
+	said := sectionOf(runPrior(t, home, "ключслово"), "сказанное")
+	if links := strings.Count(strings.Join(said, "\n"), "(tl "); links != briefLimits.said {
+		t.Errorf("в укороченном ответе ссылок tl %d из %d:\n%s", links, briefLimits.said, strings.Join(said, "\n"))
 	}
 
 	home = t.TempDir()
@@ -25,9 +46,9 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	if len(out) >= bashReply || !strings.HasPrefix(out, promise) {
 		t.Errorf("ответ %d байт, у агента помещается %d:\n%.200s", len(out), bashReply, out)
 	}
-	// Подсказки о фразах — в том же выводе: с ними ответ длиннее предела.
+	// Подсказки о фразах — в том же выводе: одни они длиннее предела.
 	phrases := []string{"ключслово"}
-	for i := range (bashReply-len(out))/300 + 2 {
+	for i := range bashReply/300 + 2 {
 		phrases = append(phrases, fmt.Sprintf("фраза%d ", i)+strings.Repeat("слово ", 30))
 	}
 	if out := runPrior(t, home, phrases...); len(out) <= bashReply || strings.Contains(out, promise) {

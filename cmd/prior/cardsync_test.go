@@ -1,7 +1,6 @@
 package main
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +33,7 @@ func TestCardsAreSyncedOnceInAWhile(t *testing.T) {
 	synced := func(what string, want bool) {
 		t.Helper()
 		write(t, runs, "")
-		syncCards(io.Discard, inventory)
+		syncCards(inventory)
 		info, err := os.Stat(runs)
 		if err != nil {
 			t.Fatal(err)

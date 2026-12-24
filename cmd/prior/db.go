@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcriptdb"
@@ -18,6 +19,7 @@ type priorDB struct {
 	client  *transcriptdb.Client
 	through time.Time
 	stderr  io.Writer
+	dated   sync.Once
 }
 
 var activePriorDB *priorDB
@@ -30,9 +32,9 @@ func priorBackend(home string, stderr io.Writer) *priorDB {
 	return &priorDB{client: c, through: state.DBThrough, stderr: stderr}
 }
 
-// fresh — строка свежести в stderr, как у tl.
+// fresh — строка свежести в stderr, как у tl; одна, сколько бы раз ответ ни собирался.
 func (d *priorDB) fresh() {
-	fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("prior", d.through, time.Now()))
+	d.dated.Do(func() { fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("prior", d.through, time.Now())) })
 }
 
 // replyLineWindow — сколько строк до первого события с тем же временем просматривается в поиске первой строки с
