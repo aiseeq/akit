@@ -11,8 +11,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -535,11 +533,7 @@ func TestStoredServerErrorMidway(t *testing.T) {
 // changedRaw — база, у которой ответы потоков raw меняет change; счёт запросов, начиная с первого такого.
 func changedRaw(t *testing.T, change func(http.ResponseWriter, []byte)) *atomic.Int32 {
 	t.Helper()
-	behind, err := url.Parse(os.Getenv("TL_CLICKHOUSE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(behind)
+	proxy := behindProxy(t)
 	count := new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if name := r.URL.Query().Get("log_comment"); name != "user-word:raw" && name != "user-word:raw_offsets" {
@@ -736,11 +730,7 @@ func TestStoredRepeatedLastLine(t *testing.T) {
 func changedAt(t *testing.T, e env, c fakeCorpus, k int, change func(), args ...string) (string, int) {
 	t.Helper()
 	fakeCorpusDBAdjust(t, e, func(loaded *fakeCorpus) { *loaded = c })
-	behind, err := url.Parse(os.Getenv("TL_CLICKHOUSE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(behind)
+	proxy := behindProxy(t)
 	var mu sync.Mutex
 	n := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

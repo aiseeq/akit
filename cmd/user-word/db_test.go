@@ -371,14 +371,30 @@ func TestUserWordDatabaseMissingRawReadsFile(t *testing.T) {
 	}
 }
 
-// failingRaw — сервер перед прежним фейком: на чтение строк raw отвечает ошибкой.
-func failingRaw(t *testing.T) *httptest.Server {
+// behindProxy hands a request to the server TL_CLICKHOUSE_URL names now. The request body is read whole first: the front
+// server closes it with the first bytes of the answer, and a transport still reading it then drops the connection, so
+// a long answer comes back cut.
+func behindProxy(t *testing.T) http.Handler {
 	t.Helper()
 	behind, err := url.Parse(os.Getenv("TL_CLICKHOUSE_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(behind)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.ServeHTTP(w, r)
+	})
+}
+
+// failingRaw — сервер перед прежним фейком: на чтение строк raw отвечает ошибкой.
+func failingRaw(t *testing.T) *httptest.Server {
+	t.Helper()
+	proxy := behindProxy(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Query().Get("log_comment"), "user-word:raw") {
 			http.Error(w, "Code: 241. Memory limit exceeded", http.StatusInternalServerError)
