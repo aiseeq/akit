@@ -5,8 +5,10 @@
 package headlesstest
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,8 +30,8 @@ func init() {
 	if err := os.Unsetenv(env); err != nil {
 		panic(err)
 	}
-	if len(os.Args) > 1 {
-		if err := exec.Command(os.Args[1], os.Args[2:]...).Start(); err != nil {
+	if len(os.Args) > 2 { // the first one is -test.run
+		if err := exec.Command(os.Args[2], os.Args[3:]...).Start(); err != nil {
 			panic(err)
 		}
 	}
@@ -43,19 +45,26 @@ func init() {
 
 // Start runs the test binary as a process without its main thread, the parent
 // of the command args if there are any, and returns once the kernel shows it so.
-// The test's end kills the process, not its child.
+// The test's end stops the process with its child.
 func Start(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], args...)
+	cmd := exec.Command(os.Args[0], "-test.run=^$") // no tests over again, should it ever get past init
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Env = append(os.Environ(), env+"=1")
-	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+		if cmd.ProcessState != nil {
+			return
+		}
+		if _, err := proc.StopChildGroup(cmd, 0, syscall.SIGKILL); err != nil {
+			t.Errorf("stop the process without its main thread: %v", err)
+		}
+		var exit *exec.ExitError
+		if err := cmd.Wait(); err != nil && !errors.As(err, &exit) {
+			t.Error(err)
 		}
 	})
 	deadline := time.Now().Add(10 * time.Second)
