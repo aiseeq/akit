@@ -23,8 +23,8 @@ func TestMachineHelp(t *testing.T) {
 	if _, e := parseArgs([]string{"--", "session"}, time.Now()); e == nil {
 		t.Error("parseArgs accepted -- as a separator")
 	}
-	values := map[string]string{"--role": "user", "--since": "1h", "--until": "1h", "--gap": "1m", "--key-gap": "1m", "--grep": "x", "--raw": "x", "-C": "0", "--project": "x", "--wait": "go", "--q": "50", "--max": "1", "--width": "1"}
-	companions := map[string][]string{"--gap": {"--all", "--worktime", "--grep", "x"}, "--key-gap": {"--all", "--worktime", "--grep", "x"}, "--workweek": {"--all", "--worktime", "--grep", "x"}, "--q": {"--wait", "go"}, "--json": {"--raw", "x"}}
+	values := map[string]string{"--role": "user", "--since": "1h", "--until": "1h", "--gap": "1m", "--key-gap": "1m", "--grep": "x", "--raw": "x", "--around": "1", "-C": "0", "--project": "x", "--wait": "go", "--q": "50", "--max": "1", "--width": "1"}
+	companions := map[string][]string{"--around": {"--grep", "x"}, "--gap": {"--all", "--worktime", "--grep", "x"}, "--key-gap": {"--all", "--worktime", "--grep", "x"}, "--workweek": {"--all", "--worktime", "--grep", "x"}, "--q": {"--wait", "go"}, "--json": {"--raw", "x"}}
 	clihelp.CheckFlags(t, root, func(f string) []string { return tlFlagArgs(f, values, companions) }, func(f string) []string { return tlMissingArgs(f, companions) }, func(a []string) error {
 		_, e := parseArgs(a, time.Now())
 		if errors.Is(e, errHelp) || errors.Is(e, errHelpJSON) {

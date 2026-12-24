@@ -428,6 +428,7 @@ Live names select the newest available indexed copy, even when a newer unindexed
 
     tl backend --since 12:00               # the conversation of a live session since noon
     tl --all --role user,ask --grep wfor   # what the human said about wfor, last 7 days
+    tl backend --role all --grep wfor --around 300  # 300 characters on each side of every match, not the event's start
     tl --all --raw '"isSidechain":true'    # records marked as subagent events
     tl backend --subagents                 # this session and its subagents
     tl 1a2b3c4d:7759                       # one event in full

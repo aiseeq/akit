@@ -48,6 +48,7 @@ type fakeCH struct {
 	eventRunes   []int    // the characters of each event text the listing answers carried, in order
 	eventFlatLen int      // rows for which the event listing computes flat_len
 	contextFiles [][]string
+	textPairs    []string // the lines each query of whole texts asked for
 	usageSQL     []string
 	linkIDs      []string      // the ids each link_names query asked for, in order
 	gate         chan struct{} // when set, requests wait for it to close
@@ -280,6 +281,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if name == "events-context-events" {
 		s.contextFiles = append(s.contextFiles, chArray(q.Get("param_files")))
+	}
+	if name == "texts" {
+		s.textPairs = append(s.textPairs, q.Get("param_pairs"))
 	}
 	if name == "usage" {
 		s.usageSQL = append(s.usageSQL, sql)
@@ -527,7 +531,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, f := range s.files {
 			for _, e := range f.events {
 				if pairs[[2]uint64{f.id, uint64(e.ev.Line)}] {
-					row(f.id, e.ev.Line, e.ev.Role, "all_1_1_0", e.off, e.ev.Shown())
+					row(f.id, e.ev.Line, e.ev.Role, e.seq, e.ev.Shown())
 				}
 			}
 		}
