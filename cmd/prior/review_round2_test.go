@@ -28,7 +28,7 @@ func TestReviewR2OrdinarySourceFreshness(t *testing.T) {
 				}
 				search = func() string {
 					var out bytes.Buffer
-					mechanisms(&out, q, paths{mechanisms: dir, inventory: filepath.Join(home, "absent")})
+					mechanisms(&out, q, paths{mechanisms: dir, syncCards: func() string { return "" }})
 					return out.String()
 				}
 			} else {

@@ -371,13 +371,14 @@ func remainder(show limits) string {
 	return "остальное: " + narrow + " или те же слова с --full"
 }
 
-// paths — где prior ищет и какие программы разбора зовёт.
+// paths — где prior ищет и что перед поиском освежает.
 type paths struct {
 	said, removed, mechanisms, state, replies string
 	artifacts, projects                       string
-	inventory, daydigest                      string
 	instructionRoots                          []instructionRoot
 	instructionNotes                          []string
+	// Программы разбора: каждая работает один раз, сколько бы раз ответ ни собирался, и возвращает свои замечания.
+	syncCards, appendReplies func() string
 }
 
 func sources(home string) paths {
@@ -393,8 +394,8 @@ func sources(home string) paths {
 		projects:         c + "/projects",
 		instructionRoots: roots,
 		instructionNotes: instructionNotes,
-		inventory:        c + "/improve/bin/inventory",
-		daydigest:        c + "/improve/bin/daydigest",
+		syncCards:        sync.OnceValue(func() string { return syncCards(c + "/improve/bin/inventory") }),
+		appendReplies:    sync.OnceValue(func() string { return appendReplies(c+"/improve/bin/daydigest", c+"/user-replies.md") }),
 	}
 }
 

@@ -66,7 +66,7 @@ func (c *card) fresh() bool { return strings.Contains(c.status, "актуаль�
 // detailedCards — ещё совпавшие строки: сначала из ручной части «Важно знать», потом с большим числом разных слов.
 // Сколько строк не показано, говорит заголовок.
 func mechanisms(w io.Writer, q query, s paths) {
-	syncCards(w, s.inventory)
+	fmt.Fprint(w, s.syncCards())
 	files, err := filepath.Glob(filepath.Join(s.mechanisms, "*.md"))
 	if err != nil {
 		slog.Debug("карточки механизмов не перечислились", "path", s.mechanisms, "error", err)
@@ -261,36 +261,36 @@ func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []*card {
 	return cards
 }
 
-// syncCards — сверка карточек программой разбора inventory; молчит, если всё свежо.
-func syncCards(w io.Writer, inventory string) {
+// syncCards — сверка карточек программой разбора inventory; пусто, если всё свежо.
+func syncCards(inventory string) string {
 	info, err := os.Stat(inventory)
 	if err != nil {
-		fmt.Fprintf(w, "(карточки не сверены с источниками: %v)\n", err)
-		return
+		return fmt.Sprintf("(карточки не сверены с источниками: %v)\n", err)
 	}
 	stamp, started := cachePath(cardSyncStamp), time.Now()
 	synced, err := cardsSynced(stamp, info, started)
 	logCacheError(err)
 	if synced {
-		return
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), inventoryWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, inventory, "-mechanisms", "-budget", "1s", "-q")
 	if err := proc.CancelByStop(cmd, time.Second, syscall.SIGTERM); err != nil {
-		fmt.Fprintf(w, "(сверка карточек не запущена: %v)\n", err)
-		return
+		return fmt.Sprintf("(сверка карточек не запущена: %v)\n", err)
 	}
+	var notes strings.Builder
 	out, err := cmd.CombinedOutput()
 	for l := range strings.Lines(string(out)) {
-		fmt.Fprintln(w, cut(strings.TrimSuffix(l, "\n"), briefLimits.width))
+		fmt.Fprintln(&notes, cut(strings.TrimSuffix(l, "\n"), briefLimits.width))
 	}
 	if err != nil {
-		fmt.Fprintf(w, "(сверка карточек упала или не уложилась в %s - статусы ниже могут отставать: %v)\n", inventoryWait, err)
+		fmt.Fprintf(&notes, "(сверка карточек упала или не уложилась в %s - статусы ниже могут отставать: %v)\n", inventoryWait, err)
 	}
 	if err == nil && len(out) == 0 {
 		logCacheError(stampCardSync(stamp, started))
 	}
+	return notes.String()
 }
 
 // cardsSynced — прошлая сверка прошла без замечаний меньше cardSyncEvery назад и сделана этой же программой.
@@ -506,12 +506,17 @@ func addDatabaseReplyTranscripts(hits []replyHit, transcripts map[string][]strin
 	}
 }
 
-// replies — реплики пользователя из журнала, который дописывает программа разбора daydigest: заголовок блока, «в ответ на»
-// (последняя фраза агента) и сама строка.
-func replies(w io.Writer, q query, s paths) {
-	if err := exec.Command(s.daydigest, "-log", s.replies).Run(); err != nil {
-		fmt.Fprintf(w, "(daydigest не дописал журнал - он может отставать: %v)\n", err)
+// appendReplies — дописать журнал реплик программой разбора daydigest; пусто, если удалось.
+func appendReplies(daydigest, journal string) string {
+	if err := exec.Command(daydigest, "-log", journal).Run(); err != nil {
+		return fmt.Sprintf("(daydigest не дописал журнал - он может отставать: %v)\n", err)
 	}
+	return ""
+}
+
+// replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка.
+func replies(w io.Writer, q query, s paths) {
+	fmt.Fprint(w, s.appendReplies())
 	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
 		fmt.Fprintf(w, "(нет журнала: %v)\n", err)

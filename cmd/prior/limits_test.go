@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,10 +14,25 @@ import (
 // каждый раздел, и каждый называет остаток числом. Кириллица занимает вдвое больше байт: её строки укорачиваются.
 func TestWholeReplyFitsBash(t *testing.T) {
 	const promise = "prior: ответ целиком помещается"
-	home := t.TempDir()
+	home, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs")
 	fillEverySection(t, home, "ключслово "+strings.Repeat("длинная строка ", 60))
+	for _, name := range []string{"daydigest", "inventory"} {
+		path := filepath.Join(home, ".claude/improve/bin", name)
+		write(t, path, "#!/bin/sh\necho "+name+" >> '"+runs+"'\necho note; exit 1\n")
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out := runPrior(t, home, "ключслово"); len(out) > bashReply || !strings.HasPrefix(out, promise) || strings.Count(out, "\n== ") != 9 {
 		t.Errorf("ответ из кириллицы %d байт, помещается %d; разделов %d:\n%s", len(out), bashReply, strings.Count(out, "\n== "), out)
+	}
+	// Ответ собран не с первого раза, а программы разбора работали по разу.
+	started, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(started)); len(got) != 2 || got[0] == got[1] {
+		t.Errorf("запуски программ разбора на один ответ: %q", got)
 	}
 
 	said := sectionOf(runPrior(t, home, "ключслово"), "сказанное")
