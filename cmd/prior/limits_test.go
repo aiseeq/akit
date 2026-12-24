@@ -9,38 +9,21 @@ import (
 	"unicode/utf8"
 )
 
-// bashReply — сколько знаков ответа команды видит агент: длиннее уходит в файл, и вместо конца остаётся путь к нему.
-const bashReply = 15000
-
-// Все разделы полны, каждая строка длиннее ширины вывода: ответ всё равно помещается у агента целиком, виден каждый
-// раздел, и каждый называет остаток числом.
+// Все разделы полны, каждая строка длиннее ширины вывода: ответ помещается у агента целиком и говорит об этом, виден
+// каждый раздел, и каждый называет остаток числом. Ответ из одной кириллицы не поместился бы — и не обещает этого.
 func TestWholeReplyFitsBash(t *testing.T) {
+	const promise = "prior: ответ целиком помещается"
 	home := t.TempDir()
-	c := filepath.Join(home, ".claude")
-	long := "ключслово " + strings.Repeat("длинная строка ", 60)
-	var saidRows, removedRows, artifactRows, stateRows, replyRows strings.Builder
-	for i := range 30 {
-		fmt.Fprintf(&saidRows, "2026-10-20T10:%02d:00+02:00\t3333cccc-0000\tmain\t~\t~/git/project-with-a-long-name\tdecision\tслова\t%s\t3333cccc:%d\t\n", i, long, i+1)
-		fmt.Fprintf(&removedRows, "## rules/r%d.md:3 — 2026-01-03\nКласс: дубль\nПричина: %s\n> %s\n\n", i, long, long)
-		fmt.Fprintf(&artifactRows, "mine\t%s\thttps://claude.ai/artifact/%d\t2026-10-16\n", long, i)
-		fmt.Fprintf(&stateRows, "%s\n", long)
-		fmt.Fprintf(&replyRows, "### 2026-10-01T10:%02d:00Z · ~/x\nв ответ на: %s\n%s\n%s\n%s\n%s\n%s\n", i, long, long, long, long, long, long)
-		write(t, filepath.Join(c, "skills", fmt.Sprintf("skill-with-a-long-name-%02d", i), "SKILL.md"), "- "+long+"\n")
-		write(t, filepath.Join(c, "projects/-p/memory", fmt.Sprintf("m%02d.md", i)), "---\ndescription: "+long+"\n---\n"+long+"\n")
-		write(t, filepath.Join(c, "improve/mechanisms", fmt.Sprintf("tool-with-a-long-name-%02d.md", i)),
-			"# "+long+"\nСтатус: УСТАРЕЛА - источник новее карточки\nЧто: "+long+"\n"+long+"\n"+long+"\n"+long+"\n")
-	}
-	write(t, filepath.Join(c, "said.tsv"), saidRows.String())
-	write(t, filepath.Join(c, "improve/state/removed-rules.md"), removedRows.String())
-	write(t, filepath.Join(c, "improve/state/artifacts.tsv"), artifactRows.String())
-	write(t, filepath.Join(c, "user-replies.md"), replyRows.String())
-	for _, f := range stateFiles {
-		write(t, filepath.Join(c, "improve/state", f), stateRows.String())
+	fillEverySection(t, home, "ключслово "+strings.Repeat("длинная строка ", 60))
+	if out := runPrior(t, home, "ключслово"); len(out) <= bashReply || strings.Contains(out, promise) {
+		t.Errorf("ответ %d байт обещает поместиться в %d:\n%.200s", len(out), bashReply, out)
 	}
 
+	home = t.TempDir()
+	fillEverySection(t, home, "ключслово "+strings.Repeat("a long line ", 60))
 	out := runPrior(t, home, "ключслово")
-	if n := utf8.RuneCountInString(out); n >= bashReply {
-		t.Errorf("ответ %d знаков, у агента помещается %d", n, bashReply)
+	if len(out) >= bashReply || !strings.HasPrefix(out, promise) {
+		t.Errorf("ответ %d байт, у агента помещается %d:\n%.200s", len(out), bashReply, out)
 	}
 	for title, rest := range map[string]string{
 		"сказанное": "ещё 22)", "инструкции": "(ещё 20)", "снятые": "ещё 27)", "механизмы": "(ещё 22 карточек)",
@@ -61,6 +44,31 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	}
 	if got := strings.Count(out, "--full"); got != 1 || strings.Contains(out, "сузьте") {
 		t.Errorf("где взять остаток, сказано %d раз, ждали 1", got)
+	}
+}
+
+// fillEverySection — в каждом разделе больше находок, чем он показывает, и в каждой строке long.
+func fillEverySection(t *testing.T, home, long string) {
+	t.Helper()
+	c := filepath.Join(home, ".claude")
+	var saidRows, removedRows, artifactRows, stateRows, replyRows strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&saidRows, "2026-10-20T10:%02d:00+02:00\t3333cccc-0000\tmain\t~\t~/git/project-with-a-long-name\tdecision\tслова\t%s\t3333cccc:%d\t\n", i, long, i+1)
+		fmt.Fprintf(&removedRows, "## rules/r%d.md:3 — 2026-01-03\nКласс: дубль\nПричина: %s\n> %s\n\n", i, long, long)
+		fmt.Fprintf(&artifactRows, "mine\t%s\thttps://claude.ai/artifact/%d\t2026-10-16\n", long, i)
+		fmt.Fprintf(&stateRows, "%s\n", long)
+		fmt.Fprintf(&replyRows, "### 2026-10-01T10:%02d:00Z · ~/x\nв ответ на: %s\n%s\n%s\n%s\n%s\n%s\n", i, long, long, long, long, long, long)
+		write(t, filepath.Join(c, "skills", fmt.Sprintf("skill-with-a-long-name-%02d", i), "SKILL.md"), "- "+long+"\n")
+		write(t, filepath.Join(c, "projects/-p/memory", fmt.Sprintf("m%02d.md", i)), "---\ndescription: "+long+"\n---\n"+long+"\n")
+		write(t, filepath.Join(c, "improve/mechanisms", fmt.Sprintf("tool-with-a-long-name-%02d.md", i)),
+			"# "+long+"\nСтатус: УСТАРЕЛА - источник новее карточки\nЧто: "+long+"\n"+long+"\n"+long+"\n"+long+"\n")
+	}
+	write(t, filepath.Join(c, "said.tsv"), saidRows.String())
+	write(t, filepath.Join(c, "improve/state/removed-rules.md"), removedRows.String())
+	write(t, filepath.Join(c, "improve/state/artifacts.tsv"), artifactRows.String())
+	write(t, filepath.Join(c, "user-replies.md"), replyRows.String())
+	for _, f := range stateFiles {
+		write(t, filepath.Join(c, "improve/state", f), stateRows.String())
 	}
 }
 

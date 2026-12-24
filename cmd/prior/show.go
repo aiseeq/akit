@@ -18,10 +18,13 @@ type limits struct {
 	replies, replyLines  int // реплик и строк ответа у каждой
 }
 
-// briefLimits подобраны так, что ответ, где заполнены все разделы, короче 15 тысяч знаков: больше ответ команды Bash у
-// агента не вмещает, и вместо конца он видит путь к файлу. О механизме надо узнать, что он есть и что делает, поэтому
+// bashReply — сколько байт вывода команды Bash видит агент: вместо более длинного он получает начало и путь к файлу.
+const bashReply = 15000
+
+// briefLimits подобраны так, что ответ на обычный запрос короче bashReply с запасом на вывод соседних команд; знак
+// кириллицы занимает два байта. О механизме надо узнать, что он есть и что делает, поэтому
 // карточек с заголовком и строкой «Что» больше, чем карточек с совпавшими строками.
-var briefLimits = limits{width: 180, said: 8, instructionLines: 10, removed: 3, cards: 8, detailedCards: 3, cardHits: 2,
+var briefLimits = limits{width: 140, said: 8, instructionLines: 10, removed: 3, cards: 8, detailedCards: 3, cardHits: 2,
 	artifacts: 3, memories: 2, stateLines: 2, replies: 3, replyLines: 2}
 
 // fullLimits — вывод с --full: для программ и для остатка, который назвал краткий ответ.
