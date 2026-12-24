@@ -61,18 +61,29 @@ type layoutTestCase struct {
 	contains   string
 }
 
-// removedAtExit are the folders that go after the last test of the package.
-var removedAtExit []string
-
+// The temp folder of the package goes after its last test: the crash handler of a killed Chrome outlives it for a moment
+// and makes the removed profile again. The path is short for the socket of Chrome. The page-shot of a helper process
+// may be killed and takes the folder it is given.
 func TestMain(m *testing.M) {
+	tmp := ""
+	if _, helper := os.LookupEnv("PAGE_SHOT_HELPER_ARGS"); !helper {
+		var err error
+		if tmp, err = os.MkdirTemp("/tmp", "ps"); err == nil {
+			err = os.Setenv("TMPDIR", tmp)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
 	if sharedTestCancel != nil {
 		sharedTestCancel()
 		sharedAllocCancel()
 		sharedRootCancel()
 	}
-	for _, dir := range append(removedAtExit, sharedChromeTmp) {
-		removeChromeTmp(dir)
+	if tmp != "" {
+		removeChromeTmp(tmp)
 	}
 	os.Exit(code)
 }

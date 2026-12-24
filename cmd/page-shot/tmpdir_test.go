@@ -129,12 +129,10 @@ func TestRunRemovesStaleChromeTmpDirs(t *testing.T) {
 
 func TestKilledPageShotDoesNotLeaveChromedpRunnerDir(t *testing.T) {
 	tmp := t.TempDir()
-	shortRoot, err := os.MkdirTemp("/tmp", "ps")
+	shortRoot, err := os.MkdirTemp("", "ps")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The crash handler of a killed Chrome outlives it for a moment and makes the folder again.
-	removedAtExit = append(removedAtExit, shortRoot)
 	oldShortRoot := shortTmpRoot
 	shortTmpRoot = shortRoot
 	t.Cleanup(func() { shortTmpRoot = oldShortRoot })
