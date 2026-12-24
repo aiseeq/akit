@@ -205,6 +205,9 @@ func collect(opts options, stdin io.Reader) ([]edit.Edit, error) {
 		if opts.spec != "" {
 			return nil, errors.New("-F and OLD NEW FILE... together; pick one")
 		}
+		if len(opts.args) == 2 && opts.args[0] == "-" {
+			return nil, fmt.Errorf("blocks on stdin need no \"-\": sub %s", opts.args[1])
+		}
 		if len(opts.args) == 2 {
 			return nil, fmt.Errorf("need OLD NEW FILE..., got %d arguments", len(opts.args))
 		}

@@ -16,9 +16,10 @@ type agentTask struct{ session, id string }
 
 var errNoTask = errors.New("no background task")
 
-// taskAdvice completes the refusal for a process that is not a descendant: which background task it runs in and who
-// stops that task. It is "" when the process runs in none. session is the caller's own, "" when unknown.
-func taskAdvice(root string, pid int, session string) string {
+// taskAdvice completes the refusal to stop a process: which background task it runs in and who
+// stops that task. It is "" when the process runs in none. session is the caller's own, "" when unknown; ownUnit
+// tells that --own-unit has just refused, so it is not the advice.
+func taskAdvice(root string, pid int, session string, ownUnit bool) string {
 	task, orphan, err := findTask(root, pid)
 	switch {
 	case errors.Is(err, errNoTask):
@@ -29,6 +30,8 @@ func taskAdvice(root string, pid int, session string) string {
 		return fmt.Sprintf("it belongs to background task %s of session %s, which is the one to stop it", task.id, task.session)
 	case task.session != session:
 		return fmt.Sprintf("it belongs to background task %s of another session, %s: leave it to that session", task.id, task.session)
+	case orphan && ownUnit:
+		return ""
 	case orphan:
 		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: if you started it and not another agent of the session, pstop --own-unit %d is the mode for it", task.id, pid)
 	}
@@ -84,11 +87,11 @@ func taskOutput(root string, pid int) (agentTask, error) {
 	return agentTask{session: filepath.Base(filepath.Dir(dir)), id: id}, nil
 }
 
-// refusal adds the advice to the error of a process that is not a descendant.
-func refusal(root string, pid int, notDescendant error) error {
-	advice := taskAdvice(root, pid, os.Getenv("CLAUDE_CODE_SESSION_ID"))
+// refusal adds the advice to the error of a process that pstop does not stop.
+func refusal(root string, pid int, refused error) error {
+	advice := taskAdvice(root, pid, os.Getenv("CLAUDE_CODE_SESSION_ID"), errors.Is(refused, proc.ErrOwnUnitIneligible))
 	if advice == "" {
-		return notDescendant
+		return refused
 	}
-	return fmt.Errorf("%w; %s", notDescendant, advice)
+	return fmt.Errorf("%w; %s", refused, advice)
 }

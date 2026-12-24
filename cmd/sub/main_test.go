@@ -182,3 +182,12 @@ func TestDryRunRefusesHardLink(t *testing.T) {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
 }
+
+// "sub - FILE" is a call for blocks on stdin, not two of the three arguments of one edit.
+func TestDashBeforeFileNamesTheRightCall(t *testing.T) {
+	path := tempFile(t, "a\n")
+	code, _, errOut := runSub(t, "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n", "-", path)
+	if want := `blocks on stdin need no "-": sub ` + path; code != exitUsage || !strings.Contains(errOut, want) || content(t, path) != "a\n" {
+		t.Errorf("code %d, stderr %q, want %q", code, errOut, want)
+	}
+}

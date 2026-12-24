@@ -29,6 +29,10 @@ type SignalResult struct {
 // not a descendant of the caller or of the shells above it.
 var ErrNotDescendant = errors.New("is not a permitted descendant")
 
+// ErrOwnUnitIneligible reports that StopOwnUnit was asked for a process it does not stop, such as one whose parent
+// still runs.
+var ErrOwnUnitIneligible = errors.New("process is not eligible for own-unit stop")
+
 // ErrPidfdUnavailable reports that pidfd_open is unavailable in this process.
 var ErrPidfdUnavailable = errors.New("pidfd_open unavailable")
 

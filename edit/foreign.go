@@ -258,13 +258,12 @@ func foreignExample(raw []byte, fixed string) string {
 	if path, old, replacement, ok := unifiedDiffSample(lines); ok {
 		return canonical(path, old, replacement)
 	}
-	path := samplePath(lines, fixed)
-	body := lines
-	if len(body) > 0 {
-		body = body[1:]
+	if len(lines) > 0 {
+		if old, replacement, ok := sampleText(lines[1:]); ok {
+			return canonical(samplePath(lines, fixed), old, replacement)
+		}
 	}
-	old, replacement := sampleText(body)
-	return canonical(path, old, replacement)
+	return canonical(pathOrPlaceholder(fixed), "old text", "new text") // no block in the input to show in the right form
 }
 
 func fileSample(lines []string) (path, old, replacement string, ok bool) {
@@ -389,7 +388,8 @@ func pathOrPlaceholder(path string) string {
 	return path
 }
 
-func sampleText(body []string) (string, string) {
+// sampleText takes the text of a block from its marks; ok is false without them.
+func sampleText(body []string) (text, by string, ok bool) {
 	cut := -1
 	plus := -1
 	minus := -1
@@ -411,12 +411,12 @@ func sampleText(body []string) (string, string) {
 	} else if cut >= 0 {
 		old, replacement = body[:cut], body[cut+1:]
 	} else {
-		old = body
+		return "", "", false
 	}
 	if strings.Join(old, "\n") == "" {
 		old = []string{"old text"}
 	}
-	return strings.Join(old, "\n"), strings.Join(replacement, "\n")
+	return strings.Join(old, "\n"), strings.Join(replacement, "\n"), true
 }
 
 func canonical(path, old, replacement string) string {
