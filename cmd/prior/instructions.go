@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -44,7 +46,8 @@ type instructionDoc struct {
 type instructionHit struct {
 	path      string
 	firstLine int
-	words     int
+	matched   []int
+	weight    float64 // сумма весов совпавших слов (wordCounts.weights)
 	rows      []instructionLine
 }
 
@@ -142,11 +145,11 @@ func instructions(w io.Writer, q query, roots []instructionRoot, home string, no
 	files, fileNotes := instructionFiles(roots)
 	allNotes := append(slicesClone(notes), fileNotes...)
 	docs := readInstructionDocs(files, home, q, &allNotes)
-	hits := instructionMatches(q, docs, builtInstructionLines(docs))
+	hits, weights := instructionMatches(q, docs, builtInstructionLines(docs))
 	for _, note := range uniqueStrings(allNotes) {
 		fmt.Fprintln(w, note)
 	}
-	shown := 0
+	shown, rest := 0, 0
 	printed := make(map[string]bool)
 	for _, hit := range hits {
 		var rows []instructionLine
@@ -159,16 +162,20 @@ func instructions(w io.Writer, q query, roots []instructionRoot, home string, no
 		if len(rows) == 0 {
 			continue
 		}
-		if shown+len(rows) > maxInstructionLines {
-			fmt.Fprintf(w, "… ещё совпадения (лимит %d строк)\n", maxInstructionLines)
-			break
+		for _, row := range rows {
+			printed[fmt.Sprintf("%s:%d", hit.path, row.number)] = true
+		}
+		if rest > 0 || shown+len(rows) > q.show.instructionLines { // правило не отрывается от своего «Зачем»
+			rest += len(rows)
+			continue
 		}
 		for _, row := range rows {
-			key := fmt.Sprintf("%s:%d", hit.path, row.number)
-			printed[key] = true
-			fmt.Fprintln(w, cut(fmt.Sprintf("%s:%d:%s", hit.path, row.number, row.text)))
+			fmt.Fprintf(w, "%s:%d:%s\n", hit.path, row.number, q.window(row.text, weights, q.show.width))
 			shown++
 		}
+	}
+	if q.left(rest) > 0 {
+		fmt.Fprintf(w, "(ещё %d)\n", rest)
 	}
 	if shown == 0 && len(allNotes) == 0 {
 		fmt.Fprintln(w, "(нет)")
@@ -550,9 +557,18 @@ func builtInstructionLines(docs []instructionDoc) func(string) bool {
 	}
 }
 
-func instructionMatches(q query, docs []instructionDoc, builtLines func(string) bool) []instructionHit {
+// contextInstructions — общие инструкции: у агента они уже в контексте, поэтому при равном весе строка из них уступает
+// место строке, которой агент не видел.
+const contextInstructions = ".claude/CLAUDE.md"
+
+// instructionMatches — совпавшие строки по порядку выдачи и веса слов запроса. Порядок: больший вес совпавших слов, потом
+// общие инструкции после остальных, потом по пути. По числу слов первыми шли строки с самыми частыми словами запроса.
+func instructionMatches(q query, docs []instructionDoc, builtLines func(string) bool) ([]instructionHit, []float64) {
 	var hits []instructionHit
+	counts := q.newCounts()
+	lines := 0
 	for _, doc := range docs {
+		lines += len(doc.lines)
 		data := doc.data
 		if data == nil {
 			body := make([]string, len(doc.lines))
@@ -577,23 +593,31 @@ func instructionMatches(q query, docs []instructionDoc, builtLines func(string) 
 					rows = append([]instructionLine{*previous}, rows...)
 				}
 			}
-			words := distinct(q, line.text)
-			if len(rows) > 1 {
-				words = max(words, distinct(q, rows[0].text, rows[1].text))
+			texts := make([]string, len(rows))
+			for i, row := range rows {
+				texts[i] = row.text
 			}
-			hits = append(hits, instructionHit{path: doc.path, firstLine: rows[0].number, words: words, rows: rows})
+			matched := matchedWords(q, texts...)
+			counts.add(matched)
+			hits = append(hits, instructionHit{path: doc.path, firstLine: rows[0].number, matched: matched, rows: rows})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].words != hits[j].words {
-			return hits[i].words > hits[j].words
-		}
-		if hits[i].path != hits[j].path {
-			return hits[i].path < hits[j].path
-		}
-		return hits[i].firstLine < hits[j].firstLine
+	weights := counts.weights(lines)
+	for i := range hits {
+		hits[i].weight = weigh(hits[i].matched, weights)
+	}
+	slices.SortStableFunc(hits, func(a, b instructionHit) int {
+		return cmp.Or(cmp.Compare(b.weight, a.weight), inContext(a)-inContext(b), cmp.Compare(a.path, b.path),
+			cmp.Compare(a.firstLine, b.firstLine))
 	})
-	return hits
+	return hits, weights
+}
+
+func inContext(hit instructionHit) int {
+	if hit.path == contextInstructions {
+		return 1
+	}
+	return 0
 }
 
 func isWhyLine(line string) bool {

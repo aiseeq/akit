@@ -21,12 +21,6 @@ import (
 	"github.com/aiseeq/akit/v2/proc"
 )
 
-// Потолки раздела механизмов: строк на раздел и совпавших строк на карточку.
-const (
-	maxCardLines = 40
-	hitsPerCard  = 3
-)
-
 // inventoryWait — страховка от зависшей сверки карточек: её бюджет (1 с) проверяется между пересборками, а не внутри.
 const inventoryWait = 5 * time.Second
 
@@ -39,18 +33,18 @@ const cardSyncStamp = "mechanisms-synced"
 // card — карточка механизма и её совпадения со словами.
 type card struct {
 	file, title, what, status string
-	named                     bool // слово совпало с именем файла карточки
-	words                     int  // сколько разных слов совпало
+	named                     bool  // слово совпало с именем файла карточки
+	matched                   []int // номера совпавших слов
 	hits                      []cardHit
 }
 
 type cardHit struct {
 	weight int // число совпавших слов, ручная часть «Важно знать» — +10
-	text   string
+	queryLine
 }
 
 func (c card) score() int {
-	s := c.words*100 + min(len(c.hits), 99)
+	s := len(c.matched)*100 + min(len(c.hits), 99)
 	if c.named {
 		s += 1000
 	}
@@ -61,8 +55,9 @@ func (c card) fresh() bool { return strings.Contains(c.status, "актуальн
 
 // mechanisms — карточки наших инструментов. Сначала сверка со штампами источников: устаревшее пересобирается или
 // помечается «УСТАРЕЛА». После чистой сверки статус может отставать от источника до cardSyncEvery. Порядок: совпало
-// имя карточки, потом больше разных слов, потом больше строк. На карточку — заголовок со строкой «Что», статус, если
-// не актуальна, и до 3 совпавших строк: сначала из ручной части «Важно знать», потом с большим числом разных слов.
+// имя карточки, потом больше разных слов, потом больше строк. На карточку — заголовок со строкой «Что» и статус, если
+// не актуальна; у первых detailedCards — ещё совпавшие строки: сначала из ручной части «Важно знать», потом с большим
+// числом разных слов. Сколько строк не показано, говорит заголовок.
 func mechanisms(w io.Writer, q query, s paths) {
 	syncCards(w, s.inventory)
 	files, err := filepath.Glob(filepath.Join(s.mechanisms, "*.md"))
@@ -82,32 +77,30 @@ func mechanisms(w io.Writer, q query, s paths) {
 		return
 	}
 	sort.SliceStable(cards, func(i, j int) bool { return cards[i].score() > cards[j].score() })
-	out := 0
-	var rest []string
+	counts := q.newCounts()
 	for _, c := range cards {
-		n := 1 + min(len(c.hits), hitsPerCard)
-		if !c.fresh() {
-			n++
-		}
-		if out+n > maxCardLines {
-			rest = append(rest, c.file)
-			continue
-		}
-		head := c.file + ":1:" + strings.TrimPrefix(c.title, "# ")
-		if c.what != "" {
-			head += " | " + c.what
-		}
-		fmt.Fprintln(w, cut(head))
-		if !c.fresh() {
-			fmt.Fprintln(w, cut("  "+c.status))
-		}
-		for _, h := range bestHits(c.hits) {
-			fmt.Fprintln(w, cut(h.text))
-		}
-		out += n
+		counts.add(c.matched)
 	}
-	if len(rest) > 0 {
-		fmt.Fprintln(w, cut(fmt.Sprintf("(ещё %d карточек - сузьте слова: %s)", len(rest), strings.Join(rest, ", "))))
+	weights := counts.weights(len(files))
+	for i, c := range cards[:min(len(cards), q.show.cards)] {
+		var hits []cardHit
+		if i < q.show.detailedCards {
+			hits = bestHits(c.hits, q.show.cardHits)
+		}
+		head := c.file + ":1:" + q.windows(strings.TrimPrefix(c.title, "# "), c.what, weights)
+		if rest := q.left(len(c.hits) - len(hits)); rest > 0 {
+			head += fmt.Sprintf(" (ещё совпавших строк: %d)", rest)
+		}
+		fmt.Fprintln(w, head)
+		if !c.fresh() {
+			fmt.Fprintln(w, "  "+cut(c.status, q.show.width))
+		}
+		for _, h := range hits {
+			fmt.Fprintf(w, "%s:%d:%s\n", c.file, h.number, q.window(h.text, weights, q.show.width))
+		}
+	}
+	if rest := q.left(len(cards) - q.show.cards); rest > 0 {
+		fmt.Fprintf(w, "(ещё %d карточек)\n", rest)
 	}
 }
 
@@ -154,7 +147,7 @@ func readMechanismCards(w io.Writer, files []string, q query) []card {
 			fmt.Fprintf(w, "(%v)\n", err)
 			continue
 		}
-		if c.words > 0 {
+		if len(c.matched) > 0 {
 			cards = append(cards, c)
 		}
 	}
@@ -251,7 +244,7 @@ func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []card {
 			fmt.Fprintf(w, "(%v)\n", err)
 			continue
 		}
-		if c.words > 0 {
+		if len(c.matched) > 0 {
 			cards = append(cards, c)
 		}
 	}
@@ -280,7 +273,7 @@ func syncCards(w io.Writer, inventory string) {
 	}
 	out, err := cmd.CombinedOutput()
 	for l := range strings.Lines(string(out)) {
-		fmt.Fprintln(w, cut(strings.TrimSuffix(l, "\n")))
+		fmt.Fprintln(w, cut(strings.TrimSuffix(l, "\n"), briefLimits.width))
 	}
 	if err != nil {
 		fmt.Fprintf(w, "(сверка карточек упала или не уложилась в %s - статусы ниже могут отставать: %v)\n", inventoryWait, err)
@@ -354,37 +347,30 @@ func readCardData(path string, q query, data []byte) (card, error) {
 			}
 		}
 		if hit > 0 && !isWhat {
-			c.hits = append(c.hits, cardHit{weight: hit + manual, text: fmt.Sprintf("%s:%d:%s", c.file, i+1, l)})
+			c.hits = append(c.hits, cardHit{weight: hit + manual, queryLine: queryLine{number: i + 1, text: l}})
 		}
 	}
-	for _, s := range seen {
-		if s {
-			c.words++
-		}
-	}
+	c.matched = seenWords(seen)
 	return c, nil
 }
 
-// bestHits — до трёх строк с наибольшим весом, при равном — раньше в карточке.
-func bestHits(hits []cardHit) []cardHit {
+// bestHits — до limit строк с наибольшим весом, при равном — раньше в карточке.
+func bestHits(hits []cardHit, limit int) []cardHit {
 	best := make([]cardHit, len(hits))
 	copy(best, hits)
 	sort.SliceStable(best, func(i, j int) bool { return best[i].weight > best[j].weight })
-	return best[:min(len(best), hitsPerCard)]
+	return best[:min(len(best), limit)]
 }
-
-// maxReplies — сколько совпавших реплик показывать.
-const maxReplies = 8
 
 // replyHeader — заголовок блока журнала реплик: время UTC и сессия claude, по ним находится строка транскрипта.
 var replyHeader = regexp.MustCompile(`(?m)^### (\S+Z) .* · claude ([0-9a-f]{8})[0-9a-f-]*$`)
 
 // replyHit — блок журнала реплик с совпадением: фраза агента «в ответ на», совпавшие строки пользователя (или первая
-// строка ответа, если совпала только фраза агента) и сколько разных слов темы нашлось во всём блоке.
+// строка ответа, если совпала только фраза агента) и номера слов темы, которые нашлись во всём блоке.
 type replyHit struct {
 	head, ctx string
 	lines     []string
-	words     int
+	matched   []int
 }
 
 // replyBlocks — блоки журнала, где совпало хоть что-то: один блок - одно место в выводе, даже если совпали и фраза
@@ -438,7 +424,7 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 		for i := range q.words {
 			if !seen[i] && q.matchWordFolded(i, l, folded) {
 				seen[i] = true
-				cur.words++
+				cur.matched = append(cur.matched, i)
 			}
 		}
 		if !ctx {
@@ -525,9 +511,14 @@ func replies(w io.Writer, q query, s paths) {
 		}
 		return
 	}
-	if len(hits) > maxReplies {
-		fmt.Fprintf(w, "(совпадений %d, ниже %d с наибольшим числом слов темы в блоке (вопрос агента и ответ), при равенстве - свежие: нужного нет - сузьте слова)\n", len(hits), maxReplies)
-		hits = topReplies(hits)
+	counts := q.newCounts()
+	for _, h := range hits {
+		counts.add(h.matched)
+	}
+	weights := counts.weights(len(hits))
+	if rest := q.left(len(hits) - q.show.replies); rest > 0 {
+		fmt.Fprintf(w, "(совпадений %d, ниже %d с наибольшим числом слов темы в блоке (вопрос агента и ответ), при равенстве - свежие; ещё %d)\n", len(hits), q.show.replies, rest)
+		hits = topReplies(hits, q.show.replies)
 	}
 	transcripts := indexTranscripts(s.projects)
 	addDatabaseReplyTranscripts(hits, transcripts)
@@ -564,10 +555,13 @@ func replies(w io.Writer, q query, s paths) {
 		}
 		fmt.Fprintln(w, h.head+ref)
 		if h.ctx != "" {
-			fmt.Fprintln(w, "  "+cut(h.ctx))
+			fmt.Fprintln(w, "  "+q.window(h.ctx, weights, q.show.width))
 		}
-		for _, l := range h.lines {
-			fmt.Fprintln(w, "  "+cut(l))
+		for _, l := range h.lines[:min(len(h.lines), q.show.replyLines)] {
+			fmt.Fprintln(w, "  "+q.window(l, weights, q.show.width))
+		}
+		if rest := q.left(len(h.lines) - q.show.replyLines); rest > 0 {
+			fmt.Fprintf(w, "  (ещё совпавших строк: %d)\n", rest)
 		}
 	}
 }
@@ -624,23 +618,23 @@ func splitFound(needles map[string]struct{}, found map[string]int) (map[string]i
 	return lines, missing
 }
 
-// topReplies — maxReplies блоков с наибольшим числом разных слов темы во фразе агента и ответе вместе, при равенстве -
+// topReplies — limit блоков с наибольшим числом разных слов темы во фразе агента и ответе вместе, при равенстве -
 // поздние; печатаются в порядке журнала. Иначе последние по времени вытесняли старый ответ, где слов темы больше;
 // счёт по блоку целиком держит короткий ответ «да» на вопрос агента ровно по теме.
-func topReplies(hits []replyHit) []replyHit {
+func topReplies(hits []replyHit, limit int) []replyHit {
 	order := make([]int, len(hits))
 	for i := range order {
 		order[i] = i
 	}
 	sort.SliceStable(order, func(a, b int) bool {
-		if hits[order[a]].words != hits[order[b]].words {
-			return hits[order[a]].words > hits[order[b]].words
+		if len(hits[order[a]].matched) != len(hits[order[b]].matched) {
+			return len(hits[order[a]].matched) > len(hits[order[b]].matched)
 		}
 		return order[a] > order[b]
 	})
-	keep := order[:maxReplies]
+	keep := order[:limit]
 	sort.Ints(keep)
-	top := make([]replyHit, 0, maxReplies)
+	top := make([]replyHit, 0, limit)
 	for _, i := range keep {
 		top = append(top, hits[i])
 	}

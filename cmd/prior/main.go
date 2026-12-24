@@ -7,15 +7,20 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aiseeq/akit/v2/clihelp"
 )
@@ -23,7 +28,7 @@ import (
 const usage = `prior — поиск по инструкциям, механизмам, артефактам, памяти, пробам и репликам.
 Запускать перед вопросом или предложением пользователю; итог - в строку «Искал: …».
 
-usage: prior <слово> [слово…] - слова темы, любое из них (регулярные выражения, без учёта регистра);
+usage: prior [--full] <слово> [слово…] - слова темы, любое из них (регулярные выражения, без учёта регистра);
        берите разные формы и синонимы: prior компак compact 'окн[оа] сжатия' '300 ?тыс';
        аргумент в кавычках ищется одной фразой целиком: слова темы - отдельными аргументами
 
@@ -31,6 +36,13 @@ usage: prior <слово> [слово…] - слова темы, любое из
 снятые правила (архив разбора: место, причина, текст), механизмы (карточки наших инструментов), опубликованные артефакты claude.ai (по названию), память пространств (архив),
 пробы и очереди ночного разбора, реплики (свежие внизу). Сначала разделы с находками, затем разделы
 с одними пометками (источник не прочитан), пустые - одной строкой «== пусто: …» в конце.
+
+Ответ помещается в вывод Bash целиком: у каждого раздела свой потолок, остаток назван числом. Не режьте его
+head, tail и cut: пропадут последние разделы. От длинной строки показаны начало и отрезок вокруг самого редкого из
+найденных слов, пропуск отмечен «…»; целиком её покажут tl <ссылка>, файл с номером строки или --full.
+В сказанном и инструкциях строки с редкими словами запроса стоят выше.
+Нужного нет: отдельный запрос одним редким словом (добавленное слово только расширяет поиск) или --full - больше
+строк из каждого раздела и каждая целиком; такой ответ читайте из файла или программой, в вывод Bash он не помещается.
 
 Транскрипты prior ищет в базе загрузчика (как tl): база сбоит — файлы, с предупреждением в stderr; на машине без
 базы (нет состояния загрузчика и сервер не отвечает) — файлы молча; TL_BACKEND=files — только файлы.
@@ -43,7 +55,7 @@ const exitUsage = 2
 var errHelp = errors.New("help")
 var errHelpJSON = errors.New("help json")
 var machineHelp = func() clihelp.Help {
-	help := clihelp.NewRoot("prior", []string{"-h", "--help", "--help-json", "-i", "--ignore-case"}, []string{}, "args", "search prior instructions, mechanisms, artifacts, memory, experiments and replies")
+	help := clihelp.NewRoot("prior", []string{"-h", "--help", "--help-json", "-i", "--ignore-case", "--full"}, []string{}, "args", "search prior instructions, mechanisms, artifacts, memory, experiments and replies")
 	help.Commands[0].NoDashdash = true
 	help.Commands[0].NoEquals = true
 	return help
@@ -75,7 +87,7 @@ func runMain() (code int) {
 			}
 		}()
 	}
-	words, err := parseArgs(os.Args[1:])
+	words, full, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
 		fmt.Print(usage)
 		return
@@ -101,31 +113,35 @@ func runMain() (code int) {
 		fmt.Fprintf(os.Stderr, "prior: %v\n", err)
 		return exitUsage
 	}
+	if full {
+		q.show = fullLimits
+	}
 	activePriorDB = priorBackend(home, os.Stderr)
 	run(q, home, os.Stdout)
 	return 0
 }
 
-func parseArgs(args []string) ([]string, error) {
-	var words []string
+func parseArgs(args []string) (words []string, full bool, err error) {
 	for _, a := range args {
 		switch {
 		case a == "--help-json":
-			return nil, errHelpJSON
+			return nil, false, errHelpJSON
 		case a == "-h" || a == "--help":
-			return nil, errHelp
+			return nil, false, errHelp
 		case a == "-i" || a == "--ignore-case":
 			// поиск и так без учёта регистра; раньше «-i» становился словом и забивал вывод
+		case a == "--full":
+			full = true
 		case strings.HasPrefix(a, "-"):
-			return nil, fmt.Errorf(`флагов нет, кроме -h; слово с дефисом в начале - через '\-': %s`, a)
+			return nil, false, fmt.Errorf(`флаги - только -h и --full; слово с дефисом в начале - через '\-': %s`, a)
 		default:
 			words = append(words, a)
 		}
 	}
 	if len(words) == 0 {
-		return nil, errors.New("нужно хотя бы одно слово")
+		return nil, false, errors.New("нужно хотя бы одно слово")
 	}
-	return words, nil
+	return words, full, nil
 }
 
 // query — слова поиска: каждое отдельно (для карточек важно, сколько разных слов совпало) и все вместе.
@@ -141,6 +157,8 @@ type query struct {
 	// phrases — аргументы, где фраза из phraseWords слов и больше: каждый ищется одной фразой целиком, и слова
 	// темы, отданные одним аргументом в кавычках, молча не находят ничего.
 	phrases []string
+	show    limits
+	cropped *atomic.Bool // какой-то раздел показал не всё; разделы ищут параллельно
 }
 
 // phraseWords — с какого числа слов аргумент считается фразой, о которой стоит предупредить. Короткие фразы
@@ -158,7 +176,7 @@ func phraseLen(arg string) int {
 }
 
 func newQuery(words []string) (query, error) {
-	q := query{literalOnly: true}
+	q := query{literalOnly: true, show: briefLimits, cropped: new(atomic.Bool)}
 	for _, w := range words {
 		re, err := regexp.Compile("(?i)" + w)
 		if err != nil {
@@ -212,19 +230,9 @@ func (q query) matchAnyFolded(text, folded string) bool {
 	return matchFilteredFolded(q.any, q.required, text, folded)
 }
 
-// width — потолок строки вывода в рунах.
-const width = 400
-
-func cut(s string) string {
-	r := []rune(s)
-	if len(r) <= width {
-		return s
-	}
-	return string(r[:width])
-}
-
 // report копит разделы, чтобы напечатать сначала разделы с находками, а пустые — одной строкой в конце:
-// вывод prior часто обрезают по первым строкам, и пустые разделы не должны вытеснять находку.
+// пустые разделы не должны стоять перед находкой. Каждый раздел держит свой потолок и называет остаток числом, поэтому
+// ответ помещается у агента целиком (briefLimits).
 type report struct {
 	titles []string
 	bodies []*bytes.Buffer
@@ -291,18 +299,22 @@ func (r *report) print(w io.Writer) {
 func run(q query, home string, w io.Writer) {
 	for _, p := range q.phrases {
 		fmt.Fprintf(w, "prior: «%s» — один аргумент из %d слов, ищется одной фразой целиком; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
-			cut(p), phraseLen(p))
+			cut(p, briefLimits.width), phraseLen(p))
 	}
 	s := sources(home)
 	var r report
-	saidBody := r.section("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до 10")
-	instructionsBody := r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", maxInstructionLines))
-	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", maxRemoved))
-	mechanismsBody := r.section("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до 40 строк")
-	artifactsBody := r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", maxArtifacts))
-	memoriesBody := r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", maxMemories))
-	stateBody := r.section("пробы и очереди ночного разбора (~/.claude/improve/state)")
-	repliesBody := r.section("реплики пользователя (~/.claude/user-replies.md), до 8")
+	saidBody := r.section(fmt.Sprintf("сказанное пользователем (~/.claude/said.tsv): правила, решения, обещания дословно, до %d", q.show.said))
+	instructionsBody := r.section(fmt.Sprintf("инструкции (CLAUDE.md, AGENTS.md, скиллы, .claude/rules и уникальные фрагменты), до %d строк", q.show.instructionLines))
+	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md): место, причина, текст, до %d", q.show.removed))
+	mechanismsBody := r.section(fmt.Sprintf("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до %d карточек", q.show.cards))
+	artifactsBody := r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", q.show.artifacts))
+	memoriesBody := r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", q.show.memories))
+	stateTitle := "пробы и очереди ночного разбора (~/.claude/improve/state)"
+	if q.show.stateLines != math.MaxInt {
+		stateTitle += fmt.Sprintf(", до %d строк", q.show.stateLines)
+	}
+	stateBody := r.section(stateTitle)
+	repliesBody := r.section(fmt.Sprintf("реплики пользователя (~/.claude/user-replies.md), до %d", q.show.replies))
 	runSections(
 		func() {
 			said(saidBody, q, s.said)
@@ -312,20 +324,22 @@ func run(q query, home string, w io.Writer) {
 		func() { mechanisms(mechanismsBody, q, s) },
 		func() { artifacts(artifactsBody, q, s.artifacts) },
 		func() { memories(memoriesBody, q, s.projects) },
-		func() {
-			found := false
-			for _, f := range stateFiles {
-				if grepReport(stateBody, q, s.state+"/"+f, f+":") {
-					found = true
-				}
-			}
-			if !found {
-				fmt.Fprintln(stateBody, "(нет)")
-			}
-		},
+		func() { state(stateBody, q, s.state) },
 		func() { replies(repliesBody, q, s) },
 	)
 	r.print(w)
+	if q.cropped.Load() {
+		fmt.Fprintf(w, "\n== %s\n", remainder(q.show))
+	}
+}
+
+// remainder — где взять то, что разделы назвали числом. Добавленное слово остаток не уменьшит: слова соединены через «или».
+func remainder(show limits) string {
+	const narrow = "отдельный запрос одним редким словом"
+	if show == fullLimits {
+		return "остальное: " + narrow
+	}
+	return "остальное: " + narrow + " или те же слова с --full"
 }
 
 // paths — где prior ищет и какие программы разбора зовёт.
@@ -336,8 +350,6 @@ type paths struct {
 	instructionRoots                          []instructionRoot
 	instructionNotes                          []string
 }
-
-const maxInstructionLines = 40
 
 func sources(home string) paths {
 	c := home + "/.claude"
@@ -360,29 +372,49 @@ func sources(home string) paths {
 // stateFiles — пробы и очереди ночного разбора, по весу.
 var stateFiles = []string{"experiments.tsv", "approved.md", "declined.md", "project-queue.md"}
 
-// grepReport — grepFile, а ошибка чтения — строкой в выводе: молчание читалось бы как «не было».
-func grepReport(w io.Writer, q query, path, prefix string) bool {
-	found, err := grepFile(w, q, path, prefix)
-	if err != nil {
-		fmt.Fprintf(w, "(%v)\n", err)
+// state — совпавшие строки проб и очередей как «файл:номер:строка». Порядок: больше разных слов, потом вес файла, потом
+// поздние строки. Нет файла — нет и совпадений; ошибка
+// чтения — строкой: молчание читалось бы как «не было».
+func state(w io.Writer, q query, dir string) {
+	type stateLine struct {
+		file    int
+		matched []int
+		queryLine
 	}
-	return found
-}
-
-// grepFile печатает совпавшие строки файла как «префикс номер:строка»; нет файла или совпадений — false.
-func grepFile(w io.Writer, q query, path, prefix string) (bool, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+	var hits []stateLine
+	counts := q.newCounts()
+	failed := false
+	for i, name := range stateFiles {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			fmt.Fprintf(w, "(не прочитался: %v)\n", err)
+			failed = true
+			continue
+		}
+		for _, l := range matchingLines(q, data) {
+			matched := matchedWords(q, l.text)
+			counts.add(matched)
+			hits = append(hits, stateLine{file: i, matched: matched, queryLine: l})
+		}
 	}
-	if err != nil {
-		return false, fmt.Errorf("не прочитался: %w", err)
+	if len(hits) == 0 && !failed {
+		fmt.Fprintln(w, "(нет)")
+		return
 	}
-	matches := matchingLines(q, data)
-	for _, match := range matches {
-		fmt.Fprintln(w, cut(fmt.Sprintf("%s%d:%s", prefix, match.number, match.text)))
+	slices.SortStableFunc(hits, func(a, b stateLine) int {
+		return cmp.Or(cmp.Compare(len(b.matched), len(a.matched)), cmp.Compare(a.file, b.file), cmp.Compare(b.number, a.number))
+	})
+	weights := counts.weights(len(hits))
+	shown := min(len(hits), q.show.stateLines)
+	for _, h := range hits[:shown] {
+		fmt.Fprintf(w, "%s:%d:%s\n", stateFiles[h.file], h.number, q.window(h.text, weights, q.show.width))
 	}
-	return len(matches) > 0, nil
+	if rest := q.left(len(hits) - shown); rest > 0 {
+		fmt.Fprintf(w, "(ещё %d)\n", rest)
+	}
 }
 
 type queryLine struct {

@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// maxSaid — сколько записей указателя показывать.
-const maxSaid = 10
-
 // saidSupersedeName — имя служебной строки said.tsv, которая лишь помечает прежнюю запись ошибочной (aguard said supersede).
 const saidSupersedeName = "said-supersede"
 
@@ -23,15 +20,17 @@ const saidFields = 10
 // saidEntry — запись указателя сказанного: правило, решение или обещание пользователя дословно.
 type saidEntry struct {
 	time, name, project, scope, kind, quote, ref, supersedes string
-	words                                                    int // сколько разных слов запроса совпало в словах и цитате
+	matched                                                  []int   // номера слов запроса из слов записи или цитаты
+	weight                                                   float64 // сумма весов совпавших слов (wordCounts.weights)
 	// changedBy — ref более поздней записи, которая эту отменяет или меняет (её supersedes — ref этой).
 	changedBy string
 }
 
 // said — указатель сказанного (~/.claude/said.tsv, пишет наблюдатель): дословные правила, решения и обещания
 // пользователя. Файл только дописывается; запись отменена, если у более поздней supersedes — её ref. Порядок —
-// действующие выше отменённых, затем больше разных слов, при равенстве свежие сверху; на запись — время, сессия,
-// тип, область, цитата и ссылка для tl. Испорченные строки — числом с первой, чтобы молчание не читалось как «не было».
+// действующие выше отменённых, затем больший вес совпавших слов (редкое слово весит больше частого), при равенстве
+// свежие сверху; на запись — время, сессия, тип, область, цитата и ссылка для tl. Испорченные строки — числом с первой,
+// чтобы молчание не читалось как «не было».
 func said(w io.Writer, q query, path string) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -42,7 +41,7 @@ func said(w io.Writer, q query, path string) {
 		fmt.Fprintf(w, "(не прочитался: %v)\n", err)
 		return
 	}
-	hits, bad, firstBad := saidHits(string(data), q)
+	hits, weights, bad, firstBad := saidHits(string(data), q)
 	if bad > 0 {
 		fmt.Fprintf(w, "(строк не по формату: %d, первая — %d)\n", bad, firstBad)
 	}
@@ -50,9 +49,9 @@ func said(w io.Writer, q query, path string) {
 		fmt.Fprintln(w, "(нет)")
 		return
 	}
-	if len(hits) > maxSaid {
-		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших - сузьте слова)\n", len(hits), maxSaid)
-		hits = hits[:maxSaid]
+	if rest := q.left(len(hits) - q.show.said); rest > 0 {
+		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших, ещё %d)\n", len(hits), q.show.said, rest)
+		hits = hits[:q.show.said]
 	}
 	for _, e := range hits {
 		where := e.scope
@@ -65,12 +64,14 @@ func said(w io.Writer, q query, path string) {
 		}
 		at, _, _ := strings.Cut(e.ref, "#") // <id>:<строка>#2 — вторая запись той же реплики; tl знает строку
 		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s\n  %s\n", e.time, e.name, e.kind, where, at, note,
-			cut(strings.ReplaceAll(e.quote, "\n", " ⏎ ")))
+			q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width))
 	}
 }
 
-// saidHits — совпавшие записи по порядку выдачи, число испорченных строк и номер первой.
-func saidHits(data string, q query) (hits []*saidEntry, bad, firstBad int) {
+// saidHits — совпавшие записи по порядку выдачи, веса слов запроса, число испорченных строк и номер первой.
+func saidHits(data string, q query) (hits []*saidEntry, weights []float64, bad, firstBad int) {
+	counts := q.newCounts()
+	entries := 0
 	changed := map[string]string{} // ref отменённой → ref отменившей
 	for i, l := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
 		if i == 0 && strings.HasPrefix(l, "time\t") || l == "" {
@@ -95,24 +96,28 @@ func saidHits(data string, q query) (hits []*saidEntry, bad, firstBad int) {
 		if e.name == "" {
 			e.name = shortID(f[1])
 		}
+		entries++
 		wordsFolded, quoteFolded := foldText(f[6]), foldText(e.quote)
 		for i := range q.words {
 			if q.matchWordFolded(i, f[6], wordsFolded) || q.matchWordFolded(i, e.quote, quoteFolded) {
-				e.words++
+				e.matched = append(e.matched, i)
 			}
 		}
-		if e.words > 0 {
+		if len(e.matched) > 0 {
+			counts.add(e.matched)
 			hits = append(hits, e)
 		}
 	}
+	weights = counts.weights(entries)
 	for _, e := range hits {
 		e.changedBy = changed[e.ref]
+		e.weight = weigh(e.matched, weights)
 	}
 	slices.SortStableFunc(hits, func(a, b *saidEntry) int {
-		return cmp.Or(cmp.Compare(len(a.changedBy), len(b.changedBy)), cmp.Compare(b.words, a.words),
+		return cmp.Or(cmp.Compare(len(a.changedBy), len(b.changedBy)), cmp.Compare(b.weight, a.weight),
 			cmp.Compare(b.time, a.time))
 	}) // len(changedBy): 0 у действующих, они выше
-	return hits, bad, firstBad
+	return hits, weights, bad, firstBad
 }
 
 // unescape раскрывает \\, \t и \n цитаты; другие пары с \ остаются как есть.

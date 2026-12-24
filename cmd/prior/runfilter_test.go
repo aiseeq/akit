@@ -179,8 +179,8 @@ func TestLineScannerMatchesRegexpRandomized(t *testing.T) {
 					}
 				}
 			}
-			if hits[0].words != wantWords {
-				t.Fatalf("query %q, text %q: reply words %d, want %d", query, text, hits[0].words, wantWords)
+			if len(hits[0].matched) != wantWords {
+				t.Fatalf("query %q, text %q: reply words %d, want %d", query, text, len(hits[0].matched), wantWords)
 			}
 		}
 	}

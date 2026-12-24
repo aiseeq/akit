@@ -215,10 +215,14 @@ HTML snapshot under that page's artifact directory.
 
 ## prior
 
-Has this come up before, and what do we already have: one search over the decision log, the mechanism
-cards, the nightly review's probes and queues, its reports and the user's replies, before asking the
-user or building a new mechanism. Rules the review removed are found in its archive with the reason and the
-removed text, so they can be brought back. Words are case-insensitive regular expressions, any of them matches.
+Has this come up before, and what do we already have: one search over what the user has said (rules, decisions and
+promises, word for word), the instructions, the mechanism cards, the nightly review's probes and queues, its reports
+and the user's replies, before asking the user or building a new mechanism. Rules the review removed are found in its
+archive with the reason and the removed text, so they can be brought back. Words are case-insensitive regular
+expressions, any of them matches. The whole answer fits in one tool reply of an agent, so do not cut it with `head`:
+every section has its own cap and names what it left out by number, and of a long line it shows the start and the part
+around the rarest word found in it. `--full` prints more of every section and whole lines, for programs and for what
+was left out. In the user's words and in the instructions a rare word of the query weighs more than a common one.
 Reads the author's setup under `~/.claude`; the nightly review's programs (`inventory` to refresh
 stale cards, `daydigest` to append replies) are called by path in `~/.claude/improve/bin`. Reports show at most 3 matches per day, then fill remaining slots in freshness order.
 

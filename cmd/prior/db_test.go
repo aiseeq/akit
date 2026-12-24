@@ -188,7 +188,7 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 	projects := filepath.Join(home, ".claude/projects")
 	var journal strings.Builder
 	var ids []string
-	for i := range maxReplies + 2 {
+	for i := range briefLimits.replies + 2 {
 		id := fmt.Sprintf("%08x-0000-0000-0000-%012x", i+1, i+1)
 		ids = append(ids, id[:8])
 		path := filepath.Join(projects, fmt.Sprintf("-p%d", i), id+".jsonl")
@@ -221,8 +221,8 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 			printed = append(printed, m[2])
 		}
 	}
-	if len(printed) != maxReplies {
-		t.Fatalf("printed replies = %d, want %d; queries=%v", len(printed), maxReplies, ch.queries)
+	if len(printed) != briefLimits.replies {
+		t.Fatalf("printed replies = %d, want %d; queries=%v", len(printed), briefLimits.replies, ch.queries)
 	}
 	if len(ch.ids) != 1 || ch.ids[0] != transcriptdb.Strings(printed) {
 		t.Fatalf("lookup requests ids=%v, printed ids=%v; queries=%v", ch.ids, printed, ch.queries)

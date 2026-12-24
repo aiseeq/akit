@@ -41,7 +41,8 @@ func TestInstructionFileKindsAndPaths(t *testing.T) {
 	} {
 		write(t, filepath.Join(home, path), text)
 	}
-	out := searchInstructions(t, home, "insalpha")
+	// three searches: together the files are more than the section shows
+	out := "\n" + searchInstructions(t, home, "insalpha1") + searchInstructions(t, home, "insalpha[2-5]") + searchInstructions(t, home, "insalpha[6-9]")
 	for _, want := range []string{
 		".claude/CLAUDE.md:1", ".claude/skills/one/SKILL.md:1", ".claude/skills/one/extra.md:1",
 		"CLAUDE.md:1", "AGENTS.md:1", "work/CLAUDE.md:1", "work/project/CLAUDE.md:1", "work/project/AGENTS.md:1",
@@ -107,7 +108,7 @@ func TestInstructionRankingLimitAndPathOrder(t *testing.T) {
 	if strings.Contains(out, "a59/SKILL.md") || !strings.Contains(out, "a00/SKILL.md") {
 		t.Fatal("equal-ranked files are not selected in path order")
 	}
-	if !strings.Contains(out, "лимит 40") || strings.Count(out, ":1:- rule rank") != maxInstructionLines {
+	if !strings.Contains(out, "(ещё 51)") || strings.Count(out, ":1:- rule rank") != briefLimits.instructionLines {
 		t.Fatalf("section does not honor its hit line cap: %d hits\n%s", strings.Count(out, ":1:- rule rank"), out)
 	}
 
@@ -141,7 +142,7 @@ func TestInstructionPathTieBreakUsesPath(t *testing.T) {
 		{path: "z-last/CLAUDE.md", lines: []instructionLine{{number: 1, text: "- rule tiesort"}}},
 		{path: "a-first/CLAUDE.md", lines: []instructionLine{{number: 1, text: "- rule tiesort"}}},
 	}
-	hits := instructionMatches(q, docs, nil)
+	hits, _ := instructionMatches(q, docs, nil)
 	if len(hits) != 2 || hits[0].path != "a-first/CLAUDE.md" || hits[1].path != "z-last/CLAUDE.md" {
 		t.Fatalf("equal scores were not ordered by path: %#v", hits)
 	}

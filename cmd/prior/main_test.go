@@ -51,12 +51,12 @@ func sectionOf(out, title string) []string {
 }
 
 func TestParseArgs(t *testing.T) {
-	words, err := parseArgs([]string{"-i", "компак", "compact"})
+	words, _, err := parseArgs([]string{"-i", "компак", "compact"})
 	if err != nil || len(words) != 2 {
 		t.Errorf("-i пропускается: %q %v", words, err)
 	}
 	for _, args := range [][]string{{}, {"-i"}, {"-x", "слово"}} {
-		if _, err := parseArgs(args); err == nil {
+		if _, _, err := parseArgs(args); err == nil {
 			t.Errorf("%q принято", args)
 		}
 	}
@@ -191,10 +191,9 @@ func TestMechanisms(t *testing.T) {
 	got := sectionOf(out, "механизмы")[1:] // первая строка — нет inventory
 	want := []string{
 		"tool-draft.md:1:tool-draft | Что: черновики",
-		"project-monitor.md:1:monitor | Что: страж",
+		"project-monitor.md:1:monitor | Что: страж (ещё совпавших строк: 1)",
 		"project-monitor.md:7:inputChecks: черновик в поле ввода",
 		"project-monitor.md:4:черновик проверка",
-		"project-monitor.md:5:поле ввода",
 		"cmd-old.md:1:cmd-old | Что: черновик",
 		"  Статус: УСТАРЕЛА - источник новее",
 	}
@@ -210,7 +209,7 @@ func TestMechanismsLimit(t *testing.T) {
 		write(t, filepath.Join(dir, fmt.Sprintf("c%02d.md", i)), "# c\nСтатус: актуальна\nЧто: x\nслово 1\nслово 2\nслово 3\nслово 4\n")
 	}
 	got := sectionOf(runPrior(t, home, "слово"), "механизмы")[1:]
-	if len(got) != maxCardLines+1 || got[len(got)-1] != "(ещё 5 карточек - сузьте слова: c10.md, c11.md, c12.md, c13.md, c14.md)" {
+	if len(got) != briefLimits.cards+briefLimits.detailedCards*briefLimits.cardHits+1 || got[len(got)-1] != "(ещё 7 карточек)" {
 		t.Errorf("%d строк, последняя %q", len(got), got[len(got)-1])
 	}
 }
@@ -235,7 +234,7 @@ func TestSaidSupersedeMarksOnly(t *testing.T) {
 			t.Errorf("служебная пометка выведена находкой: %q", l)
 		}
 	}
-	if got[0] != "(совпадений 15, ниже 10 лучших - сузьте слова)" || !strings.Contains(got[1], "(tl 3333cccc:") ||
+	if got[0] != "(совпадений 15, ниже 8 лучших, ещё 7)" || !strings.Contains(got[1], "(tl 3333cccc:") ||
 		!strings.Contains(got[1], "ОТМЕНЕНА или изменена записью 4444dddd:1#s") {
 		t.Errorf("служебные строки в счёте или прежняя запись не помечена: %q", got[:2])
 	}
@@ -342,13 +341,13 @@ func TestRepliesRankedByTopicWords(t *testing.T) {
 	}
 	write(t, filepath.Join(home, ".claude/user-replies.md"), b.String())
 	got := sectionOf(runPrior(t, home, "alpha", "beta"), "реплики")[1:] // первая строка — пометка о daydigest
-	if len(got) != 1+2*maxReplies || !strings.HasPrefix(got[0], "(совпадений 11, ниже 8 с наибольшим числом слов темы") {
+	if len(got) != 1+2*briefLimits.replies || !strings.HasPrefix(got[0], "(совпадений 11, ниже 3 с наибольшим числом слов темы") || !strings.HasSuffix(got[0], "ещё 8)") {
 		t.Fatalf("реплики:\n%s", strings.Join(got, "\n"))
 	}
 	if got[2] != "  старый ответ: ключ alpha и beta отдельно" || got[len(got)-1] != "  свежая реплика 9 про beta" {
 		t.Errorf("не тот отбор или порядок:\n%s", strings.Join(got, "\n"))
 	}
-	if strings.Contains(strings.Join(got, "\n"), "свежая реплика 2 ") {
+	if strings.Contains(strings.Join(got, "\n"), "свежая реплика 7 ") {
 		t.Errorf("при равенстве слов вошла не самая свежая:\n%s", strings.Join(got, "\n"))
 	}
 }
@@ -363,14 +362,17 @@ func TestRepliesLinkTranscriptLine(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/user-replies.md"),
 		"### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001\n  ответ про ключслово\n"+
 			"### 2026-10-20T09:17:00Z (20.10 11:17 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001\n  ещё ключслово\n"+
-			"### 2026-10-21T09:00:00Z (21.10 11:00 CEST) · ~/x · claude 99999999-0000-0000-0000-000000000001\n  снова ключслово\n"+
-			"### 2026-10-22T09:00:00Z (22.10 11:00 CEST) · ~/x · codex 1234abcd-0000-0000-0000-000000000001\n  в codex ключслово\n"+
-			"### 2026-10-23T09:00:00Z (23.10 11:00 CEST) · ~/x · claude 5555aaaa-0000-0000-0000-000000000001\n  двойной ключслово\n")
+			"### 2026-10-21T09:00:00Z (21.10 11:00 CEST) · ~/x · claude 99999999-0000-0000-0000-000000000001\n  снова третслово\n"+
+			"### 2026-10-22T09:00:00Z (22.10 11:00 CEST) · ~/x · codex 1234abcd-0000-0000-0000-000000000001\n  в codex другслово\n"+
+			"### 2026-10-23T09:00:00Z (23.10 11:00 CEST) · ~/x · claude 5555aaaa-0000-0000-0000-000000000001\n  двойной другслово\n")
 	for _, p := range []string{"-p", "-q"} {
 		write(t, filepath.Join(home, ".claude/projects", p, "5555aaaa-0000-0000-0000-000000000001.jsonl"),
 			`{"type":"user","timestamp":"2026-10-23T09:00:00.000Z"}`+"\n")
 	}
-	got := sectionOf(runPrior(t, home, "ключслово"), "реплики")
+	var got []string // раздел показывает меньше реплик, чем здесь случаев
+	for _, word := range []string{"ключслово", "третслово", "другслово"} {
+		got = append(got, sectionOf(runPrior(t, home, word), "реплики")...)
+	}
 	want := []string{
 		"### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001 · tl 1234abcd:2",
 		"### 2026-10-20T09:17:00Z (20.10 11:17 CEST) · ~/x · claude 1234abcd-0000-0000-0000-000000000001 · tl: строки с 2026-10-20T09:17:00.000Z в транскрипте нет",
@@ -1173,7 +1175,7 @@ func TestRepliesBlockOnceRankedByBlockWords(t *testing.T) {
 	if !strings.Contains(text, "  да") || strings.Contains(text, "вторая строка ответа") {
 		t.Errorf("под фразой агента не первая строка ответа:\n%s", text)
 	}
-	if strings.Contains(text, "и тут beta") || strings.Contains(text, "про beta 1") || !strings.Contains(text, "про beta 2") || !strings.Contains(text, "про beta 7") {
+	if strings.Contains(text, "и тут beta") || strings.Contains(text, "про beta 6") || !strings.Contains(text, "про beta 7") {
 		t.Errorf("при равенстве слов вошли не самые свежие:\n%s", text)
 	}
 }

@@ -17,14 +17,14 @@ func TestMachineHelp(t *testing.T) {
 	if !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe -- as an ordinary search word")
 	}
-	if _, err := parseArgs([]string{"--", "foo"}); err == nil {
+	if _, _, err := parseArgs([]string{"--", "foo"}); err == nil {
 		t.Error("parseArgs accepted -- as a separator")
 	}
 	if !machineHelp.Commands[0].NoEquals {
 		t.Fatal("help does not say that --flag=value is refused")
 	}
 	for _, flag := range []string{"-i=1", "--ignore-case=1"} {
-		if _, err := parseArgs([]string{flag, "foo"}); err == nil {
+		if _, _, err := parseArgs([]string{flag, "foo"}); err == nil {
 			t.Errorf("parseArgs accepted %s", flag)
 		}
 	}
@@ -40,7 +40,7 @@ func TestMachineHelp(t *testing.T) {
 		}
 		return []string{flag, "topic"}
 	}, func(args []string) error {
-		_, err := parseArgs(args)
+		_, _, err := parseArgs(args)
 		if errors.Is(err, errHelp) || errors.Is(err, errHelpJSON) {
 			return nil
 		}

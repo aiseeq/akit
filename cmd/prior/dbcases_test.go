@@ -309,11 +309,14 @@ func priorCaseHome(t *testing.T) (home string, paths []string, unconfirmed map[s
 }
 
 // priorCaseQueries are searches of three to six words, each with replies the database answers: more hits than
-// are shown, a few, the transcripts left to the files, only transcripts the database answers whole.
+// are shown, a few, some with the transcripts left to the files, only transcripts the database answers whole.
 var priorCaseQueries = [][]string{
 	{"простое", "решение", "костыль", "минимальная", "правка", "данных"},
 	{"механизм", "правка", "данных"},
-	{"длинном", "хвосте", "загруженной", "короткое", "принято"},
+	{"длинном", "транскрипте", "принято"},
+	{"загруженной", "части", "принято"},
+	{"хвосте", "сделать", "проще"},
+	{"короткое", "без", "костыля"},
 	{"принято", "без", "костыля"},
 }
 
