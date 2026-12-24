@@ -1793,7 +1793,7 @@ func TestPlanItemStopsLeftoverChild(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
 	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 60 & echo $! >pid; echo first >&2"}, 50*time.Second, io.Discard)
-	if elapsed := time.Since(start); elapsed > 30*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
+	if elapsed := time.Since(start); elapsed > 10*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
 		t.Fatalf("leftover child: %v %#v", elapsed, result)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "pid"))

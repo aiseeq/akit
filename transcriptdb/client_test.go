@@ -233,6 +233,9 @@ func TestParamEncoding(t *testing.T) {
 			t.Errorf("TSV round trip %q -> %q", s, got)
 		}
 	}
+	if got, want := TSVEscape("\\\t\n\r\x00\b\f\a\v"), `\\\t\n\r\0\b\f\a\v`; got != want {
+		t.Errorf("TSVEscape = %s, want %s", got, want)
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

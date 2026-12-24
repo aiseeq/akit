@@ -222,9 +222,6 @@ func newFakeCH(t *testing.T, paths []string, unloaded map[string]int) *fakeCH {
 	return s
 }
 
-// serverEscape writes a field as the server does in TabSeparated.
-var serverEscape = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`, "\b", `\b`, "\f", `\f`, "\a", `\a`, "\v", `\v`)
-
 func (s *fakeCH) requests() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,7 +302,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if i > 0 {
 				out.WriteByte('\t')
 			}
-			out.WriteString(serverEscape.Replace(fmt.Sprint(f)))
+			out.WriteString(tsvEscape(fmt.Sprint(f)))
 		}
 		out.WriteByte('\n')
 	}

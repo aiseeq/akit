@@ -118,7 +118,7 @@ func (s *waitCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if i > 0 {
 				out.WriteByte('\t')
 			}
-			out.WriteString(serverEscape.Replace(fmt.Sprint(v)))
+			out.WriteString(tsvEscape(fmt.Sprint(v)))
 		}
 		out.WriteByte('\n')
 	}
@@ -441,7 +441,15 @@ func (l *memoryListener) dial(ctx context.Context, _, _ string) (net.Conn, error
 func serveInMemory(t *testing.T, h http.Handler) {
 	t.Helper()
 	l := &memoryListener{conns: make(chan net.Conn), closed: make(chan struct{})}
-	srv := &http.Server{Handler: h}
+	var conns sync.WaitGroup // Close of the server does not wait for the goroutines of its connections
+	srv := &http.Server{Handler: h, ConnState: func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			conns.Add(1)
+		case http.StateClosed:
+			conns.Done()
+		}
+	}}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	transport := &http.Transport{DialContext: l.dial, MaxIdleConnsPerHost: 16}
@@ -455,6 +463,7 @@ func serveInMemory(t *testing.T, h http.Handler) {
 		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 			t.Error(err)
 		}
+		conns.Wait()
 	})
 	t.Setenv("TL_CLICKHOUSE_URL", "http://memory")
 }
