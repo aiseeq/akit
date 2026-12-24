@@ -112,6 +112,9 @@ func rawServer(t *testing.T, write func(io.Writer)) *Client {
 			r.URL.Query().Get("param_file_id") != "12" || r.URL.Query().Get("param_lines") != "2" {
 			t.Errorf("raw query without the bounds of the version: %s %s", body, r.URL.RawQuery)
 		}
+		if q := r.URL.Query(); q.Get("max_threads") != "1" || q.Get("max_block_size") != "1024" || q.Get("output_format_parallel_formatting") != "0" {
+			t.Errorf("a stream of raw lines without its memory profile: %s", r.URL.RawQuery)
+		}
 		var b bytes.Buffer
 		write(&b)
 		_, _ = w.Write(b.Bytes())

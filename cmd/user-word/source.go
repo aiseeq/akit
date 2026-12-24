@@ -102,7 +102,7 @@ type storedTranscript struct {
 	file   transcriptdb.File
 	size   int64
 	disk   *os.File // nil — файл не вырос
-	starts []int64  // место каждой строки raw в файле; читаются перед первым ReadAt
+	starts []int64  // место каждой строки raw в файле, за ними конец последней; читает places
 	block  []byte   // последние прочитанные строки raw
 	at     int64    // их место
 }
@@ -138,8 +138,11 @@ func (s *storedTranscript) stream() (io.ReadCloser, error) {
 }
 
 // sequential — байты с места from до size: строки raw одним запросом, за ними хвост с диска. from — начало строки;
-// места прочитаны для ReadAt, и строка raw на другом месте — errReadFile: raw перезаписан между чтениями.
+// строка raw не на месте из starts — errReadFile: raw перезаписан между чтениями.
 func (s *storedTranscript) sequential(from int64) (io.ReadCloser, error) {
+	if err := s.places(); err != nil {
+		return nil, err
+	}
 	first := sort.Search(len(s.starts)-1, func(i int) bool { return s.starts[i] >= from })
 	if from < s.loaded() && s.starts[first] != from {
 		return nil, errReadFile
@@ -216,17 +219,26 @@ func (s *storedTranscript) ReadAt(p []byte, off int64) (int, error) {
 // rawBlock — сколько байт raw берёт одно чтение: гранула таблицы, меньше база с диска не читает.
 const rawBlock = 1 << 20
 
+// places читает starts, если их ещё нет; строк в raw нет — errReadFile.
+func (s *storedTranscript) places() error {
+	if s.starts != nil {
+		return nil
+	}
+	starts, err := s.client.LineOffsets(context.Background(), s.file)
+	if err != nil {
+		return err
+	}
+	if len(starts) == 0 {
+		return fmt.Errorf("%s: the database has no lines of it: %w", s.file.Path, errReadFile)
+	}
+	s.starts = append(starts, s.loaded())
+	return nil
+}
+
 // load читает в block строки, которые покрывают блок с местом off.
 func (s *storedTranscript) load(off int64) error {
-	if s.starts == nil {
-		starts, err := s.client.LineOffsets(context.Background(), s.file)
-		if err != nil {
-			return err
-		}
-		if len(starts) == 0 {
-			return errReadFile
-		}
-		s.starts = append(starts, s.loaded())
+	if err := s.places(); err != nil {
+		return err
 	}
 	from := off - off%rawBlock
 	first := sort.Search(len(s.starts), func(i int) bool { return s.starts[i] > from })

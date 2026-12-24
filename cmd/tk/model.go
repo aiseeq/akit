@@ -173,59 +173,22 @@ func findUserWord(home, ref string) (userWord, error) {
 	refuse := func(whose string) (userWord, error) {
 		return userWord{}, declinedError(fmt.Sprintf("--word %s: %s; a grant needs the user's own line", ref, whose))
 	}
-	id, alien := sessionTranscript(source.Path, roots.Claude)
+	id, alien := transcript.UserSession(source.Path, roots.Claude)
 	if alien != "" {
 		return refuse(alien)
 	}
 	if len(events) == 0 {
 		return refuse(fmt.Sprintf("no words at line %d", line))
 	}
-	var ev *transcript.Event
-	for i := range events {
-		if slices.Contains(transcript.UserWordRoles, events[i].Role) && !events[i].Sidechain {
-			ev = &events[i]
-			break
-		}
-	}
+	ev, whose := transcript.UserEvent(events)
 	if ev == nil {
-		return refuse(whoseWords(&events[0]))
+		return refuse(whose)
 	}
 	word := userWord{ref: fmt.Sprintf("%s:%d", id, line), at: ev.Time, ask: ev.Role == transcript.Ask, text: journalText(ev.Shown())}
 	if !word.ask {
 		word.questions, word.before, err = agentBefore(source.Path, line)
 	}
 	return word, err
-}
-
-// sessionTranscript gives the id of a Claude Code session with a user at it, or says what the file is instead.
-func sessionTranscript(path, projects string) (id, alien string) {
-	if transcript.IsRollout(path) {
-		return "", "a Codex transcript, where the session that started it speaks as the user"
-	}
-	if transcript.SubAgentID(path) != "" {
-		return "", "a transcript of a sub-agent, where its parent speaks as the user"
-	}
-	id = transcript.FindSessionID(filepath.Base(path))
-	if id == "" || filepath.Clean(path) != filepath.Join(projects, filepath.Base(filepath.Dir(path)), id+".jsonl") {
-		return "", "the file is not a session transcript of " + projects
-	}
-	return id, ""
-}
-
-func whoseWords(ev *transcript.Event) string {
-	switch {
-	case ev.Sidechain:
-		return "a line of a sub-agent"
-	case ev.Role == transcript.Agent, ev.Role == transcript.Think:
-		return "the words of the agent"
-	case ev.Role == transcript.Peer:
-		return fmt.Sprintf("a letter of the session %q", ev.Who)
-	case ev.Role == transcript.Cmd:
-		return "a call of " + ev.Who
-	case ev.Role == transcript.Out:
-		return "the output of " + ev.Who
-	}
-	return fmt.Sprintf("a record of the program (%s %s)", ev.Role, ev.Who)
 }
 
 // agentBefore gives the end of the agent's last message above the line, unless the user has spoken in between.

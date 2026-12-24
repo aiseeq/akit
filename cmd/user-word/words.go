@@ -979,7 +979,8 @@ var userMarker = regexp.MustCompile(`(?i)(?:пользовател[а-яё]*\s*,
 // markerDate — дата пометки в тексте между пометкой и цитатой: значит, цитата принадлежит другой пометке.
 var markerDate = regexp.MustCompile(`\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b`)
 
-// briefWord — слово пользователя, указанное ссылкой или цитатой в брифе.
+// briefWord — слово пользователя, указанное ссылкой или цитатой в брифе. refs — ссылки tl цитаты, которую разбор по
+// дате не узнал (briefref.go), named — бриф называет её словами пользователя, hit — найденная по ссылке реплика.
 type briefWord struct {
 	raw          string
 	path         string
@@ -989,7 +990,12 @@ type briefWord struct {
 	markedAt     time.Time
 	window       time.Duration
 	isQuote      bool
-	invalidCause string
+	unquoted     bool // пометка с датой, цитаты у которой нет
+	at, end      int  // место цитаты в абзаце, у unquoted — пометки
+	refs         []string
+	named        bool
+	hit          *hit
+	badDateCause string
 }
 
 type briefTranscript struct {
@@ -1028,6 +1034,11 @@ func runBrief(opts options, e env, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	words, err = checkBriefRefs(words, e, until)
+	if err != nil {
+		fmt.Fprintf(stderr, "user-word: %v\n", err)
+		return exitUsage
+	}
 	if len(words) == 0 {
 		fmt.Fprintf(stdout, "no user words in %s\n", opts.path)
 		return 0
@@ -1046,7 +1057,7 @@ func briefQuoteHitsByDay(words []briefWord, e env, until time.Time) (map[string]
 	recordWindows := make(map[string]markerRecordInterval)
 	for wordAt := range words {
 		word := &words[wordAt]
-		if word.isQuote && word.invalidCause == "" {
+		if word.isQuote && word.badDateCause == "" && word.hit == nil {
 			if word.markedAt.IsZero() {
 				key := markerRecordDayKey(word.day)
 				recordWindows[key] = markerRecordInterval{start: word.day, end: word.day.AddDate(0, 0, 1)}
@@ -1506,6 +1517,9 @@ func briefReportExit(missing int, warnings []line) int {
 }
 
 func briefContextLines(h hit, word briefWord, contexts map[string][]line, quoteContexts map[string]briefQuoteContext, until time.Time) ([]line, error) {
+	if word.hit != nil {
+		return briefRefContext(h, contexts, until)
+	}
 	if word.question != "" {
 		if h.context == nil {
 			return nil, fmt.Errorf("missing context for quoted question")
@@ -1534,7 +1548,7 @@ func briefContextLines(h hit, word briefWord, contexts map[string][]line, quoteC
 		if cached, ok := quoteContexts[key]; ok {
 			return cached.lines, nil
 		}
-		lines, _, err := readBriefQuoteContext(h.path, h.t, until)
+		lines, _, err := readBriefQuoteContext(h.path, h.t, until, briefLater+1)
 		if err != nil {
 			return nil, err
 		}
@@ -1900,8 +1914,11 @@ func extractBriefWords(text string, until time.Time, loc *time.Location) []brief
 	for row := range strings.SplitSeq(text, "\n") {
 		words = append(words, extractBriefLinks(row)...)
 	}
+	from := 0
 	for paragraph := range strings.SplitSeq(text, "\n\n") {
-		words = append(words, extractBriefQuotes(paragraph, until, loc)...)
+		to := from + len(paragraph)
+		words = append(words, withBriefRefs(text, from, to, extractBriefQuotes(paragraph, until, loc))...)
+		from = to + len("\n\n")
 	}
 	return words
 }
@@ -1913,18 +1930,18 @@ func extractBriefLinks(row string) []briefWord {
 		parsed[match[0]] = true
 		fragment, end, ok := shellWord(row, match[1])
 		if !ok {
-			words = append(words, briefWord{raw: row[match[0]:match[1]], invalidCause: "link fragment is not a shell quoted word"})
+			words = append(words, briefWord{raw: row[match[0]:match[1]], badDateCause: "link fragment is not a shell quoted word"})
 			continue
 		}
 		if strings.TrimSpace(fragment) == "" {
-			words = append(words, briefWord{raw: row[match[0]:end], invalidCause: "empty link fragment"})
+			words = append(words, briefWord{raw: row[match[0]:end], badDateCause: "empty link fragment"})
 			continue
 		}
 		words = append(words, briefWord{raw: row[match[0]:end], path: row[match[2]:match[3]], fragment: fragment})
 	}
 	for _, match := range briefLinkLike.FindAllStringIndex(row, -1) {
 		if !parsed[match[0]] {
-			words = append(words, briefWord{raw: row[match[0]:match[1]], invalidCause: "link not in the form user-word /path.jsonl 'fragment' (absolute or ~/ path, quoted fragment)"})
+			words = append(words, briefWord{raw: row[match[0]:match[1]], badDateCause: "link not in the form user-word /path.jsonl 'fragment' (absolute or ~/ path, quoted fragment)"})
 		}
 	}
 	return words
@@ -2001,9 +2018,9 @@ func extractBriefQuotes(row string, until time.Time, loc *time.Location) []brief
 				break
 			}
 			fragment := row[pos+len("«") : end-len("»")]
-			word := briefWord{raw: row[marker[0]:end], fragment: fragment, question: answerQuestion, day: day, markedAt: markedAt, window: window, isQuote: true, invalidCause: cause}
-			if strings.Trim(strings.ReplaceAll(fragment, "[…]", "…"), "… \t") == "" {
-				word.invalidCause = "empty quote"
+			word := briefWord{raw: row[marker[0]:end], fragment: fragment, question: answerQuestion, day: day, markedAt: markedAt, window: window, isQuote: true, at: pos, end: end, badDateCause: cause}
+			if emptyQuote(fragment) {
+				word.badDateCause = "empty quote"
 			}
 			words = append(words, word)
 			lastEnd = end
@@ -2044,7 +2061,7 @@ func unquotedMarker(row string, start, after int) briefWord {
 	if rawEnd > after {
 		cause = "saw „…“ but expected «…»"
 	}
-	return briefWord{raw: row[start:rawEnd], isQuote: true, invalidCause: cause}
+	return briefWord{raw: row[start:rawEnd], isQuote: true, unquoted: true, at: start, end: after, badDateCause: cause}
 }
 
 func briefQuestionAnswer(row string, start int) (int, bool, string) {
@@ -2413,8 +2430,11 @@ func markerTimeAndZone(prefix string, day time.Time, window time.Duration) (time
 const cestOffsetSeconds = 2 * 60 * 60
 
 func briefHitsUntil(word briefWord, e env, contexts map[string][]line, cached map[string][]hit, recordDays map[string]bool, until time.Time) ([]hit, string, error) {
-	if word.invalidCause != "" {
-		return nil, word.invalidCause, nil
+	if word.badDateCause != "" {
+		return nil, word.badDateCause, nil
+	}
+	if word.hit != nil {
+		return []hit{*word.hit}, "", nil
 	}
 	if !word.isQuote {
 		return briefLinkHitsUntil(word, e, contexts, until)
@@ -2546,9 +2566,10 @@ func scanBriefQuotes(inventory []briefTranscript, fragments map[string][]string,
 
 const briefContextLookback = 24 * time.Hour
 
-func readBriefQuoteContext(path string, at, until time.Time) ([]line, bool, error) {
+// readBriefQuoteContext — ответ агента перед репликой времени at и реплики пользователя с неё до until, не больше later.
+func readBriefQuoteContext(path string, at, until time.Time, later int) ([]line, bool, error) {
 	from := at.Add(-briefContextLookback)
-	lines, agent, err := scanBriefQuoteContext(path, from, at, until)
+	lines, agent, err := scanBriefQuoteContext(path, from, at, until, later)
 	if err != nil {
 		return nil, false, fmt.Errorf("read quote context %s: %w", path, err)
 	}
@@ -2559,7 +2580,7 @@ func readBriefQuoteContext(path string, at, until time.Time) ([]line, bool, erro
 		}
 		return lines, false, nil
 	}
-	lines, agent, err = scanBriefQuoteContext(path, time.Time{}, at, until)
+	lines, agent, err = scanBriefQuoteContext(path, time.Time{}, at, until, later)
 	if err != nil {
 		return nil, false, fmt.Errorf("read quote context %s: %w", path, err)
 	}
@@ -2572,17 +2593,16 @@ func readBriefQuoteContext(path string, at, until time.Time) ([]line, bool, erro
 	return lines, true, nil
 }
 
-func scanBriefQuoteContext(path string, from, at, until time.Time) (lines []line, agent []byte, err error) {
+func scanBriefQuoteContext(path string, from, at, until time.Time, later int) (lines []line, agent []byte, err error) {
 	lines, err = withTranscript(path, func(f transcriptFile) (out []line, err error) {
-		out, agent, err = readBriefContext(path, f, from, at, until)
+		out, agent, err = readBriefContext(path, f, from, at, until, later)
 		return out, err
 	})
 	return lines, agent, err
 }
 
-func readBriefContext(path string, f transcriptFile, from, at, until time.Time) ([]line, []byte, error) {
+func readBriefContext(path string, f transcriptFile, from, at, until time.Time, later int) ([]line, []byte, error) {
 	var agent []byte
-	later := briefLater + 1
 	var timestampErr error
 	keep := func(raw []byte) bool {
 		if !json.Valid(raw) {

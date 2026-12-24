@@ -1129,7 +1129,7 @@ func TestScanBriefQuoteContextCopiesAgentBeforeReaderReuse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, got, err := scanBriefQuoteContext(path, time.Time{}, time.Date(2026, 10, 31, 10, 0, 2, 0, time.UTC), time.Date(2026, 10, 31, 10, 1, 0, 0, time.UTC))
+	_, got, err := scanBriefQuoteContext(path, time.Time{}, time.Date(2026, 10, 31, 10, 0, 2, 0, time.UTC), time.Date(2026, 10, 31, 10, 1, 0, 0, time.UTC), briefLater+1)
 	if err != nil || !bytes.Equal(got, []byte(agent)) {
 		t.Fatalf("saved context changed after reader reuse: equal=%v err=%v", bytes.Equal(got, []byte(agent)), err)
 	}

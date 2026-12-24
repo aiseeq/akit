@@ -518,7 +518,22 @@ is shown as ambiguous. Without a clock, the whole marked day is searched.
 A transcript reference is written as a `user-word` call: it counts only when its
 path starts with `/` or `~/`, ends in `.jsonl`, and is followed by a fragment in single or double quotes; several lines
 with the fragment give the last one and a note. `~` expands only at the start of
-`~/`. A marker without a quote, an impossible date, an empty quote, or a
+`~/`.
+
+A quote that the date rules do not recognize is checked by its `tl` reference:
+`«quote» (tl SESSION:LINE)`, also with a date or other words in the parentheses, or
+with the reference first: `(tl SESSION:LINE): «quote»`. With several references,
+`(tl SESSION:LINE, SESSION:LINE)`, the quote is found in any of the lines or in all of
+them taken together, in order. The quote must be in that line,
+in the user's typed words or in the answer of a question dialog. If the line belongs to
+someone else (an agent, another session, a command, a sub-agent or Codex transcript), a
+quote the brief calls the user's words is not found, with whose words they are, and any
+other quote is not counted. The agent's question beside the user's answer
+(`на вопрос «Q» ответил «A» (tl …)`) is not checked. `--count` reads no transcripts and
+counts every quote with a reference, so it may be greater than the number of `== N.`
+blocks.
+
+A marker without a quote, an impossible date, an empty quote, or a
 `user-word …jsonl` reference in another form is reported as not found, not skipped.
 
     user-word ~/.claude/projects/-home-x/1a2b3c4d-….jsonl 'да, делай' [MINUTES]

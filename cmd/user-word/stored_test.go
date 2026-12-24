@@ -296,7 +296,7 @@ func TestStoredQuoteContext(t *testing.T) {
 	p := questionTranscript(t, e)
 	at := time.Date(2026, 10, 31, 10, 0, 0, 0, time.UTC)
 	activeWordDB = nil
-	want, wantAll, err := readBriefQuoteContext(p, at, at.Add(time.Hour))
+	want, wantAll, err := readBriefQuoteContext(p, at, at.Add(time.Hour), briefLater+1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestStoredQuoteContext(t *testing.T) {
 	initWordDB(e, &stderr)
 	defer func() { activeWordDB = nil }()
 	unreadable(t, p)
-	got, gotAll, err := readBriefQuoteContext(p, at, at.Add(time.Hour))
+	got, gotAll, err := readBriefQuoteContext(p, at, at.Add(time.Hour), briefLater+1)
 	if err != nil || gotAll != wantAll || fmt.Sprint(got) != fmt.Sprint(want) || len(want) < 3 {
 		t.Errorf("files %v %v, database %v %v, %v", want, wantAll, got, gotAll, err)
 	}
@@ -1149,7 +1149,7 @@ func TestGrownStreamCut(t *testing.T) {
 			var stderr strings.Builder
 			initWordDB(e, &stderr)
 			defer func() { activeWordDB = nil }()
-			lines, whole, err := readBriefQuoteContext(p, time.Date(2026, 10, 25, 14, 14, 0, 0, time.UTC), dayNoon)
+			lines, whole, err := readBriefQuoteContext(p, time.Date(2026, 10, 25, 14, 14, 0, 0, time.UTC), dayNoon, briefLater+1)
 			return fmt.Sprintf("%+v %v %v %s", lines, whole, err, withoutFreshness(stderr.String()))
 		},
 	} {
@@ -1178,7 +1178,7 @@ func TestGrownStreamCut(t *testing.T) {
 }
 
 // Поток с начала любой строки, загруженной или из хвоста, — байты файла с этого места; с места внутри загруженной
-// строки она потерялась бы, и потока нет.
+// строки она потерялась бы, и потока нет. Первый поток открывается до ReadAt: места строк ещё не прочитаны.
 func TestSequentialFromLine(t *testing.T) {
 	e := testEnv(t)
 	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T08:01:00Z", "one"), human("2026-10-31T08:02:00Z", "two"))
@@ -1195,9 +1195,6 @@ func TestSequentialFromLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.disk.Close()
-	if _, err := s.ReadAt(make([]byte, 1), 0); err != nil { // места строк
-		t.Fatal(err)
-	}
 	for from := 0; from < len(data); from += bytes.IndexByte(data[from:], '\n') + 1 {
 		stream, err := s.sequential(int64(from))
 		if err != nil {
@@ -1213,6 +1210,10 @@ func TestSequentialFromLine(t *testing.T) {
 	}
 	if _, err := s.sequential(3); !errors.Is(err, errReadFile) {
 		t.Errorf("from inside a line: %v", err)
+	}
+	s.starts, s.file.Lines = nil, 0
+	if _, err := s.sequential(0); !errors.Is(err, errReadFile) || !strings.Contains(err.Error(), p) {
+		t.Errorf("no lines in the database: %v", err)
 	}
 }
 

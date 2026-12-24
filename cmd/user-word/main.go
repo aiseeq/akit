@@ -37,7 +37,13 @@ contains S (a project path like ~/git/akit works too).
 
 --brief finds user words cited in a brief and prints their transcript context.
 Without --until, the brief file's modification time is used.
---count prints only the number of words cited in the brief, without reading transcripts.
+A quote with a tl reference to its transcript line, «quote» (tl SESSION:LINE),
+needs no date: it is checked against that line. If the line is not the user's, a
+quote the brief calls the user's words is not found; any other is not counted.
+The agent's question beside the user's answer is not checked.
+--count prints only the number of words cited in the brief, without reading
+transcripts. It counts every quote with a tl reference the check would open, so it
+may be greater than the number of "== N." blocks.
 
 FRAGMENT matches ignoring case, ё/е and line breaks or runs of spaces.
 User lines: typed or queued by the human, and answers in a question dialog.
