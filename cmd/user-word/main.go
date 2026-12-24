@@ -40,7 +40,9 @@ Without --until, the brief file's modification time is used.
 A quote with a tl reference to its transcript line, «quote» (tl SESSION:LINE),
 needs no date: it is checked against that line. If the line is not the user's, a
 quote the brief calls the user's words is not found; any other is not counted.
-The agent's question beside the user's answer is not checked.
+The agent's question beside the user's answer is not checked. Quotes with a tl
+reference that were not checked are named on stderr by their lines in the brief;
+the exit code does not depend on them.
 --count prints only the number of words cited in the brief, without reading
 transcripts. It counts every quote with a tl reference the check would open, so it
 may be greater than the number of "== N." blocks.

@@ -993,6 +993,7 @@ type briefWord struct {
 	unquoted bool // пометка с датой, цитаты у которой нет
 	at, end  int  // место цитаты в абзаце, у unquoted — пометки
 	refs     []string
+	row      int // у цитаты со ссылкой — строка брифа
 	named    bool
 	hit      *hit
 	badCause string
@@ -1023,7 +1024,7 @@ func runBrief(opts options, e env, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	words := extractBriefWords(string(data), until, e.loc)
+	words, unchecked := extractBriefWords(string(data), until, e.loc)
 	if opts.count {
 		if _, err := fmt.Fprintf(stdout, "%d\n", len(words)); err != nil {
 			fmt.Fprintf(stderr, "user-word: write count: %v\n", err)
@@ -1034,10 +1035,13 @@ func runBrief(opts options, e env, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	words, err = checkBriefRefs(words, e, until)
+	words, foreign, err := checkBriefRefs(words, e, until)
 	if err != nil {
 		fmt.Fprintf(stderr, "user-word: %v\n", err)
 		return exitUsage
+	}
+	if note := uncheckedRefs(append(unchecked, foreign...)); note != "" {
+		fmt.Fprintf(stderr, "user-word: %s\n", note)
 	}
 	if len(words) == 0 {
 		fmt.Fprintf(stdout, "no user words in %s\n", opts.path)
@@ -1909,18 +1913,29 @@ func findLine(lines []line, target line) int {
 	return -1
 }
 
-func extractBriefWords(text string, until time.Time, loc *time.Location) []briefWord {
-	var words []briefWord
+// extractBriefWords — слова пользователя в брифе; unchecked — строки брифа, где цитату со ссылкой tl сверять не с чем.
+func extractBriefWords(text string, until time.Time, loc *time.Location) (words []briefWord, unchecked []int) {
 	for row := range strings.SplitSeq(text, "\n") {
 		words = append(words, extractBriefLinks(row)...)
 	}
-	from := 0
+	from, firstRow := 0, 1
 	for paragraph := range strings.SplitSeq(text, "\n\n") {
 		to := from + len(paragraph)
-		words = append(words, withBriefRefs(text, from, to, extractBriefQuotes(paragraph, until, loc))...)
+		quotes, skipped := withBriefRefs(text, from, to, extractBriefQuotes(paragraph, until, loc))
+		row := func(at int) int { return firstRow + strings.Count(paragraph[:at], "\n") }
+		for i := range quotes {
+			if quotes[i].refs != nil {
+				quotes[i].row = row(quotes[i].at)
+			}
+		}
+		for _, at := range skipped {
+			unchecked = append(unchecked, row(at))
+		}
+		words = append(words, quotes...)
+		firstRow += strings.Count(paragraph, "\n") + len("\n\n")
 		from = to + len("\n\n")
 	}
-	return words
+	return words, unchecked
 }
 
 func extractBriefLinks(row string) []briefWord {
