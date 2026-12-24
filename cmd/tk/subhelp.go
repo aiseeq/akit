@@ -11,6 +11,13 @@ const waitForms = `  TEXT starts with a date: tk wait ID --until '2026-12-29 09:
   the same: tk wait ID '2026-12-29 09:00' 'what is awaited'
 `
 
+// newAdvice names what the draft check returns most drafts for.
+const newAdvice = `Before you file a draft, see to what most drafts are returned for:
+  - name every place that calls the code to be changed, and what else the change can break;
+  - open the quoted request at its source, with what its author said later;
+  - the acceptance has to fail without the change.
+`
+
 const wholeHelpHint = "(tk -h: all commands and flags, statuses, exit codes)\n"
 
 var (
@@ -107,6 +114,9 @@ func subUsage(help, cmd string) string {
 		if show {
 			out.WriteString(strings.Join(e.lines, ""))
 		}
+	}
+	if cmd == "new" {
+		out.WriteString(newAdvice)
 	}
 	out.WriteString(wholeHelpHint)
 	return out.String()

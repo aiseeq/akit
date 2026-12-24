@@ -72,6 +72,15 @@ func TestSubcommandHelpShowsItsOwnFlags(t *testing.T) {
 	}
 }
 
+func TestNewHelpSaysWhatDraftsAreReturnedFor(t *testing.T) {
+	if !strings.Contains(helpText([]string{"new", "-h"}), newAdvice) {
+		t.Error("tk new -h does not say what most drafts are returned for")
+	}
+	if strings.Contains(helpText([]string{"set", "-h"}), newAdvice) || strings.Contains(usageHint([]string{"new"}), newAdvice) {
+		t.Error("the advice for a new draft stands outside tk new -h")
+	}
+}
+
 func TestUsageErrorShowsTheUsageLineOfTheCommand(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
