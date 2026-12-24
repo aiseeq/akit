@@ -2944,13 +2944,7 @@ func (c *briefQuoteCollector) trackLateUser(l line) bool {
 
 func scanBriefTranscript(path string, filters briefQuoteFilters, fragments map[string][]string, until time.Time, loc *time.Location) briefQuoteScanResult {
 	result, err := withTranscript(path, func(f transcriptFile) (briefQuoteScanResult, error) {
-		result, err := scanBriefFile(path, f, filters, fragments, until, loc)
-		var streamErr briefStreamError
-		if errors.As(err, &streamErr) {
-			f.sequential = nil
-			return scanBriefFile(path, f, filters, fragments, until, loc)
-		}
-		return result, err
+		return scanBriefFile(path, f, filters, fragments, until, loc)
 	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return briefQuoteScanResult{}
@@ -3269,15 +3263,14 @@ func readChronologicalBriefLines(options briefReadOptions) ([]line, error) {
 	return scanBriefSource(options, start)
 }
 
-// scanBriefSource разбирает строки с места start. Файл с начала — одним потоком, если он есть; его сбой —
-// briefStreamError.
+// scanBriefSource разбирает строки с места start — одним потоком, если он есть; его сбой — briefStreamError.
 func scanBriefSource(options briefReadOptions, start int64) ([]line, error) {
 	f := options.file
 	var source io.Reader = io.NewSectionReader(f, start, f.size-start)
 	var stream io.ReadCloser
-	if start == 0 && f.sequential != nil {
+	if f.sequential != nil {
 		var err error
-		if stream, err = f.sequential(); err != nil {
+		if stream, err = f.sequential(start); err != nil {
 			return nil, briefStreamError{err}
 		}
 		source = stream
@@ -3296,7 +3289,7 @@ func scanBriefSource(options briefReadOptions, start int64) ([]line, error) {
 	return lines, err
 }
 
-// briefStreamError — чтение одним потоком не удалось: файл перечитывают блоками.
+// briefStreamError — чтение одним потоком не удалось: withTranscript перечитывает транскрипт блоками.
 type briefStreamError struct{ err error }
 
 func (e briefStreamError) Error() string { return e.err.Error() }

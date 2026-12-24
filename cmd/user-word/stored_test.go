@@ -1020,6 +1020,202 @@ func TestGoneLongBrief(t *testing.T) {
 	}
 }
 
+// grownDialog — longDialog, загруженный в базу и потом выросший на строки lines; его путь и бриф с цитатами дня day,
+// конца загруженного и хвоста. events отстают, поэтому транскрипт читается из raw.
+func grownDialog(t *testing.T, e env, day string, quote int, lines ...string) (p string, c fakeCorpus, args []string) {
+	t.Helper()
+	p = writeTranscript(t, e.home, "-p", "a", longDialog(24)...)
+	c = loadFakeCorpus(t, e.home)
+	c.bad[p] = 1
+	appendLines(t, p, dayNoon, lines...)
+	b := writeBrief(t, t.TempDir(), fmt.Sprintf("X (пользователь %s: «реплика номер %d подряд»), Y (пользователь 30.10: «реплика номер 3997 подряд»), "+
+		"Z (пользователь 31.10: «слова после загрузки»).\n", day, quote))
+	return p, c, []string{"--brief", b, "--until", untilNoon}
+}
+
+var afterLoad = []string{agent("2026-10-31T09:00:00Z", "вопрос после загрузки"), human("2026-10-31T09:01:00Z", "слова после загрузки")}
+
+// Транскрипт, выросший после загрузки, читается одним потоком raw и хвостом с диска: и с начала, и с места посередине.
+func TestGrownLongBrief(t *testing.T) {
+	for name, q := range map[string]struct {
+		day   string
+		quote int
+		most  int // запросов raw вместе с поиском места по времени
+	}{"from the start": {"24.10", 70, 7}, "from the middle": {"25.10", 1001, 8}} {
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			_, c, args := grownDialog(t, e, q.day, q.quote, afterLoad...)
+			out, queries := sameAfter(t, e, func(loaded *fakeCorpus) { *loaded = c }, nil, args...)
+			mustHave(t, "цитаты", out, "3 found", "вопрос после загрузки", "слова после загрузки")
+			if got := queries["user-word:raw"]; got > q.most {
+				t.Errorf("raw queries for one grown transcript of several MiB = %d, want at most %d", got, q.most)
+			}
+		})
+	}
+}
+
+// Файл, выросший после загрузки, переписан, усечён или недописан до запуска: ответ и предупреждения — как по файлу.
+func TestGrownBriefFileChanged(t *testing.T) {
+	loaded := strings.Join(longDialog(24), "\n") + "\n"
+	grown := loaded + strings.Join(afterLoad, "\n") + "\n"
+	last := strings.LastIndex(loaded[:len(loaded)-1], "\n") + 1
+	for name, c := range map[string]struct {
+		stored, disk string
+		file         bool // строки базы — уже не строки файла: ответ целиком с диска
+	}{
+		"rewritten longer":         {loaded, strings.ReplaceAll(grown, "подряд", "сначала"), true},
+		"rewritten start":          {loaded, human("2026-10-24T00:00:00Z", "новое начало") + "\n" + grown, true},
+		"cut":                      {loaded, loaded[:strings.Index(loaded, "номер 3990")] + "\n", true},
+		"cut inside the last line": {loaded, loaded[:len(loaded)-20], true},
+		"unfinished tail line":     {loaded, grown + `{"type":"user","timestamp":"2026-10-31T09:02:00Z",`, false},
+		"tail line without end":    {loaded, strings.TrimSuffix(grown, "\n"), false},
+		"unfinished loaded line":   {loaded[:last+(len(loaded)-last)/2] + "\n", grown, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			p, _, args := grownDialog(t, e, "25.10", 1001, afterLoad...)
+			write := func(text string) {
+				if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(c.stored)
+			_, queries := sameAfter(t, e, func(db *fakeCorpus) { db.bad[p] = 1 }, func() { write(c.disk) }, args...)
+			if (queries["user-word:raw"] == 0) != c.file {
+				t.Errorf("raw queries %d, want the file alone: %v", queries["user-word:raw"], c.file)
+			}
+		})
+	}
+}
+
+// Файл меняется, пока поток raw читается: удалён — ответ тот же, переписан или усечён — ответ по новому файлу.
+func TestGrownBriefFileChangedWhileRead(t *testing.T) {
+	short := []string{agent("2026-10-25T00:00:00Z", "начало"), human("2026-10-25T09:00:00Z", "реплика номер 1001 подряд"), agent("2026-10-30T09:00:00Z", "конец")}
+	other := strings.Split(strings.ReplaceAll(strings.Join(append(longDialog(24), afterLoad...), "\n"), "подряд", "сначала"), "\n")
+	for name, change := range map[string]func(*testing.T, string){
+		"deleted": func(t *testing.T, p string) {
+			if err := os.Remove(p); err != nil {
+				t.Error(err)
+			}
+		},
+		"cut":       func(t *testing.T, p string) { rewrite(t, p, short...) },
+		"rewritten": func(t *testing.T, p string) { rewrite(t, p, other...) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			p, c, args := grownDialog(t, e, "25.10", 1001, afterLoad...)
+			t.Setenv("TL_BACKEND", "files")
+			codeFiles, outFiles, _ := runUW(t, e, args...)
+			fakeCorpusDBAdjust(t, e, func(loaded *fakeCorpus) { *loaded = c })
+			changed := false
+			changedRaw(t, func(w http.ResponseWriter, body []byte) {
+				if !changed && wholeDialog(body) {
+					changed = true
+					change(t, p)
+				}
+				_, _ = w.Write(body)
+			})
+			codeDB, outDB, errDB := runUW(t, e, args...)
+			if !changed {
+				t.Fatal("the loaded lines were not read in one stream")
+			}
+			if name != "deleted" {
+				t.Setenv("TL_BACKEND", "files")
+				codeFiles, outFiles, _ = runUW(t, e, args...)
+			}
+			if codeDB != codeFiles || outDB != outFiles || withoutFreshness(errDB) != "" {
+				t.Errorf("files code %d, database code %d\n--- files:\n%s--- database:\n%s%s", codeFiles, codeDB, outFiles, outDB, errDB)
+			}
+		})
+	}
+}
+
+// wholeDialog — ответ raw одним потоком: в блоке этих двух реплик grownDialog вместе нет.
+func wholeDialog(body []byte) bool {
+	return bytes.Contains(body, []byte("номер 1008 ")) && bytes.Contains(body, []byte("номер 3997 "))
+}
+
+// Поток raw выросшего транскрипта оборван: он перечитан блоками, ответ тот же и без предупреждений — и в поиске
+// цитаты, и в чтении её контекста.
+func TestGrownStreamCut(t *testing.T) {
+	e := testEnv(t)
+	p, c, args := grownDialog(t, e, "25.10", 1001, afterLoad...)
+	for name, ask := range map[string]func() string{
+		"quote": func() string {
+			code, out, stderr := runUW(t, e, args...)
+			return fmt.Sprint(code, out, withoutFreshness(stderr))
+		},
+		"context": func() string {
+			var stderr strings.Builder
+			initWordDB(e, &stderr)
+			defer func() { activeWordDB = nil }()
+			lines, whole, err := readBriefQuoteContext(p, time.Date(2026, 10, 25, 14, 14, 0, 0, time.UTC), dayNoon)
+			return fmt.Sprintf("%+v %v %v %s", lines, whole, err, withoutFreshness(stderr.String()))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TL_BACKEND", "files")
+			want := ask()
+			fakeCorpusDBAdjust(t, e, func(loaded *fakeCorpus) { *loaded = c })
+			cut := false
+			changedRaw(t, func(w http.ResponseWriter, body []byte) {
+				if wholeDialog(body) { // и повтор одним потоком: перечитать можно только блоками
+					cut = true
+					brokenRaw["cut"](w, body)
+					return
+				}
+				_, _ = w.Write(body)
+			})
+			got := ask()
+			if !cut {
+				t.Fatal("the loaded lines were not read in one stream")
+			}
+			if got != want || !strings.Contains(got, "ответ 1001") {
+				t.Errorf("by the files:\n%s\nby the database:\n%s", want, got)
+			}
+		})
+	}
+}
+
+// Поток с начала любой строки, загруженной или из хвоста, — байты файла с этого места; с места внутри загруженной
+// строки она потерялась бы, и потока нет.
+func TestSequentialFromLine(t *testing.T) {
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T08:01:00Z", "one"), human("2026-10-31T08:02:00Z", "two"))
+	fakeCorpusDB(t, e)
+	appendLines(t, p, dayNoon, human("2026-10-31T08:03:00Z", "three"), human("2026-10-31T08:04:00Z", "four"))
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initWordDB(e, io.Discard)
+	defer func() { activeWordDB = nil }()
+	s, err := activeWordDB.openStored(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.disk.Close()
+	if _, err := s.ReadAt(make([]byte, 1), 0); err != nil { // места строк
+		t.Fatal(err)
+	}
+	for from := 0; from < len(data); from += bytes.IndexByte(data[from:], '\n') + 1 {
+		stream, err := s.sequential(int64(from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(stream)
+		if err != nil || !bytes.Equal(got, data[from:]) {
+			t.Errorf("from %d: %q, %v; want %q", from, got, err, data[from:])
+		}
+		if err := stream.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := s.sequential(3); !errors.Is(err, errReadFile) {
+		t.Errorf("from inside a line: %v", err)
+	}
+}
+
 type goneAnswer struct {
 	code        int
 	out, stderr string
