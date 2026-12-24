@@ -2653,6 +2653,13 @@ func parseTaskName(name string) (taskName, bool) {
 	return taskName{date: m[1], clock: m[2], prio: m[3], diff: m[4], slug: m[5]}, true
 }
 
+// sameCreation tells whether two file names are of one ticket: tk renames it only to a new priority or difficulty.
+func sameCreation(a, b string) bool {
+	x, okX := parseTaskName(filepath.Base(a))
+	y, okY := parseTaskName(filepath.Base(b))
+	return okX && okY && x.date == y.date && x.clock == y.clock && x.slug == y.slug
+}
+
 func list(root string, o options, out, errout io.Writer) int {
 	all, labels, skipped, loadedByProject, err := gatherTasks(root, o)
 	if err != nil {
@@ -5544,7 +5551,7 @@ func waitTriggersErr(t task) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
-		if !exists || sameTicket(taskProject(linked.path), linked.slug, project, t.slug) { // its own name holds no wait
+		if !exists || isItself(linked, &t) { // its own name holds no wait
 			continue
 		}
 		if !taskstate.ClosedStatus(linked.status) {
@@ -5559,6 +5566,10 @@ func waitTriggersErr(t task) ([]string, error) {
 		return gone, nil
 	}
 	return found, nil
+}
+
+func isItself(linked, waiting *task) bool {
+	return sameTicket(taskProject(linked.path), linked.slug, taskProject(waiting.path), waiting.slug) && sameCreation(linked.path, waiting.path)
 }
 
 var waitRangeCandidateRE = regexp.MustCompile(`(?i)\b[a-z0-9]+-[a-z0-9]+(?:…|\.\.\.)\d+\b`)
@@ -5904,7 +5915,13 @@ func addWaitIndexTask(index *map[string]map[string]*task, t *task) {
 }
 
 func findWaitIndexTask(index map[string]map[string]*task, id string) (*task, bool, bool) {
-	matches := index[strings.ToLower(strings.TrimSuffix(id, ".md"))]
+	id = strings.ToLower(strings.TrimSuffix(id, ".md"))
+	matches := index[id]
+	for path, found := range matches { // the ticket of that very name before those that had it
+		if strings.EqualFold(filepath.Base(path), id+".md") {
+			return found, true, false
+		}
+	}
 	if len(matches) > 1 {
 		return nil, false, true
 	}
@@ -6005,7 +6022,9 @@ func readWaitEntries(dir string) ([]os.DirEntry, error) {
 
 func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, error) {
 	var matches []*task
-	asked, full := parseTaskName(strings.TrimSuffix(id, ".md") + ".md")
+	id = strings.TrimSuffix(id, ".md")
+	_, full := parseTaskName(id + ".md")
+	exact := full && slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return strings.EqualFold(entry.Name(), id+".md") })
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -6013,9 +6032,7 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 		name := entry.Name()
 		parsed, validName := parseTaskName(name)
 		base := strings.TrimSuffix(name, ".md")
-		// tk renames a ticket only to a new priority or difficulty, so its earlier id differs in them alone.
-		renamed := full && asked.date == parsed.date && asked.clock == parsed.clock && asked.slug == parsed.slug
-		wanted := strings.EqualFold(base, id) || validName && (renamed || strings.EqualFold(parsed.slug, strings.TrimSuffix(id, ".md")))
+		wanted := strings.EqualFold(base, id) || validName && !exact && (sameCreation(name, id+".md") || strings.EqualFold(parsed.slug, id))
 		if !wanted {
 			continue
 		}
@@ -6032,7 +6049,7 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 			return nil, false, false, fmt.Errorf("read wait reference %s: %w", path, err)
 		}
 		if !validName {
-			if strings.Contains(name, "-"+strings.TrimSuffix(id, ".md")+".") {
+			if strings.Contains(name, "-"+id+".") {
 				return nil, false, false, fmt.Errorf("invalid task filename %s", name)
 			}
 			continue

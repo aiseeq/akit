@@ -88,11 +88,14 @@ func TestTransferIsNotRepeatedForARecordedTicket(t *testing.T) {
 	const stem = "20261104-1200-MED-DO-task"
 	for _, tc := range []struct {
 		name    string
+		file    string        // of the ticket now
 		changed time.Duration // from the transfer
 		removed bool
 	}{
-		{"as transferred", -time.Hour, true},
-		{"changed since", time.Hour, false},
+		{"as transferred", stem, -time.Hour, true},
+		{"changed since", stem, time.Hour, false},
+		{"renamed", "20261104-1200-HIGH-task", -time.Hour, true},
+		{"priority set since", "20261104-1200-HIGH-task", time.Hour, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -110,7 +113,7 @@ func TestTransferIsNotRepeatedForARecordedTicket(t *testing.T) {
 			if err := appendTransferRecord(dir, transferRecord{At: at.Format(time.RFC3339), Slug: "task", Stem: stem, Key: "EXT-7", URL: "https://example.test/EXT-7"}); err != nil {
 				t.Fatal(err)
 			}
-			path := writeRunMainTask(t, dir, stem+".md", "# Task\n\nСтатус: открыт\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-11-05 09:00 note — tester: text\n")
+			path := writeRunMainTask(t, dir, tc.file+".md", "# Task\n\nСтатус: открыт\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-11-05 09:00 note — tester: text\n")
 			if err := os.Chtimes(path, at, at.Add(tc.changed)); err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +124,7 @@ func TestTransferIsNotRepeatedForARecordedTicket(t *testing.T) {
 				t.Errorf("the ticket was transferred twice: %v", err)
 			}
 			_, err := os.Stat(path)
-			if tc.removed && (code != 0 || !os.IsNotExist(err) || !strings.Contains(out.String(), "уже перенесён: EXT-7")) {
+			if tc.removed && (code != 0 || errOut.Len() > 0 || !os.IsNotExist(err) || !strings.Contains(out.String(), "уже перенесён: EXT-7")) {
 				t.Errorf("code %d, ticket %v, out %q err %q", code, err, out.String(), errOut.String())
 			}
 			if !tc.removed && (code == 0 || err != nil || !strings.Contains(errOut.String(), "EXT-7")) {

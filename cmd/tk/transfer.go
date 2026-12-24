@@ -68,7 +68,7 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 		return transferError(errout, filepath.Join(dir, ".transferred.jsonl"), err.Error())
 	}
 	for i := range rows {
-		if rows[i].Stem == stem {
+		if sameCreation(rows[i].Stem+".md", t.path) {
 			return finishTransfer(t, &rows[i], out, errout)
 		}
 	}

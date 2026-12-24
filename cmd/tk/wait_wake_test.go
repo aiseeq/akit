@@ -659,6 +659,50 @@ func TestRecordsOfASecondJournalAreRead(t *testing.T) {
 	}
 }
 
+// Another ticket with the slug of the waiting one is not that ticket.
+func TestAnEarlierTicketWithTheSameSlugIsNotTheWaitingOne(t *testing.T) {
+	for _, tc := range []struct {
+		place, status, also string
+		wakes               bool
+	}{
+		{"docs/tasks", "в работе", " and blk-x", false},
+		{"docs/tasks-archive", "готово", "", true},
+	} {
+		q := newUnblockQueue(t)
+		dir := filepath.Join(q.home, "git", "p1", tc.place)
+		docsFolderDirs(t, dir)
+		body := "# me too\n\nСтатус: " + tc.status + "\n\n## Журнал\n- 2026-01-01 10:00 открыт — tester\n"
+		if tc.wakes {
+			body += "- 2026-01-02 10:00 готово — tester: done\n"
+		}
+		writeRunMainTask(t, dir, "20250901-1000-MED-me-too.md", body)
+		q.ticket(q.dir, "blk-x", "в работе")
+		q.waiting("me-too", "2099-01-01 10:00: after 20250901-1000-MED-me-too"+tc.also)
+		q.done("blk-x")
+		if woke := q.wakes("me-too"); woke != tc.wakes {
+			t.Errorf("the earlier ticket is %s: woke %v", tc.status, woke)
+		}
+	}
+}
+
+// A merge may leave a ticket under two priorities: a full id is of the file it names.
+func TestAFullIDFindsItsFileBesideARenamedOne(t *testing.T) {
+	for _, project := range []string{"git/p1", "git/p2"} {
+		for _, renamed := range []string{"", "- 2026-01-01 10:01 переименован — tester: 20260101-1000-MED-twin-one.md → 20260101-1000-HIGH-twin-one.md\n"} {
+			q := newUnblockQueue(t)
+			dir := filepath.Join(q.home, project, "docs", "tasks")
+			writeRunMainTask(t, dir, "20260101-1000-MED-twin-one.md", "# twin\n\nСтатус: готово\n\n## Журнал\n- 2026-01-02 10:00 готово — tester: done\n")
+			writeRunMainTask(t, dir, "20260101-1000-HIGH-twin-one.md", "# twin\n\nСтатус: в работе\n\n## Журнал\n- 2026-01-01 10:00 открыт — tester\n"+renamed)
+			for prio, wakes := range map[string]bool{"MED": true, "HIGH": false} {
+				q.waiting("waiter", "2099-01-01 10:00: "+project+"/20260101-1000-"+prio+"-twin-one")
+				if woke := q.wakes("waiter"); woke != wakes {
+					t.Errorf("%s, %s, renamed %q: woke %v", project, prio, renamed, woke)
+				}
+			}
+		}
+	}
+}
+
 func TestWaitReferenceLookupErrorsAreReturned(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
