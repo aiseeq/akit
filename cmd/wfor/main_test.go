@@ -1510,7 +1510,7 @@ func TestTimeoutSaysWhatIsMissing(t *testing.T) {
 	}
 	code, out, _ := wfor(t, "file", filepath.Join(dir, "none"), "file", have, "--every", "10ms", "--timeout", "100ms")
 	if code != exitTimeout || !strings.Contains(out, "still waiting: file "+dir+"/none (absent); met: file "+have) ||
-		!strings.HasSuffix(out, "; to keep waiting run the same wfor again\n") {
+		!strings.HasSuffix(out, "; to keep waiting run the same wfor again"+inBackgroundWords+"\n") {
 		t.Errorf("code %d: %s", code, out)
 	}
 	code, out, _ = wfor(t, "file", filepath.Join(dir, "none"), "file", have, "--any", "--timeout", "100ms")
@@ -1782,18 +1782,31 @@ func TestLineAppendKeepsOffset(t *testing.T) {
 	}
 }
 
-// Ожидание шагами: таймаут по умолчанию меньше 5 минут, повтор с --after продолжает с места прошлого вызова и не
-// теряет строки, дописанные между вызовами.
-func TestRerunContinues(t *testing.T) {
-	if defaultTimeout >= 5*time.Minute {
-		t.Errorf("default timeout %s: a sub-agent's prompt cache lives 5m", defaultTimeout)
+// Срок по умолчанию — для ожидания в фоне: длиннее обычного прогона, короче часа жизни кэша промптов; справка
+// называет его и не советует повторять вызов на переднем плане.
+func TestDefaultTimeoutIsForBackgroundWait(t *testing.T) {
+	opts, err := parseArgs([]string{"exit", "1"}, time.Now)
+	if err != nil || opts.timeout != 30*time.Minute {
+		t.Errorf("default timeout %s, %v; want 30m", opts.timeout, err)
 	}
+	_, entry, _ := strings.Cut(usage, "\n  --timeout D ")
+	entry, _, _ = strings.Cut(entry, "\n  --every ")
+	entry = strings.Join(strings.Fields(entry), " ")
+	if !strings.Contains(entry, "(default 30m)") || !strings.Contains(entry, inBackgroundWords) {
+		t.Errorf("--timeout in the help: %q", entry)
+	}
+}
+
+const inBackgroundWords = "; if the end of a background task wakes you, run it as one (not with &) and end your turn"
+
+// Повтор с --after продолжает с места прошлого вызова и не теряет строки, дописанные между вызовами.
+func TestRerunContinues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log")
 	if err := appendFile(path, "PASS old\nbuild\n"); err != nil {
 		t.Fatal(err)
 	}
 	code, out, _ := wfor(t, "line", "^PASS", path, "--new", "--every", "10ms", "--timeout", "50ms")
-	if code != exitTimeout || !strings.Contains(out, "run it again with --after 2 in place of --new/--after") ||
+	if code != exitTimeout || !strings.Contains(out, "run it again with --after 2 in place of --new/--after"+inBackgroundWords) ||
 		!strings.Contains(out, "(2 lines, last: build)") {
 		t.Fatalf("code %d: %s", code, out)
 	}
@@ -1806,7 +1819,7 @@ func TestRerunContinues(t *testing.T) {
 		t.Errorf("--after: code %d: %s", code, out)
 	}
 	code, out, _ = wfor(t, "line", "^PASS", path, "line", "^FAIL", path, "--new", "--every", "10ms", "--timeout", "50ms")
-	if code != exitTimeout || !strings.Contains(out, "own --after (lines read: "+path+" 3, "+path+" 3)") {
+	if code != exitTimeout || !strings.Contains(out, "own --after (lines read: "+path+" 3, "+path+" 3)"+inBackgroundWords) {
 		t.Errorf("two line conditions: code %d: %s", code, out)
 	}
 }

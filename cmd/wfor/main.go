@@ -46,8 +46,9 @@ Conditions:
                   instead: it waits the same way and keeps its place in the queue
 
 Flags:
-  --timeout D     stop after D (default 4m30s) and say what is still missing;
-                  to wait longer run the same wfor again
+  --timeout D     stop after D (default 30m) and say what is still missing;
+                  to wait longer run the same wfor again; if the end of a background
+                  task wakes you, run it as one (not with &) and end your turn
   --every D       check interval (default 1s; ok commands 10s)
   --any           done when one condition is met
   --new           line: only lines appended after the start count (not one begun before it)
@@ -63,7 +64,7 @@ const (
 )
 
 const (
-	defaultTimeout = 270 * time.Second // меньше 5 минут жизни кэша промптов суб-агента
+	defaultTimeout = 30 * time.Minute // wfor ждёт в фоне; за это время кэш промптов, живущий час, не истекает
 	defaultEvery   = time.Second
 	defaultOkEvery = 10 * time.Second
 )
@@ -442,8 +443,8 @@ func waitEventDebounce(ctx context.Context) bool {
 	return waitContext(ctx, inotifyCheckInterval)
 }
 
-// timeoutReport — чего ещё ждём и что видно сейчас; выполненное — следом; как ждать дальше. Таймаут по умолчанию
-// короче 5 минут, жизни кэша промптов суб-агента: ждать дольше — повтором вызова, а не одним долгим.
+// timeoutReport — чего ещё ждём и что видно сейчас; выполненное — следом; как ждать дальше:
+// тем же вызовом, а где конец фоновой задачи будит агента — фоновой задачей.
 func timeoutReport(conds []cond, met []bool, start time.Time) string {
 	msg := fmt.Sprintf("wfor: not yet after %s; still waiting: %s", since(start), describe(conds, met, false))
 	if m := describe(conds, met, true); m != "" {
@@ -457,14 +458,17 @@ func timeoutReport(conds []cond, met []bool, start time.Time) string {
 	}
 	switch len(skipped) {
 	case 0:
-		return msg + "; to keep waiting run the same wfor again"
+		return msg + "; to keep waiting run the same wfor again" + orInBackground
 	case 1:
-		return msg + fmt.Sprintf("; to keep waiting run it again with --after %d in place of --new/--after",
-			skipped[0].resume())
+		return msg + fmt.Sprintf("; to keep waiting run it again with --after %d in place of --new/--after%s",
+			skipped[0].resume(), orInBackground)
 	}
 	return msg + "; to keep waiting run each line condition again with its own --after (lines read: " +
-		linesRead(skipped) + ")"
+		linesRead(skipped) + ")" + orInBackground
 }
+
+// orInBackground is for the clients that wake an agent when its background task ends; the others repeat the wait.
+const orInBackground = "; if the end of a background task wakes you, run it as one (not with &) and end your turn"
 
 func linesRead(conds []*lineCond) string {
 	parts := make([]string, len(conds))
