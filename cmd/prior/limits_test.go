@@ -19,6 +19,11 @@ func TestWholeReplyFitsBash(t *testing.T) {
 		t.Errorf("ответ из кириллицы %d байт, помещается %d; разделов %d:\n%s", len(out), bashReply, strings.Count(out, "\n== "), out)
 	}
 
+	said := sectionOf(runPrior(t, home, "ключслово"), "сказанное")
+	if links := strings.Count(strings.Join(said, "\n"), "(tl "); links != briefLimits.said {
+		t.Errorf("в укороченном ответе ссылок tl %d из %d:\n%s", links, briefLimits.said, strings.Join(said, "\n"))
+	}
+
 	home = t.TempDir()
 	fillEverySection(t, home, "ключслово "+strings.Repeat("a long line ", 60))
 	out := runPrior(t, home, "ключслово")

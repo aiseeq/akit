@@ -2,7 +2,6 @@ package main
 
 import (
 	"math"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -38,25 +37,6 @@ func cut(s string, width int) string {
 		return s
 	}
 	return string([]rune(s)[:width-1]) + "…"
-}
-
-// shorten укорачивает самые длинные строки ответа, пока он не поместится в room байт: ширина считает только текст
-// записи, а перед ним стоит путь файла. Не помещается и так — ответ остаётся прежним.
-func shorten(answer string, room int) (string, bool) {
-	short := answer
-	for width := 200; len(short) > room; width -= 20 {
-		if width < 80 {
-			return answer, false
-		}
-		lines := strings.SplitAfter(answer, "\n")
-		for i, line := range lines {
-			if text, ended := strings.CutSuffix(line, "\n"); ended {
-				lines[i] = cut(text, width) + "\n"
-			}
-		}
-		short = strings.Join(lines, "")
-	}
-	return short, true
 }
 
 // window — текст совпадения до width знаков: начало, если самое редкое из найденных в нём слов там видно, иначе первые
