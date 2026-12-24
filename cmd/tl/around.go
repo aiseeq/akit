@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -38,7 +39,9 @@ var hiddenLabel = regexp.MustCompile(`\[скрыто(:[^\]\n]*)?\]`)
 func textAround(who, text string, re *regexp.Regexp, n, width int) string {
 	masked, _ := hide(text)
 	labels := hiddenLabel.FindAllStringIndex(masked, -1)
-	found := textMatches(who, masked, re)
+	found := slices.DeleteFunc(textMatches(who, masked, re), func(m []int) bool { // a word of a label is not in the text
+		return slices.ContainsFunc(labels, func(l []int) bool { return l[0] <= m[0] && m[1] <= l[1] })
+	})
 	if len(found) == 0 && len(textMatches(who, text, re)) > 0 {
 		found = labels
 	}

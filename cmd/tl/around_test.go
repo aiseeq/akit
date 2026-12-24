@@ -61,6 +61,11 @@ func TestTextAroundHidesSecretsAtTheEdge(t *testing.T) {
 	if !strings.HasPrefix(got, "(+48)…яя [скрыто:") || !strings.HasSuffix(got, "] юю…(+48)") {
 		t.Errorf("a match inside a secret: %q", got)
 	}
+	// a word of the label that stands in the text too is found in the text only
+	got = textAround("", key+strings.Repeat("ю", 50)+" скрыто", regexp.MustCompile("скрыто"), 3, 10)
+	if strings.Contains(got, "[") || !strings.HasSuffix(got, "…юю скрыто") {
+		t.Errorf("a word of the label: %q", got)
+	}
 }
 
 const aroundSession = "7a7a7a7a-0000-4000-8000-000000000007"
