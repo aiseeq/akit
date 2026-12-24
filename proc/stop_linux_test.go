@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,6 +58,12 @@ func TestValidateStop(t *testing.T) {
 				t.Fatalf("accepted %d", pid)
 			}
 		})
+	}
+	// The refusal of a stranger is told apart from the other ones: pstop adds to it whose process it is.
+	for pid, stranger := range map[int]bool{60: true, 20: false, 70: false, -1: false} {
+		if _, err := validateStop(root, 40, pid, true); errors.Is(err, ErrNotDescendant) != stranger {
+			t.Errorf("pid %d: %v, ErrNotDescendant wanted: %v", pid, err, stranger)
+		}
 	}
 	for _, pid := range []int{50, 51} {
 		if _, err := validateStop(root, 40, pid, true); err != nil {

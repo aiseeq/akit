@@ -25,6 +25,10 @@ type SignalResult struct {
 	Degraded bool
 }
 
+// ErrNotDescendant reports that StopFromShell was asked for a process that is
+// not a descendant of the caller or of the shells above it.
+var ErrNotDescendant = errors.New("is not a permitted descendant")
+
 // ErrPidfdUnavailable reports that pidfd_open is unavailable in this process.
 var ErrPidfdUnavailable = errors.New("pidfd_open unavailable")
 

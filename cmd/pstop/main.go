@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -33,6 +34,8 @@ PID must identify the original process when pstop starts: a PID reused before
 then cannot be distinguished. Descendants already reparented before discovery
 or created and reparented between scans may escape; use a dedicated cgroup for
 strict tree containment. pidfd support is required.
+The refusal of a process that is not a descendant names the background task of
+Claude Code it runs in, when there is one, and who stops that task.
 
 Grace defaults to 2s, accepts 0 through 24h; signal defaults to TERM.
 A zombie is reported as already exited; a reaped PID is an error.
@@ -45,6 +48,7 @@ It is a convenience guard, not a security boundary.
 
 var stopFromShellAction = proc.StopFromShell
 var stopOwnUnitAction = proc.StopOwnUnit
+var procRoot = "/proc"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -88,6 +92,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		if result.Killed > 0 {
 			fmt.Fprintln(stdout, killedLine(pid, result.Killed, *grace))
+		}
+		if errors.Is(err, proc.ErrNotDescendant) {
+			err = refusal(procRoot, pid, err)
 		}
 		fmt.Fprintln(stderr, "pstop:", err)
 		return 1

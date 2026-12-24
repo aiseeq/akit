@@ -1,0 +1,162 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/v2/proc"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	mineSession  = "11111111-0000-4000-8000-000000000001"
+	otherSession = "22222222-0000-4000-8000-000000000002"
+)
+
+// fakeProc lays out a /proc tree: an agent (10) under a service manager (5) and processes given by the test.
+func fakeProc(t *testing.T, procs ...fakeProcess) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, p := range append([]fakeProcess{{1, 0, "systemd", ""}, {5, 1, "systemd", ""}, {10, 5, "agent", "/dev/pts/1"}}, procs...) {
+		dir := filepath.Join(root, strconv.Itoa(p.pid))
+		if err := os.MkdirAll(filepath.Join(dir, "fd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stat := fmt.Sprintf("%d (%s) S %d %d %d %s\n", p.pid, p.comm, p.ppid, p.pid, p.pid, strings.Repeat("0 ", 45))
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if p.out != "" {
+			if err := os.Symlink(p.out, filepath.Join(dir, "fd", "1")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return root
+}
+
+type fakeProcess struct {
+	pid, ppid int
+	comm, out string
+}
+
+func outputOf(session, task string) string {
+	return "/tmp/agent/project/" + session + "/tasks/" + task + ".output"
+}
+
+func TestTaskAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		procs   []fakeProcess
+		session string
+		want    []string // "" alone: no advice
+		not     []string
+	}{
+		{"own task", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", outputOf(mineSession, "b1")}}, mineSession,
+			[]string{"task b1 of this session", "TaskStop", "task_id b1", "the whole task"}, []string{"--own-unit"}},
+		{"redirected output", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
+			[]string{"task_id b1"}, nil},
+		{"deleted output file", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1") + " (deleted)"}, {77, 20, "sleep", "/tmp/log"}}, mineSession,
+			[]string{"task_id b1"}, nil},
+		{"another session", []fakeProcess{{20, 10, "bash", outputOf(otherSession, "b2")}, {77, 20, "sleep", outputOf(otherSession, "b2")}}, mineSession,
+			[]string{"task b2", "another session, " + otherSession, "leave it"}, []string{"TaskStop", "--own-unit"}},
+		{"orphan of another session", []fakeProcess{{77, 5, "sleep", outputOf(otherSession, "b2")}}, mineSession,
+			[]string{"another session, " + otherSession}, []string{"TaskStop", "--own-unit"}},
+		{"unknown caller", []fakeProcess{{20, 10, "bash", outputOf(otherSession, "b2")}, {77, 20, "sleep", "/tmp/log"}}, "",
+			[]string{"task b2 of session " + otherSession}, []string{"TaskStop", "--own-unit", "this session"}},
+		{"own orphan", []fakeProcess{{77, 5, "sleep", outputOf(mineSession, "b1")}}, mineSession,
+			[]string{"task b1 of this session", "parent has exited", "pstop --own-unit 77"}, []string{"TaskStop"}},
+		{"nested agent", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {30, 20, "agent", outputOf(mineSession, "b1")},
+			{40, 30, "bash", outputOf(otherSession, "b2")}, {77, 40, "sleep", "/tmp/log"}}, mineSession,
+			[]string{"task b2", "another session"}, []string{"TaskStop"}},
+		{"no task", []fakeProcess{{20, 10, "bash", "/dev/pts/1"}, {77, 20, "sleep", "/var/tasks/x.log"}}, mineSession, []string{""}, nil},
+		{"gone", nil, mineSession, []string{""}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := taskAdvice(fakeProc(t, tc.procs...), 77, tc.session)
+			if tc.want[0] == "" && got != "" {
+				t.Errorf("advice without a task: %q", got)
+			}
+			for _, s := range tc.want {
+				if !strings.Contains(got, s) {
+					t.Errorf("no %q in %q", s, got)
+				}
+			}
+			for _, s := range tc.not {
+				if strings.Contains(got, s) {
+					t.Errorf("%q in %q", s, got)
+				}
+			}
+		})
+	}
+}
+
+// The rule decides alone: the refusal only gets longer, and --own-unit is never tried without its flag.
+func TestRefusalNamesTheTask(t *testing.T) {
+	oldOwn, oldShell, oldRoot := stopOwnUnitAction, stopFromShellAction, procRoot
+	defer func() { stopOwnUnitAction, stopFromShellAction, procRoot = oldOwn, oldShell, oldRoot }()
+	procRoot = fakeProc(t, fakeProcess{20, 10, "bash", outputOf(otherSession, "b2")}, fakeProcess{77, 20, "sleep", "/tmp/log"})
+	t.Setenv("CLAUDE_CODE_SESSION_ID", mineSession)
+	stopOwnUnitAction = func(int, time.Duration, unix.Signal) (proc.StopResult, error) {
+		t.Error("--own-unit tried without the flag")
+		return proc.StopResult{}, nil
+	}
+	notDescendant := fmt.Errorf("PID 77 %w", proc.ErrNotDescendant)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{notDescendant, "pstop: PID 77 is not a permitted descendant; it belongs to background task b2 of another session, " + otherSession + ": leave it to that session\n"},
+		{fmt.Errorf("signal 77: %w", unix.EPERM), "pstop: signal 77: operation not permitted\n"},
+	} {
+		stopFromShellAction = func(int, time.Duration, unix.Signal) (proc.StopResult, error) { return proc.StopResult{}, tc.err }
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"77"}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.String() != tc.want {
+			t.Errorf("run = %d, stdout %q, stderr %q, want %q", code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+}
+
+// A process whose output cannot be read is not passed off as one without a task.
+func TestTaskAdviceSaysWhenItCannotTell(t *testing.T) {
+	root := fakeProc(t, fakeProcess{20, 10, "bash", "/dev/pts/1"}, fakeProcess{77, 20, "sleep", ""})
+	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil { // not a link: readlink fails
+		t.Fatal(err)
+	}
+	if got := taskAdvice(root, 77, mineSession); !strings.Contains(got, "unknown: output of PID 77: ") {
+		t.Errorf("advice = %q", got)
+	}
+	root = fakeProc(t, fakeProcess{20, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{77, 20, "sleep", ""})
+	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := taskAdvice(root, 77, mineSession); !strings.Contains(got, "task_id b1") {
+		t.Errorf("the shell above tells the task, advice = %q", got)
+	}
+}
+
+func TestOwnSessionFallsBackToOwnTask(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	self := os.Getpid()
+	root := fakeProc(t, fakeProcess{self, 10, "bash", outputOf(mineSession, "b1")})
+	if got, err := ownSession(root); err != nil || got != mineSession {
+		t.Errorf("session = %q, %v", got, err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", otherSession)
+	if got, err := ownSession(root); err != nil || got != otherSession {
+		t.Errorf("session from the environment = %q, %v", got, err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	root = fakeProc(t, fakeProcess{self, 10, "bash", "/dev/pts/1"}, fakeProcess{20, 10, "bash", outputOf(otherSession, "b2")}, fakeProcess{77, 20, "sleep", ""})
+	if got := refusal(root, 77, proc.ErrNotDescendant); !errors.Is(got, proc.ErrNotDescendant) || !strings.Contains(got.Error(), "of session "+otherSession) ||
+		!strings.Contains(got.Error(), "own session is unknown") || strings.Contains(got.Error(), "TaskStop") {
+		t.Errorf("unknown caller: %v", got)
+	}
+}

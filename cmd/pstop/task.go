@@ -1,0 +1,110 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/aiseeq/akit/v2/proc"
+)
+
+// agentTask is a shell call of Claude Code, told by the file the shell writes to: …/SESSION/tasks/ID.output.
+type agentTask struct{ session, id string }
+
+var errNoTask = errors.New("no background task")
+
+// taskAdvice completes the refusal for a process that is not a descendant: which background task it runs in and who
+// stops that task. It is "" when the process runs in none. session is the caller's own, "" when unknown.
+func taskAdvice(root string, pid int, session string) string {
+	task, orphan, err := findTask(root, pid)
+	switch {
+	case errors.Is(err, errNoTask):
+		return ""
+	case err != nil:
+		return fmt.Sprintf("whether it belongs to a background task is unknown: %v", err)
+	case session == "":
+		return fmt.Sprintf("it belongs to background task %s of session %s, which is the one to stop it", task.id, task.session)
+	case task.session != session:
+		return fmt.Sprintf("it belongs to background task %s of another session, %s: leave it to that session", task.id, task.session)
+	case orphan:
+		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: pstop --own-unit %d is the mode for such a process", task.id, pid)
+	}
+	return fmt.Sprintf("it belongs to background task %s of this session: the TaskStop tool with task_id %s stops it, the whole task and not this process alone", task.id, task.id)
+}
+
+// findTask looks for the task in the process and in its ancestors below the service manager: a process with
+// redirected output is told by the shell above it. orphan reports that nothing of the task is left above the process
+// but a service manager, so there is no task to stop any more. Without a task the error is errNoTask, or why some
+// process of the chain could not be asked.
+func findTask(root string, pid int) (task agentTask, orphan bool, err error) {
+	err = errNoTask
+	top := false // the previous process of the walk belongs to the task
+	for p, depth := pid, 0; depth < 64; depth++ {
+		s, statErr := proc.ReadStat(root, p)
+		if statErr != nil {
+			if err != nil && !errors.Is(statErr, os.ErrNotExist) {
+				err = statErr
+			}
+			return task, false, err
+		}
+		if p <= 1 || strings.EqualFold(s.Comm, "systemd") {
+			return task, err == nil && top, err
+		}
+		t, taskErr := taskOutput(root, p)
+		top = taskErr == nil && (err != nil || t == task)
+		switch {
+		case top:
+			task, err = t, nil
+		case errors.Is(err, errNoTask) && taskErr != nil && !errors.Is(taskErr, errNoTask):
+			err = taskErr
+		}
+		p = s.Ppid
+	}
+	return task, false, err
+}
+
+// taskOutput tells the task by the file the process writes its output to.
+func taskOutput(root string, pid int) (agentTask, error) {
+	path, err := os.Readlink(filepath.Join(root, strconv.Itoa(pid), "fd", "1"))
+	if errors.Is(err, os.ErrNotExist) {
+		return agentTask{}, errNoTask // the output is closed or the process has ended
+	}
+	if err != nil {
+		return agentTask{}, fmt.Errorf("output of PID %d: %w", pid, err)
+	}
+	dir, name := filepath.Split(strings.TrimSuffix(path, " (deleted)"))
+	id, ok := strings.CutSuffix(name, ".output")
+	dir = filepath.Clean(dir)
+	if !ok || id == "" || filepath.Base(dir) != "tasks" {
+		return agentTask{}, errNoTask
+	}
+	return agentTask{session: filepath.Base(filepath.Dir(dir)), id: id}, nil
+}
+
+// ownSession is the session of the caller: from the environment, or from the task the caller itself runs in.
+func ownSession(root string) (string, error) {
+	if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
+		return s, nil
+	}
+	task, _, err := findTask(root, os.Getpid())
+	if err != nil {
+		return "", fmt.Errorf("own session is unknown: %w", err)
+	}
+	return task.session, nil
+}
+
+// refusal adds the advice to the error of a process that is not a descendant.
+func refusal(root string, pid int, notDescendant error) error {
+	session, sessionErr := ownSession(root)
+	advice := taskAdvice(root, pid, session)
+	switch {
+	case advice == "":
+		return notDescendant
+	case sessionErr != nil:
+		return fmt.Errorf("%w; %s (%w)", notDescendant, advice, sessionErr)
+	}
+	return fmt.Errorf("%w; %s", notDescendant, advice)
+}

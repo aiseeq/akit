@@ -338,7 +338,7 @@ func validateStop(root string, self, pid int, shells bool) (Stat, error) {
 		}
 		p = s.Ppid
 	}
-	return Stat{}, fmt.Errorf("PID %d is not a permitted descendant", pid)
+	return Stat{}, fmt.Errorf("PID %d %w", pid, ErrNotDescendant)
 }
 
 type trackedProcess struct {
