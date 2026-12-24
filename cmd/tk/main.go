@@ -2469,13 +2469,6 @@ func loadCachedTasks(dir string) ([]task, error) {
 			return loadTasks(dir, true)
 		}
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read task directory %s: %w", dir, err)
-	}
 	cachePath, _, err := parseCachePathFor(dir, dir)
 	if err != nil { //nolint:silent-error-handling // An unavailable optional cache path leaves ordinary ticket parsing available.
 		return loadTasks(dir, true)
@@ -2486,26 +2479,27 @@ func loadCachedTasks(dir string) ([]task, error) {
 	}
 	cache, previous := readParseCacheEntries(cachePath, binary)
 	_ = maintainParseCache(cachePath, parseCacheNow()) //nolint:ignored-error // Cache upkeep is optional: its failure does not change the answer of the command.
-	var tasks []task
 	seen := make(map[string]bool)
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+	tasks, err := readFolder(dir, func(entries []os.DirEntry) ([]task, error) {
+		clear(seen)
+		var tasks []task
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			cached, err := loadCachedTaskFromEntries(path, true, cache)
+			if err != nil {
+				return nil, err
+			}
+			key, err := filepath.Abs(path)
+			if err != nil {
+				return nil, fmt.Errorf("resolve ticket cache key: %w", err)
+			}
+			seen[key] = true
+			tasks = append(tasks, cached)
 		}
-		if _, ok := parseTaskName(entry.Name()); !ok {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		cached, err := loadCachedTaskFromEntries(path, true, cache)
-		if err != nil {
-			return nil, err
-		}
-		key, err := filepath.Abs(path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve ticket cache key: %w", err)
-		}
-		seen[key] = true
-		tasks = append(tasks, cached)
+		return tasks, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil { //nolint:silent-error-handling // Ticket data is complete; only stale-entry pruning needs an absolute directory.
@@ -2528,22 +2522,50 @@ func load(dir string) ([]task, error) {
 }
 
 func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
-	es, e := os.ReadDir(dir)
-	if errors.Is(e, os.ErrNotExist) {
-		return nil, nil
+	return readFolder(dir, func(entries []os.DirEntry) ([]task, error) {
+		return parseTasks(dir, entries, tolerateUnknownStatus)
+	})
+}
+
+const folderReads = 20
+
+// readFolder gives read the tickets of a folder. Readers do not take its lock, so another tk may rename or archive a
+// ticket after the listing: it would be missing or fail to open. While the names change, the folder is read again.
+func readFolder(dir string, read func([]os.DirEntry) ([]task, error)) ([]task, error) {
+	entries, err := ticketEntries(dir)
+	for left := folderReads; ; left-- {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		tasks, readErr := read(entries)
+		before := entries
+		entries, err = ticketEntries(dir)
+		same := err == nil && slices.EqualFunc(before, entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
+		if !same && left > 1 {
+			continue
+		}
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, errors.New(readErr.Error()) // a link to nothing: callers take ErrNotExist for "no such ticket"
+		}
+		return tasks, readErr
 	}
-	if e != nil {
-		return nil, e
-	}
+}
+
+func ticketEntries(dir string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(dir)
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		_, ok := parseTaskName(entry.Name())
+		return !ok || entry.IsDir()
+	}), err
+}
+
+func parseTasks(dir string, entries []os.DirEntry, tolerateUnknownStatus bool) ([]task, error) {
 	var ts []task
-	for _, en := range es {
-		if en.IsDir() {
-			continue
-		}
-		name, ok := parseTaskName(en.Name())
-		if !ok {
-			continue
-		}
+	for _, en := range entries {
+		name, _ := parseTaskName(en.Name())
 		p := filepath.Join(dir, en.Name())
 		b, e := os.ReadFile(p)
 		if e != nil {
@@ -5522,7 +5544,7 @@ func waitTriggersErr(t task) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
-		if !exists {
+		if !exists || sameTicket(taskProject(linked.path), linked.slug, project, t.slug) { // its own name holds no wait
 			continue
 		}
 		if !taskstate.ClosedStatus(linked.status) {
@@ -5594,21 +5616,28 @@ func waitAndCloseStamps(body string) (waited, closed string) {
 	return waited, closed
 }
 
+// journalSection is the text of the journal. A ticket may have more than one, as when the text it was given has its
+// own: tk writes to the last, so the readers take them all.
 func journalSection(body string) string {
+	var sections []string
 	start, offset := -1, 0
 	for line, code := range taskstate.Lines(body) {
 		next := min(offset+len(line)+1, len(body))
-		if line == "## Журнал" && !code {
-			start = next
-		} else if start >= 0 && taskstate.IsHeading(line) {
-			return body[start:offset]
+		if !code && taskstate.IsHeading(line) {
+			if start >= 0 {
+				sections = append(sections, body[start:offset])
+			}
+			start = -1
+			if line == "## Журнал" {
+				start = next
+			}
 		}
 		offset = next
 	}
-	if start < 0 {
-		return ""
+	if start >= 0 {
+		sections = append(sections, body[start:])
 	}
-	return body[start:]
+	return strings.Join(sections, "")
 }
 
 func closedAfterWait(linked, waiting *task) bool {
@@ -5976,6 +6005,7 @@ func readWaitEntries(dir string) ([]os.DirEntry, error) {
 
 func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, error) {
 	var matches []*task
+	asked, full := parseTaskName(strings.TrimSuffix(id, ".md") + ".md")
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -5983,7 +6013,9 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 		name := entry.Name()
 		parsed, validName := parseTaskName(name)
 		base := strings.TrimSuffix(name, ".md")
-		wanted := strings.EqualFold(base, id) || validName && strings.EqualFold(parsed.slug, strings.TrimSuffix(id, ".md"))
+		// tk renames a ticket only to a new priority or difficulty, so its earlier id differs in them alone.
+		renamed := full && asked.date == parsed.date && asked.clock == parsed.clock && asked.slug == parsed.slug
+		wanted := strings.EqualFold(base, id) || validName && (renamed || strings.EqualFold(parsed.slug, strings.TrimSuffix(id, ".md")))
 		if !wanted {
 			continue
 		}
@@ -6322,13 +6354,7 @@ func writeListJSON(root string, ts []task, labels map[string]string, loadedByPro
 		if _, ok := projects[project]; ok {
 			continue
 		}
-		projectKey := filepath.Clean(project)
-		if o.root != "" {
-			projectKey = filepath.Clean(taskProject(t.path))
-		} else if o.mainRoot != "" {
-			projectKey = filepath.Clean(o.mainRoot)
-		}
-		projects[project] = loadedByProject[projectKey]
+		projects[project] = loadedByProject[filepath.Clean(taskProject(t.path))] // in a worktree, its own tickets
 	}
 	for project, loaded := range projects {
 		state := takes.project(project, errout)

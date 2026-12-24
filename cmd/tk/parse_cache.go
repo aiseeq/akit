@@ -297,17 +297,9 @@ func cacheTooFresh(info os.FileInfo, written int64) bool {
 
 // lastChangeStamp is the one reader of the last change, so a ticket shows the same one from the cache and from its file.
 func lastChangeStamp(body string) string {
-	inJournal := false
 	last := ""
-	for line, code := range taskstate.Lines(body) {
-		if line == "## Журнал" && !code {
-			inJournal = true
-			continue
-		}
-		if inJournal && taskstate.IsHeading(line) {
-			break
-		}
-		if !inJournal || !strings.HasPrefix(line, "- ") {
+	for line := range strings.SplitSeq(journalSection(body), "\n") {
+		if !strings.HasPrefix(line, "- ") {
 			continue
 		}
 		stamp, _ := journalHead(line)

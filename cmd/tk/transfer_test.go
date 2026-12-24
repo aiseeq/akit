@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
@@ -79,6 +80,54 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 	gotCalls, _ = os.ReadFile(marker)
 	if strings.Count(string(gotCalls), "sample|") != 1 {
 		t.Fatalf("transfer command called repeatedly: %q", gotCalls)
+	}
+}
+
+// A transfer cut between the record and the removal of the ticket is finished by its repeat, not made anew.
+func TestTransferIsNotRepeatedForARecordedTicket(t *testing.T) {
+	const stem = "20261104-1200-MED-DO-task"
+	for _, tc := range []struct {
+		name    string
+		changed time.Duration // from the transfer
+		removed bool
+	}{
+		{"as transferred", -time.Hour, true},
+		{"changed since", time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			project := filepath.Join(home, "git", "sample")
+			dir := filepath.Join(project, "docs", "tasks")
+			docsFolderDirs(t, dir)
+			calls := filepath.Join(home, "calls")
+			t.Setenv("TRANSFER_MARKER", calls)
+			script := "#!/bin/sh\necho call >> \"$TRANSFER_MARKER\"\nprintf '%s' '{\"key\":\"EXT-8\",\"url\":\"https://example.test/EXT-8\"}'\n"
+			if err := os.WriteFile(filepath.Join(home, "git", ".tk-transfer"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Date(2026, 11, 5, 10, 0, 0, 0, time.Local)
+			if err := appendTransferRecord(dir, transferRecord{At: at.Format(time.RFC3339), Slug: "task", Stem: stem, Key: "EXT-7", URL: "https://example.test/EXT-7"}); err != nil {
+				t.Fatal(err)
+			}
+			path := writeRunMainTask(t, dir, stem+".md", "# Task\n\nСтатус: открыт\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-11-05 09:00 note — tester: text\n")
+			if err := os.Chtimes(path, at, at.Add(tc.changed)); err != nil {
+				t.Fatal(err)
+			}
+			o := options{cmd: "transfer", id: "task", estimate: "1h", baseRoot: project, mainRoot: project, by: "tester"}
+			var out, errOut bytes.Buffer
+			code := runLockedCommand(project, dir, o, &out, &errOut)
+			if _, err := os.Stat(calls); !os.IsNotExist(err) {
+				t.Errorf("the ticket was transferred twice: %v", err)
+			}
+			_, err := os.Stat(path)
+			if tc.removed && (code != 0 || !os.IsNotExist(err) || !strings.Contains(out.String(), "уже перенесён: EXT-7")) {
+				t.Errorf("code %d, ticket %v, out %q err %q", code, err, out.String(), errOut.String())
+			}
+			if !tc.removed && (code == 0 || err != nil || !strings.Contains(errOut.String(), "EXT-7")) {
+				t.Errorf("code %d, ticket %v, out %q err %q", code, err, out.String(), errOut.String())
+			}
+		})
 	}
 }
 

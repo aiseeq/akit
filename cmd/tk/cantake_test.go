@@ -454,6 +454,33 @@ func TestCanTakeInAWorktreeWithItsOwnTicketsIsOfTheMainProject(t *testing.T) {
 	}
 }
 
+// ls of a worktree ranks the tickets of that worktree, the ones its next gives.
+func TestAWorktreeWithItsOwnTicketsRanksThem(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "git", "tracked")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitInTest(t, project, "init", "-q", "-b", "main")
+	writeTakeTicket(t, filepath.Dir(project), takeCase{project: "tracked", file: "20261101-1000-HIGH-DO-subject.md", status: "открыт"})
+	gitInTest(t, project, "add", "-A")
+	gitInTest(t, project, "commit", "-q", "-m", "init")
+	worktree := filepath.Join(home, "trees", "feature")
+	gitInTest(t, project, "worktree", "add", "-q", "-b", "feature", worktree)
+	for _, dir := range []string{project, worktree} {
+		if code, out, errOut := tkIn(t, dir, "tracked-master", "next"); code != 0 || !strings.Contains(out, "subject") {
+			t.Fatalf("next in %s: %d %q %q", dir, code, out, errOut)
+		}
+		if code, out, errOut := tkIn(t, dir, "tracked-master", "ls", "--json"); code != 0 || !strings.Contains(out, `"next_rank":1`) {
+			t.Errorf("ls in %s: %d %s %s", dir, code, out, errOut)
+		}
+	}
+}
+
 func TestCanTakeBadNameRowStillMatchesWorkOfTheFolderMaster(t *testing.T) {
 	home, base, _ := takeSetup(t)
 	writeNames(t, home, "~/git/startedbymaster\n")
