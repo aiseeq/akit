@@ -39,7 +39,9 @@ func init() {
 		time.Sleep(lifetime)
 		os.Exit(1)
 	}()
-	_, _, err := unix.RawSyscall(unix.SYS_EXIT, 0, 0, 0)
+	// Not RawSyscall: that one would keep the only P of GOMAXPROCS=1, and the
+	// lifetime would never end.
+	_, _, err := unix.Syscall(unix.SYS_EXIT, 0, 0, 0)
 	panic(err)
 }
 

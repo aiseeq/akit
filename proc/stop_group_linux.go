@@ -176,7 +176,8 @@ func commandMembership(chain []processIdentity, pid, leader, pgid int) bool {
 
 func drainCommandTargets(root string, self, leader int, signaledTargets map[int]signalMark, failures *stopFailures) int {
 	killed, emptyScans := 0, 0
-	deadline := time.Now().Add(500 * time.Millisecond)
+	const limit = 500 * time.Millisecond
+	deadline := time.Now().Add(limit)
 	for signaledTargets[leader].sig != 0 && time.Now().Before(deadline) {
 		stat, err := ReadStat(root, leader)
 		if Gone(err) || err == nil && stat.Ended() {
@@ -188,6 +189,9 @@ func drainCommandTargets(root string, self, leader int, signaledTargets map[int]
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	// A leader slow to end, as one with many threads on a busy machine, must not
+	// use up the time of the scans.
+	deadline = time.Now().Add(limit)
 	for time.Now().Before(deadline) && emptyScans < 3 {
 		targets, err := discoverCommandTargets(root, self, leader)
 		if err != nil {
