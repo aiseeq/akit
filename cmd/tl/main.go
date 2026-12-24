@@ -213,7 +213,7 @@ var valueFlags = []string{"--role", "--since", "--until", "--gap", "--key-gap", 
 
 var machineHelp = func() clihelp.Help {
 	flags := append(strings.Fields("-h --help --help-json --all --codex --codex-ext --no-subagents --subagents --usage --open-questions --worktime --workweek --version --wait-all --json"), valueFlags...)
-	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage or no such session, 3 too few events for the percentile of a wait, 4 read or write error.")
+	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage, no such session or a refusal of the database, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
 		ValueFlags: []string{"--to"}, Rest: "args", Desc: "write a session, a subagent or a codex rollout back from the database; --list prints what it holds", NoDashdash: true})

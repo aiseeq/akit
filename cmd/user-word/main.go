@@ -43,10 +43,10 @@ FRAGMENT matches ignoring case, ё/е and line breaks or runs of spaces.
 User lines: typed or queued by the human, and answers in a question dialog.
 Question dialog searches match only the human's answer; the question is shown
 as context. A brief marker zone may follow its date or clock: CET, CEST, UTC,
-GMT, Z, UTC+H (any case, optional parentheses and trailing punctuation), or a
-named zone such as Europe/Berlin (any case). Other abbreviations, such as MSK, EST
-or «мск», and «по Москве» are refused as an unknown zone. Other text after the
-clock is ignored, so the quote is searched in the default timezone. For a marker
+GMT, Z, UTC+H (any case, optional parentheses and trailing punctuation). After a
+clock, «мск», «по Москве» and common uppercase abbreviations (MSK, EST) are refused
+as an unknown zone. Anything else, Europe/Berlin too, is ignored and the quote is
+searched in the default timezone. For a marker
 without a clock, not found says when its day has no transcript records.
 Two-digit marker years use the usual 00–68 and 69–99 year ranges.
 Transcripts are read from the loader database, as by tl: a failing database reads the

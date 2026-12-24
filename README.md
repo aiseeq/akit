@@ -503,11 +503,10 @@ may follow the date or clock: `CET` and `CEST` mean UTC offsets +1 and +2;
 `UTC`, `GMT`, and `Z` mean UTC, with an offset such as `UTC+3` or `GMT-2:30`;
 all forms accept any case, optional parentheses and trailing punctuation. A zone
 without a clock sets the timezone for the whole day. A clock followed by a zone
-uses it. Known named zones, such as `Europe/Berlin`, are accepted in any case;
-other abbreviations, such as `MSK`, `EST` or `мск`, and `по Москве` are refused
-as an unknown zone. Other text after the clock is ignored, so the quote is
-searched in the default timezone. For a marker without a clock, not found says
-when its day has no transcript records. A year after the day (`31.10.2025` or `31.10.25`) is
+uses it. After a clock, `мск`, `по Москве` and common uppercase abbreviations
+(`MSK`, `EST`) are refused as an unknown zone. Anything else, `Europe/Berlin`
+too, is ignored and the quote is searched in the default timezone. For a marker
+without a clock, not found says when its day has no transcript records. A year after the day (`31.10.2025` or `31.10.25`) is
 used; two-digit years follow Go's 00–68 = 2000–2068 and 69–99 = 1969–1999 rule.
 Several consecutive quotes after one marker are checked separately. The quote
 matches whole words; `…` and `[…]` mark omitted text between ordered pieces. More
