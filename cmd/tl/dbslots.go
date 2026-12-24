@@ -138,12 +138,25 @@ func withDBTimeout(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, dbTimeoutKey{}, d)
 }
 
+type longReadKey struct{}
+
+// longReadThreads is what a query of a long read gets where a slot has fewer: such reads are rare, and one waits for
+// the answer for tens of seconds.
+const longReadThreads = 8
+
+func withLongRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, longReadKey{}, true)
+}
+
 func (s *dbSlots) admit(ctx context.Context, params url.Values) (context.Context, func(), error) {
 	f, err := s.acquire(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	limit := max(1, runtime.NumCPU()/s.count)
+	if ctx.Value(longReadKey{}) != nil {
+		limit = max(limit, min(longReadThreads, runtime.NumCPU()))
+	}
 	if n, err := strconv.Atoi(params.Get("max_threads")); err != nil || n < 1 || n > limit {
 		params.Set("max_threads", strconv.Itoa(limit)) // a query may ask for fewer threads, not for more
 	}

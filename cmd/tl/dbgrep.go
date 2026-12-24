@@ -144,18 +144,20 @@ func likeEscape(s string) string {
 }
 
 // rawCondition is --raw over the raw lines: match (RE2, the syntax and case folding of Go's regexp) after a
-// case-insensitive search of the literals every match has.
+// case-insensitive search of the needles every match has.
 func rawCondition(pattern string) (string, map[string]string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	parsed, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 	if err != nil {
 		return "", nil, fmt.Errorf("--raw: %w", err)
 	}
 	params := map[string]string{"raw": chString("(?i)" + pattern)}
 	var conds []string
-	for i, group := range requiredLiterals(parsed) {
-		name := fmt.Sprintf("rawlit%d", i)
-		params[name] = chStrings(group)
-		conds = append(conds, fmt.Sprintf("multiSearchAnyCaseInsensitiveUTF8(raw, {%s:Array(String)})", name))
+	if !strings.ContainsAny(pattern, rawOtherForms) {
+		for i, needles := range rawSearches(parsed) {
+			name := fmt.Sprintf("rawlit%d", i)
+			params[name] = chStrings(needles)
+			conds = append(conds, fmt.Sprintf("multiSearchAnyCaseInsensitiveUTF8(raw, {%s:Array(String)})", name))
+		}
 	}
 	conds = append(conds, "match(raw, {raw:String})")
 	return strings.Join(conds, " AND "), params, nil

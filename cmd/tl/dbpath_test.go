@@ -730,9 +730,7 @@ func (s *fakeCH) rawMatch(q url.Values, f *chFile, line int) bool {
 	param := func(name string) string { return q.Get("param_" + name) }
 	raw := f.raw[line-1]
 	for i := 0; param(fmt.Sprintf("rawlit%d", i)) != ""; i++ {
-		if !slices.ContainsFunc(chArray(param(fmt.Sprintf("rawlit%d", i))), func(lit string) bool {
-			return strings.Contains(strings.ToLower(raw), strings.ToLower(lit))
-		}) {
+		if !passesSearches(raw, [][]string{chArray(param(fmt.Sprintf("rawlit%d", i)))}) {
 			return false
 		}
 	}
@@ -1287,10 +1285,13 @@ func TestRawLinesSQL(t *testing.T) {
 		t.Fatalf("raw lines = %+v, %v", got, err)
 	}
 	const want = "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " +
-		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})" +
+		"multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND match(raw, {raw:String})" +
 		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0)) GROUP BY file_id FORMAT TabSeparated"
 	if sql != want {
 		t.Errorf("raw lines SQL:\n got %s\nwant %s", sql, want)
+	}
+	if got, want := chArray(params.Get("param_rawlit0")), []string{`"model": "x`, `"model":"x`}; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("raw lines needles %q, want %q", got, want)
 	}
 	if params.Get("param_files") != "[11,12]" || params.Get("max_block_size") != "1024" || params.Get("max_threads") != strconv.Itoa(max(1, runtime.NumCPU()/defaultDBSlots)) {
 		t.Errorf("raw lines params: %v", params)
@@ -1310,6 +1311,9 @@ func TestRawLinesInPasses(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		files := r.URL.Query().Get("param_files")
 		passes = append(passes, files+r.URL.Query().Get("param_file_lines"))
+		if got, want := r.URL.Query().Get("max_threads"), max(runtime.NumCPU()/defaultDBSlots, min(longReadThreads, runtime.NumCPU())); got != strconv.Itoa(want) {
+			t.Errorf("a pass of several runs on %s threads, want %d", got, want)
+		}
 		for _, id := range chArray(files) {
 			_, _ = io.WriteString(w, id+"\t[1]\n")
 		}

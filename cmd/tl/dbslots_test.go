@@ -511,6 +511,22 @@ func TestDBSlotSlowBody(t *testing.T) {
 	})
 }
 
+func TestDBSlotsAdmitGivesLongReadsMoreThreads(t *testing.T) {
+	cpus := runtime.NumCPU()
+	for count, want := range map[int]int{1: cpus, 2 * cpus: min(longReadThreads, cpus)} {
+		s := &dbSlots{dir: t.TempDir(), count: count}
+		params := url.Values{}
+		_, release, err := s.admit(withLongRead(t.Context()), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if got := params.Get("max_threads"); got != strconv.Itoa(want) {
+			t.Errorf("%d slots: max_threads = %s, want %d", count, got, want)
+		}
+	}
+}
+
 func TestDBSlotsAdmitKeepsFewerThreads(t *testing.T) {
 	limit := strconv.Itoa(runtime.NumCPU())
 	for asked, want := range map[string]string{"": limit, "1": "1", "0": limit, "x": limit, "100000": limit} {

@@ -910,10 +910,14 @@ func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))" +
 		" GROUP BY file_id"
 	var tsv strings.Builder
-	for _, ids := range rawPasses(inDB) {
+	passes, ctx := rawPasses(inDB), d.ctx
+	if len(passes) > 1 {
+		ctx = withLongRead(ctx)
+	}
+	for _, ids := range passes {
 		params["files"] = chUints(ids)
 		params["file_lines"] = chUints(d.snapshotLineParams(ids, false))
-		rows, err := d.query(chQuery{Name: "raw-lines", SQL: sql, Params: params, Settings: rawSettings})
+		rows, err := d.queryIn(ctx, chQuery{Name: "raw-lines", SQL: sql, Params: params, Settings: rawSettings})
 		if err != nil {
 			return nil, err
 		}

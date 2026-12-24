@@ -1,0 +1,295 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"regexp"
+	"regexp/syntax"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode"
+)
+
+// serverFold is the case the search of the server is known to fold: ASCII and Cyrillic. Other letters are left as they
+// are, though it folds many of them, so that a test does not rely on it.
+func serverFold(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r <= unicode.MaxASCII || 'Ѐ' <= r && r <= 'џ' {
+			return unicode.ToLower(r)
+		}
+		return r
+	}, s)
+}
+
+func serverFindsAny(raw string, needles []string) bool {
+	raw = serverFold(raw)
+	return slices.ContainsFunc(needles, func(needle string) bool { return strings.Contains(raw, serverFold(needle)) })
+}
+
+func passesSearches(raw string, searches [][]string) bool {
+	return !slices.ContainsFunc(searches, func(needles []string) bool { return !serverFindsAny(raw, needles) })
+}
+
+func searchesOf(t *testing.T, pattern string) [][]string {
+	t.Helper()
+	re, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
+	if err != nil {
+		t.Fatalf("%q: %v", pattern, err)
+	}
+	return rawSearches(re)
+}
+
+func TestRawSearches(t *testing.T) {
+	long := strings.Repeat("a", 3*rawMaxRunes)
+	var words []string
+	for i := range rawMaxNeedles + 1 {
+		words = append(words, string(rune('a'+i))+"-word")
+	}
+	tests := []struct {
+		name, pattern string
+		want          [][]string
+	}{
+		{"punctuation stays in the text", `"name":"agent"`, [][]string{{`"name":"agent"`}}},
+		{"an escaped quote is searched as written", `\\"id\\":7`, [][]string{{`\"id\":7`}}},
+		{"an escaped letter is searched as written", `\\u043f\\u0430`, [][]string{{`\u043f\u0430`}}},
+		{"angle brackets and an ampersand", `<a&b>`, [][]string{{`<a&b>`}}},
+		{"branches make one group", `❓|"id":|<b>`, [][]string{{`❓`, `"id":`, `<b>`}}},
+		{"branches inside a text", `"name":"(bar|main)"`, [][]string{{`"name":"bar"`, `"name":"main"`}}},
+		{"an empty branch in the middle", `ab(cd|)ef`, [][]string{{`abef`, `abcdef`}}},
+		{"an empty branch", `name|`, nil},
+		{"an empty pattern", ``, nil},
+		{"a branch without a text", `name|\d+`, nil},
+		{"a branch with an optional text alone", `name|(id)?`, nil},
+		{"the best text of a branch", `"id".*"number"|<name>\d+</b>`, [][]string{{`"number"`, `<name>`}}},
+		{"a small class", `a[bc]d`, [][]string{{`abd`, `acd`}}},
+		{"a class of the cases of one letter", `n[Oo]`, [][]string{{`no`}}},
+		{"a large class cuts", `name[0-9]:id`, [][]string{{`name`}, {`:id`}}},
+		{"a negated class cuts", `"name":"[^"]*","id"`, [][]string{{`"name":"`}, {`","id"`}}},
+		{"any character cuts", `name.id`, [][]string{{`name`}, {`id`}}},
+		{"an optional character", `"id": ?7`, [][]string{{`"id":7`, `"id": 7`}}},
+		{"an optional end adds nothing", `name(:id)?`, [][]string{{`name`}}},
+		{"an optional part without a text cuts", `name(\d+x)?:id`, [][]string{{`name`}, {`:id`}}},
+		{"a star needs nothing", `(name)*`, nil},
+		{"a star cuts", `ab(cd)*ef`, [][]string{{`ab`}, {`ef`}}},
+		{"one letter is in every line", `a.*bc`, [][]string{{`bc`}}},
+		{"a repeat joins both neighbours", `<(ab)+>`, [][]string{{`<ab`}, {`ab>`}}},
+		{"a repeat of an inexact part", `(\dname)+`, [][]string{{`name`}}},
+		{"a counted repeat", `<a{2,3}>`, [][]string{{`<aa>`, `<aaa>`}}},
+		{"a counted repeat from zero", `<(name){0,2}>`, [][]string{{`<>`, `<name>`, `<namename>`}}},
+		{"anchors and word boundaries", `^\bname\b:\Bid$`, [][]string{{`name:id`}}},
+		{"an anchor alone", `^|\b$`, nil},
+		{"flags inside the pattern", `(?i)NAME(?-i:ID)`, [][]string{{`nameid`}}},
+		{"quoted text", `\Qa.b*\E`, [][]string{{`a.b*`}}},
+		{"other letters cut a needle", `слово été`, [][]string{{`слово `}}},
+		{"other letters alone", `né`, nil},
+		{"a rune without case", `İ`, [][]string{{"İ"}}},
+		{"broken bytes have no text", `name\x{FFFD}`, nil},
+		{"a long text is cut", long, [][]string{{long[:rawMaxRunes]}}},
+		{"as many needles as pay", strings.Join(words[1:], "|"), [][]string{words[1:]}},
+		{"too many needles", strings.Join(words, "|"), nil},
+		{"too many texts to join", `name (id|to|at|in|of):`, [][]string{{`name `}, {`id`, `to`, `at`, `in`, `of`}}},
+		{"letters with rare forms stay in a needle", `task|Ответ`, [][]string{{`task`, `ответ`}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := searchesOf(t, tt.pattern)
+			if !slices.EqualFunc(got, tt.want, func(a, b []string) bool {
+				return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+			}) {
+				t.Errorf("%s: needles %q, want %q", tt.pattern, got, tt.want)
+			}
+		})
+	}
+	for pattern, want := range map[string]string{
+		`us.*id`: "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND match(raw, {raw:String})",
+		`uſ.*id`: "match(raw, {raw:String})", // the needle "us" would lose the very spelling asked for
+	} {
+		if cond, _, err := rawCondition(pattern); err != nil || cond != want {
+			t.Errorf("%s: condition %s, %v, want %s", pattern, cond, err, want)
+		}
+	}
+	if _, _, err := rawCondition(`a(`); err == nil {
+		t.Error("a broken pattern gives no error")
+	}
+}
+
+// patternGen makes random patterns and, for each, lines of JSON most of which hold a match.
+type patternGen struct{ *rand.Rand }
+
+var patternTexts = []string{`"type"`, `"skill":"`, `\\"`, `\\u043f`, `\\n`, `<b>`, `&`, `ok`, `Task`, `слово`, `Ответ:`, `❓`, `é`, `σ`, `ß`, `-`, `\.`, `7`, `a`, `K`, `s`, ` `}
+
+func (g patternGen) pattern(depth int) string {
+	pick := func(list ...string) string { return list[g.IntN(len(list))] }
+	if depth == 0 || g.IntN(4) == 0 {
+		if g.IntN(4) > 0 {
+			return pick(patternTexts...)
+		}
+		return pick(`.`, `.*`, `\d`, `\w+`, `[^"]*`, `[ab]`, `[А-я]`, `[sk]`, `[^a-z]`, `\b`, `\B`, `^`, `$`, `\s?`, `\x{FFFD}`, `[:,]`, `(?-i:Ok)`, `\pL`)
+	}
+	sub := func() string { return g.pattern(depth - 1) }
+	switch g.IntN(8) {
+	case 0:
+		return "(" + sub() + "|" + sub() + ")"
+	case 1:
+		return "(" + sub() + "|" + sub() + "|" + pick("", sub()) + ")"
+	case 2:
+		return "(" + sub() + ")" + pick("?", "*", "+", "??", "+?", "{2}", "{0,2}", "{1,}", "{1,3}")
+	case 3:
+		return "(?:" + sub() + ")"
+	default:
+		return sub() + sub()
+	}
+}
+
+// sample is a text the regexp matches, anchors and boundaries aside, each rune in a random form of its case.
+func (g patternGen) sample(re *syntax.Regexp) string {
+	switch re.Op {
+	case syntax.OpLiteral:
+		var b strings.Builder
+		for _, r := range re.Rune {
+			for range g.IntN(4) {
+				if re.Flags&syntax.FoldCase != 0 {
+					r = unicode.SimpleFold(r)
+				}
+			}
+			b.WriteRune(r)
+		}
+		return b.String()
+	case syntax.OpCharClass:
+		i := 2 * g.IntN(len(re.Rune)/2)
+		return string(re.Rune[i] + rune(g.IntN(int(min(re.Rune[i+1]-re.Rune[i], 40))+1)))
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return []string{"x", `"`, "ы", " "}[g.IntN(4)]
+	case syntax.OpCapture:
+		return g.sample(re.Sub[0])
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		least, most := 0, 2
+		if re.Op == syntax.OpPlus {
+			least = 1
+		} else if re.Op == syntax.OpQuest {
+			most = 1
+		}
+		return g.repeat(re.Sub[0], least+g.IntN(most-least+1))
+	case syntax.OpConcat:
+		var b strings.Builder
+		for _, sub := range re.Sub {
+			b.WriteString(g.sample(sub))
+		}
+		return b.String()
+	case syntax.OpAlternate:
+		return g.sample(re.Sub[g.IntN(len(re.Sub))])
+	}
+	return ""
+}
+
+func (g patternGen) repeat(re *syntax.Regexp, n int) string {
+	var b strings.Builder
+	for range n {
+		b.WriteString(g.sample(re))
+	}
+	return b.String()
+}
+
+// line puts the text in a JSON line in one of the ways a transcript holds it: as it is, as a string of the JSON with
+// quotes, <>& and, at times, all of the rest escaped, or as fields of it.
+func (g patternGen) line(text string) string {
+	switch g.IntN(4) {
+	case 0:
+		return text
+	case 1:
+		quoted, err := json.Marshal(text)
+		if err != nil {
+			panic(err)
+		}
+		return `{"type":"user","text":` + string(quoted) + `}`
+	case 2:
+		return `{"text":` + strconv.QuoteToASCII(text) + `}`
+	default:
+		return `{"type":"user",` + text + `,"id":7}`
+	}
+}
+
+func (g patternGen) lines(pattern string, n int) []string {
+	re, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
+	if err != nil {
+		panic(err)
+	}
+	re = re.Simplify()
+	var lines []string
+	for range n {
+		if line := g.line(g.sample(re)); !strings.ContainsAny(line, rawOtherForms) { // the prefilter does not know them
+			lines = append(lines, line)
+		}
+	}
+	return append(lines, `{"type":"user"}`, "")
+}
+
+// TestRawSearchesLoseNothing: a line the pattern matches passes the prefilter, whatever the pattern and the line are.
+func TestRawSearchesLoseNothing(t *testing.T) {
+	g := patternGen{rand.New(rand.NewPCG(1, 2))}
+	matched, rejected, filtered := 0, 0, 0
+	const patterns = 20000
+	for range patterns {
+		pattern := g.pattern(4)
+		re, err := regexp.Compile("(?i)" + pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		searches := searchesOf(t, pattern)
+		if len(searches) > 0 {
+			filtered++
+		}
+		for _, raw := range g.lines(pattern, 8) {
+			match, passes := re.MatchString(raw), passesSearches(raw, searches)
+			if match {
+				matched++
+			}
+			if !passes {
+				rejected++
+			}
+			if match && !passes {
+				t.Fatalf("lost: pattern %q, line %q, searches %s", pattern, raw, fmt.Sprintf("%+v", searches))
+			}
+		}
+	}
+	t.Logf("%d patterns, %d with needles, %d lines matched, %d rejected", patterns, filtered, matched, rejected)
+	if matched < 2*patterns || filtered < patterns/3 || rejected < patterns/2 {
+		t.Errorf("the test proves little: %d patterns with needles, %d lines matched, %d rejected", filtered, matched, rejected)
+	}
+}
+
+// TestLiveRawCondition asks the server the same: match alone and match after the prefilter answer with the same lines.
+func TestLiveRawCondition(t *testing.T) {
+	c := liveDB(t)
+	g := patternGen{rand.New(rand.NewPCG(3, 4))}
+	matched := 0
+	for range 300 {
+		pattern := g.pattern(4)
+		cond, params, err := rawCondition(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, line := range g.lines(pattern, 40) {
+			long := strings.Repeat("ab, ", 2000) // the server searches long and short lines in different ways
+			lines = append(lines, line, long+line+long)
+		}
+		params["lines"] = chStrings(lines)
+		rows, err := c.SelectTSV(t.Context(), chQuery{Name: "test-rawcondition", Params: params,
+			SQL: "SELECT countIf(match(raw, {raw:String})), countIf(" + cond + ") FROM (SELECT arrayJoin({lines:Array(String)}) AS raw)"})
+		if err != nil {
+			t.Fatalf("%q: %v", pattern, err)
+		}
+		if rows[0][0] != rows[0][1] {
+			t.Errorf("pattern %q: %s lines, %s after the prefilter %q", pattern, rows[0][0], rows[0][1], params)
+		}
+		n, _ := strconv.Atoi(rows[0][0])
+		matched += n
+	}
+	if matched < 1000 {
+		t.Errorf("the test proves little: %d lines matched", matched)
+	}
+}
