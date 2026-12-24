@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,11 +15,11 @@ import (
 )
 
 // runInTmpdir runs page-shot on a small page with TMPDIR set to a fresh folder whose path is n bytes long and
-// returns what is left in that folder after the run.
-func runInTmpdir(t *testing.T, n int) []string {
+// returns what is left in that folder after the run. The page has a dark theme: the run opens a tab for it too.
+func runInTmpdir(t *testing.T, n int, flags ...string) []string {
 	t.Helper()
 	page := filepath.Join(t.TempDir(), "p.html")
-	if err := os.WriteFile(page, []byte("<!doctype html><p>x</p>\n"), 0o644); err != nil {
+	if err := os.WriteFile(page, []byte("<!doctype html><style>@media(prefers-color-scheme:dark){p{color:red}}</style><p>x</p>\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
@@ -37,7 +38,7 @@ func runInTmpdir(t *testing.T, n int) []string {
 	t.Setenv("TMPDIR", tmp)
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
-	os.Args = []string{"page-shot", "--element", "p", "--out", out, page}
+	os.Args = slices.Concat([]string{"page-shot"}, flags, []string{"--element", "p", "--out", out, page})
 	if err := run(); err != nil {
 		t.Fatalf("TMPDIR of %d bytes: %v", n, err)
 	}
@@ -54,6 +55,7 @@ func runInTmpdir(t *testing.T, n int) []string {
 
 // Chrome and its crash handler write com.google.Chrome.* folders to TMPDIR; page-shot gives Chrome a folder of
 // its own and removes it.
+// It is also the one run without --at, with the default moment of the frames.
 func TestRunLeavesTmpdirEmpty(t *testing.T) {
 	if left := runInTmpdir(t, 45); len(left) != 0 {
 		t.Fatalf("left in TMPDIR: %v", left)
@@ -71,7 +73,7 @@ func TestRunWithLongTmpdir(t *testing.T) {
 	old := shortTmpRoot
 	shortTmpRoot = short
 	t.Cleanup(func() { shortTmpRoot = old })
-	if left := runInTmpdir(t, 60); len(left) != 0 {
+	if left := runInTmpdir(t, 60, "--at", "0s"); len(left) != 0 {
 		t.Fatalf("left in TMPDIR: %v", left)
 	}
 	if left, err := os.ReadDir(short); err != nil || len(left) != 0 {
@@ -127,11 +129,10 @@ func TestRunRemovesStaleChromeTmpDirs(t *testing.T) {
 
 func TestKilledPageShotDoesNotLeaveChromedpRunnerDir(t *testing.T) {
 	tmp := t.TempDir()
-	shortRoot, err := os.MkdirTemp("/tmp", "ps")
+	shortRoot, err := os.MkdirTemp("", "ps")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
 	oldShortRoot := shortTmpRoot
 	shortTmpRoot = shortRoot
 	t.Cleanup(func() { shortTmpRoot = oldShortRoot })

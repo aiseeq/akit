@@ -174,17 +174,26 @@ func setColorScheme(ctx context.Context, scheme string) error {
 
 // checkHoverBubbles returns the warnings about hover bubbles and the fonts of the frames saved for them.
 func checkHoverBubbles(ctx context.Context, theme string, viewport float64, frame string) ([]hoverWarning, *fontResult, error) {
+	candidates, err := findHoverCandidates(ctx, theme)
+	if err != nil {
+		return nil, nil, err
+	}
+	return scanHoverCandidates(ctx, theme, viewport, frame, candidates)
+}
+
+// findHoverCandidates gives the page the theme and returns the elements to hover, in the order of hovering.
+func findHoverCandidates(ctx context.Context, theme string) ([]hoverCandidate, error) {
 	if err := setColorScheme(ctx, theme); err != nil {
-		return nil, nil, fmt.Errorf("тема %s: %w", theme, err)
+		return nil, fmt.Errorf("тема %s: %w", theme, err)
 	}
 	prepareJS := strings.ReplaceAll(hoverPrepareJS, "__MAX_HOVER_CANDIDATES__", strconv.Itoa(maxHoverCandidates))
 	prepareJS = strings.ReplaceAll(prepareJS, "__QUICK_WAIT_MS__", strconv.FormatInt((25*time.Millisecond).Milliseconds(), 10))
 	prepareJS = strings.ReplaceAll(prepareJS, "__MAX_WAIT_MS__", strconv.FormatInt(hoverWaitLimit.Milliseconds(), 10))
-	prepare, err := chromedp.Run(ctx, chromedp.Evaluate[[]hoverCandidate](prepareJS, chromedp.EvalWithCommandLineAPI))
+	candidates, err := chromedp.Run(ctx, chromedp.Evaluate[[]hoverCandidate](prepareJS, chromedp.EvalWithCommandLineAPI))
 	if err != nil {
-		return nil, nil, fmt.Errorf("поиск кандидатов наведения: %w", err)
+		return nil, fmt.Errorf("поиск кандидатов наведения: %w", err)
 	}
-	return scanHoverCandidates(ctx, theme, viewport, frame, prepare)
+	return candidates, nil
 }
 
 // hoverFindings folds the bubbles of one theme and window into warnings.

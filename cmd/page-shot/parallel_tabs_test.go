@@ -69,7 +69,7 @@ func TestQuotedSharedClassDoesNotLiftTheGroup(t *testing.T) {
 			}
 			tip := strings.Replace(fmt.Sprintf(tc.cell, 41, 41), ">", ` data-row="41">`, 1)
 			page := `<!doctype html>` + themedHoverStyle + `<div id=root>` + cells.String() + tip + `</div><div id=p style="position:fixed;left:300px;top:20px;opacity:0;background:#fafafa;color:#111;padding:4px"></div><script>root.addEventListener("pointerover",e=>{const t=e.target;` + tc.handler + `{p.textContent="delegated light tip";p.style.opacity=1}else p.style.opacity=0})</script>`
-			warnings := checkHoverPage(t, "shared-quoted", page, "dark")
+			warnings := checkHoverPageUpTo(t, "shared-quoted", page, "dark", `[data-row="41"]`)
 			if warningWithText(warnings, "delegated light tip") == nil {
 				t.Fatalf("the cell with a tooltip must be among the hovered candidates: %#v", warnings)
 			}
@@ -126,12 +126,8 @@ func TestScriptFileWithoutThemePickHasNoDarkPass(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "lib.js"), []byte(script), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			got, err := shoot(browser, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(got.themes) != 1 {
-				t.Fatalf("a script file that picks no theme gave a dark pass: %#v", got.themes)
+			if pageHasDarkTheme(t, browser, path) {
+				t.Fatal("a script file that picks no theme is taken for a dark theme")
 			}
 		})
 	}
@@ -182,7 +178,6 @@ func listsAllFrames(t *testing.T, out, output string) {
 
 // When one window fails, frames reported by the other windows stay in output.
 func TestFailedWindowKeepsFramesOfOtherWindowsInOutput(t *testing.T) {
-	const windowFailureTimeout = 2 * time.Second
 	path := writeLayoutTestPage(t, "failed-window", `<!doctype html><meta charset=utf-8><script>if(innerWidth===1440){for(;;){}}</script>`)
 	out := t.TempDir()
 	runCtx, cancelRun := context.WithTimeout(newLayoutTestBrowser(t), 120*time.Second)
@@ -190,18 +185,9 @@ func TestFailedWindowKeepsFramesOfOtherWindowsInOutput(t *testing.T) {
 	failedWindowCancel := make(chan context.CancelFunc, 1)
 	go func() {
 		cancelFailedWindow := <-failedWindowCancel
-		if err := waitForViewportFrames(runCtx, out, viewports[1:]); err != nil {
-			cancelFailedWindow()
-			return
-		}
-		timer := time.NewTimer(windowFailureTimeout)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancelFailedWindow()
-		case <-runCtx.Done():
-			cancelFailedWindow()
-		}
+		// Its error means that the run is over: the check of runCtx below reports that.
+		_ = waitForViewportFrames(runCtx, out, viewports[1:])
+		cancelFailedWindow()
 	}()
 	var stdout, stderr bytes.Buffer
 	err := shootViewportsWith(runCtx, "file://"+path, out, []time.Duration{0}, &stdout, &stderr, func(i int, browserCtx context.Context) context.Context {
@@ -253,7 +239,7 @@ func TestTermListsFramesOfFinishedWindows(t *testing.T) {
 	t.Parallel()
 	path := writeLayoutTestPage(t, "term", hangPage)
 	out := t.TempDir()
-	cmd, stdout := pageShotProcess("--out", out, path)
+	cmd, stdout := pageShotProcess("--at", "0s", "--out", out, path)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -282,14 +268,28 @@ func TestTermListsFramesOfFinishedWindows(t *testing.T) {
 	}
 	// A frame is listed right after it is written; the run gives no other sign of the line.
 	time.Sleep(200 * time.Millisecond) //nolint:test-fixed-sleep-before-assert // the listing of a written frame is not observable before the signal
-	// Chrome of the stopped run, left without its parent, goes after the grace.
-	stopped = true
-	if _, err := proc.StopChild(pid, 2*time.Second, func() error { return proc.SignalChild(pid, syscall.SIGTERM) }); err != nil {
+	// The request returns when the run has ended: what is left of its tree is Chrome without its parent, and that gets
+	// no grace.
+	exited := make(chan error, 1)
+	var ended error
+	if _, err := proc.StopChild(pid, 0, func() error {
+		if err := proc.SignalChild(pid, syscall.SIGTERM); err != nil {
+			return err
+		}
+		go func() { exited <- cmd.Wait() }()
+		select {
+		case ended = <-exited:
+			stopped = true
+			return nil
+		case <-time.After(30 * time.Second):
+			return errors.New("the run goes on 30 s after the signal")
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var exit *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &exit) {
-		t.Fatalf("the run must end by the signal: %v", err)
+	if !errors.As(ended, &exit) {
+		t.Fatalf("the run must end by the signal: %v", ended)
 	}
 	listsAllFrames(t, out, stdout.String())
 }

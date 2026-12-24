@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,21 +84,45 @@ func TestDarkThemeSelectedByExternalScriptIsNotSkipped(t *testing.T) {
 		"query in a variable":   `var q="(prefers-color-scheme: dark)";if(window.matchMedia(q).matches)document.body.className="dark"`,
 		"theme in an attribute": `document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';if(document.documentElement.dataset.theme==='dark')document.body.classList.add('dark')`,
 	}
+	const page = `<!doctype html><style>.dark .wide{width:3000px}</style><body><div class="wide">wide</div><script src="theme.js"></script>`
 	for name, script := range scripts {
 		t.Run(name, func(t *testing.T) {
-			path := writeLayoutTestPage(t, "js-dark-external", `<!doctype html><style>.dark .wide{width:3000px}</style><body><div class="wide">wide</div><script src="theme.js"></script>`)
+			path := writeLayoutTestPage(t, "js-dark-external", page)
 			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "theme.js"), []byte(script), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			got, err := shoot(browser, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(got.themes) != 2 || got.themes[1].overflow == nil {
-				t.Fatalf("dark layout chosen by an external script skipped: %#v", got.themes)
+			if !pageHasDarkTheme(t, browser, path) {
+				t.Fatal("a theme chosen by an external script is not seen")
 			}
 		})
 	}
+	// One of the scripts through the whole shot: the dark tab loads the file too.
+	t.Run("dark pass", func(t *testing.T) {
+		path := writeLayoutTestPage(t, "js-dark-external", page)
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "theme.js"), []byte(scripts["query in a variable"]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := shoot(browser, "file://"+path, t.TempDir(), viewport{390, 844, 1}, []time.Duration{0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.themes) != 2 || got.themes[1].overflow == nil {
+			t.Fatalf("dark layout chosen by an external script skipped: %#v", got.themes)
+		}
+	})
+}
+
+// pageHasDarkTheme tells whether page-shot sees a dark theme in the page. TestDarkThemePassIsSkippedWhenNoThemeSignals
+// and TestDarkThemeSelectedByInlineScriptIsNotSkipped check that the shot follows the answer.
+func pageHasDarkTheme(t *testing.T, browser context.Context, path string) bool {
+	t.Helper()
+	ctx, cancel := newLayoutTestTab(t, browser, path, 800, 600)
+	defer cancel()
+	dark, err := hasDarkTheme(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dark
 }
 
 func TestLightOnlyColorSchemeHasNoDarkPass(t *testing.T) {
@@ -117,13 +142,8 @@ func TestLightOnlyColorSchemeHasNoDarkPass(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeLayoutTestPage(t, "scheme", `<!doctype html><meta charset="utf-8">`+tc.head+`<p>page</p>`)
-			out := t.TempDir()
-			got, err := shoot(browser, "file://"+path, out, viewport{800, 600, 1}, []time.Duration{0})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dark := len(got.themes) == 2; dark != tc.dark {
-				t.Fatalf("dark pass %t, want %t: %#v", dark, tc.dark, got.themes)
+			if dark := pageHasDarkTheme(t, browser, path); dark != tc.dark {
+				t.Fatalf("dark theme %t, want %t", dark, tc.dark)
 			}
 		})
 	}
@@ -611,10 +631,22 @@ func writeLayoutTestPage(t *testing.T, name, html string) string {
 
 func newLayoutTestTab(t *testing.T, browserCtx context.Context, path string, width, height int64) (context.Context, context.CancelFunc) {
 	t.Helper()
-	ctx, cancel := chromedp.NewContext(browserCtx)
-	if err := chromedp.Do(ctx, chromedp.EmulateViewport(width, height), chromedp.Navigate("file://"+path)); err != nil {
-		cancel()
+	tab := takeTestTab(browserCtx)
+	// The emulated theme and the place of the mouse stay when the tab leaves a page. So do window.name and
+	// sessionStorage, which are not reset: no test page uses them.
+	err := setColorScheme(tab.ctx, "")
+	if err == nil {
+		err = chromedp.Do(tab.ctx, chromedp.MouseEvent(chromedp.MouseMoved, 0, 0), chromedp.EmulateViewport(width, height), chromedp.Navigate("file://"+path))
+	}
+	if err != nil {
+		tab.close()
 		t.Fatal(err)
 	}
-	return ctx, cancel
+	return tab.ctx, sync.OnceFunc(func() {
+		if t.Failed() || tab.ctx.Err() != nil {
+			tab.close()
+			return
+		}
+		returnTestTab(tab)
+	})
 }

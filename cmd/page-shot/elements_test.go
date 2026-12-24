@@ -35,7 +35,7 @@ func TestShootElementsInBothThemes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser checks run in graft test-heavy")
 	}
-	allocCtx := newTestAllocator(t)
+	browser := newTestBrowser(t)
 	path := writeLayoutTestPage(t, "themed-cards", `<!doctype html><style>
 body{margin:0}.c{width:40px;height:20px;background:#fff}
 #moon{display:none}
@@ -43,7 +43,7 @@ body{margin:0}.c{width:40px;height:20px;background:#fff}
 </style><div class="c" id="card"></div><div class="c" id="sun"></div><div class="c" id="moon"></div>
 <script>if(!matchMedia("(prefers-color-scheme:dark)").matches){const d=document.createElement("div");d.className="c";d.id="made";document.body.append(d)}</script>`)
 	out := t.TempDir()
-	if err := shootElements(allocCtx, "file://"+path, out, ".c", 0); err != nil {
+	if err := shootElements(browser, "file://"+path, out, ".c", 0); err != nil {
 		t.Fatal(err)
 	}
 	for name, white := range map[string]bool{"card.png": true, "sun.png": true, "card-dark.png": false, "moon-dark.png": false} {
@@ -61,14 +61,14 @@ body{margin:0}.c{width:40px;height:20px;background:#fff}
 	}
 	for selector, file := range map[string]string{"#sun": "sun.png", "#made": "made.png", "#moon": "moon-dark.png"} {
 		out := t.TempDir()
-		if err := shootElements(allocCtx, "file://"+path, out, selector, 0); err != nil {
+		if err := shootElements(browser, "file://"+path, out, selector, 0); err != nil {
 			t.Errorf("%s, элемент одной темы: %v", selector, err)
 		}
 		if got, err := filepath.Glob(filepath.Join(out, "*")); err != nil || len(got) != 1 || filepath.Base(got[0]) != file {
 			t.Errorf("%s: кадры %q, %v, ждали %s", selector, got, err, file)
 		}
 	}
-	if err := shootElements(allocCtx, "file://"+path, t.TempDir(), ".missing", 0); err == nil {
+	if err := shootElements(browser, "file://"+path, t.TempDir(), ".missing", 0); err == nil {
 		t.Error("нет ни в одной теме: ошибки нет")
 	}
 }
@@ -85,7 +85,7 @@ const cards = `<!doctype html><body style="margin:0;font:16px sans-serif">
 </div></body>`
 
 func TestShootElements(t *testing.T) {
-	allocCtx := newTestAllocator(t)
+	browser := newTestBrowser(t)
 	dir := t.TempDir()
 	page := filepath.Join(dir, "cards.html")
 	if err := os.WriteFile(page, []byte(cards), 0o644); err != nil {
@@ -95,7 +95,7 @@ func TestShootElements(t *testing.T) {
 	if err := os.Mkdir(out, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := shootElements(allocCtx, "file://"+page, out, "#list article.note", 0); err != nil {
+	if err := shootElements(browser, "file://"+page, out, "#list article.note", 0); err != nil {
 		t.Fatal(err)
 	}
 	// Размер png - бокс в CSS px, округлённый наружу, на масштаб 1.25.
@@ -119,7 +119,7 @@ func TestShootElements(t *testing.T) {
 	if dark, err := filepath.Glob(filepath.Join(out, "*-dark.png")); err != nil || len(dark) > 0 {
 		t.Errorf("страница без тёмной темы дала тёмные кадры: %q, %v", dark, err)
 	}
-	err := shootElements(allocCtx, "file://"+page, out, "article.missing", 0)
+	err := shootElements(browser, "file://"+page, out, "article.missing", 0)
 	if err == nil || !strings.Contains(err.Error(), "нет таких элементов") {
 		t.Errorf("пустой селектор: %v", err)
 	}

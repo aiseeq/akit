@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,15 +14,45 @@ import (
 )
 
 var (
-	sharedTestAllocator context.Context
-	sharedTestBrowser   context.Context
-	sharedTestCancel    context.CancelFunc
-	sharedAllocCancel   context.CancelFunc
-	sharedRootCancel    context.CancelFunc
-	sharedChromeErr     error
-	sharedTestOnce      sync.Once
-	sharedChromeTmp     string
+	sharedTestBrowser context.Context
+	sharedTestCancel  context.CancelFunc
+	sharedAllocCancel context.CancelFunc
+	sharedRootCancel  context.CancelFunc
+	sharedChromeErr   error
+	sharedTestOnce    sync.Once
+	sharedChromeTmp   string
 )
+
+// testTab is a tab of the shared Chrome.
+type testTab struct {
+	ctx   context.Context
+	close context.CancelFunc
+}
+
+// idleTestTabs are the tabs that tests have finished with. A new tab is a new renderer process, while a navigation
+// gives the next page a document and a window object of its own at a small part of that cost.
+var idleTestTabs struct {
+	mu   sync.Mutex
+	tabs []testTab
+}
+
+func takeTestTab(browserCtx context.Context) testTab {
+	idleTestTabs.mu.Lock()
+	defer idleTestTabs.mu.Unlock()
+	if n := len(idleTestTabs.tabs); n > 0 {
+		tab := idleTestTabs.tabs[n-1]
+		idleTestTabs.tabs = idleTestTabs.tabs[:n-1]
+		return tab
+	}
+	ctx, cancel := chromedp.NewContext(browserCtx)
+	return testTab{ctx: ctx, close: cancel}
+}
+
+func returnTestTab(tab testTab) {
+	idleTestTabs.mu.Lock()
+	defer idleTestTabs.mu.Unlock()
+	idleTestTabs.tabs = append(idleTestTabs.tabs, tab)
+}
 
 type layoutTestCase struct {
 	name, html string
@@ -32,14 +61,30 @@ type layoutTestCase struct {
 	contains   string
 }
 
+// The temp folder of the package goes after its last test: the crash handler of a killed Chrome outlives it for a moment
+// and makes the removed profile again. The path is short for the socket of Chrome. The page-shot of a helper process
+// may be killed and takes the folder it is given.
 func TestMain(m *testing.M) {
+	tmp := ""
+	if _, helper := os.LookupEnv("PAGE_SHOT_HELPER_ARGS"); !helper {
+		var err error
+		if tmp, err = os.MkdirTemp("/tmp", "ps"); err == nil {
+			err = os.Setenv("TMPDIR", tmp)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
 	if sharedTestCancel != nil {
 		sharedTestCancel()
 		sharedAllocCancel()
 		sharedRootCancel()
 	}
-	removeChromeTmp(sharedChromeTmp)
+	if tmp != "" {
+		removeChromeTmp(tmp)
+	}
 	os.Exit(code)
 }
 
@@ -61,8 +106,9 @@ func startSharedTestBrowser() {
 			return
 		}
 		opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(chrome), chromedp.NoSandbox, chromedp.Env("TMPDIR="+sharedChromeTmp))
-		sharedTestAllocator, sharedAllocCancel = chromedp.NewExecAllocator(base, opts...)
-		sharedTestBrowser, sharedTestCancel = chromedp.NewContext(sharedTestAllocator)
+		allocator, cancelAllocator := chromedp.NewExecAllocator(base, opts...)
+		sharedAllocCancel = cancelAllocator
+		sharedTestBrowser, sharedTestCancel = chromedp.NewContext(allocator)
 		if err := chromedp.Do(sharedTestBrowser); err != nil {
 			sharedChromeErr = fmt.Errorf("запустить Chrome: %w", err)
 			sharedTestCancel()
@@ -70,19 +116,20 @@ func startSharedTestBrowser() {
 			sharedRootCancel()
 			removeChromeTmp(sharedChromeTmp)
 			sharedChromeTmp = ""
-			sharedTestBrowser, sharedTestAllocator = nil, nil
+			sharedTestBrowser = nil
 		}
 	}
 }
 
-// All browser tests share one Chrome process; each scenario opens an isolated tab.
-func newTestAllocator(t *testing.T) context.Context {
+// newTestBrowser returns the context of the one Chrome that the browser tests share; each scenario opens a tab of its
+// own there. A context made from its allocator instead would start one more Chrome.
+func newTestBrowser(t *testing.T) context.Context {
 	t.Helper()
 	sharedTestOnce.Do(startSharedTestBrowser)
 	if sharedChromeErr != nil {
 		t.Fatalf("Chrome test setup: %v", sharedChromeErr)
 	}
-	return sharedTestAllocator
+	return sharedTestBrowser
 }
 
 func newLayoutTestBrowser(t *testing.T) context.Context {
@@ -90,8 +137,7 @@ func newLayoutTestBrowser(t *testing.T) context.Context {
 	if testing.Short() {
 		t.Skip("browser checks run in graft test-heavy")
 	}
-	newTestAllocator(t)
-	return sharedTestBrowser
+	return newTestBrowser(t)
 }
 
 func TestCheckGazette(t *testing.T) {
@@ -106,15 +152,8 @@ func TestCheckGazette(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), c.name+".html")
-			if err := os.WriteFile(path, []byte(c.html), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+			tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, c.name, c.html), 800, 600)
 			defer cancelTab()
-			if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
-				t.Fatal(err)
-			}
 			missing, err := checkGazette(tabCtx)
 			if err != nil {
 				t.Fatal(err)
@@ -128,18 +167,10 @@ func TestCheckGazette(t *testing.T) {
 
 func testLayoutCases(t *testing.T, browserCtx context.Context, cases []layoutTestCase, check func(context.Context) (int, string, error), failure string) {
 	t.Helper()
-	dir := t.TempDir()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(dir, c.name+".html")
-			if err := os.WriteFile(path, []byte(c.html), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+			tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, c.name, c.html), 800, 600)
 			defer cancelTab()
-			if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
-				t.Fatal(err)
-			}
 			got, report, err := check(tabCtx)
 			if err != nil {
 				t.Fatal(err)
@@ -159,14 +190,7 @@ func testLayoutCases(t *testing.T, browserCtx context.Context, cases []layoutTes
 
 func testSingleLayoutPage(t *testing.T, browserCtx context.Context, page string, check func(context.Context) (int, string, error)) (int, string, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "page.html")
-	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
+	tabCtx, cancelTab := newLayoutTestTab(t, browserCtx, writeLayoutTestPage(t, "page", page), 800, 600)
 	defer cancelTab()
-	if err := chromedp.Do(tabCtx, chromedp.EmulateViewport(800, 600), chromedp.Navigate("file://"+path)); err != nil {
-		t.Fatal(err)
-	}
 	return check(tabCtx)
 }
