@@ -32,6 +32,9 @@ const groupFlag = "--group"
 // work of the queue gets its turn.
 const groupTime = 10 * time.Minute
 
+// sinceStart tells how long the group has run; tests replace it.
+var sinceStart = time.Since
+
 // maxGroupText keeps the group below the kernel's limit of 128 KiB on one argument.
 const maxGroupText = 100_000
 
@@ -107,7 +110,7 @@ func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) 
 	start := time.Now()
 	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: g.Many, baseline: g.Baseline, redNamed: g.RedNamed}
 	done := r.judge(g.Edits, func(done int) bool {
-		if !groupCanContinue(done, time.Since(start)) {
+		if !groupCanContinue(done, sinceStart(start)) {
 			return false
 		}
 		fmt.Fprintf(stdout, "%s%d\n", groupMutant, done)

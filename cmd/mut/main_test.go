@@ -24,6 +24,9 @@ var mutBinary string
 
 const mutAsMain = "MUT_TEST_AS_MAIN"
 
+// mutantTakes is how much later each look of the inner mut at its clock is, a duration.
+const mutantTakes = "MUT_TEST_MUTANT_TAKES"
+
 func TestLoadForeignSpec(t *testing.T) {
 	o := opts{testArgs: []string{"go", "test"}}
 	edits, err := loadEdits(o, strings.NewReader("FILE x.go\nOLD\nold\nNEW\nnew\n"))
@@ -43,6 +46,17 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if slices.Contains(os.Args, groupFlag) { // the inner mut, started by a test's graft
+		if value := os.Getenv(mutantTakes); value != "" {
+			step, err := time.ParseDuration(value)
+			if err != nil {
+				panic(err)
+			}
+			var elapsed time.Duration
+			sinceStart = func(time.Time) time.Duration {
+				elapsed += step
+				return elapsed
+			}
+		}
 		main()
 		os.Exit(0)
 	}

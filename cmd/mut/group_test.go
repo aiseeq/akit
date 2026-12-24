@@ -109,6 +109,57 @@ func TestGroupThatDidNotStartIsExplained(t *testing.T) {
 	f.unchanged(t)
 }
 
+// Whatever part of the mutants the time of a group allows, the groups together run each of them once.
+func TestGroupsOutOfTimeRunEachMutantOnce(t *testing.T) {
+	f := newFixture(t, goodTest)
+	queue, runs := filepath.Join(f.dir, "queue"), filepath.Join(f.dir, "runs")
+	f.fakeGo(t, "grep return calc.go >> '"+runs+"'; "+sumsRight)
+	f.graftScript(t, "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '"+queue+"'\n"+
+		"while [ \"$1\" != -- ]; do shift; done\nshift\nexport GRAFT_ADMITTED=1\nexec \"$@\"\n")
+	spec := f.spec(t, fiveMutants)
+	var wantRuns strings.Builder
+	for _, sum := range []string{"a - b", "a + b", "b + a", "a +", "a * b"} { // the second is the run without a mutant
+		wantRuns.WriteString("func Add(a, b int) int { return " + sum + " }\n")
+	}
+	whole := ""
+	for _, c := range []struct {
+		takes  string
+		groups int
+	}{
+		{"1s", 1},
+		{"4m", 3},               // two mutants begin within groupTime, the third would begin after it
+		{groupTime.String(), 5}, // each group runs one mutant even so
+	} {
+		for _, log := range []string{queue, runs} {
+			if err := os.WriteFile(log, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, stderr, code := f.runWithEnv(t, []string{mutantTakes + "=" + c.takes}, "--local", "-F", spec, "--", "./...")
+		if whole == "" {
+			whole = out
+		}
+		if code != 2 || stderr != "" || out != whole || strings.Count(out, "\n") != 4 {
+			t.Errorf("%s: %d, stderr %q\n%s\nin one group\n%s", c.takes, code, stderr, out, whole)
+		}
+		admissions, err := os.ReadFile(queue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bytes.Count(admissions, []byte("\n")); got != c.groups {
+			t.Errorf("%s: %d groups, want %d", c.takes, got, c.groups)
+		}
+		got, err := os.ReadFile(runs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != wantRuns.String() {
+			t.Errorf("%s: the tests ran on\n%swant\n%s", c.takes, got, &wantRuns)
+		}
+		f.unchanged(t)
+	}
+}
+
 // The inner mut that ran out of its time leaves the rest to the next admission.
 func TestRestOfAGroupQueuesAgain(t *testing.T) {
 	f := newFixture(t, goodTest)
