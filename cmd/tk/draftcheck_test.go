@@ -700,6 +700,7 @@ func TestRefusalEndsWithItsRemarks(t *testing.T) {
 		t.Fatalf("files of remarks: %q", files)
 	}
 	ending(files[0])
+	w.wantIn(w.err, "до 5m0s, не обрывай")
 	kept, err := os.ReadFile(files[0])
 	w.must(err)
 	w.wantIn(string(kept), "FIRST", "SECOND", "THIRD")

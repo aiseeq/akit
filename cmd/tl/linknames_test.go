@@ -47,7 +47,7 @@ func TestLinkNamesAskForShownIDs(t *testing.T) {
 		{"all shown", "11111111 22222222 a4444444", 0, "11111111:1 ", []string{"--max", "0"}},
 		{"one file", "11111111", 0, "11111111:1 ", []string{"--grep", "old marker"}},
 		{"last events", "22222222", 0, "22222222:2 ", []string{"--max", "2"}},
-		{"parent beside its child", "11111111 a4444444", 0, "== a4444444 sub of 11111111 ", []string{"--grep", "child"}},
+		{"parent beside its child", "11111111 a4444444", 0, "== a4444444 sub of 11111111\n", []string{"--grep", "child"}},
 		{"json", "", 0, "new marker", []string{"--raw", "new marker", "--json"}},
 		{"unparsable line alone", "33333333", exitNone, "first: 33333333 ", []string{"--project", "broken"}},
 	} {
@@ -157,7 +157,7 @@ func TestLinkBesideMissingParent(t *testing.T) {
 		writeReviewClaude(t, e, filepath.Join("two", id, "subagents"), "agent-a2222222222222222", userRecord("2026-11-13T07:00:02Z", "marker")),
 	})
 	code, out, stderr := runTL(t, e, "--all", "--since", "2026-11-12T00:00:00Z")
-	for _, want := range []string{" cccccccc:1 ", "== a1111111 sub of cccccccc ", "== a2222222 sub of ~/.claude/projects/two/" + id + ".jsonl "} {
+	for _, want := range []string{" cccccccc:1 ", "== a1111111 sub of cccccccc\n", "== a2222222 sub of ~/.claude/projects/two/" + id + ".jsonl\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("exit %d, no %q in %q, stderr %q", code, want, out, stderr)
 		}

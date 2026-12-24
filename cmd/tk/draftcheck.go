@@ -853,7 +853,7 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
 	}
-	fmt.Fprintf(errout, "tk: черновик на время проверки — %s\n", d.file)
+	fmt.Fprintf(errout, "tk: черновик на время проверки — %s; ответ идёт до %s, не обрывай его раньше\n", d.file, judge.timeout)
 	answer := judge.consult(ctx, d, o.cmd, errout)
 	if answer.returned() {
 		// Another run with the same text could have removed the named file meanwhile.

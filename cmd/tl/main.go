@@ -39,6 +39,7 @@ Usage:
   tl --help-json               print machine-readable help
 
   ID in a link may be longer than 8 characters when needed to distinguish sessions.
+  "== ID name" stands before the first event of a session; tl ID --max 1 adds the path of its transcript.
 
 SESSION is a live session name (main), a session id or its prefix, or a .jsonl
 path (Claude Code or codex rollout).

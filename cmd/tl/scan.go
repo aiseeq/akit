@@ -548,7 +548,9 @@ func linkedSources(hits []hit, firstBad string, opts options) []source {
 	return linked
 }
 
-// report печатает события: сначала id и пути файлов, где они нашлись, затем по строке на событие.
+// report prints the events, one line each; the id of a session or subagent stands before its first event, so that the
+// first lines of the output hold events and not a list of ids. The path of a transcript is printed for the sessions
+// that were named; a search over all of them leaves it out: tl ID prints it.
 func report(res result, opts options, e env, w io.Writer) int {
 	buffered := bufio.NewWriterSize(w, 64<<10)
 	defer buffered.Flush()
@@ -561,18 +563,19 @@ func report(res result, opts options, e env, w io.Writer) int {
 	hits = listedHits(hits, opts)
 	skipped := len(res.hits) - len(hits)
 	seen := map[string]bool{}
-	for i := range hits {
-		h := &hits[i]
+	header := func(h *hit) {
 		if seen[h.src.Path] {
-			continue
+			return
 		}
 		seen[h.src.Path] = true
 		id := res.linkIDs[h.src.Path]
-		name := res.names[h.src.Path]
+		path := " " + tilde(h.src.Path, e.home)
+		if opts.all {
+			path = ""
+		}
 		if h.src.ParentID != "" {
 			parentPath := listedParentPath(h.src)
 			parentName := res.names[parentPath]
-			parentID := res.linkIDs[parentPath]
 			if parentName != "" {
 				parentName = " " + parentName
 			}
@@ -580,18 +583,20 @@ func report(res result, opts options, e env, w io.Writer) int {
 			if h.src.Description != "" {
 				description = fmt.Sprintf(" %q", h.src.Description)
 			}
-			fmt.Fprintf(w, "== %s sub of %s%s%s %s\n", id, parentID, parentName, description, tilde(h.src.Path, e.home))
-			continue
+			fmt.Fprintf(w, "== %s sub of %s%s%s%s\n", id, res.linkIDs[parentPath], parentName, description, path)
+			return
 		}
+		name := res.names[h.src.Path]
 		if name != "" {
-			name += " "
+			name = " " + name
 		}
 		if h.src.ID != h.src.Path {
-			fmt.Fprintf(w, "== %s %s%s\n", id, name, tilde(h.src.Path, e.home))
+			fmt.Fprintf(w, "== %s%s%s\n", id, name, path)
 		}
 	}
 	cuts := maskedShorts(hits, opts.width)
 	for i := range hits {
+		header(&hits[i])
 		displayHit := hits[i]
 		displayHit.src.ID = res.linkIDs[displayHit.src.Path]
 		if displayHit.cut == nil && cuts != nil {
