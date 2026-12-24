@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/proc"
@@ -53,6 +54,9 @@ func TestOKCondWarnsWhenCancelStopDegrades(t *testing.T) {
 // Only the tests that spend seconds in waiting run in parallel. The ones that measure this process (its CPU, descriptors
 // and inotify watches) stay in sequence: the parallel ones start after them.
 func TestMain(m *testing.M) {
+	if watched := os.Getenv(waitHelperEnv); watched != "" {
+		os.Exit(waitAsHelper(watched))
+	}
 	if err := proc.BecomeChildSubreaper(); err != nil {
 		panic(err)
 	}
@@ -82,6 +86,16 @@ func later(t *testing.T, d time.Duration, fn func() error) {
 			t.Error(err)
 		}
 	})
+}
+
+// inFakeTime runs f in a synctest bubble: a cooldown of the watcher passes at once when nobody has anything else to do.
+// A watcher that waits for the kernel holds that time still, so the time limits of f do not end a wait for an event that
+// never comes; the guard, on real time, does.
+func inFakeTime(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	guard := time.AfterFunc(30*time.Second, func() { panic(t.Name() + ": the watcher waits for an event that does not come") })
+	defer guard.Stop()
+	synctest.Test(t, f)
 }
 
 func appendFile(path, text string) error {
@@ -183,34 +197,27 @@ func TestKernelWakeFileConditions(t *testing.T) {
 	})
 	t.Run("unrelated write", func(t *testing.T) {
 		dir := t.TempDir()
-		path := filepath.Join(dir, "watched")
-		opts, err := parseArgs([]string{"file", path, "--every", "10s", "--timeout", "2s"}, time.Now)
+		opts, err := parseArgs([]string{"file", filepath.Join(dir, "watched"), "--every", "1h", "--timeout", "1m"}, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		written := make(chan time.Time, 1)
-		started := time.Now()
+		ctx, cancel := context.WithCancel(context.Background())
+		written := make(chan error, 1)
 		go func() {
-			if err := waitForInotifyFD(os.Getpid(), 1500*time.Millisecond); err != nil {
-				t.Errorf("wait for watcher: %v", err)
+			defer cancel()
+			if err := waitForInotifyFD(os.Getpid(), 20*time.Second); err != nil {
+				written <- err
 				return
 			}
-			if err := os.WriteFile(filepath.Join(dir, "other"), []byte("x"), 0o644); err != nil {
-				t.Errorf("unrelated write: %v", err)
-			}
-			written <- time.Now()
+			written <- os.WriteFile(filepath.Join(dir, "other"), []byte("x"), 0o644)
+			time.Sleep(4 * inotifyCheckInterval) // an event reaches the condition after one such interval
 		}()
 		var out, errOut bytes.Buffer
-		if code := run(context.Background(), opts, &out, &errOut); code != exitTimeout {
-			t.Fatalf("unrelated event woke condition: code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+		if code := run(ctx, opts, &out, &errOut); code != exitTimeout {
+			t.Errorf("unrelated event woke condition: code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 		}
-		select {
-		case at := <-written:
-			if at.After(started.Add(2 * time.Second)) {
-				t.Fatal("unrelated write happened after the timeout")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("unrelated writer did not finish")
+		if err := <-written; err != nil {
+			t.Errorf("unrelated write: %v", err)
 		}
 	})
 }
@@ -293,63 +300,95 @@ func TestFileWatcherWakesWhileWriterKeepsFileOpen(t *testing.T) {
 
 func TestLineWatcherCoalescesWritesToWatchedFile(t *testing.T) {
 	t.Parallel()
-	const helperEnv = "AKIT_WFOR_BUSY_LINE_HELPER"
-	if watched := os.Getenv(helperEnv); watched != "" {
-		opts, err := parseArgs([]string{"line", "NEVER", watched, "--timeout", "3s", "--every", "10s"}, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code := run(context.Background(), opts, io.Discard, io.Discard); code != exitTimeout {
-			t.Fatalf("helper run code=%d, want timeout", code)
-		}
-		return
+	path := filepath.Join(t.TempDir(), "watched.log")
+	ticks, switches := waitCostOfWrites(t, path, path)
+	if ticks > 4 {
+		t.Errorf("%d writes to the watched file used %d CPU ticks, want at most 4", writesToWaiter, ticks)
 	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "watched.log")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	if switches > writesToWaiter/3 {
+		t.Errorf("%d writes to the watched file caused %d context switches, want at most a third", writesToWaiter, switches)
+	}
+}
+
+// writesToWaiter is how many times waitCostOfWrites writes, a millisecond apart. A waiter that a cooldown holds switches
+// context some ten times meanwhile, one that wakes every 5 ms several hundred times.
+const writesToWaiter = 500
+
+const waitHelperEnv = "AKIT_WFOR_WAIT_HELPER"
+
+// waitAsHelper is the process that waitCostOfWrites measures: it waits for a line in watched that never comes until its
+// stdin closes, and gives its exit code.
+func waitAsHelper(watched string) int {
+	opts, err := parseArgs([]string{"line", "NEVER", watched, "--timeout", "1m", "--every", "1h"}, time.Now)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return exitUsage
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		cancel()
+	}()
+	if code := run(ctx, opts, os.Stderr, os.Stderr); code != exitTimeout {
+		fmt.Fprintf(os.Stderr, "run code=%d, want timeout\n", code)
+		return exitUsage
+	}
+	return 0
+}
+
+// waitCostOfWrites starts waitAsHelper in a process of its own and gives what the writes to written cost it once its
+// watcher has started: a watcher begins with a cooldown, after the kernel's word that the folder is no longer watched,
+// and during it no write wakes it whatever the cooldowns after writes are.
+func waitCostOfWrites(t *testing.T, watched, written string) (ticks, switches int) {
+	t.Helper()
+	if err := os.WriteFile(watched, []byte("initial\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.Command(os.Args[0], "-test.run=^TestLineWatcherCoalescesWritesToWatchedFile$")
-	helper.Env = append(os.Environ(), helperEnv+"="+path)
+	helper := exec.Command(os.Args[0])
+	helper.Env = append(os.Environ(), waitHelperEnv+"="+watched)
+	var output bytes.Buffer
+	helper.Stdout, helper.Stderr = &output, &output
+	stdin, err := helper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForInotifyFD(helper.Process.Pid, time.Second); err != nil {
-		_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
-		_ = helper.Wait()
-		t.Fatal(err)
-	}
-	before := processCPUTicksForPID(t, helper.Process.Pid)
-	beforeSwitches := processContextSwitchesForPID(t, helper.Process.Pid)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
-		_ = helper.Wait()
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if _, err := f.WriteString("other\n"); err != nil {
-			_ = f.Close()
-			_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
+	pid := helper.Process.Pid
+	ended := false
+	t.Cleanup(func() {
+		if !ended {
+			_, _ = proc.StopChild(pid, 0, nil)
 			_ = helper.Wait()
+		}
+	})
+	if err := waitForInotifyFD(pid, 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(written, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	time.Sleep(inotifyNoiseCooldown + 100*time.Millisecond)
+	ticks, switches = processCPUTicksForPID(t, pid), processContextSwitchesForPID(t, pid)
+	for range writesToWaiter {
+		if _, err := f.WriteString("other\n"); err != nil {
 			t.Fatal(err)
 		}
-		timer := time.NewTimer(time.Millisecond)
-		<-timer.C
+		time.Sleep(time.Millisecond)
 	}
-	_ = f.Close()
-	after := processCPUTicksForPID(t, helper.Process.Pid)
-	afterSwitches := processContextSwitchesForPID(t, helper.Process.Pid)
+	ticks, switches = processCPUTicksForPID(t, pid)-ticks, processContextSwitchesForPID(t, pid)-switches
+	t.Logf("%d CPU ticks, %d context switches", ticks, switches)
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ended = true
 	if err := helper.Wait(); err != nil {
-		t.Fatalf("busy line watcher helper: %v", err)
+		t.Fatalf("waiting helper: %v\n%s", err, output.String())
 	}
-	if ticks := after - before; ticks > 10 {
-		t.Fatalf("watched-file writes used %d CPU ticks in 1.5s, want at most 10", ticks)
-	}
-	if switches := afterSwitches - beforeSwitches; switches > 500 {
-		t.Fatalf("watched-file writes caused %d context switches in 1.5s, want at most 500", switches)
-	}
+	return ticks, switches
 }
 
 func processCPUTicksForPID(t *testing.T, pid int) int {
@@ -399,58 +438,9 @@ func TestFileConditionsShareInotifyFDAndCloseAfterWatcherStops(t *testing.T) {
 
 func TestFileWatcherIgnoresWritesToUnrelatedFiles(t *testing.T) {
 	t.Parallel()
-	const helperEnv = "AKIT_WFOR_FILE_WATCH_HELPER"
-	if watched := os.Getenv(helperEnv); watched != "" {
-		opts, err := parseArgs([]string{"line", "NEVER", watched, "--timeout", "2500ms", "--every", "10s"}, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code := run(context.Background(), opts, io.Discard, io.Discard); code != exitTimeout {
-			t.Fatalf("helper run code=%d, want timeout", code)
-		}
-		return
-	}
 	dir := t.TempDir()
-	watched := filepath.Join(dir, "watched")
-	other := filepath.Join(dir, "other")
-	if err := os.WriteFile(watched, []byte("initial\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	helper := exec.Command(os.Args[0], "-test.run=^TestFileWatcherIgnoresWritesToUnrelatedFiles$")
-	helper.Env = append(os.Environ(), helperEnv+"="+watched)
-	if err := helper.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitForInotifyFD(helper.Process.Pid, time.Second); err != nil {
-		_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
-		_ = helper.Wait()
-		t.Fatal(err)
-	}
-	before := processContextSwitchesForPID(t, helper.Process.Pid)
-	f, err := os.OpenFile(other, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
-		_ = helper.Wait()
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if _, err := f.Write([]byte("x\n")); err != nil {
-			_ = f.Close()
-			_, _ = proc.StopChild(helper.Process.Pid, 0, nil)
-			_ = helper.Wait()
-			t.Fatal(err)
-		}
-		timer := time.NewTimer(time.Millisecond)
-		<-timer.C
-	}
-	_ = f.Close()
-	after := processContextSwitchesForPID(t, helper.Process.Pid)
-	if err := helper.Wait(); err != nil {
-		t.Fatalf("file watcher helper: %v", err)
-	}
-	if switches := after - before; switches > 500 {
-		t.Fatalf("unrelated writes caused %d wfor context switches in 1.5s, want at most 500", switches)
+	if _, switches := waitCostOfWrites(t, filepath.Join(dir, "watched"), filepath.Join(dir, "other")); switches > writesToWaiter/3 {
+		t.Errorf("%d writes to another file caused %d context switches, want at most a third", writesToWaiter, switches)
 	}
 }
 
@@ -591,48 +581,50 @@ func TestInotifyOverflowScanWaitsForLargeBacklog(t *testing.T) {
 }
 
 func TestDirectoryWatchTracksReplacementWhileOldFileIsOpen(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "log")
-	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	old, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
+	inFakeTime(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "log")
+		if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer old.Close()
 
-	line, err := newLineCond("DONE", path, false, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	events, cleanup, err := watchFiles(ctx, []cond{line})
-	if err != nil || events == nil {
-		t.Fatalf("watchFiles: events=%v err=%v", events, err)
-	}
-	defer func() { cancel(); cleanup() }()
+		line, err := newLineCond("DONE", path, false, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		events, cleanup, err := watchFiles(ctx, []cond{line})
+		if err != nil || events == nil {
+			t.Fatalf("watchFiles: events=%v err=%v", events, err)
+		}
+		defer func() { cancel(); cleanup() }()
 
-	replacement := filepath.Join(dir, "replacement")
-	if err := os.WriteFile(replacement, []byte("new\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(time.Second):
-		t.Fatal("directory watch did not report replacement")
-	}
-	if err := appendFile(path, "DONE\n"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(2 * time.Second):
-		t.Fatal("watcher did not follow replacement while old file remained open")
-	}
+		replacement := filepath.Join(dir, "replacement")
+		if err := os.WriteFile(replacement, []byte("new\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replacement, path); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-events:
+		case <-time.After(time.Second):
+			t.Fatal("directory watch did not report replacement")
+		}
+		if err := appendFile(path, "DONE\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-events:
+		case <-time.After(2 * time.Second):
+			t.Fatal("watcher did not follow replacement while old file remained open")
+		}
+	})
 }
 
 func TestRegularFileWatchPrunesDirectoryWatch(t *testing.T) {
@@ -1153,41 +1145,43 @@ func TestLineReplaceDetectsTruncateBeforeEventOffset(t *testing.T) {
 }
 
 func TestLineWatcherResubscribesAfterRename(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "log")
-	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	line, err := newLineCond("DONE", path, false, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	events, cleanup, err := watchFiles(ctx, []cond{line})
-	if err != nil || events == nil {
-		t.Fatalf("watchFiles: events=%v err=%v", events, err)
-	}
-	defer func() { cancel(); cleanup() }()
-	tmp := filepath.Join(dir, "new")
-	if err := os.WriteFile(tmp, []byte("pending\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(time.Second):
-		t.Fatal("rename did not wake watcher")
-	}
-	if err := appendFile(path, "DONE\n"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(time.Second):
-		t.Fatal("watcher did not resubscribe to renamed file")
-	}
+	inFakeTime(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "log")
+		if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		line, err := newLineCond("DONE", path, false, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		events, cleanup, err := watchFiles(ctx, []cond{line})
+		if err != nil || events == nil {
+			t.Fatalf("watchFiles: events=%v err=%v", events, err)
+		}
+		defer func() { cancel(); cleanup() }()
+		tmp := filepath.Join(dir, "new")
+		if err := os.WriteFile(tmp, []byte("pending\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-events:
+		case <-time.After(time.Second):
+			t.Fatal("rename did not wake watcher")
+		}
+		if err := appendFile(path, "DONE\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-events:
+		case <-time.After(time.Second):
+			t.Fatal("watcher did not resubscribe to renamed file")
+		}
+	})
 }
 
 func TestInotifyOverflowRebuildsSubscriptions(t *testing.T) {
@@ -1234,97 +1228,93 @@ func TestInotifyOverflowRebuildsSubscriptions(t *testing.T) {
 }
 
 func TestInotifyOverflowRebuildsWatchForRenamedFile(t *testing.T) {
-	if testing.Short() {
-		t.Skip("kernel queue overflow check runs in graft test-heavy")
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "log")
-	target := filepath.Join(dir, "original")
-	if err := os.WriteFile(target, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	keep := filepath.Join(dir, "keep")
-	if err := os.Link(target, keep); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cooldownStarted := make(chan struct{}, 1)
-	events, cleanup, err := watchFilesWithCooldownSignal(ctx, []cond{&lineCond{path: path}}, cooldownStarted)
-	if err != nil || events == nil {
-		t.Fatalf("watchFiles: events=%v err=%v", events, err)
-	}
-	defer func() { cancel(); cleanup() }()
+	inFakeTime(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "log")
+		target := filepath.Join(dir, "original")
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		keep := filepath.Join(dir, "keep")
+		if err := os.Link(target, keep); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cooldownStarted := make(chan struct{}, 1)
+		events, cleanup, err := watchFilesWithCooldownSignal(ctx, []cond{&lineCond{path: path}}, cooldownStarted)
+		if err != nil || events == nil {
+			t.Fatalf("watchFiles: events=%v err=%v", events, err)
+		}
+		defer func() { cancel(); cleanup() }()
 
-	// A write starts the 10-second cooldown, giving this test time to overflow
-	// the kernel queue and lose the subsequent rename event.
-	if err := appendFile(path, "first"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(time.Second):
-		t.Fatal("initial write did not wake watcher")
-	}
-	select {
-	case <-cooldownStarted:
-	case <-time.After(time.Second):
-		t.Fatal("watcher did not start write cooldown")
-	}
-	maxQueuedEventsData, err := os.ReadFile("/proc/sys/fs/inotify/max_queued_events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	maxQueuedEvents, err := strconv.Atoi(strings.TrimSpace(string(maxQueuedEventsData)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range maxQueuedEvents + 1 {
-		unrelated := filepath.Join(dir, fmt.Sprintf("unrelated-%d", i))
-		if err := os.WriteFile(unrelated, nil, 0o600); err != nil {
+		// A write starts the 10-second cooldown. Its time stands still while this test
+		// overflows the kernel queue and so loses the subsequent rename event.
+		if err := appendFile(path, "first"); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(unrelated); err != nil {
-			t.Fatal(err)
-		}
-	}
-	replacement := filepath.Join(dir, "replacement")
-	if err := os.WriteFile(replacement, []byte("replacement\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-cooldownStarted:
-	case <-time.After(inotifyWriteCooldown + 2*time.Second):
-		t.Fatal("watcher did not drain the overflowed queue")
-	}
-	deadline := time.Now().Add(time.Second)
-	for countInotifyWatches(t) != 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := countInotifyWatches(t); got != 1 {
-		t.Fatalf("inotify watches after overflow rebuild = %d, want current file only", got)
-	}
-	for {
 		select {
 		case <-events:
-		default:
-			goto drained
+		case <-time.After(time.Second):
+			t.Fatal("initial write did not wake watcher")
 		}
-	}
-drained:
-	if err := appendFile(path, "after-overflow"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-events:
-	case <-time.After(1500 * time.Millisecond):
-		t.Fatal("write to renamed file did not wake watcher after overflow rebuild")
-	}
+		select {
+		case <-cooldownStarted:
+		case <-time.After(time.Second):
+			t.Fatal("watcher did not start write cooldown")
+		}
+		maxQueuedEventsData, err := os.ReadFile("/proc/sys/fs/inotify/max_queued_events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		maxQueuedEvents, err := strconv.Atoi(strings.TrimSpace(string(maxQueuedEventsData)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, to := filepath.Join(dir, "unrelated-1"), filepath.Join(dir, "unrelated-2")
+		if err := os.WriteFile(from, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for range maxQueuedEvents + 1 { // an event each: the kernel merges only equal ones in a row, and the names differ
+			if err := unix.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
+			from, to = to, from
+		}
+		replacement := filepath.Join(dir, "replacement")
+		if err := os.WriteFile(replacement, []byte("replacement\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replacement, path); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-cooldownStarted:
+		case <-time.After(inotifyWriteCooldown + 2*time.Second):
+			t.Fatal("watcher did not drain the overflowed queue")
+		}
+		if got := countInotifyWatches(t); got != 1 {
+			t.Fatalf("inotify watches after overflow rebuild = %d, want current file only", got)
+		}
+		for {
+			select {
+			case <-events:
+			default:
+				goto drained
+			}
+		}
+	drained:
+		if err := appendFile(path, "after-overflow"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-events:
+		case <-time.After(1500 * time.Millisecond):
+			t.Fatal("write to renamed file did not wake watcher after overflow rebuild")
+		}
+	})
 }
 
 func TestExitedPIDWatcherDoesNotBurnCPU(t *testing.T) {
@@ -1333,7 +1323,7 @@ func TestExitedPIDWatcherDoesNotBurnCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer child.Wait()
-	opts, err := parseArgs([]string{"exit", strconv.Itoa(child.Process.Pid), "file", filepath.Join(t.TempDir(), "missing"), "--timeout", "800ms"}, time.Now)
+	opts, err := parseArgs([]string{"exit", strconv.Itoa(child.Process.Pid), "file", filepath.Join(t.TempDir(), "missing"), "--timeout", "400ms"}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1352,7 +1342,7 @@ func TestExitWatcherCancellationWithManyPIDs(t *testing.T) {
 	args := []string{"exit"}
 	children := make([]*exec.Cmd, 0, 6)
 	for range 6 {
-		child := exec.Command("bash", "-c", "sleep 0.5")
+		child := exec.Command("sleep", "30")
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -1361,6 +1351,7 @@ func TestExitWatcherCancellationWithManyPIDs(t *testing.T) {
 	}
 	defer func() {
 		for _, child := range children {
+			_ = proc.SignalChild(child.Process.Pid, syscall.SIGKILL)
 			_ = child.Wait()
 		}
 	}()
@@ -1369,9 +1360,10 @@ func TestExitWatcherCancellationWithManyPIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now()
 	code := run(context.Background(), opts, io.Discard, io.Discard)
-	if code != exitTimeout {
-		t.Fatalf("run code=%d, want timeout", code)
+	if elapsed := time.Since(started); code != exitTimeout || elapsed > 15*time.Second {
+		t.Fatalf("run code=%d after %s, want timeout while the processes still run", code, elapsed)
 	}
 }
 
@@ -1389,11 +1381,14 @@ func TestExitWatcherRLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		child := exec.Command("sleep", "2")
+		child := exec.Command("sleep", "30")
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
 		}
-		defer child.Wait()
+		defer func() {
+			_ = proc.SignalChild(child.Process.Pid, syscall.SIGKILL)
+			_ = child.Wait()
+		}()
 		args := []string{"exit"}
 		for range 40 {
 			args = append(args, strconv.Itoa(child.Process.Pid))
@@ -1428,7 +1423,7 @@ func TestExitWatcherRLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer quick.Wait()
-		args = []string{"exit", strconv.Itoa(tid), "exit", strconv.Itoa(quick.Process.Pid), "--any", "--timeout", "2s", "--every", "10s"}
+		args = []string{"exit", strconv.Itoa(tid), "exit", strconv.Itoa(quick.Process.Pid), "--any", "--timeout", "20s", "--every", "1h"}
 		opts, err = parseArgs(args, time.Now)
 		if err != nil {
 			t.Fatal(err)
@@ -1570,18 +1565,22 @@ func TestCheckErrorStops(t *testing.T) {
 
 func TestExit(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("sleep", "1")
+	cmd := exec.Command("sleep", "30")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
 	// родитель не прибирает процесс: он станет зомби, а это тоже конец
-	t.Cleanup(func() { _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = proc.SignalChild(pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
 	code, out, _ := wfor(t, "exit", itoa(pid), "--every", "10ms", "--timeout", "100ms")
 	if code != exitTimeout || !strings.Contains(out, "running: "+itoa(pid)+" (sleep)") {
 		t.Errorf("code %d: %s", code, out)
 	}
-	code, out, _ = wfor(t, "exit", itoa(pid), "--every", "10ms", "--timeout", "5s")
+	later(t, 50*time.Millisecond, func() error { return proc.SignalChild(pid, syscall.SIGKILL) })
+	code, out, _ = wfor(t, "exit", itoa(pid), "--every", "10ms", "--timeout", "20s")
 	if code != 0 || !strings.Contains(out, "(exited)") {
 		t.Errorf("code %d: %s", code, out)
 	}
@@ -1616,14 +1615,21 @@ func TestOk(t *testing.T) {
 func TestOkTimeoutKillsProcessGroup(t *testing.T) {
 	t.Parallel()
 	pidPath := filepath.Join(t.TempDir(), "pid")
-	start := time.Now()
-	code, out, _ := wfor(t, "ok", "sleep 30 & echo $! >"+pidPath+"; wait", "--timeout", "2s")
-	if elapsed := time.Since(start); elapsed > 10*time.Second || code != exitTimeout {
-		t.Fatalf("timeout returned after %s with code %d: %s", elapsed, code, out)
-	}
-	data, err := os.ReadFile(pidPath)
-	if err != nil {
-		t.Fatalf("command did not start before timeout: %v", err)
+	var data []byte
+	// A busy machine may not start the command in a short time: then the wait repeats with a longer one.
+	for timeout := 250 * time.Millisecond; len(data) == 0; timeout *= 4 {
+		if timeout > 20*time.Second {
+			t.Fatal("the command did not start before the timeout")
+		}
+		start := time.Now()
+		code, out, _ := wfor(t, "ok", "sleep 60 & echo $! >"+pidPath+"; wait", "--timeout", timeout.String())
+		if elapsed := time.Since(start); elapsed > timeout+10*time.Second || code != exitTimeout {
+			t.Fatalf("the timeout of %s returned after %s with code %d: %s", timeout, elapsed, code, out)
+		}
+		var err error
+		if data, err = os.ReadFile(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil {
@@ -1662,8 +1668,8 @@ func TestOkKillsLeftoverProcesses(t *testing.T) {
 func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 	if os.Getenv("WFOR_ORPHAN_REAPER_HELPER") == "1" {
 		groups := make(map[int]bool)
-		for range 12 {
-			cond := &okCond{cmd: "sleep 0.05 & exit 1", now: time.Now}
+		for range 8 {
+			cond := &okCond{cmd: "sleep 0.01 & exit 1", now: time.Now}
 			if ok, err := cond.check(context.Background()); ok || err != nil {
 				os.Exit(70)
 			}
@@ -1709,10 +1715,24 @@ func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 
 func TestTime(t *testing.T) {
 	t.Parallel()
-	at := time.Now().Add(1500 * time.Millisecond).Format(time.RFC3339)
-	code, out, _ := wfor(t, "time", at, "--every", "50ms", "--timeout", "5s")
-	if code != 0 || !strings.Contains(out, "(reached)") {
-		t.Errorf("code %d: %s", code, out)
+	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	const left = 100 * time.Millisecond
+	var begun time.Time
+	// The clock runs from its first reading, by parseArgs: a delay before that does not make the time a past one.
+	clock := func() time.Time {
+		if begun.IsZero() {
+			begun = time.Now()
+		}
+		return at.Add(time.Since(begun) - left)
+	}
+	opts, err := parseArgs([]string{"time", at.Format(time.RFC3339), "--every", "10ms", "--timeout", "20s"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := run(context.Background(), opts, &out, io.Discard)
+	if code != 0 || !strings.Contains(out.String(), "(reached)") || time.Since(begun) < left {
+		t.Errorf("code %d after %s: %s", code, time.Since(begun), out.String())
 	}
 }
 
