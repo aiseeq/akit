@@ -160,8 +160,30 @@ func mutEnv(t *testing.T, bin string) []string {
 		}
 		env = append(env, value)
 	}
-	return append(env, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+t.TempDir(), mutAsMain+"=1")
+	// Most of the time of these tests goes to the builds of go test: with -trimpath equal fixtures share compiled
+	// packages, whatever folder each lies in, and -s leaves out what only a debugger reads.
+	return append(env, "GOFLAGS=-trimpath -ldflags=-s", "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+t.TempDir(), mutAsMain+"=1")
 }
+
+// fakeGo puts a go ahead of the real one, for tests of how mut calls graft and go rather than of what go answers. The
+// package fixture has one test, TestAdd: it passes if the shell command check does.
+func (f *fixture) fakeGo(t *testing.T, check string) {
+	t.Helper()
+	script := `#!/bin/sh
+case "$1" in env) echo "${GOFLAGS-}"; exit;; test) ;; *) echo "no go $1 here" >&2; exit 2;; esac
+if ` + check + `; then result=pass code=0; else result=fail code=1; fi
+printf '{"Action":"%s","Package":"fixture","Test":"TestAdd"}\n' run "$result"
+printf '{"Action":"%s","Package":"fixture"}\n' "$result"
+exit "$code"
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "go"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sumsRight is the check of goodTest for fakeGo: only these two forms of Add add.
+const sumsRight = `grep -qE 'return (a [+] b|b [+] a) ' calc.go`
+
 func (f *fixture) unchanged(t *testing.T) {
 	t.Helper()
 	got, err := os.ReadFile(f.path)
@@ -187,6 +209,7 @@ func TestGraftAdmitted(t *testing.T) {
 		t.Skip("environment admission check runs in graft test-heavy")
 	}
 	f := newFixture(t, goodTest)
+	f.fakeGo(t, sumsRight)
 	spec := filepath.Join(f.dir, "spec")
 	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n\ncalc.go\n<<<<<<< SEARCH\na + b\n=======\nb + a\n>>>>>>> REPLACE\n"
 	if err := os.WriteFile(spec, []byte(body), 0600); err != nil {
@@ -307,14 +330,18 @@ func TestNoTestRan(t *testing.T) {
 // folder of the call.
 func TestChdirStaysFirst(t *testing.T) {
 	f := newFixture(t, goodTest)
-	for _, chdir := range [][]string{{"-C", filepath.Base(f.dir)}, {"-C=" + filepath.Base(f.dir)}, {"--C", filepath.Base(f.dir)}} {
-		cmd := exec.Command(mutBinary, append(append([]string{"a + b", "a - b", filepath.Join(filepath.Base(f.dir), "calc.go"), "--"}, chdir...), "-run", "TestAdd", ".")...)
-		cmd.Dir = filepath.Dir(f.dir)
-		cmd.Env = mutEnv(t, f.bin)
-		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "killed: FAIL TestAdd") {
-			t.Errorf("%q: %v %s", chdir, err, out)
+	cmd := exec.Command(mutBinary, "a + b", "a - b", filepath.Join(filepath.Base(f.dir), "calc.go"), "--", "-C", filepath.Base(f.dir), "-run", "TestAdd", ".")
+	cmd.Dir = filepath.Dir(f.dir)
+	cmd.Env = mutEnv(t, f.bin)
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "killed: FAIL TestAdd") {
+		t.Errorf("%v %s", err, out)
+	}
+	f.unchanged(t)
+	for _, chdir := range [][]string{{"-C", "dir"}, {"-C=dir"}, {"--C", "dir"}, {"--C=dir"}} {
+		got := testArgs(append(slices.Clone(chdir), "-run", "TestAdd", "."), "")
+		if want := append(slices.Clone(chdir), "-timeout=0", "-count=1", "-json", "-run", "TestAdd", "."); !slices.Equal(got, want) {
+			t.Errorf("%q: go test %q, want %q", chdir, got, want)
 		}
-		f.unchanged(t)
 	}
 }
 
@@ -448,9 +475,6 @@ func TestHelpExitsZero(t *testing.T) {
 }
 
 func TestInterruptRestores(t *testing.T) {
-	if testing.Short() {
-		t.Skip("interrupt restoration check runs in graft test-heavy")
-	}
 	test := `package calc
 import("os";"time";"testing")
 func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}
@@ -465,18 +489,18 @@ func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(f.dir, "started")); err == nil {
-			break
+	t.Cleanup(func() {
+		if _, err := proc.StopChildGroup(cmd, 0, syscall.SIGKILL); err != nil {
+			t.Errorf("clean mut's process group: %v", err)
 		}
-		if time.Now().After(deadline) {
-			_, _ = proc.StopChild(cmd.Process.Pid, 0, nil)
-			t.Fatal("test did not start")
-		}
-		time.Sleep(20 * time.Millisecond)
+	})
+	waitForMarker(t, filepath.Join(f.dir, "started"))
+	// The whole group gets it, as from the terminal on Ctrl-C.
+	if _, err := proc.StopChild(cmd.Process.Pid, 20*time.Second, func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+	}); err != nil {
+		t.Fatal(err)
 	}
-	_, _ = proc.StopChildGroup(cmd, 10*time.Second, syscall.SIGINT)
 	err := cmd.Wait()
 	ee, ok := err.(*exec.ExitError)
 	if !ok || ee.ExitCode() != 130 {
@@ -593,7 +617,7 @@ func noLeftovers(t *testing.T, dir string) {
 
 func waitForMarker(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
 			return
@@ -702,7 +726,8 @@ func TestTimeLimitOfTests(t *testing.T) {
 	}
 }
 
-// A package stopped at the time limit has not judged the mutant, whatever else failed in the run.
+// A package stopped at the time limit has not judged the mutant, whatever else failed in the run. The package that
+// hangs shortens the limit for itself: the other one keeps a limit that a busy machine does not reach.
 // The test prints 1014 bytes without a newline: go test then splits its own line of the limit between two events.
 func TestTimeLimitIsNotKilled(t *testing.T) {
 	if testing.Short() {
@@ -714,20 +739,26 @@ func TestTimeLimitIsNotKilled(t *testing.T) {
 		if err := os.Mkdir(sub, 0755); err != nil {
 			t.Fatal(err)
 		}
-		hang := "package sub\nimport (\"fixture\";\"fmt\";\"strings\";\"testing\";\"time\")\nfunc TestHang(t *testing.T){if calc.Add(2,3)" + hangsOn + "{fmt.Print(strings.Repeat(\"x\", 1014));time.Sleep(time.Minute)}}\n"
+		hang := `package sub
+import ("fixture";"flag";"fmt";"os";"strings";"testing";"time")
+var hangs = calc.Add(2,3)` + hangsOn + `
+func TestMain(m *testing.M){flag.Parse();if hangs{flag.Set("test.timeout","50ms")};os.Exit(m.Run())}
+func TestHang(t *testing.T){if hangs{fmt.Print(strings.Repeat("x", 1014));time.Sleep(time.Minute)}}
+`
 		if err := os.WriteFile(filepath.Join(sub, "sub_test.go"), []byte(hang), 0644); err != nil {
 			t.Fatal(err)
 		}
-		out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "1s", "./...")
+		out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "50s", "./...")
 		if code != 2 || !strings.Contains(out, "error: go test stopped fixture/sub at its time limit") {
 			t.Errorf("%s: got %d %q", name, code, out)
 		}
-		out, code = f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "1s", "-run", "TestAdd", "./...")
-		if code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd ") {
-			t.Errorf("%s, an ordinary failure under a limit: got %d %q", name, code, out)
-		}
 		f.unchanged(t)
 	}
+	f := newFixture(t, goodTest)
+	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-timeout", "50s", "./..."); code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd ") {
+		t.Errorf("an ordinary failure under a limit: got %d %q", code, out)
+	}
+	f.unchanged(t)
 }
 
 func TestMemoryCeiling(t *testing.T) {
@@ -750,7 +781,8 @@ exec "$@"
 
 // Tests on the project database get its DSN only through graft exec --test-db.
 func TestTestDBRunsThroughGraftTestDB(t *testing.T) {
-	f := newFixture(t, "package calc\nimport (\"os\"; \"testing\")\nfunc TestAdd(t *testing.T){if os.Getenv(\"TEST_DB_DSN\")==\"\"{t.Fatal(\"TEST_DB_DSN is not set\")}; if Add(2,3)!=5{t.Fatal(Add(2,3))}}\n")
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, `[ -n "${TEST_DB_DSN-}" ] && `+sumsRight)
 	script := `#!/bin/sh
 while [ "$1" != -- ]; do [ "$1" = --test-db ] && export TEST_DB_DSN=postgres://test; shift; done
 shift
@@ -774,7 +806,8 @@ exec "$@"
 // A heavy run moved to another machine sees only the variables named with
 // graft's --env; mut passes each --env NAME on, and only those.
 func TestEnvPassesNamedVariablesToGraft(t *testing.T) {
-	f := newFixture(t, "package calc\nimport (\"os\"; \"testing\")\nfunc TestAdd(t *testing.T){if os.Getenv(\"SAMPLE_VAR\")!=\"1\"{t.Fatal(\"SAMPLE_VAR is not passed\")}; if os.Getenv(\"OTHER_VAR\")!=\"\"{t.Fatal(\"OTHER_VAR leaked\")}; if Add(2,3)!=5{t.Fatal(Add(2,3))}}\n")
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, `[ "${SAMPLE_VAR-}" = 1 ] && [ -z "${OTHER_VAR-}" ] && `+sumsRight)
 	// Как graft на чужой машине: переменные вызывающего доходят, только если названы через --env.
 	script := `#!/bin/sh
 keep=" "
@@ -820,6 +853,7 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 // and without flags with exactly exec --heavy.
 func TestGraftArgv(t *testing.T) {
 	f := newFixture(t, goodTest)
+	f.fakeGo(t, sumsRight)
 	spec := filepath.Join(f.dir, "spec")
 	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n\ncalc.go\n<<<<<<< SEARCH\na + b\n=======\na * b\n>>>>>>> REPLACE\n"
 	if err := os.WriteFile(spec, []byte(body), 0600); err != nil {
