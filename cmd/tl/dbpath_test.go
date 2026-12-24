@@ -1489,6 +1489,30 @@ func TestRawSummaryGivesUpBeforeTheCall(t *testing.T) {
 	})
 }
 
+// TestRawSummaryStopWaitsForTheQuery: a stopped count is over when stop returns; its slot is free by then.
+func TestRawSummaryStopWaitsForTheQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ended := false
+		c, err := transcriptdb.New("http://127.0.0.1:1", "tr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c = c.WithQueryAdmission(func(ctx context.Context, _ url.Values) (context.Context, func(), error) {
+			<-ctx.Done()
+			time.Sleep(time.Second)
+			ended = true
+			return nil, nil, ctx.Err()
+		})
+		d := &dbPath{c: c, ctx: t.Context(), opts: options{raw: "x"}, rawLines: &transcriptdb.Table{Name: "raw_lines"}}
+		_, stop := d.startRawSummary([]stored{{file: &dbFile{id: 1, evLines: 1, kind: "claude"}}})
+		synctest.Wait()
+		stop()
+		if !ended {
+			t.Error("stop returned while the query was still running")
+		}
+	})
+}
+
 func TestRawSummaryWithoutFilters(t *testing.T) {
 	d := &dbPath{opts: options{raw: "x", roles: map[transcript.Role]bool{transcript.Note: true}}}
 	q, err := d.rawSummaryQuery([]stored{{src: source{Path: "/a.jsonl"}, file: &dbFile{id: 1, evLines: 2, kind: "claude"}}})

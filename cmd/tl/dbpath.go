@@ -1091,9 +1091,15 @@ func (d *dbPath) startRawSummary(inDB []stored) (<-chan rawSummary, context.Canc
 		left = time.Until(deadline)
 	}
 	ctx, cancel := context.WithCancel(withDBTimeout(d.ctx, left/2))
-	done := make(chan rawSummary, 1)
-	go func() { done <- d.rawSummary(ctx, inDB) }()
-	return done, cancel
+	done, ended := make(chan rawSummary, 1), make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- d.rawSummary(ctx, inDB)
+	}()
+	return done, func() { // the query still holds its slot while it is being cancelled
+		cancel()
+		<-ended
+	}
 }
 
 func (d *dbPath) rawSummary(ctx context.Context, inDB []stored) rawSummary {
