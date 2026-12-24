@@ -35,7 +35,27 @@ func taskAdvice(root string, pid int, session string, ownUnit bool) string {
 	case orphan:
 		return fmt.Sprintf("it was started in task %s of this session and its parent has exited: if you started it and not another agent of the session, pstop --own-unit %d is the mode for it", task.id, pid)
 	}
+	if own, _, err := findTask(root, self); err == nil && own == task { // to stop the task is to stop this call
+		if ownUnit && !isAncestor(root, pid) {
+			return fmt.Sprintf("it runs in the same call: pstop %d, without --own-unit, is the mode for a process this call started", pid)
+		}
+		return ""
+	}
 	return fmt.Sprintf("it belongs to background task %s of this session: if you started it and not another agent of the session, the TaskStop tool with task_id %s stops it, the whole task and not this process alone; an agent without TaskStop gives the task_id to the agent that launched it", task.id, task.id)
+}
+
+// isAncestor reports whether pstop runs under pid.
+func isAncestor(root string, pid int) bool {
+	for p, depth := self, 0; p > 1 && depth < 64; depth++ {
+		s, err := proc.ReadStat(root, p)
+		if err != nil {
+			return false
+		}
+		if p = s.Ppid; p == pid {
+			return true
+		}
+	}
+	return false
 }
 
 // findTask looks for the task in the process and in its ancestors below the service manager: a process with

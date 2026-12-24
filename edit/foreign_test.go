@@ -84,8 +84,13 @@ func TestExampleTakesNothingFromUnmarkedInput(t *testing.T) {
 		"*** Begin Patch\n*** Update File: x.go\n-a\n+b\n*** End Patch\n",
 		"just a line\n",
 		"",
+		"=== dir/y.go\n-a\n+b\n",
+		"dir/y.go\n-a\n+b\n",
 	} {
 		for fixed, path := range map[string]string{"": "path/to/file", "dir/y.go": "dir/y.go"} {
+			if strings.Contains(spec, "dir/y.go") {
+				path = "dir/y.go" // the file that the input names stays
+			}
 			if got, want := foreignExample([]byte(spec), fixed), canonical(path, "old text", "new text"); got != want {
 				t.Errorf("example for %q, file %q:\n%s\nwant:\n%s", spec, fixed, got, want)
 			}

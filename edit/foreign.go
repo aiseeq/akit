@@ -263,7 +263,11 @@ func foreignExample(raw []byte, fixed string) string {
 			return canonical(samplePath(lines, fixed), old, replacement)
 		}
 	}
-	return canonical(pathOrPlaceholder(fixed), "old text", "new text") // no block in the input to show in the right form
+	path := samplePath(lines, fixed)
+	if strings.ContainsAny(path, " \t<>*{}\"'`:") { // a line of text, not a path
+		path = pathOrPlaceholder(fixed)
+	}
+	return canonical(path, "old text", "new text") // no block in the input to show in the right form
 }
 
 func fileSample(lines []string) (path, old, replacement string, ok bool) {

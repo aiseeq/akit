@@ -49,6 +49,7 @@ It is a convenience guard, not a security boundary.
 var stopFromShellAction = proc.StopFromShell
 var stopOwnUnitAction = proc.StopOwnUnit
 var procRoot = "/proc"
+var self = os.Getpid()
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 

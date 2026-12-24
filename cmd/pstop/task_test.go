@@ -172,6 +172,18 @@ func TestOwnUnitRefusalNamesTheTask(t *testing.T) {
 	if !strings.Contains(got, "reason; it belongs to background task b1") || !strings.Contains(got, "TaskStop") {
 		t.Errorf("a process of a running task: %q", got)
 	}
+	oldSelf := self
+	defer func() { self = oldSelf }()
+	self = 90
+	call := []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {90, 20, "pstop", "/tmp/log"}}
+	got = stderrOf(append(call, fakeProcess{77, 20, "sleep", "/tmp/log"})...)
+	if !strings.Contains(got, "pstop 77, without --own-unit") || strings.Contains(got, "TaskStop") {
+		t.Errorf("a process of the same call: %q", got)
+	}
+	got = stderrOf(fakeProcess{77, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{90, 77, "pstop", "/tmp/log"})
+	if want := "pstop: process is not eligible for own-unit stop: reason\n"; got != want {
+		t.Errorf("an ancestor: %q, want %q", got, want)
+	}
 	got = stderrOf(fakeProcess{77, 5, "sleep", outputOf(mineSession, "b1")})
 	if want := "pstop: process is not eligible for own-unit stop: reason\n"; got != want {
 		t.Errorf("a process without a parent: %q, want %q", got, want)
