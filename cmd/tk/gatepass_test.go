@@ -111,7 +111,7 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 		{"red gate after the green one", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
 			red := g
-			red.Time, red.Exit = g.Time.Add(time.Second), 1
+			red.Time, red.Exit, red.Run = g.Time.Add(time.Second), 1, "red"
 			r.journal(t, ".1", g)
 			r.journal(t, "", red)
 		}},
@@ -119,7 +119,7 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 			g := gateOf(r.head(t))
 			r.commitFile(t, "docs/tasks/20200101-1300-LOW-other.md", "# Other\n")
 			red := gateOf(r.head(t))
-			red.Time, red.Exit = g.Time.Add(time.Second), 1
+			red.Time, red.Exit, red.Run = g.Time.Add(time.Second), 1, "red"
 			r.journal(t, "", g, red)
 		}},
 		{"gate of other code", func(t *testing.T, r gateRepo) {
@@ -179,7 +179,7 @@ func TestPassedCheckFindsTheGate(t *testing.T) {
 	}{
 		{"among gates of other projects and torn lines", func(t *testing.T, r gateRepo, g gateRecord) {
 			other := g
-			other.Commit, other.Exit = strings.Repeat("b", len(g.Commit)), 1
+			other.Commit, other.Exit, other.Run = strings.Repeat("b", len(g.Commit)), 1, "other"
 			r.journal(t, "", other, g, other)
 			path := filepath.Join(filepath.Dir(r.root), "cache", "graft", "stats.jsonl")
 			writeTestFile(t, path, `{"task":"gate","commit":"`+"\n"+read(t, path)+`{"task":"gate",`)
@@ -189,7 +189,7 @@ func TestPassedCheckFindsTheGate(t *testing.T) {
 		}},
 		{"green again after a red one", func(t *testing.T, r gateRepo, g gateRecord) {
 			red := g
-			red.Exit = 1
+			red.Exit, red.Run = 1, "red"
 			r.journal(t, "", red, g)
 		}},
 		{"done's own after a red one", func(t *testing.T, r gateRepo, g gateRecord) {
