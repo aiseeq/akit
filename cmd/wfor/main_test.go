@@ -2253,3 +2253,38 @@ func TestTimeIsPrintedInTheZoneOfTheClock(t *testing.T) {
 		t.Errorf("past time: %v", err)
 	}
 }
+
+// A tail appended between the stat and the read of one check and cut off with the same mtime: the file is read again.
+func TestLineCondReadsAgainAfterCutTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("DONE old\nab\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newLineCond("DON[E]$", path, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appendFile(path, "tail5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.checkContent(true); err != nil {
+		t.Fatal(err)
+	}
+	c.file = before
+	if err := errors.Join(os.Truncate(path, before.Size()), os.Chtimes(path, before.ModTime(), before.ModTime())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendFile(path, "DONE\n"); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.check(t.Context()); err != nil || !done {
+		t.Errorf("done = %v, %v, want the line written over the cut tail", done, err)
+	}
+}

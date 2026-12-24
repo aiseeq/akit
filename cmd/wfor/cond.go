@@ -957,7 +957,8 @@ func (c *lineCond) check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
-	if c.file != nil && st.Size() == c.off && os.SameFile(c.file, st) && c.file.Size() == st.Size() && c.file.ModTime().Equal(st.ModTime()) {
+	// eventOff за off — читан незаконченный хвост: его могли срезать с прежним mtime
+	if c.file != nil && c.eventOff <= c.off && st.Size() == c.off && os.SameFile(c.file, st) && c.file.Size() == st.Size() && c.file.ModTime().Equal(st.ModTime()) {
 		c.absent = false
 		return false, nil
 	}
