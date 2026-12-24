@@ -1519,7 +1519,7 @@ func runLockedCommand(root, dir string, o options, out, errout io.Writer) int {
 		taskDir, t, err := findReferenceLocked(root, o.id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(errout, "tk: task %q not found in %s\n", o.id, taskDir)
+				fmt.Fprintf(errout, "tk: task %q not found in %s%s\n", o.id, taskDir, elsewhereHint(o.id))
 				return exitNone
 			}
 			return reportFindError(err, o.id, errout)
@@ -1687,7 +1687,7 @@ func finishSetOrStart(dir string, t task, o options, out, errout, relationOut io
 
 func reportFindError(err error, id string, errout io.Writer) int {
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(errout, "tk: task %q not found\n", id)
+		fmt.Fprintf(errout, "tk: task %q not found%s\n", id, elsewhereHint(id))
 		return exitNone
 	}
 	fmt.Fprintln(errout, "tk:", err)

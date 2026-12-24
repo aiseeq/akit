@@ -31,7 +31,8 @@ An empty OLD creates one missing or empty regular file; it refuses a nonempty
 file, a link or a non-file target. --dry-run only checks and never creates it.
 If any edit finds a different number of matches, no file is changed and the
 answer says where: expected/found counts and line numbers, or near-misses
-that differ only in indentation. File ownership and extended attributes (including ACLs) are kept;
+that differ only in indentation. Literal \n and \t in OLD are taken as typed;
+if the text is there with real line breaks and tabs, the answer names the line. File ownership and extended attributes (including ACLs) are kept;
 files with hard links are refused because replacement would break those links. Exit: 0 written, 1 mismatch, 2 usage/IO error.
 
   -n N        expected matches (args mode)
