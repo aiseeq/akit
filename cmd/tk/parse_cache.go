@@ -299,12 +299,12 @@ func cacheTooFresh(info os.FileInfo, written int64) bool {
 func lastChangeStamp(body string) string {
 	inJournal := false
 	last := ""
-	for line := range strings.SplitSeq(body, "\n") {
-		if line == "## Журнал" {
+	for line, code := range taskstate.Lines(body) {
+		if line == "## Журнал" && !code {
 			inJournal = true
 			continue
 		}
-		if inJournal && strings.HasPrefix(line, "## ") {
+		if inJournal && taskstate.IsHeading(line) {
 			break
 		}
 		if !inJournal || !strings.HasPrefix(line, "- ") {

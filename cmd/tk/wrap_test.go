@@ -75,8 +75,8 @@ func TestShowIgnoresFencesInsideJournal(t *testing.T) {
 		if o.sections == nil && !strings.Contains(out.String(), outside) {
 			t.Errorf("outside code fence was changed for %+v:\n%s", o, out.String())
 		}
-		if o.sections == nil && !strings.Contains(out.String(), "## После\n\n"+outside) {
-			t.Errorf("outside-journal fence state changed for %+v:\n%s", o, out.String())
+		if o.sections == nil && !strings.Contains(out.String(), "## После\n\n"+wrapLines(outside, showWidth)) {
+			t.Errorf("a fence in a note reached the next section for %+v:\n%s", o, out.String())
 		}
 	}
 }

@@ -2,39 +2,29 @@ package main
 
 import (
 	"strings"
+
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 // showWidth — ширина строк tk show в символах. Тикет читают через cut -c1-150…400, и хвост длинной заметки
 // журнала пропадал бы молча; перенос по словам оставляет текст целым, файл тикета не меняется.
 const showWidth = 150
-const fencePrefix = "\x60\x60\x60"
 
 // wrapLines переносит строки длиннее width по пробелам, продолжение — с отступом строки плюс два пробела.
-// Блоки ``` не трогает: команды в них копируют как есть.
+// Блоки кода не трогает: команды в них копируют как есть.
 func wrapLines(s string, width int) string {
 	var b strings.Builder
-	fenced := false
-	journal := false
-	for i, line := range strings.Split(s, "\n") {
-		if i > 0 {
+	first := true
+	for line, code := range taskstate.Lines(s) {
+		if !first {
 			b.WriteByte('\n')
 		}
-		// Заголовок внутри блока кода другого раздела — пример, а не начало раздела.
-		if strings.HasPrefix(line, "## ") && (!fenced || journal) {
-			journal = line == "## Журнал"
+		first = false
+		if code {
+			b.WriteString(line)
+		} else {
+			wrapLine(&b, line, width)
 		}
-		if fence := strings.HasPrefix(strings.TrimSpace(line), fencePrefix); fence || fenced {
-			if fence {
-				fenced = !fenced
-			}
-			if journal {
-				wrapLine(&b, line, width)
-			} else {
-				b.WriteString(line)
-			}
-			continue
-		}
-		wrapLine(&b, line, width)
 	}
 	return b.String()
 }

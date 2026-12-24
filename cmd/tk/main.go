@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/modelgrant"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/queuegate"
@@ -81,7 +82,8 @@ Flags:
   --back NAME    new: requesting session; set: replace requester
   --title TEXT   new: ticket title (default: slug); set: replace title
   --by NAME      actor name (default: current session); done: checker (fresh sub-agent or worker, e.g. worker-<id>); release: actor; ls: show tickets assigned to NAME
-  --text FILE|-  new/set: fill or replace ticket sections; note: read note text from FILE or standard input with -
+  --text FILE|-  new/set: fill or replace ticket sections, the header of a copied ticket is left out;
+                 note: read note text from FILE or standard input with -
   --section NAME show: print only named sections (repeatable)
   --tail N       show: header, sections, and last N journal entries; 0 prints all
   --head         show: header and status only
@@ -240,7 +242,7 @@ func factsFromBody(body string) *taskFacts {
 	closedBlockers, unlinked := blockersGoneSinceWait(body)
 	waited, closed := waitAndCloseStamps(body)
 	return &taskFacts{
-		Back: headerValue(body, "Заказчик: "), Why: headerValue(body, "Причина: "),
+		Back: headerValue(body, requesterPrefix), Why: headerValue(body, whyPrefix),
 		Executor: executor(body), Opener: opener(body), Waits: waiting(body),
 		NoCheck: noCheck(body), Journal: journalFromBody(body),
 		Checker: checker, Check: check, CheckerSession: checkerSession,
@@ -265,7 +267,7 @@ func renamedFrom(body string) []string {
 }
 
 func journalFromBody(body string) bool {
-	return headerValue(body, "Вид: ") == "журнал"
+	return headerValue(body, kindPrefix) == "журнал"
 }
 
 func factsForTask(t task) *taskFacts {
@@ -1381,6 +1383,10 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if err := prepareTaskDirectory(root, main); err != nil {
 		return fail(errout, err)
 	}
+	// Said before the check: a returned draft goes to the author without these fields.
+	if body, _, err := newTicketBody(o, time.Now()); err == nil {
+		warnUnwrittenFields(o.text, errout, body)
+	}
 	return createWithDraftCheck(dir, main, o, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
 }
 
@@ -1771,29 +1777,41 @@ type ticketDocument struct {
 	sections []ticketSection
 }
 
+// The fields tk writes in the header, each a line with its value.
+const (
+	statusPrefix    = "Статус: "
+	executorPrefix  = "Исполнитель: "
+	whyPrefix       = "Причина: "
+	requesterPrefix = "Заказчик: "
+	kindPrefix      = "Вид: "
+	waitingPrefix   = "Ждёт: "
+	blockedPrefix   = "Заблокирован: "
+	blocksPrefix    = "Блокирует: "
+)
+
+var headerPrefixes = []string{statusPrefix, executorPrefix, whyPrefix, requesterPrefix, kindPrefix, waitingPrefix, blockedPrefix, blocksPrefix, modelgrant.HeaderPrefix}
+
+// ticketLines are the lines of a ticket and, for each, whether it is the heading of a section.
+func ticketLines(body string) (lines []string, headings []bool) {
+	for line, code := range taskstate.Lines(body) {
+		lines = append(lines, line)
+		headings = append(headings, !code && taskstate.IsHeading(line))
+	}
+	return lines, headings
+}
+
 func parseTicketBody(body string) ticketDocument {
-	lines := strings.Split(body, "\n")
+	lines, headings := ticketLines(body)
 	doc := ticketDocument{}
-	first := len(lines)
-	for i, line := range lines {
-		if strings.HasPrefix(line, "## ") {
-			first = i
-			break
+	end := len(lines)
+	for i, heading := range slices.Backward(headings) {
+		if heading {
+			doc.sections = append(doc.sections, ticketSection{heading: lines[i], lines: slices.Clone(lines[i+1 : end])})
+			end = i
 		}
 	}
-	doc.header = strings.Join(lines[:first], "\n")
-	for i := first; i < len(lines); {
-		if !strings.HasPrefix(lines[i], "## ") {
-			i++
-			continue
-		}
-		start, end := i, i+1
-		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
-			end++
-		}
-		doc.sections = append(doc.sections, ticketSection{heading: lines[start], lines: slices.Clone(lines[start+1 : end])})
-		i = end
-	}
+	slices.Reverse(doc.sections)
+	doc.header = strings.Join(lines[:end], "\n")
 	return doc
 }
 
@@ -1947,7 +1965,27 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 		lines := append(trimBlankEdges(replacements[name]), "")
 		insertTicketSection(&doc, ticketSection{heading: name, lines: lines})
 	}
-	return renderTicketDocument(doc), nil
+	updated := renderTicketDocument(doc)
+	var headings []string
+	for _, section := range doc.sections {
+		headings = append(headings, section.heading)
+	}
+	if err := checkHeadings(updated, headings); err != nil {
+		return "", err
+	}
+	return updated, nil
+}
+
+// checkHeadings refuses a text with a code block that is not closed: next to a block of another section the two would
+// be read as one, with the heading between them inside.
+func checkHeadings(body string, wanted []string) error {
+	for _, section := range parseTicketBody(body).sections {
+		wanted = slices.DeleteFunc(wanted, func(name string) bool { return sectionNameKey(name) == sectionNameKey(section.heading) })
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--text: the heading %q falls into a code block of another section: close the block", strings.TrimPrefix(slices.Min(wanted), "## "))
 }
 
 // ticketSectionOrder — место раздела в порядке шаблона; -1 — раздел не из шаблона.
@@ -2191,13 +2229,13 @@ func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err 
 	// Исполнителя ставит start: автор тикета часто его же и проверяет.
 	meta := ""
 	if o.why != "" {
-		meta += "Причина: " + o.why + "\n"
+		meta += whyPrefix + o.why + "\n"
 	}
 	if o.back != "" {
-		meta += "Заказчик: " + o.back + "\n"
+		meta += requesterPrefix + o.back + "\n"
 	}
 	if o.journal {
-		meta += "Вид: журнал\n"
+		meta += kindPrefix + "журнал\n"
 	}
 	body = fmt.Sprintf("# %s\n\nСтатус: открыт\n%s\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- %s открыт — %s\n",
 		title, meta, now.Format("2006-01-02 15:04"), o.by)
@@ -2207,8 +2245,11 @@ func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err 
 	}
 	if o.text != "" {
 		body = fillTicket(body, o.text)
+		sections, _ := parseTicketSections(o.text)
+		maps.DeleteFunc(sections, func(_ string, lines []string) bool { return len(trimBlankEdges(lines)) == 0 }) // not written
+		err = checkHeadings(body, append(slices.Collect(maps.Keys(sections)), "## Приёмка", "## Журнал"))
 	}
-	err = validatePlanSection(body) // before the note of the check: the author does not answer for its words
+	err = cmp.Or(err, validatePlanSection(body)) // before the note of the check: the author does not answer for its words
 	if o.draftNote != "" {
 		body = journal(body, checkNoteLine(now.Format("2006-01-02 15:04"), o.draftNote))
 	}
@@ -2510,7 +2551,8 @@ func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
 }
 
 func title(s string) string {
-	return cmp.Or(lineValue(s, "# "), "(no title)")
+	title, _ := taskstate.Title(s)
+	return cmp.Or(title, "(no title)")
 }
 
 // lineValue returns the rest of the first line starting with prefix, or "" when there is none.
@@ -2746,7 +2788,7 @@ func printTask(out io.Writer, t task, label string, errout io.Writer) {
 }
 
 func waiting(s string) string {
-	return headerValue(s, "Ждёт: ")
+	return headerValue(s, waitingPrefix)
 }
 
 // datedWait записывает год у ожидания ДД.ММ, чтобы срок не сдвигался после Нового года.
@@ -2845,11 +2887,11 @@ func waitIsDateAlone(value string) bool {
 
 // setWaiting leaves one Ждёт field in the header, right under Статус, wherever the earlier ones stood.
 func setWaiting(s, value string) string {
-	return setHeaderValue(removeWaiting(s), "Ждёт: ", value)
+	return setHeaderValue(removeWaiting(s), waitingPrefix, value)
 }
 
 func removeWaiting(s string) string {
-	return removeHeaderLine(s, "Ждёт: ")
+	return removeHeaderLine(s, waitingPrefix)
 }
 
 func fillTicket(template, text string) string {
@@ -2857,15 +2899,78 @@ func fillTicket(template, text string) string {
 	return replaceTicketSections(template, sections, extra)
 }
 
+// cutCopiedHeader takes the header of a ticket out of a text that is a copy of one: the title, the status as the next
+// line that is not blank, and the fields up to a blank line. A text that begins otherwise is not a copy: what looks like
+// a field there is a line of the author.
+func cutCopiedHeader(text string) (header []string, rest string) {
+	head, sections := taskstate.Header(strings.TrimSpace(text))
+	lines := strings.Split(head, "\n")
+	status, _, ok := taskstate.StatusLine(head)
+	if !ok || !strings.HasPrefix(lines[0], "# ") || len(trimBlankEdges(lines[1:status])) > 0 {
+		return nil, text
+	}
+	header, kept := lines[:1:1], lines[:1:1]
+	for i, line := range lines[status:] {
+		if strings.TrimSpace(line) == "" {
+			kept = append(kept, lines[status+i:]...)
+			break
+		}
+		if i == 0 || slices.ContainsFunc(headerPrefixes, func(prefix string) bool { return strings.HasPrefix(line+" ", prefix) }) {
+			header = append(header, line)
+		} else {
+			kept = append(kept, line)
+		}
+	}
+	return header, strings.Join(kept, "\n") + sections
+}
+
+// warnUnwrittenFields names the fields that a copied ticket in --text has otherwise than the ticket: --text writes only
+// sections. A field that has in the copy its value from any of bodies, as before and after the command, is no news.
+func warnUnwrittenFields(text string, errout io.Writer, bodies ...string) {
+	header, _ := cutCopiedHeader(text)
+	if header == nil {
+		return
+	}
+	copied := strings.Join(header, "\n")
+	var differ []string
+	for _, prefix := range slices.Concat([]string{"# "}, headerPrefixes) {
+		values := headerFieldValues(copied, prefix)
+		if slices.ContainsFunc(bodies, func(body string) bool { return slices.Equal(headerFieldValues(body, prefix), values) }) {
+			continue
+		}
+		name := strings.TrimSuffix(prefix, ": ")
+		if prefix == "# " {
+			name = "заголовок"
+		}
+		differ = append(differ, name)
+	}
+	if len(differ) > 0 {
+		fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
+	}
+}
+
+func headerFieldValues(body, prefix string) []string {
+	head, _ := taskstate.Header(body)
+	var values []string
+	for line := range strings.SplitSeq(head, "\n") {
+		if value, ok := strings.CutPrefix(line+" ", prefix); ok {
+			values = append(values, strings.TrimSpace(value))
+		}
+	}
+	return values
+}
+
 func parseTicketSections(text string) (map[string][]string, []string) {
+	_, text = cutCopiedHeader(text)
 	sections := make(map[string][]string)
 	var current string
 	var extra []string
-	for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
-		if strings.HasPrefix(line, "# ") {
-			continue
+	lines, headings := ticketLines(strings.TrimSpace(text))
+	for i, line := range lines {
+		if i == 0 && strings.HasPrefix(line, "# ") {
+			continue // the title
 		}
-		if strings.HasPrefix(line, "## ") {
+		if headings[i] {
 			current = line
 			// Разделы прежнего шаблона ложатся в свои нынешние.
 			if alias, ok := sectionAliases[current]; ok {
@@ -2881,6 +2986,9 @@ func parseTicketSections(text string) (map[string][]string, []string) {
 			continue
 		}
 		if current == "" {
+			if strings.TrimSpace(line) == "" {
+				continue // a blank line alone would empty the section of the ticket
+			}
 			current = "## Что сделать"
 		}
 		if current == "## Журнал" {
@@ -3054,7 +3162,7 @@ func sectionBody(s, heading string) (string, bool) {
 }
 
 func executor(s string) string {
-	return strings.TrimSpace(headerValue(s, "Исполнитель: "))
+	return strings.TrimSpace(headerValue(s, executorPrefix))
 }
 
 func headerValue(s, prefix string) string {
@@ -3062,7 +3170,7 @@ func headerValue(s, prefix string) string {
 	return lineValue(head, prefix)
 }
 func removeExecutor(s string) string {
-	return removeHeaderLine(s, "Исполнитель: ")
+	return removeHeaderLine(s, executorPrefix)
 }
 
 func removeHeaderLine(s, prefix string) string {
@@ -3078,11 +3186,11 @@ func removeHeaderLine(s, prefix string) string {
 }
 
 func setExecutor(s, n string) string {
-	return setHeaderValue(s, "Исполнитель: ", n)
+	return setHeaderValue(s, executorPrefix, n)
 }
 
 func setStatus(s, n string) string {
-	line := "Статус: " + n
+	line := statusPrefix + n
 	head, rest := taskstate.Header(s)
 	ls := strings.Split(head, "\n")
 	if i, _, ok := taskstate.StatusLine(s); ok {
@@ -3096,14 +3204,18 @@ func setStatus(s, n string) string {
 }
 
 func titleLine(header []string) int {
-	return slices.IndexFunc(header, func(line string) bool { return strings.HasPrefix(line, "# ") })
+	first := slices.IndexFunc(header, func(line string) bool { return strings.TrimSpace(line) != "" })
+	if first >= 0 && !strings.HasPrefix(header[first], "# ") {
+		return -1
+	}
+	return first
 }
 
 func journal(s, line string) string {
-	ls := strings.Split(s, "\n")
+	ls, headings := ticketLines(s)
 	idx := -1
 	for i, l := range ls {
-		if l == "## Журнал" {
+		if headings[i] && l == "## Журнал" {
 			idx = i
 		}
 	}
@@ -3112,7 +3224,7 @@ func journal(s, line string) string {
 	}
 	at := len(ls)
 	for i := idx + 1; i < len(ls); i++ {
-		if strings.HasPrefix(ls[i], "## ") {
+		if headings[i] {
 			at = i
 			break
 		}
@@ -3266,7 +3378,10 @@ func requiredPlan(body string) map[string]requiredPin {
 // `#`): похожий план не исполнился бы, и тикет закрылся бы мимо него.
 func planHeadings(body string) (exact, alike int) {
 	notLetter := func(r rune) bool { return !unicode.IsLetter(r) }
-	for line := range strings.SplitSeq(body, "\n") {
+	for line, code := range taskstate.Lines(body) {
+		if code {
+			continue
+		}
 		if line == "## План" {
 			exact++
 			continue
@@ -3586,17 +3701,17 @@ func repinJournalEntry(stamp, currentSession, name, oldCommand, newCommand, why 
 }
 
 func replacePlanLine(body, old, replacement string) (string, bool) {
-	lines := strings.Split(body, "\n")
+	lines, headings := ticketLines(body)
 	start, end := -1, len(lines)
 	for i, line := range lines {
-		if line == "## План" {
+		if headings[i] && line == "## План" {
 			if start >= 0 {
 				return body, false
 			}
 			start = i + 1
 			continue
 		}
-		if start >= 0 && strings.HasPrefix(line, "## ") {
+		if start >= 0 && headings[i] {
 			end = i
 			break
 		}
@@ -3621,21 +3736,21 @@ func replacePlanLine(body, old, replacement string) (string, bool) {
 }
 
 func insertPlanLine(body, line string) string {
-	lines := strings.Split(body, "\n")
+	lines, headings := ticketLines(body)
 	start, end := -1, len(lines)
 	for i, current := range lines {
-		if current == "## План" {
+		if headings[i] && current == "## План" {
 			start = i + 1
 			continue
 		}
-		if start >= 0 && strings.HasPrefix(current, "## ") {
+		if start >= 0 && headings[i] {
 			end = i
 			break
 		}
 	}
 	if start < 0 {
 		for i, current := range lines {
-			if current == "## Журнал" {
+			if headings[i] && current == "## Журнал" {
 				lines = append(lines[:i], append([]string{"## План", line, ""}, lines[i:]...)...)
 				return strings.Join(lines, "\n")
 			}
@@ -4274,7 +4389,7 @@ func commitTransition(t task, o options, next, body string, checks doneChecks, o
 	entry := transitionJournal(o, next, checks)
 	_, acceptanceFilled := checkSections(t.body)
 	missingAcceptance := o.cmd == "start" && !isJournal(t) && !acceptanceFilled
-	missingWhy := o.cmd == "start" && o.prio != "" && requiresWhyForPromotion(t.prio, o.prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, "Причина: ") == ""
+	missingWhy := o.cmd == "start" && o.prio != "" && requiresWhyForPromotion(t.prio, o.prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, whyPrefix) == ""
 	if missingAcceptance {
 		entry += " — старт без приёмки"
 	}
@@ -4594,7 +4709,7 @@ func applyMetadata(body string, o options) string {
 		return body
 	}
 	recordUnmarkedHeader(o, o.why)
-	return setHeaderValue(body, "Причина: ", o.why)
+	return setHeaderValue(body, whyPrefix, o.why)
 }
 
 // setHeaderValue writes a field in the header: over its line, or under Статус, or under the title, or first.
@@ -4616,7 +4731,7 @@ func moveMetadataAfterStatus(body string) string {
 	head, rest := taskstate.Header(body)
 	var metadata, kept []string
 	for line := range strings.SplitSeq(head, "\n") {
-		if strings.HasPrefix(line, "Причина: ") || strings.HasPrefix(line, "Заказчик: ") {
+		if strings.HasPrefix(line, whyPrefix) || strings.HasPrefix(line, requesterPrefix) {
 			metadata = append(metadata, line)
 		} else {
 			kept = append(kept, line)
@@ -4634,7 +4749,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 	if o.prio != "" {
 		prio = o.prio
 	}
-	missingWhy := requiresWhyForPromotion(t.prio, prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, "Причина: ") == ""
+	missingWhy := requiresWhyForPromotion(t.prio, prio) && strings.TrimSpace(o.why) == "" && headerValue(t.body, whyPrefix) == ""
 	body, err := applySetFields(t, o)
 	if err != nil {
 		return fail(errout, err)
@@ -4658,7 +4773,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+strings.Join(names, ", "))
 	}
 	if o.journal {
-		body = setHeaderValue(body, "Вид: ", "журнал")
+		body = setHeaderValue(body, kindPrefix, "журнал")
 	}
 	newName, err := retaggedName(filepath.Base(t.path), o)
 	if err != nil {
@@ -4683,6 +4798,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	fmt.Fprintln(out, newName)
+	warnUnwrittenFields(o.text, errout, t.body, body)
 	if missingWhy {
 		recordAdvice(o, "tk: приоритет "+prio+" установлен без причины; добавь причину через tk set "+t.slug+" --why TEXT")
 	}
@@ -4701,7 +4817,7 @@ func applySetFields(t task, o options) (string, error) {
 	}
 	if o.back != "" {
 		body = setRequester(body, o.back)
-		body = journal(body, fieldChangeJournal(o.by, "заказчик", headerValue(t.body, "Заказчик: "), o.back))
+		body = journal(body, fieldChangeJournal(o.by, "заказчик", headerValue(t.body, requesterPrefix), o.back))
 	}
 	return body, nil
 }
@@ -4716,9 +4832,9 @@ func setRequester(body, name string) string {
 	found := false
 	kept := lines[:0]
 	for _, line := range lines {
-		if strings.HasPrefix(line, "Заказчик: ") {
+		if strings.HasPrefix(line, requesterPrefix) {
 			if !found {
-				kept = append(kept, "Заказчик: "+name)
+				kept = append(kept, requesterPrefix+name)
 				found = true
 			}
 			continue
@@ -4726,7 +4842,7 @@ func setRequester(body, name string) string {
 		kept = append(kept, line)
 	}
 	if !found {
-		return setHeaderValue(strings.Join(kept, "\n"), "Заказчик: ", name) + rest
+		return setHeaderValue(strings.Join(kept, "\n"), requesterPrefix, name) + rest
 	}
 	return strings.Join(kept, "\n") + rest
 }
@@ -4734,13 +4850,12 @@ func setRequester(body, name string) string {
 func setTicketTitle(body, title string) (string, error) {
 	head, rest := taskstate.Header(body)
 	lines := strings.Split(head, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "# ") {
-			lines[i] = "# " + title
-			return strings.Join(lines, "\n") + rest, nil
-		}
+	at := titleLine(lines)
+	if at < 0 {
+		return "", errors.New("ticket has no title")
 	}
-	return "", errors.New("ticket has no title")
+	lines[at] = "# " + title
+	return strings.Join(lines, "\n") + rest, nil
 }
 
 func writeRenamedTask(oldPath, newPath, body string) error {
@@ -5428,26 +5543,15 @@ func waitAndCloseStamps(body string) (waited, closed string) {
 }
 
 func journalSection(body string) string {
-	start := -1
-	for offset := 0; offset < len(body); {
-		end := strings.IndexByte(body[offset:], '\n')
-		lineEnd := len(body)
-		if end >= 0 {
-			lineEnd = offset + end
-		}
-		line := body[offset:lineEnd]
-		if line == "## Журнал" {
-			start = lineEnd
-			if start < len(body) {
-				start++
-			}
-		} else if start >= 0 && strings.HasPrefix(line, "## ") {
+	start, offset := -1, 0
+	for line, code := range taskstate.Lines(body) {
+		next := min(offset+len(line)+1, len(body))
+		if line == "## Журнал" && !code {
+			start = next
+		} else if start >= 0 && taskstate.IsHeading(line) {
 			return body[start:offset]
 		}
-		if end < 0 {
-			break
-		}
-		offset = lineEnd + 1
+		offset = next
 	}
 	if start < 0 {
 		return ""
@@ -6345,7 +6449,7 @@ func lintTicket(path, shown string) ([]string, error) {
 	name, validName := parseTaskName(filepath.Base(path))
 	if !validName {
 		issues = append(issues, shown+": invalid file name")
-	} else if (name.prio == "CRIT" || name.prio == "HIGH") && name.date+"-"+name.clock >= mandatoryWhySince && headerValue(body, "Причина: ") == "" {
+	} else if (name.prio == "CRIT" || name.prio == "HIGH") && name.date+"-"+name.clock >= mandatoryWhySince && headerValue(body, whyPrefix) == "" {
 		issues = append(issues, shown+": "+name.prio+" without Причина")
 	}
 	return append(issues, lintTicketBody(body, shown)...), nil

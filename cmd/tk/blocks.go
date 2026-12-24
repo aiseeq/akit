@@ -15,9 +15,6 @@ import (
 	"github.com/aiseeq/akit/v2/ticketref"
 )
 
-const blockedPrefix = "Заблокирован: "
-const blocksPrefix = "Блокирует: "
-
 var jiraKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*-[0-9]+$`)
 
 func headerLinks(body, prefix string) []string {
@@ -621,8 +618,8 @@ func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, re
 		return "", err
 	}
 	updated := neighbor.body
-	if blockPrioRank(source.prio) <= 1 && headerValue(updated, "Причина: ") == "" {
-		updated = setHeaderValue(updated, "Причина: ", "блокирует "+blockedRef)
+	if blockPrioRank(source.prio) <= 1 && headerValue(updated, whyPrefix) == "" {
+		updated = setHeaderValue(updated, whyPrefix, "блокирует "+blockedRef)
 	}
 	updated = journal(updated, fmt.Sprintf("- %s note — %s: приоритет %s → %s: блокирует %s", timeStamp(), o.by, normalizePrio(neighbor.prio), normalizePrio(source.prio), blockedRef))
 	if newPath != neighbor.path {

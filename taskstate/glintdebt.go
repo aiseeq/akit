@@ -48,11 +48,7 @@ func OpenGlintDebt(dir string) (slug string, err error) {
 }
 
 func titleNamesGlintDebt(body string) bool {
-	for line := range strings.SplitSeq(body, "\n") {
-		if title, ok := strings.CutPrefix(line, "# "); ok {
-			title = strings.ToLower(title)
-			return strings.Contains(title, "glint") && (strings.Contains(title, "долг") || strings.Contains(title, "debt"))
-		}
-	}
-	return false
+	title, _ := Title(body)
+	title = strings.ToLower(title)
+	return strings.Contains(title, "glint") && (strings.Contains(title, "долг") || strings.Contains(title, "debt"))
 }

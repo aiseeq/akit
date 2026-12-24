@@ -91,6 +91,19 @@ func TestCodexErrorBeforeASuccessfulTurnIsNoRefusal(t *testing.T) {
 	}
 }
 
+// codex that dies while it reconnects leaves only error events: nothing has refused the request.
+func TestCodexThatDiedReconnectingIsNoRefusal(t *testing.T) {
+	const lost = "Reconnecting... waiting for network (Connection failed: error sending request)"
+	cli := script(t, `echo '{"type":"turn.started"}'; echo '{"type":"error","message":"`+lost+`"}'; echo "out of memory" >&2; kill -KILL $$`)
+	_, err := Ask(context.Background(), Request{Model: "sol", CLI: cli, Input: "x", Approved: approved(t)})
+	if err == nil || !strings.Contains(err.Error(), lost) || !strings.Contains(err.Error(), "out of memory") {
+		t.Fatalf("err %v, want the event and stderr in it", err)
+	}
+	if refusal, ok := errors.AsType[*Refusal](err); ok {
+		t.Errorf("a refusal %q", refusal.Message)
+	}
+}
+
 func TestClaudeRefusalIsTyped(t *testing.T) {
 	message := strings.Repeat("b", 400) + " limit"
 	out := `{"type":"result","is_error":true,"result":"` + message + `","usage":{"input_tokens":3}}`

@@ -210,7 +210,7 @@ type draft struct {
 
 func newDraft(dir, main, slug, body string) draft {
 	folder := realFolder(dir)
-	d := draft{project: draftProject(folder, main), slug: slug, title: title(body), why: headerValue(body, "Причина: "),
+	d := draft{project: draftProject(folder, main), slug: slug, title: title(body), why: headerValue(body, whyPrefix),
 		hash: draftHash(body), empty: emptyStatement(body), folder: folder, root: main, taskDir: dir}
 	var parts []string
 	for _, section := range draftSections(body) {
@@ -225,7 +225,7 @@ func (d draft) text() string {
 	if d.why == "" {
 		return d.sections
 	}
-	return "Причина: " + d.why + "\n\n" + d.sections
+	return whyPrefix + d.why + "\n\n" + d.sections
 }
 
 // draftSections are the filled sections but the journal, in one spelling: blank lines and old names of sections, which
@@ -746,11 +746,12 @@ func saveReturned(d draft, answer draftAnswer, open []string, errout io.Writer) 
 	}
 }
 
-// dropDraft removes the files of a draft that has become a ticket. A text changed since this run read it stays: it is
-// in no ticket.
-func dropDraft(d draft, errout io.Writer) {
+// dropDraft removes the files of a draft that has become a ticket; note is what the check has left of it. After a failed
+// check the returned version stays: the next check of the ticket needs its remarks. A text changed since this run read
+// it stays too: it is in no ticket.
+func dropDraft(d draft, note string, errout io.Writer) {
 	path, err := draftPath(d)
-	if err == nil {
+	if err == nil && !strings.HasPrefix(note, markUnchecked) {
 		err = errors.Join(removeFile(path+".json"), removeFile(remarksFile(path)))
 	}
 	if d.file != "" {
@@ -948,7 +949,7 @@ func createDespite(d draft, o options, errout io.Writer, create func(options) (b
 func createFromDraft(d draft, o options, errout io.Writer, create func(options) (bool, int)) (bool, int) {
 	created, code := create(o)
 	if created {
-		dropDraft(d, errout)
+		dropDraft(d, o.draftNote, errout)
 		printOpenQuestions(d.slug, journal("", checkNoteLine(timeStamp(), o.draftNote)), errout)
 	} else if err := d.save(); err != nil {
 		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
@@ -1166,7 +1167,7 @@ func (j *draftJudge) record(d draft, o options, note string, errout io.Writer) i
 		return fail(errout, err)
 	}
 	if !strings.HasPrefix(note, markFix) {
-		dropDraft(d, errout)
+		dropDraft(d, note, errout)
 	}
 	return 0
 }

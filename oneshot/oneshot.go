@@ -95,7 +95,8 @@ func (e *Refusal) Unwrap() error { return e.Err }
 
 // Ask отдаёт запрос модели и ждёт её последний ответ. Отказ, названный в stdout, — *Refusal, с расходом в Result.
 // Ошибка CLI при ненулевом коде несёт текст отказа, если он есть, иначе хвост stderr; у codex при одних событиях
-// error — и то и другое. CLI идёт своей группой процессов: отмена ctx и срок убивают её целиком.
+// error — и то и другое, и это не *Refusal: ход оборвался, а не получил отказ. CLI идёт своей группой процессов:
+// отмена ctx и срок убивают её целиком.
 func Ask(ctx context.Context, req Request) (Result, error) {
 	path := req.Approved
 	if path == "" {
@@ -319,7 +320,9 @@ func askCodex(ctx context.Context, req Request, id, tmp string) (string, price.U
 	events, parseErr := parseCodex(out)
 	if err != nil {
 		why := events.exitReason(stderr, parseErr)
-		if refusal := events.refusal(); refusal != "" && ctx.Err() == nil {
+		// Отказ codex всегда закрывает событием turn.failed. Без него процесс оборвался сам, а события error —
+		// переподключения перед этим.
+		if refusal := events.refusal(); len(events.failed) > 0 && refusal != "" && ctx.Err() == nil {
 			return "", events.usage, &Refusal{CLI: "codex", Message: refusal, Err: err, why: why}
 		}
 		return "", events.usage, cliError("codex", err, why)

@@ -340,8 +340,8 @@ func RenamedFrom(line string) (string, bool) {
 func historyFilenames(body string) []string {
 	var names []string
 	inJournal := false
-	for line := range strings.SplitSeq(body, "\n") {
-		if strings.HasPrefix(line, "## ") {
+	for line, code := range Lines(body) {
+		if IsHeading(line) && !code {
 			inJournal = line == "## Журнал"
 			continue
 		}
@@ -371,11 +371,15 @@ func Status(body string) (string, error) {
 // Header cuts a task before its first "## " section. The fields of a task are the lines above it; a line of the same
 // form in a section quotes or describes a field.
 func Header(body string) (head, rest string) {
-	if strings.HasPrefix(body, "## ") {
-		return "", body
-	}
-	if at := strings.Index(body, "\n## "); at >= 0 {
-		return body[:at], body[at:]
+	at := 0
+	for line, code := range Lines(body) {
+		if IsHeading(line) && !code {
+			if at == 0 {
+				return "", body
+			}
+			return body[:at-1], body[at-1:]
+		}
+		at += len(line) + 1
 	}
 	return body, ""
 }
