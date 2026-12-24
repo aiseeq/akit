@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -33,9 +35,11 @@ const cardSyncStamp = "mechanisms-synced"
 // card — карточка механизма и её совпадения со словами.
 type card struct {
 	file, title, what, status string
-	named                     bool  // слово совпало с именем файла карточки
 	matched                   []int // номера совпавших слов
+	named                     []int // из них — совпавшие с именем файла карточки
+	exact                     bool  // слово и есть имя механизма, без вида карточки: tl — tool-tl.md
 	hits                      []cardHit
+	weight                    float64 // сумма весов совпавших слов, совпавшие с именем — дважды
 }
 
 type cardHit struct {
@@ -43,21 +47,24 @@ type cardHit struct {
 	queryLine
 }
 
-func (c card) score() int {
-	s := len(c.matched)*100 + min(len(c.hits), 99)
-	if c.named {
-		s += 1000
+// compareCards — порядок карточек: больший вес, потом точное имя, потом больше совпавших строк.
+func compareCards(a, b *card) int {
+	if a.weight == b.weight && a.exact != b.exact {
+		if a.exact {
+			return -1
+		}
+		return 1
 	}
-	return s
+	return cmp.Or(cmp.Compare(b.weight, a.weight), cmp.Compare(len(b.hits), len(a.hits)))
 }
 
-func (c card) fresh() bool { return strings.Contains(c.status, "актуальна") }
+func (c *card) fresh() bool { return strings.Contains(c.status, "актуальна") }
 
 // mechanisms — карточки наших инструментов. Сначала сверка со штампами источников: устаревшее пересобирается или
-// помечается «УСТАРЕЛА». После чистой сверки статус может отставать от источника до cardSyncEvery. Порядок: совпало
-// имя карточки, потом больше разных слов, потом больше строк. На карточку — заголовок со строкой «Что» и статус, если
-// не актуальна; у первых detailedCards — ещё совпавшие строки: сначала из ручной части «Важно знать», потом с большим
-// числом разных слов. Сколько строк не показано, говорит заголовок.
+// помечается «УСТАРЕЛА». После чистой сверки статус может отставать от источника до cardSyncEvery. Порядок — compareCards;
+// слово в имени карточки весит вдвое. На карточку — заголовок со строкой «Что» и статус, если не актуальна; у первых
+// detailedCards — ещё совпавшие строки: сначала из ручной части «Важно знать», потом с большим числом разных слов.
+// Сколько строк не показано, говорит заголовок.
 func mechanisms(w io.Writer, q query, s paths) {
 	syncCards(w, s.inventory)
 	files, err := filepath.Glob(filepath.Join(s.mechanisms, "*.md"))
@@ -76,12 +83,15 @@ func mechanisms(w io.Writer, q query, s paths) {
 		fmt.Fprintln(w, "(нет)")
 		return
 	}
-	sort.SliceStable(cards, func(i, j int) bool { return cards[i].score() > cards[j].score() })
 	counts := q.newCounts()
 	for _, c := range cards {
 		counts.add(c.matched)
 	}
 	weights := counts.weights(len(files))
+	for _, c := range cards {
+		c.weight = weigh(c.matched, weights) + weigh(c.named, weights)
+	}
+	slices.SortStableFunc(cards, compareCards)
 	for i, c := range cards[:min(len(cards), q.show.cards)] {
 		var hits []cardHit
 		if i < q.show.detailedCards {
@@ -104,7 +114,7 @@ func mechanisms(w io.Writer, q query, s paths) {
 	}
 }
 
-func readMechanismCards(w io.Writer, files []string, q query) []card {
+func readMechanismCards(w io.Writer, files []string, q query) []*card {
 	lock, err := lockMechanismCache()
 	if err != nil {
 		logCacheError(err)
@@ -118,7 +128,7 @@ func readMechanismCards(w io.Writer, files []string, q query) []card {
 	cache := loadMechanismCache()
 	updated := false
 	active := make(map[string]mechanismCached, len(files))
-	var cards []card
+	var cards []*card
 	for _, f := range files {
 		info, err := os.Stat(f)
 		if err != nil {
@@ -139,7 +149,7 @@ func readMechanismCards(w io.Writer, files []string, q query) []card {
 		} else {
 			active[f] = cached
 		}
-		var c card
+		var c *card
 		if err == nil {
 			c, err = readCardData(f, q, data)
 		}
@@ -232,11 +242,11 @@ func loadMechanismCache() mechanismCache {
 	return cache
 }
 
-func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []card {
-	var cards []card
+func readMechanismCardsFromFiles(w io.Writer, files []string, q query) []*card {
+	var cards []*card
 	for _, f := range files {
 		data, err := readFileRaw(f)
-		var c card
+		var c *card
 		if err == nil {
 			c, err = readCardData(f, q, data)
 		}
@@ -311,12 +321,15 @@ func stampCardSync(stamp string, started time.Time) error {
 }
 
 // readCardData разбирает карточку: первая строка — заголовок, «Статус:», «Что:», ручная часть после «## Важно знать».
-func readCardData(path string, q query, data []byte) (card, error) {
-	c := card{file: filepath.Base(path)}
+func readCardData(path string, q query, data []byte) (*card, error) {
+	c := &card{file: filepath.Base(path)}
 	seen := make([]bool, len(q.words))
-	for i := range q.words {
+	_, name, _ := strings.Cut(strings.TrimSuffix(c.file, ".md"), "-")
+	for i, word := range q.words {
 		if q.matchWord(i, c.file) {
-			seen[i], c.named = true, true
+			seen[i] = true
+			c.named = append(c.named, i)
+			c.exact = c.exact || name != "" && word.FindString(name) == name
 		}
 	}
 	manual := 0

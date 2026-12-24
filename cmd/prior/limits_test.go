@@ -151,6 +151,37 @@ func TestInstructionRareWordAndContextOrder(t *testing.T) {
 	}
 }
 
+// Карточку выбирает редкое слово запроса, а не частое, совпавшее с куском чужого имени. Слово в имени карточки важнее
+// того же слова в тексте другой, а точное имя механизма ставит его карточку первой, где бы ещё оно ни встретилось.
+func TestMechanismsRareWordAndExactName(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude/improve/mechanisms")
+	card := func(name, body string) {
+		write(t, filepath.Join(dir, name+".md"), "# "+name+"\nСтатус: актуальна\nЧто: x\n"+body+"\n")
+	}
+	for i := range 10 {
+		card(fmt.Sprintf("tool-version%d", i), "io очередь\nio диск")
+	}
+	card("tool-freeze", "снимок делает restic")
+	card("tool-tl", "беседы")
+	card("tool-tlfeed", "tl один\ntl два")
+	card("cmd-disk-check", "место")
+	card("tool-other", "disk один\ndisk два")
+	for _, c := range []struct {
+		words []string
+		want  string
+	}{
+		{[]string{"restic", "io", "очередь"}, "tool-freeze.md:1:"},
+		{[]string{"tl"}, "tool-tl.md:1:"},
+		{[]string{"disk"}, "cmd-disk-check.md:1:"},
+	} {
+		got := sectionOf(runPrior(t, home, c.words...), "механизмы")[1:] // первая строка — нет inventory
+		if !strings.HasPrefix(got[0], c.want) {
+			t.Errorf("запрос %q: первая карточка не %s\n%s", c.words, c.want, strings.Join(got, "\n"))
+		}
+	}
+}
+
 // Найденное слово видно в любой строке, где бы оно ни стояло, а из нескольких - самое редкое; путь и номер строки места
 // у текста не отнимают.
 func TestLongLinesShowRarestWord(t *testing.T) {
@@ -220,8 +251,10 @@ func TestFull(t *testing.T) {
 	home := t.TempDir()
 	long := "предел " + strings.Repeat("длинная строка ", 60) + "конец"
 	var quotes []string
-	for i := range 12 {
+	for range 42 {
 		quotes = append(quotes, long)
+	}
+	for i := range 12 {
 		write(t, filepath.Join(home, ".claude/skills", fmt.Sprintf("skill-with-a-long-name-%02d", i), "SKILL.md"), "- "+long+"\n")
 		write(t, filepath.Join(home, ".claude/improve/mechanisms", fmt.Sprintf("m%02d.md", i)), "# m\nСтатус: актуальна\nЧто: x\n"+long+"\n")
 	}
@@ -236,7 +269,7 @@ func TestFull(t *testing.T) {
 	var b strings.Builder
 	run(q, home, &b)
 	out := b.String()
-	for title, want := range map[string]int{"сказанное": 10, "инструкции": 12, "механизмы": 12, "пробы": 5} {
+	for title, want := range map[string]int{"сказанное": 40, "инструкции": 12, "механизмы": 12, "пробы": 5} {
 		if got := strings.Count(strings.Join(sectionOf(out, title), "\n"), long); got != want {
 			t.Errorf("раздел «%s»: целых строк %d, ждали %d", title, got, want)
 		}

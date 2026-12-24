@@ -25,7 +25,7 @@ var briefLimits = limits{width: 180, said: 8, instructionLines: 10, removed: 3, 
 	artifacts: 3, memories: 2, stateLines: 2, replies: 3, replyLines: 2}
 
 // fullLimits — вывод с --full: для программ и для остатка, который назвал краткий ответ.
-var fullLimits = limits{said: 10, instructionLines: 40, removed: 10, cards: 40, detailedCards: 40, cardHits: 3,
+var fullLimits = limits{said: 40, instructionLines: 40, removed: 10, cards: 40, detailedCards: 40, cardHits: 3,
 	artifacts: 10, memories: 8, stateLines: math.MaxInt, replies: 8, replyLines: math.MaxInt}
 
 // cut — строка до width знаков; width 0 — целиком.
