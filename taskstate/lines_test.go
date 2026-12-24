@@ -11,16 +11,19 @@ func TestLinesTellCodeFromText(t *testing.T) {
 		body string
 		code string // one mark for a line: x for code
 	}{
-		"no block":                       {"# t\n\n## A\ntext\n", "....."},
-		"backticks and tildes":           {"```sh\n## A\n```\n## B\n~~~\n## C\n~~~", "xxx.xxx"},
-		"other or shorter mark inside":   {"````\n```\n~~~\n## A\n````\n## B", "xxxxx."},
-		"a mark with words does not end": {"```\n```sh\n## A\n```\n## B", "xxxx."},
-		"never closed":                   {"```\n## A\ntext", "..."},
-		"code within a line":             {"```x``` text\n## A\n```x```", "..."},
-		"in a list":                      {"- item\n    ```\n## A\n    ```\n## B", ".xxx."},
-		"closed only by a note":          {"```\n## Журнал\n- a note\n      ```\n      x", "....."},
-		"the journal has no blocks":      {"## Журнал\n```\n## A\n```\nx\n```", "...xxx"},
-		"carriage returns":               {"```\r\n## A\r\n```\r\n## B\r", "xxx."},
+		"no block":                                  {"# t\n\n## A\ntext\n", "....."},
+		"backticks and tildes":                      {"```sh\n## A\n```\n## B\n~~~\n## C\n~~~", "xxx.xxx"},
+		"other or shorter mark inside":              {"````\n```\n~~~\n## A\n````\n## B", "xxxxx."},
+		"a mark with words does not end":            {"```\n```sh\n## A\n```\n## B", "xxxx."},
+		"never closed":                              {"```\n## A\ntext", "..."},
+		"code within a line":                        {"```x``` text\n## A\n```x```", "..."},
+		"in a list":                                 {"- item\n    ```\n## A\n    ```\n## B", ".xxx."},
+		"closed only by a note":                     {"```\n## Журнал\n- a note\n      ```\n      x", "....."},
+		"the journal has no blocks":                 {"## Журнал\n```\n## A\n```\nx\n```", "...xxx"},
+		"an indented block is not closed by a note": {"   ```\n## Журнал\n- a note\n      ```\n      x", "....."},
+		"nor a block of a deep list":                {"      ```\n## Журнал\n- a note\n      ```\n      x", "....."},
+		"a deeper fence is text":                    {"```\n    ```\n## A\n   ```\n## B", "xxxx."},
+		"carriage returns":                          {"```\r\n## A\r\n```\r\n## B\r", "xxx."},
 	} {
 		var lines []string
 		var code strings.Builder
@@ -51,5 +54,30 @@ func TestQuotedTicketIsText(t *testing.T) {
 	}
 	if title, ok := Title("text\n# comment"); ok {
 		t.Errorf("a later line is the title %q", title)
+	}
+}
+
+func TestOpenBlock(t *testing.T) {
+	for name, test := range map[string]struct {
+		body           string
+		fence, heading int
+	}{
+		"no block":                          {"## A\ntext", 0, 0},
+		"closed":                            {"## A\n```\nx\n```\n## B\n```sh\ny\n```", 0, 0},
+		"took in no heading":                {"## A\n```\nx\n```\n```sh\ny", 5, 0},
+		"closed by the next block":          {"## A\n```sh\nx\n## B\n```\ny\n```", 2, 4},
+		"words after the next fence":        {"## A\n```\nx\n## B\n```sh\ny\n```", 2, 4},
+		"two blocks below":                  {"## A\n```\nx\n## B\n```\ny\n```\n```sh\nz\n```", 2, 4},
+		"a chain through sections":          {"## A\n```\nx\n## B\n```\ny\n```\n## C\nz\n## D\n```\nv\n```", 2, 4},
+		"after a quote":                     {"## A\n```\n## Q\n```\n```sh\nx\n## B\n```\ny\n```", 5, 7},
+		"in the journal":                    {"## A\n```\n## Q\n```\n## Журнал\n```\nx", 0, 0},
+		"a quote":                           {"## A\n```\n# t\n## Q\nq\n```\ntext\n```\nx\n```\n## B\n```\ny\n```", 0, 0},
+		"a quote with blocks":               {"## A\n~~~\n## Q\n```\nq\n```\n~~~\n````\n## Q\n```sh\nq\n```\n````", 0, 0},
+		"a quote with a block in its notes": {"## A\n```\n## Журнал\n- a note\n      ```sh\n      ```\n```\n## B", 0, 0},
+		"an open block in another section":  {"## A\n```\n## Q\n```\n## B\n```\ny", 6, 0},
+	} {
+		if fence, heading := OpenBlock(test.body); fence != test.fence || heading != test.heading {
+			t.Errorf("%s: block %d, heading %d, want %d, %d", name, fence, heading, test.fence, test.heading)
+		}
 	}
 }

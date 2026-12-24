@@ -757,8 +757,8 @@ func TestSetTextFromACopyOfTheTicketLeavesItsHeaderOut(t *testing.T) {
 	if got, want := ticketHeader(w.ticket("task")), ticketHeader(created); got != want {
 		t.Fatalf("header %q, want %q", got, want)
 	}
-	if strings.Count(w.err, "\n") != 1 || !strings.Contains(w.err, "другие: заголовок, Причина, Заказчик;") {
-		t.Fatalf("want one line about the title, the changed reason and the removed requester: %q", w.err)
+	if !strings.Contains(w.err, "другие: заголовок, Причина, Заказчик;") || !strings.HasSuffix(w.err, "\ntk: не записана строка: # Other\ntk: не записана строка: Причина: changed by hand\n") || strings.Count(w.err, "\n") != 3 {
+		t.Fatalf("want the title, the changed reason and the removed requester, then the lines left out: %q", w.err)
 	}
 	w.run(0, "set", "task", "--text", path, "--title", "Other", "--why", "changed by hand", "--back", "second")
 	w.wantIn(w.err, "другие: Заказчик;")
@@ -889,6 +889,127 @@ func TestOpenCodeBlockThatHidesAHeadingIsRefused(t *testing.T) {
 	w.write(path, "## Что сделать\n```\nnever closed\n")
 	w.run(0, "set", "plain", "--text", path) // hides nothing
 	w.wantIn(w.ticket("plain"), "never closed\n\n## Приёмка\ncheck\n")
+}
+
+func TestOpenBlockThatTakesInASectionOfTheFileIsRefused(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	w.create(0, "task")
+	before := w.ticket("task")
+	w.write(path, "# T\n\n## Что сделать\nwork\n```sh\ngo build\n\n## Приёмка\n```\nnew check\n```\n")
+	for _, args := range [][]string{{"set", "task"}, {"new", "other"}} {
+		w.run(exitUsage, append(args, "--text", path)...)
+		w.wantIn(w.err, "code block of line 5, or one above it, is not closed", `heading "Приёмка" of line 8`)
+	}
+	if w.ticket("task") != before || w.ticket("other") != "" {
+		t.Fatalf("a refused text is written:\n%s\n%s", w.ticket("task"), w.ticket("other"))
+	}
+
+	// The heading the block of the ticket would hide has a namesake in a quote below, which would take its place.
+	w.write(path, "## Приёмка\nreal\n```\n## Приёмка\nquoted\n```\n")
+	w.run(0, "set", "task", "--text", path)
+	w.write(path, "## Что сделать\n```\nnever closed\n")
+	w.run(exitUsage, "set", "task", "--text", path)
+	w.wantIn(w.err, "code block of line 2, or one above it, is not closed", `section "Приёмка"`)
+
+	const quoted = "~~~\n# old\n\nСтатус: готово\n\n## Что сделать\n```sh\ngo build\n```\n\n## Приёмка\nquoted\n~~~"
+	w.write(path, "## Что сделать\n"+quoted+"\n\n## Приёмка\n```sh\ngo test\n```\n")
+	for _, args := range [][]string{{"set", "task"}, {"new", "other"}} {
+		w.run(0, append(args, "--text", path)...)
+		w.wantIn(w.ticket(args[1]), "## Что сделать\n"+quoted+"\n\n## Приёмка\n```sh\ngo test\n```\n")
+	}
+}
+
+func TestNoteDoesNotCloseABlockOfASectionAbove(t *testing.T) {
+	for _, indent := range []string{"", "   ", "    ", "          "} {
+		w := newDraftWorld(t)
+		w.put("task", "- step\n"+indent+"```sh\n"+indent+"go build", "")
+		path := filepath.Join(w.home, "text.md")
+		w.write(path, "output\n```\nline\n```\n")
+		w.run(0, "note", "task", "--text", path)
+		w.run(0, "note", "task", "last")
+		body := w.ticket("task")
+		if check, _ := sectionBody(body, "## Приёмка"); strings.TrimSpace(check) != "check" || strings.Count(body, "## Журнал") != 1 || len(journalLines(body)) != 3 {
+			t.Fatalf("indent %d:\n%s", len(indent), body)
+		}
+	}
+}
+
+func TestTextAboutATicketKeepsItsLines(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	const about = "Статус: врёт после копирования\nПричина: шапка читается из файла"
+	w.create(0, "task")
+	w.write(path, "# Отчёт\n\n"+about+"\n\n## Приёмка\ncheck\n")
+	w.run(0, "set", "task", "--text", path)
+	w.wantIn(w.err, "не записана строка: # Отчёт\n")
+	w.run(0, "new", "other", "--text", path)
+	w.wantIn(w.err, "не записана строка: # Отчёт\n")
+	for _, slug := range []string{"task", "other"} {
+		w.wantIn(w.ticket(slug), "## Что сделать\n"+about+"\n\n## Приёмка\ncheck\n")
+	}
+}
+
+func TestHeaderTextOfTheTicketStaysOutOfTheWork(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "work", "")
+	path := filepath.Join(w.store, "20260101-1000-MED-task.md")
+	const header = "# task\n\nСтатус: открыт\nСрок: 5 мая\n\nA link\n```\n# a comment\n```\n# a remark"
+	w.write(path, strings.Replace(w.ticket("task"), "# task\n\nСтатус: открыт", header, 1))
+	text := filepath.Join(w.home, "text.md")
+	for range 3 {
+		w.write(text, w.ticket("task"))
+		w.run(0, "set", "task", "--text", text)
+		w.wantIn(w.ticket("task"), header+"\n\n## Что сделать\nwork\n\n## Приёмка\n")
+		if w.err != "" {
+			t.Fatalf("a warning about the same header: %s", w.err)
+		}
+	}
+	// What the ticket does not have is of the author, and a block is one with its fences.
+	w.write(text, strings.Replace(w.ticket("task"), header, header+"\n\nNEW\n```\nother\n```", 1))
+	w.run(0, "set", "task", "--text", text)
+	w.wantIn(w.ticket("task"), header+"\n\n## Что сделать\nNEW\n```\nother\n```\n\nwork\n\n## Приёмка\n")
+}
+
+func TestTextWithCarriageReturnsReplacesSections(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	text := func(work string) string {
+		return strings.ReplaceAll("# T\n\nСтатус: открыт\n\n## Что сделать\n"+work+"\n\n## Приёмка\n```\nrun\n```\n", "\n", "\r\n")
+	}
+	w.write(path, text("first"))
+	w.run(0, "new", "task", "--title", "T", "--text", path)
+	w.write(path, text("second"))
+	w.run(0, "set", "task", "--text", path)
+	body := w.ticket("task")
+	w.wantIn(body, "# T\n\nСтатус: открыт\n\n## Что сделать\nsecond\n\n## Приёмка\n```\nrun\n```\n\n## Журнал\n")
+	if strings.Contains(body, "\r") || strings.Contains(body, "first") {
+		t.Fatalf("the ticket:\n%q", body)
+	}
+
+	// The kept draft is the author's until its text is in a ticket.
+	w.answer(fixAnswer)
+	w.create(exitDraft, "other")
+	kept := w.drafts("*-other.*.md")
+	data, err := os.ReadFile(kept[0])
+	w.must(err)
+	w.write(kept[0], strings.ReplaceAll(string(data), "\n", "\r\n"))
+	w.answer(publishAnswer)
+	w.run(0, "new", "other", "--text", kept[0])
+	if left := w.drafts("*-other.*"); len(left) != 0 || strings.Contains(w.err, "оставлен") {
+		t.Fatalf("files left %q: %s", left, w.err)
+	}
+}
+
+func TestSetOfItsOwnFileJoinsARepeatedSectionOnce(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "one\n\n## Что сделать\ntwo", "")
+	path := filepath.Join(w.home, "text.md")
+	for range 3 {
+		w.write(path, w.ticket("task"))
+		w.run(0, "set", "task", "--text", path)
+		w.wantIn(w.ticket("task"), "\n\n## Что сделать\none\n\ntwo\n\n## Приёмка\ncheck\n\n## Журнал\n")
+	}
 }
 
 func TestFailedCheckKeepsTheRemarksForTheNextOne(t *testing.T) {

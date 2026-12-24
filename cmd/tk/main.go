@@ -1925,7 +1925,7 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 	if len(input.sections) == 0 {
 		return "", errors.New("--text has no ticket sections")
 	}
-	replacements, _ := parseTicketSections(text)
+	replacements, _ := parseTicketSections(text, body)
 	if len(replacements) == 0 {
 		return "", errors.New("--text has no ticket sections")
 	}
@@ -1935,15 +1935,18 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 	}
 	doc := parseTicketBody(body)
 	seen := map[string]bool{}
-	for i := range doc.sections {
-		name := normalizeSectionName(doc.sections[i].heading)
-		replacement, ok := replacements[name]
-		if !ok {
-			continue
+	sections := doc.sections
+	doc.sections = nil
+	for _, section := range sections {
+		name := normalizeSectionName(section.heading)
+		if replacement, ok := replacements[name]; ok {
+			if seen[name] {
+				continue // the text for a heading that stands twice is one
+			}
+			section = ticketSection{heading: name, lines: append(trimBlankEdges(replacement), "")}
+			seen[name] = true
 		}
-		lines := append(trimBlankEdges(replacement), "")
-		doc.sections[i] = ticketSection{heading: name, lines: lines}
-		seen[name] = true
+		doc.sections = append(doc.sections, section)
 	}
 	var missing []string
 	for _, section := range input.sections {
@@ -1966,26 +1969,37 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 		insertTicketSection(&doc, ticketSection{heading: name, lines: lines})
 	}
 	updated := renderTicketDocument(doc)
-	var headings []string
-	for _, section := range doc.sections {
-		headings = append(headings, section.heading)
-	}
-	if err := checkHeadings(updated, headings); err != nil {
+	if err := checkSectionsRead(updated, text, sectionTexts(doc.sections)); err != nil {
 		return "", err
 	}
 	return updated, nil
 }
 
-// checkHeadings refuses a text with a code block that is not closed: next to a block of another section the two would
-// be read as one, with the heading between them inside.
-func checkHeadings(body string, wanted []string) error {
-	for _, section := range parseTicketBody(body).sections {
-		wanted = slices.DeleteFunc(wanted, func(name string) bool { return sectionNameKey(name) == sectionNameKey(section.heading) })
+// sectionTexts joins the lines of the sections of one name.
+func sectionTexts(sections []ticketSection) map[string][]string {
+	texts := map[string][]string{}
+	for _, section := range sections {
+		name := normalizeSectionName(section.heading)
+		texts[name] = append(texts[name], section.lines...)
 	}
-	if len(wanted) == 0 {
-		return nil
+	return texts
+}
+
+// checkSectionsRead refuses a ticket whose sections would not read as they were written: a code block that is not closed
+// and a block of another section are read as one, with the heading between them inside.
+func checkSectionsRead(body, text string, written map[string][]string) error {
+	read := sectionTexts(parseTicketBody(body).sections)
+	for _, name := range slices.Sorted(maps.Keys(written)) {
+		if slices.Equal(trimBlankEdges(read[name]), trimBlankEdges(written[name])) {
+			continue
+		}
+		where := "a code block of the ticket"
+		if fence, _ := taskstate.OpenBlock(text); fence > 0 {
+			where = fmt.Sprintf("the code block of line %d, or one above it,", fence)
+		}
+		return fmt.Errorf("--text: %s is not closed and changes the section %q: close the block", where, strings.TrimPrefix(name, "## "))
 	}
-	return fmt.Errorf("--text: the heading %q falls into a code block of another section: close the block", strings.TrimPrefix(slices.Min(wanted), "## "))
+	return nil
 }
 
 // ticketSectionOrder — место раздела в порядке шаблона; -1 — раздел не из шаблона.
@@ -2127,12 +2141,16 @@ func readTicketText(o *options, errout io.Writer) int {
 	if err != nil {
 		return fail(errout, err)
 	}
-	o.text = string(b)
+	o.text = unixLines(string(b))
 	if o.cmd == "set" && strings.TrimSpace(o.text) == "" {
 		return fail(errout, errors.New("--text has no ticket sections"))
 	}
-	if o.cmd == "note" {
-		o.text = strings.ReplaceAll(o.text, "\r\n", "\n")
+	if o.cmd != "note" {
+		if fence, heading := taskstate.OpenBlock(o.text); heading > 0 {
+			name := strings.TrimPrefix(strings.Split(o.text, "\n")[heading-1], "## ")
+			return fail(errout, fmt.Errorf("--text: the code block of line %d, or one above it, is not closed and takes in the heading %q of line %d: close the block; one that quotes a block needs a longer fence", fence, name, heading))
+		}
+	} else {
 		for i, line := range strings.Split(o.text, "\n") {
 			if !utf8.ValidString(line) || strings.ContainsFunc(line, notInLine) {
 				return fail(errout, fmt.Errorf("note text line %d contains a forbidden character", i+1))
@@ -2146,6 +2164,8 @@ func readTicketText(o *options, errout io.Writer) int {
 	}
 	return 0
 }
+
+func unixLines(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
 
 func currentSession() string {
 	b, e := os.ReadFile("/proc/self/cgroup")
@@ -2244,10 +2264,10 @@ func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err 
 		body = journal(body, "- "+now.Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
 	}
 	if o.text != "" {
+		sections, _ := parseTicketSections(o.text, body)
+		sections["## Журнал"], _ = allJournalLines(parseTicketBody(body))
 		body = fillTicket(body, o.text)
-		sections, _ := parseTicketSections(o.text)
-		maps.DeleteFunc(sections, func(_ string, lines []string) bool { return len(trimBlankEdges(lines)) == 0 }) // not written
-		err = checkHeadings(body, append(slices.Collect(maps.Keys(sections)), "## Приёмка", "## Журнал"))
+		err = checkSectionsRead(body, o.text, sections)
 	}
 	err = cmp.Or(err, validatePlanSection(body)) // before the note of the check: the author does not answer for its words
 	if o.draftNote != "" {
@@ -2895,18 +2915,18 @@ func removeWaiting(s string) string {
 }
 
 func fillTicket(template, text string) string {
-	sections, extra := parseTicketSections(text)
+	sections, extra := parseTicketSections(text, template)
 	return replaceTicketSections(template, sections, extra)
 }
 
-// cutCopiedHeader takes the header of a ticket out of a text that is a copy of one: the title, the status as the next
-// line that is not blank, and the fields up to a blank line. A text that begins otherwise is not a copy: what looks like
-// a field there is a line of the author.
+// cutCopiedHeader takes the header of a ticket out of a text that is a copy of one: the title, a status of tk as the
+// next line that is not blank, and the fields up to a blank line. A text that begins otherwise is not a copy: what looks
+// like a field there is a line of the author.
 func cutCopiedHeader(text string) (header []string, rest string) {
 	head, sections := taskstate.Header(strings.TrimSpace(text))
 	lines := strings.Split(head, "\n")
-	status, _, ok := taskstate.StatusLine(head)
-	if !ok || !strings.HasPrefix(lines[0], "# ") || len(trimBlankEdges(lines[1:status])) > 0 {
+	status, value, ok := taskstate.StatusLine(head)
+	if !ok || !taskstate.ValidStatus(value) || !strings.HasPrefix(lines[0], "# ") || len(trimBlankEdges(lines[1:status])) > 0 {
 		return nil, text
 	}
 	header, kept := lines[:1:1], lines[:1:1]
@@ -2924,29 +2944,66 @@ func cutCopiedHeader(text string) (header []string, rest string) {
 	return header, strings.Join(kept, "\n") + sections
 }
 
-// warnUnwrittenFields names the fields that a copied ticket in --text has otherwise than the ticket: --text writes only
-// sections. A field that has in the copy its value from any of bodies, as before and after the command, is no news.
+// warnUnwrittenFields names the header fields that --text has otherwise than the ticket: it writes only sections. The
+// lines of them that the ticket does not have are printed whole: a text from standard input is nowhere else. What is as
+// in any of bodies, as before and after the command, is no news.
 func warnUnwrittenFields(text string, errout io.Writer, bodies ...string) {
 	header, _ := cutCopiedHeader(text)
-	if header == nil {
-		return
+	prefixes := headerPrefixes
+	if header == nil { // of another text only the title is left out
+		prefixes = nil
+		header = strings.SplitN(strings.TrimSpace(text), "\n", 2)[:1]
+	}
+	in := func(has func(body string) bool) bool { return slices.ContainsFunc(bodies, has) }
+	var differ []string
+	if name, ok := strings.CutPrefix(header[0], "# "); ok && !in(func(body string) bool { return strings.TrimSpace(title(body)) == strings.TrimSpace(name) }) {
+		differ = append(differ, "заголовок")
 	}
 	copied := strings.Join(header, "\n")
-	var differ []string
-	for _, prefix := range slices.Concat([]string{"# "}, headerPrefixes) {
+	for _, prefix := range prefixes {
 		values := headerFieldValues(copied, prefix)
-		if slices.ContainsFunc(bodies, func(body string) bool { return slices.Equal(headerFieldValues(body, prefix), values) }) {
-			continue
+		if !in(func(body string) bool { return slices.Equal(headerFieldValues(body, prefix), values) }) {
+			differ = append(differ, strings.TrimSuffix(prefix, ": "))
 		}
-		name := strings.TrimSuffix(prefix, ": ")
-		if prefix == "# " {
-			name = "заголовок"
+	}
+	if len(differ) == 0 {
+		return
+	}
+	fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
+	for _, line := range header {
+		if !in(func(body string) bool { return slices.Contains(headerParts(body), line) }) {
+			fmt.Fprintf(errout, "tk: не записана строка: %s\n", line)
 		}
-		differ = append(differ, name)
 	}
-	if len(differ) > 0 {
-		fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
+}
+
+// headerParts are the lines of a ticket above its first section, a block of code as one part.
+func headerParts(body string) []string {
+	head, _ := taskstate.Header(body)
+	var parts, part []string
+	inCode := false
+	for line, code := range taskstate.Lines(head) {
+		if len(part) > 0 && !(code && inCode) {
+			parts = append(parts, strings.Join(part, "\n"))
+			part = nil
+		}
+		part = append(part, line)
+		inCode = code
 	}
+	return append(parts, strings.Join(part, "\n"))
+}
+
+// cutKnownHeader takes out of text its title and what the header of the ticket has too: --text leaves that header as it
+// is, and a copy of the ticket would add the same lines to a section each time.
+func cutKnownHeader(text, ticket string) string {
+	known := headerParts(ticket)
+	parts := headerParts(text)
+	if strings.HasPrefix(parts[0], "# ") {
+		parts = parts[1:]
+	}
+	parts = slices.DeleteFunc(parts, func(part string) bool { return strings.TrimSpace(part) != "" && slices.Contains(known, part) })
+	_, sections := taskstate.Header(text)
+	return strings.Join(parts, "\n") + sections
 }
 
 func headerFieldValues(body, prefix string) []string {
@@ -2960,28 +3017,23 @@ func headerFieldValues(body, prefix string) []string {
 	return values
 }
 
-func parseTicketSections(text string) (map[string][]string, []string) {
-	_, text = cutCopiedHeader(text)
+// parseTicketSections gives the sections that text has for the ticket and, as lines, those of them out of the template.
+func parseTicketSections(text, ticket string) (map[string][]string, []string) {
+	_, text = cutCopiedHeader(strings.TrimSpace(text))
+	text = cutKnownHeader(text, ticket)
 	sections := make(map[string][]string)
 	var current string
 	var extra []string
 	lines, headings := ticketLines(strings.TrimSpace(text))
 	for i, line := range lines {
-		if i == 0 && strings.HasPrefix(line, "# ") {
-			continue // the title
-		}
 		if headings[i] {
-			current = line
-			// Разделы прежнего шаблона ложатся в свои нынешние.
-			if alias, ok := sectionAliases[current]; ok {
-				current = alias
-			}
+			current = normalizeSectionName(line)
 			// The lines above the first heading are already there.
 			if _, seen := sections[current]; !seen && current != "## Журнал" {
 				sections[current] = []string{}
 			}
 			if !standardTicketSection(current) && current != "## Журнал" {
-				extra = append(extra, line)
+				extra = append(extra, current)
 			}
 			continue
 		}
@@ -4758,11 +4810,11 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
 	}
 	if o.text != "" {
+		sections, _ := parseTicketSections(o.text, body)
 		body, err = replaceExistingTicketSections(body, o.text)
 		if err != nil {
 			return fail(errout, err)
 		}
-		sections, _ := parseTicketSections(o.text)
 		names := make([]string, 0, len(sections))
 		for name := range sections {
 			if name != "## Журнал" {

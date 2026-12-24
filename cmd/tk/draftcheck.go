@@ -757,7 +757,7 @@ func dropDraft(d draft, note string, errout io.Writer) {
 	if d.file != "" {
 		data, rerr := os.ReadFile(d.file)
 		switch {
-		case rerr == nil && string(data) == d.written:
+		case rerr == nil && unixLines(string(data)) == d.written:
 			err = errors.Join(err, removeFile(d.file))
 		case rerr == nil:
 			fmt.Fprintf(errout, "tk: черновик %s изменён после проверки и оставлен: в тикете прежний текст\n", d.file)
