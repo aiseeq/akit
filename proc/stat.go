@@ -18,7 +18,15 @@ type Stat struct {
 	Ppid  int
 	Pgid  int
 	Sid   int
-	Start string // поле 22, время старта в тиках с загрузки
+	// Threads — поле 20: сколько потоков ещё живо, считая главный.
+	Threads int
+	Start   string // поле 22, время старта в тиках с загрузки
+}
+
+// Ended сообщает, что процесс завершился целиком. Состояние Z ядро показывает и
+// тогда, когда вышел только главный поток: остальные ещё работают, дети ещё его.
+func (s Stat) Ended() bool {
+	return s.State == "X" || s.State == "Z" && s.Threads <= 1
 }
 
 // ReadStat читает /proc/<pid>/stat. Ошибка — процесса нет (или он недоступен).
@@ -55,6 +63,10 @@ func ParseStat(s string) (Stat, error) {
 	if err != nil {
 		return st, fmt.Errorf("stat: sid: %w", err)
 	}
-	st.State, st.Ppid, st.Pgid, st.Sid, st.Start = f[0], ppid, pgid, sid, f[19]
+	threads, err := strconv.Atoi(f[17])
+	if err != nil {
+		return st, fmt.Errorf("stat: num_threads: %w", err)
+	}
+	st.State, st.Ppid, st.Pgid, st.Sid, st.Threads, st.Start = f[0], ppid, pgid, sid, threads, f[19]
 	return st, nil
 }

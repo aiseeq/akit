@@ -53,7 +53,7 @@ func discoverCommandTargets(root string, self, leader int) ([]int, error) {
 	}
 	var targets []int
 	for pid, stat := range stats {
-		if pid == self || stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) {
+		if pid == self || stat.Ended() || serviceManager(pid, stat) {
 			continue
 		}
 		chain, descendant := snapshotAncestry(stats, pid, self)
@@ -91,7 +91,7 @@ func snapshotAncestry(stats map[int]Stat, target, self int) ([]processIdentity, 
 		}
 		seen[pid] = true
 		stat, ok := stats[pid]
-		if !ok || stat.State == "Z" || stat.State == "X" {
+		if !ok || stat.Ended() {
 			return nil, false
 		}
 		chain = append(chain, processIdentity{pid: pid, start: stat.Start})
@@ -114,7 +114,7 @@ func processAncestry(root string, target, self int) ([]processIdentity, error) {
 		}
 		seen[pid] = true
 		stat, err := readCommandAncestryStat(root, pid)
-		if err != nil || stat.State == "Z" || stat.State == "X" {
+		if err != nil || stat.Ended() {
 			if err == nil {
 				err = os.ErrProcessDone
 			}
@@ -179,7 +179,7 @@ func drainCommandTargets(root string, self, leader int, signaledTargets map[int]
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for signaledTargets[leader].sig != 0 && time.Now().Before(deadline) {
 		stat, err := ReadStat(root, leader)
-		if Gone(err) || err == nil && (stat.State == "Z" || stat.State == "X") {
+		if Gone(err) || err == nil && stat.Ended() {
 			break
 		}
 		if err != nil {
@@ -296,7 +296,7 @@ func reapCommandGroupZombies(leader int) error {
 				}
 				continue
 			}
-			if stat.State != "Z" {
+			if !stat.Ended() {
 				active = true
 			}
 		}
@@ -312,7 +312,7 @@ func directCommandGroupChild(pid, leader, self int, stat Stat) bool {
 }
 
 func commandGroupZombie(pid, leader, self int, stat Stat) bool {
-	return directCommandGroupChild(pid, leader, self, stat) && stat.State == "Z"
+	return directCommandGroupChild(pid, leader, self, stat) && stat.Ended()
 }
 
 // signalMark records the strongest signal sent to one process identity.

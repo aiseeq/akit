@@ -748,7 +748,7 @@ func validateSessionTarget(root string, self int, rec SessionRecord, recordedSta
 	if serviceManager(rec.Pid, leader) {
 		return fmt.Errorf("refusing system manager session leader PID %d", rec.Pid)
 	}
-	if leader.State == "Z" || leader.State == "X" {
+	if leader.Ended() {
 		return fmt.Errorf("%w: PID %d is not live", ErrSessionLeaderGone, rec.Pid)
 	}
 	leaderStart, err := numericStart(leader.Start)
@@ -855,7 +855,7 @@ func descendantPIDs(root string, self int) ([]int, error) {
 			}
 			return nil, fmt.Errorf("read process stat PID %d: %w", pid, err)
 		}
-		if stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) {
+		if stat.Ended() || serviceManager(pid, stat) {
 			continue
 		}
 		if _, err := processAncestry(root, pid, self); err == nil {
@@ -935,7 +935,7 @@ func sessionPIDs(root string, self, sessionID int, minStart uint64) ([]int, erro
 			}
 			return nil, fmt.Errorf("read process stat PID %d: %w", pid, err)
 		}
-		if stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) || stat.Sid != sessionID {
+		if stat.Ended() || serviceManager(pid, stat) || stat.Sid != sessionID {
 			continue
 		}
 		start, err := numericStart(stat.Start)
@@ -955,7 +955,7 @@ func ownedSessionTarget(root string, sessionID int, minStart uint64, pid int) (*
 		return nil, err
 	}
 	start, err := numericStart(stat.Start)
-	if err != nil || stat.Sid != sessionID || start < minStart || stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) {
+	if err != nil || stat.Sid != sessionID || start < minStart || stat.Ended() || serviceManager(pid, stat) {
 		// The scan has just listed it as a member: it exited or left the session since, or its PID is of another process.
 		return nil, fmt.Errorf("PID %d is not a member of recorded session: %w", pid, errors.Join(errStopTargetChanged, err))
 	}
@@ -966,7 +966,7 @@ func ownedSessionTarget(root string, sessionID int, minStart uint64, pid int) (*
 	afterSessionPidfdOpen(pid)
 	checked, err := readSessionStat(root, pid)
 	checkedStart, startErr := numericStart(checked.Start)
-	if err != nil || startErr != nil || checked.Sid != sessionID || checkedStart != start || checked.State == "Z" || checked.State == "X" {
+	if err != nil || startErr != nil || checked.Sid != sessionID || checkedStart != start || checked.Ended() {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("session PID %d changed during validation: %w", pid, errors.Join(errStopTargetChanged, err, startErr))
 	}
@@ -979,7 +979,7 @@ func revalidateSessionMember(root string, sessionID int, minStart uint64, pid in
 		return errors.Join(errStopTargetChanged, err)
 	}
 	start, err := numericStart(stat.Start)
-	if err != nil || stat.Sid != sessionID || startText != stat.Start || start < minStart || stat.State == "Z" || stat.State == "X" || serviceManager(pid, stat) {
+	if err != nil || stat.Sid != sessionID || startText != stat.Start || start < minStart || stat.Ended() || serviceManager(pid, stat) {
 		return errors.Join(errStopTargetChanged, err)
 	}
 	return nil

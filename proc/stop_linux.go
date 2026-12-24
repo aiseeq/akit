@@ -59,7 +59,7 @@ func StopChildGroup(cmd *exec.Cmd, grace time.Duration, sig syscall.Signal) (Sto
 	}
 	for tries := 0; len(initial) == 0 && tries < 5; tries++ {
 		stat, statErr := ReadStat("/proc", pid)
-		if statErr != nil || stat.State == "Z" || stat.State == "X" {
+		if statErr != nil || stat.Ended() {
 			break
 		}
 		timer := time.NewTimer(5 * time.Millisecond)
@@ -180,7 +180,7 @@ func SignalChild(pid int, sig syscall.Signal) error {
 	if target.Ppid != self {
 		return fmt.Errorf("PID %d is not a direct child", pid)
 	}
-	if target.State == "Z" || target.State == "X" {
+	if target.Ended() {
 		return fmt.Errorf("child process %d: %w", pid, os.ErrProcessDone)
 	}
 	beforeSignalChildPidfdOpen(pid)
@@ -199,7 +199,7 @@ func SignalChild(pid int, sig syscall.Signal) error {
 	if err != nil || !sameDirectChild(self, target, checked) {
 		return fmt.Errorf("PID %d changed during validation: %w", pid, errors.Join(errStopTargetChanged, os.ErrProcessDone))
 	}
-	if checked.State == "Z" || checked.State == "X" {
+	if checked.Ended() {
 		return fmt.Errorf("child process %d: %w", pid, os.ErrProcessDone)
 	}
 	err = signalProcess(pid, &trackedProcess{fd: fd, start: target.Start}, unix.Signal(sig))
@@ -404,7 +404,7 @@ func openStopTarget(root string, self, pid int, sig unix.Signal) (processTree, b
 	if sig == 0 && target.Ppid != self {
 		return nil, false, fmt.Errorf("PID %d is not a direct child", pid)
 	}
-	if target.State == "Z" || target.State == "X" {
+	if target.Ended() {
 		return nil, true, nil
 	}
 	beforeStopTargetPidfdOpen(pid)
@@ -602,7 +602,7 @@ func captureDescendants(root string, tree processTree, failures *stopFailures) e
 // captureProcess tracks pid if it is a child of a tracked process. An error is
 // a failure for this process alone; the caller collects it and goes on.
 func captureProcess(root string, tree processTree, stats map[int]Stat, pid int, s Stat) (bool, error) {
-	if _, ok := tree[pid]; ok || s.State == "Z" || s.State == "X" || serviceManager(pid, s) {
+	if _, ok := tree[pid]; ok || s.Ended() || serviceManager(pid, s) {
 		return false, nil
 	}
 	parent, ok := tree[s.Ppid]

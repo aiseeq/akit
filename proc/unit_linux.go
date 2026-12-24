@@ -169,7 +169,7 @@ type ownUnitTarget struct {
 
 func prepareOwnUnitProcess(procRoot, cg string, pid int) (*ownUnitTarget, error) {
 	st, err := ReadStat(procRoot, pid)
-	if Gone(err) || err == nil && (st.State == "Z" || st.State == "X") {
+	if Gone(err) || err == nil && st.Ended() {
 		return nil, nil
 	}
 	if err != nil {
@@ -202,7 +202,7 @@ func prepareOwnUnitProcess(procRoot, cg string, pid int) (*ownUnitTarget, error)
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("recheck PID %d stat: %w", pid, err)
 	}
-	if checked.Start != st.Start || checked.State == "Z" || checked.State == "X" {
+	if checked.Start != st.Start || checked.Ended() {
 		_ = unix.Close(fd)
 		return nil, nil
 	}

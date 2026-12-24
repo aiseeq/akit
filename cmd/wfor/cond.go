@@ -1309,7 +1309,7 @@ func newExitCond(pids []int) (*exitCond, error) {
 		if err != nil {
 			return nil, fmt.Errorf("exit %d: %w", pid, err)
 		}
-		if st.State == "Z" || st.State == "X" {
+		if st.Ended() {
 			c.absent = append(c.absent, pid)
 			continue
 		}
@@ -1333,7 +1333,7 @@ func (c *exitCond) check(context.Context) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("exit %d: %w", pid, err)
 		}
-		if st.Start != start || st.State == "Z" || st.State == "X" {
+		if st.Start != start || st.Ended() {
 			// pid занят новым процессом, или процесс завершился, а родитель его ещё не прибрал
 			delete(c.start, pid)
 			continue
