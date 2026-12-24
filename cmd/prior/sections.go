@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // inventoryWait — страховка от зависшей сверки карточек: её бюджет (1 с) проверяется между пересборками, а не внутри.
@@ -497,7 +498,7 @@ func addDatabaseReplyTranscripts(hits []replyHit, transcripts map[string][]strin
 	}
 	paths, err := activePriorDB.replyPaths(missing)
 	if err != nil {
-		fmt.Fprintf(activePriorDB.stderr, "prior: database: %v; reading files instead\n", err)
+		fmt.Fprintf(activePriorDB.stderr, "prior: database: %v; %s\n", err, transcriptdb.FilesInstead)
 		activePriorDB = nil
 		return
 	}
@@ -588,7 +589,7 @@ func replyLineIndexes(needlesByPath map[string]map[string]struct{}) (map[string]
 	if activePriorDB != nil {
 		found, err := activePriorDB.timestampLines(needlesByPath)
 		if err != nil {
-			fmt.Fprintf(activePriorDB.stderr, "prior: database: %v; reading files instead\n", err)
+			fmt.Fprintf(activePriorDB.stderr, "prior: database: %v; %s\n", err, transcriptdb.FilesInstead)
 			activePriorDB = nil
 		} else {
 			activePriorDB.fresh()
