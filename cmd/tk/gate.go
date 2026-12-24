@@ -96,7 +96,7 @@ func graftGate(root string, t *task, o options, errout io.Writer) (string, int) 
 		return "", exitNone
 	}
 	if err == nil {
-		if err := errors.Join(headErr, writeGatePass(root, head, started)); err != nil {
+		if err := errors.Join(headErr, writeGatePass(root, head)); err != nil {
 			fmt.Fprintf(errout, "tk: this green graft gate will not count for the next tickets: %v\n", err)
 		}
 		return fmt.Sprintf("graft gate: ok, %s", elapsed), 0
