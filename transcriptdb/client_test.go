@@ -4,12 +4,15 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -179,17 +182,28 @@ func TestEachTSVStopsOnCallerError(t *testing.T) {
 }
 
 func TestSelectExceptionInsideAnswer(t *testing.T) {
+	tag := "tag1"
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-ClickHouse-Exception-Tag", "tag1")
 		w.Header().Set("X-ClickHouse-Exception-Code", "241")
-		io.WriteString(w, "1\n__exception__\r\ntag1\nCode: 241. Memory limit exceeded\n")
+		io.WriteString(w, "1\n\r\n__exception__\r\n"+tag+"\nCode: 241. Memory limit exceeded\n")
 	}))
 	defer s.Close()
 	c, _ := New(s.URL, "tr")
-	_, err := c.Select(context.Background(), "n", "SELECT 1", nil)
+	// the caller sees the rows and the error of the server, not the empty line between them
+	err := c.EachTSV(context.Background(), Query{Name: "n", SQL: "SELECT 1"}, func(row []string) error {
+		if len(row) != 1 || row[0] != "1" {
+			return fmt.Errorf("row %q", row)
+		}
+		return nil
+	})
 	var server *ServerError
 	if !errors.As(err, &server) || !strings.Contains(err.Error(), "Memory limit") || !IsSourceError(err) {
 		t.Fatalf("exception block: %v", err)
+	}
+	tag = "other" // not the block of the server: its text is not the server's word
+	if _, err := c.Select(t.Context(), "n", "SELECT 1", nil); !errors.As(err, &server) || strings.Contains(err.Error(), "Memory limit") {
+		t.Errorf("a block with another tag: %v", err)
 	}
 }
 
@@ -202,6 +216,14 @@ func TestSelectUnavailable(t *testing.T) {
 	defer cancel()
 	if _, err := c.Select(ctx, "n", "SELECT 1", nil); !errors.Is(err, ErrUnavailable) || !IsSourceError(err) {
 		t.Fatalf("no server: %v", err)
+	}
+	for _, cut := range []error{io.ErrUnexpectedEOF, &net.OpError{Op: "read", Err: errors.New("connection reset")}, context.DeadlineExceeded} {
+		broken := c.WithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader("1\n"), iotest.ErrReader(cut)))}, nil
+		}))
+		if _, err := broken.Select(ctx, "n", "SELECT 1", nil); !errors.Is(err, ErrUnavailable) || !errors.Is(err, cut) {
+			t.Errorf("answer cut by %v: %v", cut, err)
+		}
 	}
 }
 
@@ -232,6 +254,9 @@ func TestParamEncoding(t *testing.T) {
 		if got := TSVUnescape(TSVEscape(s)); got != s {
 			t.Errorf("TSV round trip %q -> %q", s, got)
 		}
+	}
+	if got := TSVUnescape(`cut\t\`); got != "cut\t\\" {
+		t.Errorf("a backslash at the end: %q", got)
 	}
 	if got, want := TSVEscape("\\\t\n\r\x00\b\f\a\v"), `\\\t\n\r\0\b\f\a\v`; got != want {
 		t.Errorf("TSVEscape = %s, want %s", got, want)

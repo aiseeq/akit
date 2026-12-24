@@ -21,4 +21,13 @@ func TestSourceLinkIDAvoidsLiveNamePrefix(t *testing.T) {
 	if got == "01a20453" {
 		t.Fatalf("link id %q collides with a live name", got)
 	}
+	// a session named by the whole id leaves no part of it for the link
+	const id = "01a20453-0000-4000-8000-000000000001"
+	live := map[string]bool{}
+	for n := linkLength; n <= len(id); n++ {
+		live[id[:n]] = true
+	}
+	if got := sourceLinkIDs(sources, sources, []string{path}, "/home", live)[path]; got != "~/project/"+id+".jsonl" {
+		t.Fatalf("link id %q, want the path", got)
+	}
 }

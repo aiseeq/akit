@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -88,11 +89,22 @@ func later(t *testing.T, d time.Duration, fn func() error) {
 	})
 }
 
+const fakeTimeEnv = "WFOR_TEST_FAKE_TIME"
+
 // inFakeTime runs f in a synctest bubble: a cooldown of the watcher passes at once when nobody has anything else to do.
 // A watcher that waits for the kernel holds that time still, so the time limits of f do not end a wait for an event that
-// never comes; the guard, on real time, does.
+// never comes; the guard, on real time, does. Nothing but a panic ends such a bubble, so the test runs in a process of
+// its own, and the other tests of the package go on.
 func inFakeTime(t *testing.T, f func(t *testing.T)) {
 	t.Helper()
+	if os.Getenv(fakeTimeEnv) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), fakeTimeEnv+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("in fake time: %v\n%s", err, out)
+		}
+		return
+	}
 	guard := time.AfterFunc(30*time.Second, func() { panic(t.Name() + ": the watcher waits for an event that does not come") })
 	defer guard.Stop()
 	synctest.Test(t, f)
@@ -116,7 +128,7 @@ func TestParseArgsErrors(t *testing.T) {
 	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.Local)
 	past := now.Add(-time.Hour).Format("15:04")
 	for _, args := range [][]string{
-		{}, {"--any"}, {"wait", "x"}, {"exit"}, {"exit", "abc"}, {"line", "x"}, {"line", "(", "f"},
+		{}, {"--any"}, {"wait", "x"}, {"exit"}, {"exit", "abc"}, {"exit", "0"}, {"line", "x"}, {"line", "(", "f"},
 		{"file", "x", "--timeout", "soon"}, {"file", "x", "--every", "-1s"}, {"time", "yesterday"},
 		{"time", "2026-01-01T00:00:00Z"}, {"file"}, {"--timeout"}, {"line", "x", "f", "--new", "--after", "3"},
 		{"line", "x", "f", "--after", "-1"},
@@ -127,6 +139,9 @@ func TestParseArgsErrors(t *testing.T) {
 	}
 	if _, err := parseArgs([]string{"time", past}, func() time.Time { return now }); err == nil {
 		t.Errorf("past %s accepted", past)
+	}
+	if _, err := parseArgs([]string{"time", now.Format(time.RFC3339)}, func() time.Time { return now }); err == nil {
+		t.Error("the present moment accepted")
 	}
 }
 
@@ -153,6 +168,13 @@ func TestParseArgs(t *testing.T) {
 
 func TestFileAppears(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
+	if err := appendFile(path+".empty", ""); err != nil {
+		t.Fatal(err)
+	}
+	empty := &fileCond{path: path + ".empty"}
+	if ok, err := empty.check(t.Context()); ok || err != nil || empty.state() != "0 bytes" {
+		t.Errorf("empty file: %t, %v, %s", ok, err, empty.state())
+	}
 	later(t, 50*time.Millisecond, func() error { return appendFile(path, "x") })
 	code, out, _ := wfor(t, "file", path, "--every", "10ms", "--timeout", "5s")
 	if code != 0 || !strings.Contains(out, "wfor: done in") || !strings.Contains(out, "(1 bytes)") {
@@ -788,13 +810,14 @@ func TestInotifyOverflowSkipsCooldown(t *testing.T) {
 
 type retryFDCheck struct {
 	t     *testing.T
+	err   error
 	calls int
 }
 
 func (c *retryFDCheck) check(context.Context) (bool, error) {
 	c.calls++
 	if c.calls == 1 {
-		return false, unix.EMFILE
+		return false, c.err
 	}
 	if got := countInotifyFDs(c.t); got != 0 {
 		return false, fmt.Errorf("inotify descriptors after EMFILE retry = %d", got)
@@ -844,15 +867,106 @@ func TestRunRetriesEMFILEWithoutWatchers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := &retryFDCheck{t: t}
-	idle.done, idle.met = nil, false
-	base.conds = append([]cond{idle, check}, base.conds...)
 	base.any = true
-	if code := run(context.Background(), base, io.Discard, io.Discard); code != 0 {
-		t.Fatalf("run after EMFILE retry = %d, want 0", code)
+	never := base.conds
+	for _, lack := range []error{unix.EMFILE, unix.ENFILE} {
+		check := &retryFDCheck{t: t, err: lack}
+		base.conds = append([]cond{&idleCond{graft: graft}, check}, never...)
+		if code := run(context.Background(), base, io.Discard, io.Discard); code != 0 {
+			t.Fatalf("run after a retry on %v = %d, want 0", lack, code)
+		}
+		if check.calls != 2 {
+			t.Fatalf("%v: condition checks = %d, want retry once", lack, check.calls)
+		}
 	}
-	if check.calls != 2 {
-		t.Fatalf("condition checks = %d, want retry once", check.calls)
+}
+
+func TestGoneIsAboutThePathNotItsTarget(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	c := &goneCond{path: link}
+	if ok, err := c.check(t.Context()); ok || err != nil {
+		t.Errorf("a dangling link: %t, %v", ok, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(t.Context()); !ok || err != nil {
+		t.Errorf("removed: %t, %v", ok, err)
+	}
+}
+
+// Another process that got the PID later is not the one waited for.
+func TestExitOfAReusedPID(t *testing.T) {
+	c, err := newExitCond([]int{os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(t.Context()); ok || err != nil {
+		t.Errorf("running: %t, %v", ok, err)
+	}
+	c.start[os.Getpid()] = "earlier"
+	if ok, err := c.check(t.Context()); !ok || err != nil {
+		t.Errorf("the PID of another process: %t, %v", ok, err)
+	}
+}
+
+func TestTimeoutReportSkipsMetLines(t *testing.T) {
+	conds := []cond{&lineCond{path: "a", skipped: true}, &fileCond{path: "b"}}
+	if msg := timeoutReport(conds, []bool{true, false}, time.Now()); strings.Contains(msg, "--after") {
+		t.Errorf("advice to go on from a line of a met condition: %s", msg)
+	}
+}
+
+// writingCheck writes to a watched file while it is checked first, and is met by the check after that.
+type writingCheck struct {
+	path   string
+	checks int
+}
+
+func (c *writingCheck) check(context.Context) (bool, error) {
+	if c.checks++; c.checks > 1 {
+		return true, nil
+	}
+	return false, appendFile(c.path, "event\n")
+}
+
+func (*writingCheck) String() string { return "writing-check" }
+func (*writingCheck) state() string  { return "waiting" }
+
+// A file event brings a check of that file alone; the next tick checks the other conditions again.
+func TestTickAfterAnEventChecksEverything(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := appendFile(path, "start\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := newLineCond("NEVER", path, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the tick comes after the event and its debounce
+	opts := options{conds: []cond{line, &writingCheck{path: path}}, any: true, every: 3 * inotifyCheckInterval, timeout: 20 * inotifyCheckInterval}
+	var out bytes.Buffer
+	if code := run(t.Context(), opts, &out, io.Discard); code != 0 {
+		t.Errorf("code %d: %s", code, out.String())
+	}
+}
+
+func TestMetConditionStaysMet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := appendFile(path, "x"); err != nil {
+		t.Fatal(err)
+	}
+	conds, met := []cond{&fileCond{path: path}}, make([]bool, 1)
+	for range 2 {
+		if _, err := checkConditions(t.Context(), conds, met, false, nil, false); err != nil || !met[0] {
+			t.Fatalf("met %t, %v", met[0], err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -1058,7 +1172,7 @@ func TestLineTickMatchesIncompleteLiteralAfterEventScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if matched, err := line.checkEvent(); err != nil || matched {
+	if matched, err := checkCondition(t.Context(), line, true); err != nil || matched {
 		t.Fatalf("event check matched incomplete line: matched=%v err=%v", matched, err)
 	}
 	if matched, err := line.check(context.Background()); err != nil || !matched {
@@ -1441,6 +1555,22 @@ func TestExitWatcherRLimit(t *testing.T) {
 	}
 }
 
+// A process of many conditions takes only the descriptors that are free.
+func TestExitPidfdsLeaveRoom(t *testing.T) {
+	free, err := availableFDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := slices.Repeat([]int{os.Getpid()}, 20)
+	for _, tc := range []struct{ reserved, most int }{{free, 0}, {free - 15, 15}} {
+		fds, err := openExitPidfds(pids, tc.reserved)
+		closeFDs(fds)
+		if err != nil || len(fds) > tc.most || tc.most > 0 && len(fds) == 0 {
+			t.Errorf("%d of %d descriptors reserved: %d opened, %v", tc.reserved, free, len(fds), err)
+		}
+	}
+}
+
 func processCPU(t *testing.T) time.Duration {
 	t.Helper()
 	var usage unix.Rusage
@@ -1504,7 +1634,7 @@ func TestTimeoutSaysWhatIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, _ := wfor(t, "file", filepath.Join(dir, "none"), "file", have, "--every", "10ms", "--timeout", "100ms")
-	if code != exitTimeout || !strings.Contains(out, "still waiting: file "+dir+"/none (absent); met: file "+have) ||
+	if code != 1 || !strings.Contains(out, "still waiting: file "+dir+"/none (absent); met: file "+have) ||
 		!strings.HasSuffix(out, "; to keep waiting run the same wfor again"+inBackgroundWords+"\n") {
 		t.Errorf("code %d: %s", code, out)
 	}
@@ -1584,9 +1714,11 @@ func TestExit(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "(exited)") {
 		t.Errorf("code %d: %s", code, out)
 	}
-	code, out, _ = wfor(t, "exit", itoa(pid), "--timeout", "1s")
-	if code != 0 || !strings.Contains(out, "not running at start: "+itoa(pid)) {
-		t.Errorf("zombie at start: code %d: %s", code, out)
+	for name, ended := range map[string]int{"zombie": pid, "no such process": 1<<22 + 1} { // the kernel gives no PID above 1<<22
+		code, out, _ = wfor(t, "exit", itoa(ended), "--timeout", "1s")
+		if code != 0 || !strings.Contains(out, "not running at start: "+itoa(ended)) {
+			t.Errorf("%s at start: code %d: %s", name, code, out)
+		}
 	}
 }
 
@@ -1597,10 +1729,19 @@ func TestOk(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "last exit 0") {
 		t.Errorf("code %d: %s", code, out)
 	}
-	failed := &okCond{cmd: "echo not yet; exit 3", every: time.Second, now: time.Now}
-	ok, err := failed.check(context.Background())
-	if ok || err != nil || failed.state() != "1 run(s), last exit 3, output: not yet" {
-		t.Fatalf("failed command state: ok=%v err=%v state=%q", ok, err, failed.state())
+	now := time.Now()
+	failed := &okCond{cmd: "echo not yet; exit 3", every: time.Second, now: func() time.Time { return now }}
+	for range 2 { // the second check is before the next run
+		ok, err := failed.check(context.Background())
+		if ok || err != nil || failed.state() != "1 run(s), last exit 3, output: not yet" {
+			t.Fatalf("failed command state: ok=%v err=%v state=%q", ok, err, failed.state())
+		}
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	cut := &okCond{cmd: "true", every: time.Second, now: time.Now}
+	if ok, err := cut.check(ended); ok || err != nil || cut.state() != "no run finished yet" {
+		t.Errorf("a run cut by the end of the wait: ok=%v err=%v state=%q", ok, err, cut.state())
 	}
 	failed.next = time.Now().Add(time.Hour)
 	opts := options{conds: []cond{failed}, timeout: time.Millisecond, every: time.Hour}
@@ -1713,6 +1854,47 @@ func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 	}
 }
 
+// The end of graft is the end of the wait only when graft says the machine is calm. The end of the wait asks graft to
+// leave its queue and is no failure of graft.
+func TestIdleEndOfGraft(t *testing.T) {
+	graft := filepath.Join(t.TempDir(), "graft")
+	if err := unix.Mkfifo(graft+".ready", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := func(ctx context.Context, script string) *idleCond {
+		t.Helper()
+		if err := os.WriteFile(graft, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c := &idleCond{graft: graft}
+		if ok, err := c.check(ctx); ok || err != nil {
+			t.Fatalf("at the start: %t, %v", ok, err)
+		}
+		return c
+	}
+	atEnd := func(ctx context.Context, c *idleCond) (bool, error) {
+		select {
+		case err := <-c.done: // graft has exited: the check sees that
+			c.done <- err
+		case <-time.After(20 * time.Second):
+			t.Fatal("graft did not exit")
+		}
+		return c.check(ctx)
+	}
+	if ok, err := atEnd(t.Context(), start(t.Context(), "echo queue is broken; exit 3")); ok || err == nil || !strings.Contains(err.Error(), "queue is broken") {
+		t.Errorf("graft failed: %t, %v", ok, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	c := start(ctx, `sleep 30 & trap 'kill $!; echo left the queue; exit 1' TERM; echo > "$0.ready"; wait`)
+	if _, err := os.ReadFile(graft + ".ready"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if ok, err := atEnd(ctx, c); ok || err != nil || c.state() != "graft queue: left the queue" {
+		t.Errorf("the wait ended: %t, %v, %s", ok, err, c.state())
+	}
+}
+
 func TestTime(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
@@ -1775,6 +1957,76 @@ func TestLineFileReplaced(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A replacement is told by the inode or by the start and the end of what was read, whatever its size and time.
+func TestLineReplacementOfTheSameSize(t *testing.T) {
+	block := func(first string) string { return first + strings.Repeat(".", markLen-len(first)) + "\n" }
+	const other, ready = "other", "ready"
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		content  string
+		newInode bool
+		sameTime bool
+	}{
+		{"start rewritten", block(ready) + block(other) + block(other), false, false},
+		{"end rewritten", block(other) + block(other) + block(ready), false, false},
+		{"another file with the same ends", block(other) + block(ready) + block(other), true, false},
+		{"another file of the same time", block(other) + block(ready) + block(other), true, true},
+	} {
+		path := filepath.Join(t.TempDir(), "log")
+		write := func(path, text string, at time.Time) {
+			t.Helper()
+			if err := errors.Join(os.WriteFile(path, []byte(text), 0o600), os.Chtimes(path, at, at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(path, strings.Repeat(block(other), 3), at)
+		c, err := newLineCond("^ready", path, false, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := c.check(t.Context()); ok || err != nil {
+			t.Fatalf("%s: before: %t, %v", tc.name, ok, err)
+		}
+		changed := at
+		if !tc.sameTime {
+			changed = at.Add(time.Minute)
+		}
+		if tc.newInode {
+			write(path+".new", tc.content, changed)
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(path, tc.content, changed)
+		}
+		if ok, err := c.check(t.Context()); !ok || err != nil {
+			t.Errorf("%s: %t, %v", tc.name, ok, err)
+		}
+	}
+}
+
+// An unfinished line counts at a tick, be it read together with whole lines or in two pieces.
+func TestLineUnfinished(t *testing.T) {
+	for _, expr := range []string{"READY", "READ[XY]"} {
+		for _, pieces := range [][]string{{"build\nREADY"}, {"build\nREA", "DY"}, {"REA", "DY"}} {
+			path := filepath.Join(t.TempDir(), "log")
+			c, err := newLineCond(expr, path, false, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, piece := range pieces {
+				if err := appendFile(path, piece); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := c.check(t.Context()); ok != (i == len(pieces)-1) || err != nil {
+					t.Errorf("%s: %q after piece %d: %t, %v", expr, pieces, i, ok, err)
+				}
+			}
+		}
 	}
 }
 
@@ -1999,5 +2251,40 @@ func TestTimeIsPrintedInTheZoneOfTheClock(t *testing.T) {
 	}
 	if _, err := waitUntil("2026-11-03T08:30:00Z", now); err == nil || !strings.Contains(err.Error(), "already past (03.11 09:30:00)") {
 		t.Errorf("past time: %v", err)
+	}
+}
+
+// A tail appended between the stat and the read of one check and cut off with the same mtime: the file is read again.
+func TestLineCondReadsAgainAfterCutTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("DONE old\nab\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newLineCond("DON[E]$", path, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appendFile(path, "tail5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.checkContent(true); err != nil {
+		t.Fatal(err)
+	}
+	c.file = before
+	if err := errors.Join(os.Truncate(path, before.Size()), os.Chtimes(path, before.ModTime(), before.ModTime())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendFile(path, "DONE\n"); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.check(t.Context()); err != nil || !done {
+		t.Errorf("done = %v, %v, want the line written over the cut tail", done, err)
 	}
 }

@@ -293,7 +293,6 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			if retryWithoutWatchers {
 				cleanupAll()
 				eventCheck = false
-				changedPaths = nil
 				continue
 			}
 			fmt.Fprintf(stderr, "wfor: %v\n", checkErr)
@@ -309,7 +308,6 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			return exitTimeout
 		case <-tick.C:
 			eventCheck = false
-			changedPaths = nil
 		case event := <-wake:
 			if !waitEventDebounce(ctx) {
 				fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
@@ -396,11 +394,7 @@ func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck b
 					continue
 				}
 			} else {
-				path := conditionFilePath(c)
-				if path == "" {
-					continue
-				}
-				if _, changed := changedPaths[path]; !changed {
+				if _, changed := changedPaths[conditionFilePath(c)]; !changed {
 					continue
 				}
 			}

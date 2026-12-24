@@ -76,6 +76,13 @@ func TestTaskAdvice(t *testing.T) {
 		{"nested agent", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {30, 20, "agent", outputOf(mineSession, "b1")},
 			{40, 30, "bash", outputOf(otherSession, "b2")}, {77, 40, "sleep", "/tmp/log"}}, mineSession,
 			[]string{"task b2", "another session"}, []string{"TaskStop"}},
+		{"deep below the shell", []fakeProcess{{20, 10, "bash", outputOf(mineSession, "b1")}, {30, 20, "make", "/tmp/log"}, {40, 30, "sh", "/tmp/log"},
+			{77, 40, "sleep", "/tmp/log"}}, mineSession, []string{"task_id b1"}, nil},
+		{"child of an own orphan", []fakeProcess{{30, 5, "bash", outputOf(mineSession, "b1")}, {77, 30, "sleep", outputOf(mineSession, "b1")}}, mineSession,
+			[]string{"parent has exited", "pstop --own-unit 77"}, []string{"TaskStop"}},
+		{"closed output", []fakeProcess{{20, 10, "bash", "/dev/pts/1"}, {77, 20, "sleep", ""}}, mineSession, []string{""}, nil},
+		{"output of another program", []fakeProcess{{20, 10, "bash", "/srv/" + mineSession + "/logs/b1.output"},
+			{77, 20, "sleep", "/srv/" + mineSession + "/tasks/.output"}}, mineSession, []string{""}, nil},
 		{"no task", []fakeProcess{{20, 10, "bash", "/dev/pts/1"}, {77, 20, "sleep", "/var/tasks/x.log"}}, mineSession, []string{""}, nil},
 		{"gone", nil, mineSession, []string{""}, nil},
 	} {
@@ -124,21 +131,34 @@ func TestRefusalNamesTheTask(t *testing.T) {
 	}
 }
 
-// A process whose output cannot be read is not passed off as one without a task.
+// A process that cannot be asked is not passed off as one without a task; the task told by another one stands.
 func TestTaskAdviceSaysWhenItCannotTell(t *testing.T) {
-	root := fakeProc(t, fakeProcess{20, 10, "bash", "/dev/pts/1"}, fakeProcess{77, 20, "sleep", ""})
-	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil { // not a link: readlink fails
-		t.Fatal(err)
-	}
-	if got := taskAdvice(root, 77, mineSession, false); !strings.Contains(got, "unknown: output of PID 77: ") {
-		t.Errorf("advice = %q", got)
-	}
-	root = fakeProc(t, fakeProcess{20, 10, "bash", outputOf(mineSession, "b1")}, fakeProcess{77, 20, "sleep", ""})
-	if err := os.WriteFile(filepath.Join(root, "77", "fd", "1"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := taskAdvice(root, 77, mineSession, false); !strings.Contains(got, "task_id b1") {
-		t.Errorf("the shell above tells the task, advice = %q", got)
+	task := outputOf(mineSession, "b1")
+	for _, tc := range []struct {
+		name               string
+		shellOut, ownOut   string
+		unreadable, broken string // the process whose output, or whose stat, cannot be read
+		want               string
+	}{
+		{"own output", "/dev/pts/1", "", "77", "", "unknown: output of PID 77: "},
+		{"own output below a task", task, "", "77", "", "task_id b1"},
+		{"output above a task", "", task, "20", "", "task_id b1"},
+		{"stat above", "", "/dev/pts/1", "", "20", "unknown: "},
+		{"stat above a task", "", task, "", "20", "task_id b1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeProc(t, fakeProcess{20, 10, "bash", tc.shellOut}, fakeProcess{77, 20, "sleep", tc.ownOut})
+			bad := filepath.Join(root, tc.broken, "stat")
+			if tc.unreadable != "" {
+				bad = filepath.Join(root, tc.unreadable, "fd", "1") // not a link: readlink fails
+			}
+			if err := os.WriteFile(bad, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := taskAdvice(root, 77, mineSession, false); !strings.Contains(got, tc.want) {
+				t.Errorf("advice = %q, want %q in it", got, tc.want)
+			}
+		})
 	}
 }
 

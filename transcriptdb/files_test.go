@@ -138,6 +138,8 @@ func TestOpenRawRejectsBrokenStream(t *testing.T) {
 	for name, write := range map[string]func(io.Writer){
 		"empty":              func(io.Writer) {},
 		"cut in the number":  func(w io.Writer) { _, _ = w.Write([]byte{1, 0}) },
+		"cut in the length":  func(w io.Writer) { _, _ = w.Write([]byte{1, 0, 0, 0}) },
+		"impossible length":  func(w io.Writer) { _, _ = w.Write(binary.AppendUvarint([]byte{1, 0, 0, 0}, 1<<62)) },
 		"cut line":           func(w io.Writer) { writeRow(w, 1, `{"x":1}`); _, _ = w.Write([]byte{2, 0, 0, 0, 9, '{'}) },
 		"last line missing":  func(w io.Writer) { writeRow(w, 1, `{"x":1}`) },
 		"gap":                func(w io.Writer) { writeRow(w, 1, `{}`); writeRow(w, 3, `{}`) },
@@ -156,7 +158,7 @@ func TestOpenRawRejectsBrokenStream(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			if _, err := io.ReadAll(r); !IsSourceError(err) || !strings.Contains(err.Error(), "/x.jsonl") {
+			if _, err := io.ReadAll(r); !IsSourceError(err) || errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "/x.jsonl") {
 				t.Fatalf("incomplete answer accepted: %v", err)
 			}
 		})
@@ -385,6 +387,23 @@ func TestRawClosedConnectionIsNotEOF(t *testing.T) {
 func TestTailSum(t *testing.T) {
 	if TailSum(nil) != 0 || TailSum([]byte("a")) == TailSum([]byte("b")) || TailSum([]byte("a")) != 0xca978112ca1bbdca {
 		t.Errorf("TailSum: %x", TailSum([]byte("a")))
+	}
+}
+
+func TestEventsWhole(t *testing.T) {
+	whole := File{Lines: 3, EvLines: 3, Ingested: 90, Size: 90}
+	broken, behind := whole, whole
+	broken.Bad = 1
+	behind.EvLines = 2
+	for _, tc := range []struct {
+		name string
+		file File
+		size int64
+		want bool
+	}{{"loaded", whole, 90, true}, {"grown", whole, 91, true}, {"cut", whole, 89, false}, {"broken line", broken, 90, false}, {"events behind", behind, 90, false}} {
+		if got := tc.file.EventsWhole(tc.size); got != tc.want {
+			t.Errorf("%s: %t", tc.name, got)
+		}
 	}
 }
 
