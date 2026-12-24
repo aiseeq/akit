@@ -30,6 +30,7 @@ func newGateRepo(t *testing.T, ticket, script string) gateRepo {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "")
 	t.Setenv("GIT_CEILING_DIRECTORIES", base)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	writeTestFile(t, filepath.Join(base, "gitconfig"), "[user]\n\tname = test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
 	r := gateRepo{root: filepath.Join(base, "proj")}
 	r.dir = filepath.Join(r.root, "docs", "tasks")
@@ -333,7 +334,7 @@ func TestHelpAndGuideDescribeDoneGate(t *testing.T) {
 	if code := runMain([]string{"guide"}, time.Now(), &guide, &errOut); code != 0 {
 		t.Fatalf("tk guide code=%d stderr=%q", code, errOut.String())
 	}
-	if !strings.Contains(help.String(), "run again for code that has passed") || !strings.Contains(guide.String(), "засчитывает зелёный graft merge") {
+	if !strings.Contains(help.String(), "run again for code that has passed") || !strings.Contains(guide.String(), "засчитывает любой зелёный гейт graft") {
 		t.Errorf("tk -h and tk guide should both say that code already checked does not go through the gate again")
 	}
 	for _, want := range []string{"graft gate", ".graft.yaml", "$XDG_STATE_HOME/tk/gate/", "SIGTERM", "--no-gate TEXT"} {

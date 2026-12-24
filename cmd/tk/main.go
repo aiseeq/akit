@@ -103,9 +103,9 @@ Flags:
                  project). A red gate keeps the ticket open: stderr names
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
                  "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate does not
-                 run again for code that has passed: HEAD came from a green graft merge or an earlier done
-                 has gated it, and nothing but docs/tasks changed since. The done line gets the check that
-                 counted, or "graft gate: ok" and its time.
+                 run again for code that has passed: the last full gate of graft merge, install, release,
+                 deploy, gate or an earlier done on this code was green, and nothing but docs/tasks differs.
+                 The done line gets the check that counted, or "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
   --why TEXT     reject/release/skip/unskip/repin: record the reason (a missing reason is reported)
@@ -1212,9 +1212,11 @@ const guideText = `Зависимости
   нажмите Ctrl+C: tk остановит её группу процессов и завершит текущий check/done.
   tk done в проекте с .graft.yaml после плана запускает graft gate, затем glint —
   в том рабочем дереве, откуда вызван; по тикету другого проекта — в том проекте.
-  Уже проверенный код гейт второй раз не проходит: tk done засчитывает зелёный graft merge,
-  поставивший HEAD, или гейт прошлого tk done на том же коммите, если с тех пор менялись только
-  файлы docs/tasks. Коммит прямо в main, незакоммиченная правка и новый файл — гейт идёт.
+  Уже проверенный код гейт второй раз не проходит: tk done засчитывает любой зелёный гейт graft
+  (merge, install, release, deploy, gate, прошлый tk done), если его коммит отличается от HEAD
+  только файлами docs/tasks, а более поздний гейт того же кода не упал. Коммит берётся из журнала
+  graft, трёх его последних файлов. Коммит с кодом после гейта, незакоммиченная правка и новый
+  файл — гейт идёт.
   Очередь машины — не ошибка: tk done ждёт гейт так же без предела
   и коротко повторяет в stderr строку graft о том, чего тот ждёт, когда меняется суть ожидания.
   Ctrl+C или SIGTERM останавливает всю группу процессов гейта. Красный гейт оставляет тикет
