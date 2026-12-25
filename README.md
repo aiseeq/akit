@@ -235,7 +235,8 @@ to refresh stale cards, `daydigest` to append replies) are called by path in `~/
 
 Exact-text replace with an expected match count, all or nothing: if any edit finds a different
 number of matches, no file changes and the answer names the mismatch (counts, line numbers, or a
-near-miss that differs only in indentation). Replacements preserve extended attributes (including ACLs)
+near-miss that differs only in indentation). Literal `\n` and `\t` in OLD are taken as typed; when the text is in
+the file with real line breaks and tabs, the answer says so and names the line. Replacements preserve extended attributes (including ACLs)
 and ownership; files with hard links are refused because replacing them would break those links. Exit 0
 written, 1 mismatch, 2 usage/IO error.
 
@@ -386,7 +387,9 @@ programs a check calls are found by the caller's `PATH`), within the limit above
 can also be supplied with `--text` to `tk new` or `tk set`; set replaces only supplied sections and keeps other sections and the journal. The file can be a copy of a ticket: its header is not written, stderr names the fields that differ from the ticket and repeats their lines, and other header lines go to `Что сделать` unless the ticket has them in its header. A `## ` line inside a closed ``` or ~~~ block is text, not a section; a block left open that would hide a heading is refused with the number of its line. `tk start` requires a nonempty `Приёмка` or `Чем проверить` section; a missing section also blocks start, except for journal tickets. A `## Вход` section (context: request source and facts) goes
 before `Что сделать` and is omitted when absent.
 
-Ticket IDs accept the slug, the full file name, or the file name without `.md`. Outside a Git
+Ticket IDs accept the slug, the full file name, or the file name without `.md`. When a ticket is not
+found, the refusal names the tickets with that name in other projects and in the archives, with the file and the
+reference to use. Outside a Git
 repository, `tk` uses the nearest `docs/tasks/` up to `$HOME`; `new` creates it in the current
 directory when none exists. `tk ls --all` includes closed tickets; `--status STATUS` filters by
 status, `--by NAME` filters by executor (or opening actor on older tickets), and `--due` lists

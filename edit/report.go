@@ -47,13 +47,21 @@ func (p *Plan) Mismatches() []string {
 			}
 		case len(r.Hints) > 0:
 			msg += " in " + strings.Join(r.Edit.Files, ", ") + "; matches ignoring indentation/whitespace at " + hitList(r.Hints)
+		case r.escaped.found > 0:
+			msg += " in " + strings.Join(r.Edit.Files, ", ") + r.escaped.answer()
 		default:
-			msg += " in " + strings.Join(r.Edit.Files, ", ") + "; first line " + strconv.Quote(firstLine(r.Edit.Old)) + " " + firstLineWhere(p, r.Edit)
+			where := firstLineWhere(p, r.Edit)
+			msg += " in " + strings.Join(r.Edit.Files, ", ") + "; first line " + strconv.Quote(firstLine(r.Edit.Old)) + " " + where
+			if where == firstLineNowhere { // первая строка нашлась как есть — знаки с чертой в ней верны
+				msg += r.escaped.answer()
+			}
 		}
 		out = append(out, msg)
 	}
 	return out
 }
+
+const firstLineNowhere = "not found either"
 
 // firstLineWhere подсказывает, встречается ли хотя бы первая строка искомого: помогает понять, где текст разошёлся.
 func firstLineWhere(p *Plan, e Edit) string {
@@ -71,7 +79,7 @@ func firstLineWhere(p *Plan, e Edit) string {
 		}
 	}
 	if len(hits) == 0 {
-		return "not found either"
+		return firstLineNowhere
 	}
 	return "found at " + hitList(hits)
 }

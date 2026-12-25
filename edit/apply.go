@@ -28,6 +28,8 @@ type Result struct {
 	Found int
 	Hits  []Hit
 	Hints []Hit // нашлось меньше ожидаемого: строки, где текст сходится без учёта пробелов и отступов
+
+	escaped escapedText // не нашлось нигде, и без учёта пробелов тоже
 }
 
 // OK — совпало ли число с ожидаемым.
@@ -113,6 +115,9 @@ func Build(edits []Edit) (*Plan, error) {
 		}
 		if res.Found < e.Want {
 			res.Hints = p.nearMisses(e, res.Hits)
+		}
+		if res.Found == 0 && len(res.Hints) == 0 {
+			res.escaped = p.escaped(e)
 		}
 		p.Results = append(p.Results, res)
 	}
