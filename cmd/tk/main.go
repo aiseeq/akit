@@ -1929,7 +1929,6 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 	if len(replacements) == 0 {
 		return "", errors.New("--text has no ticket sections")
 	}
-	delete(replacements, "## Журнал")
 	if acceptance, ok := replacements["## Приёмка"]; ok && len(trimBlankEdges(acceptance)) == 0 {
 		return "", errors.New("--text cannot clear the Приёмка section")
 	}
@@ -1948,9 +1947,12 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 		}
 		doc.sections = append(doc.sections, section)
 	}
-	// The text above the first heading is of the work.
-	for _, section := range append(input.sections, ticketSection{heading: "## Что сделать"}) {
-		name := normalizeSectionName(section.heading)
+	var names []string
+	for _, section := range input.sections {
+		names = append(names, normalizeSectionName(section.heading))
+	}
+	// The text above the first heading is of the work, and a deep fence there can hide a heading from input.
+	for _, name := range append(names, slices.Sorted(maps.Keys(replacements))...) {
 		if replacement, ok := replacements[name]; ok && !seen[name] {
 			insertTicketSection(&doc, ticketSection{heading: name, lines: append(trimBlankEdges(replacement), "")})
 			seen[name] = true
@@ -4856,7 +4858,6 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		if err != nil {
 			return fail(errout, err)
 		}
-		delete(sections, "## Журнал")
 		names := strings.ReplaceAll(strings.Join(slices.Sorted(maps.Keys(sections)), ", "), "## ", "")
 		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+names)
 	}

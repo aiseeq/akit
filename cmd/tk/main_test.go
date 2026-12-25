@@ -227,6 +227,18 @@ func TestSetAddsMissingSectionsInTemplateOrder(t *testing.T) {
 	}
 }
 
+func TestSetWritesEverySectionItReads(t *testing.T) {
+	body := "# T\n\nСтатус: открыт\n\n## Приёмка\ncheck\n\n## Журнал\n- existing\n"
+	for text, want := range map[string]string{
+		"    ```\n## План\nplan text\n    ```\n\n## Приёмка\nnew": "plan text",
+		"the work\n\n## Приёмка\nnew":                             "## Что сделать\nthe work\n",
+	} {
+		if got, err := replaceExistingTicketSections(body, text); err != nil || !strings.Contains(got, want) {
+			t.Errorf("%q: no %q in %q, %v", text, want, got, err)
+		}
+	}
+}
+
 func TestRepeatedJournalSectionsKeepCompletionAndActors(t *testing.T) {
 	body := "# Closed\n\nСтатус: готово\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-01-01 10:00 готово — old-checker: old check\n## Журнал\n- 2026-01-02 10:00 готово — final-checker: final check\n"
 	checker, check, _ := completion(body)

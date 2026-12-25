@@ -1058,6 +1058,11 @@ func TestTextForARepeatedSectionNamesWhatItErases(t *testing.T) {
 		t.Fatalf("stderr %q, want %q", w.err, want)
 	}
 	w.wantIn(w.ticket("task"), "\n\n## Что сделать\nnew\nkept\n\n## Приёмка\n")
+	w.put("whole", "one\n\n## Что сделать\nkept", "")
+	w.run(0, "set", "whole", "--text", path)
+	if w.err != "" {
+		t.Fatalf("nothing is lost, stderr %q", w.err)
+	}
 }
 
 func TestFailedCheckKeepsTheRemarksForTheNextOne(t *testing.T) {

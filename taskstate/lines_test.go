@@ -23,6 +23,7 @@ func TestLinesTellCodeFromText(t *testing.T) {
 		"an indented block is not closed by a note": {"   ```\n## Журнал\n- a note\n      ```\n      x", "....."},
 		"nor a block of a deep list":                {"      ```\n## Журнал\n- a note\n      ```\n      x", "....."},
 		"a deeper fence is text":                    {"```\n    ```\n## A\n   ```\n## B", "xxxx."},
+		"a deep fence without an end above a note":  {"      ```\n## Журнал\n- a note\n## B\n      ```\n## Q\n      ```", "....xxx"},
 		"carriage returns":                          {"```\r\n## A\r\n```\r\n## B\r", "xxx."},
 	} {
 		var lines []string
@@ -77,6 +78,7 @@ func TestOpenBlock(t *testing.T) {
 		"a quote with blocks":               {"## A\n~~~\n## Q\n```\nq\n```\n~~~\n````\n## Q\n```sh\nq\n```\n````", 2, 3, false},
 		"a longer fence below a quote":      {"## A\n```\n## Q\n```\n````\n```sh\nq\n```\n````", 2, 3, false},
 		"a quote with a block in its notes": {"## A\n```\n## Журнал\n- a note\n      ```sh\n      ```\n```\n## B", 2, 3, false},
+		"a fence with words above a quote":  {"## A\n```\n```sh\nq\n```\n```\n## Q\n```", 6, 7, false},
 		"an open block in another section":  {"## A\n```\n## Q\n```\n## B\n```\ny", 2, 3, true},
 	} {
 		if fence, heading, open := OpenBlock(test.body); fence != test.fence || heading != test.heading || open != test.open {
