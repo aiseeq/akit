@@ -1948,25 +1948,13 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 		}
 		doc.sections = append(doc.sections, section)
 	}
-	var missing []string
-	for _, section := range input.sections {
+	// The text above the first heading is of the work.
+	for _, section := range append(input.sections, ticketSection{heading: "## Что сделать"}) {
 		name := normalizeSectionName(section.heading)
-		if _, ok := replacements[name]; ok && !seen[name] {
-			missing = append(missing, name)
+		if replacement, ok := replacements[name]; ok && !seen[name] {
+			insertTicketSection(&doc, ticketSection{heading: name, lines: append(trimBlankEdges(replacement), "")})
 			seen[name] = true
 		}
-	}
-	var remaining []string
-	for name := range replacements {
-		if !seen[name] {
-			remaining = append(remaining, name)
-		}
-	}
-	sort.Strings(remaining)
-	missing = append(missing, remaining...)
-	for _, name := range missing {
-		lines := append(trimBlankEdges(replacements[name]), "")
-		insertTicketSection(&doc, ticketSection{heading: name, lines: lines})
 	}
 	updated := renderTicketDocument(doc)
 	if err := checkSectionsRead(updated, text, sectionTexts(doc.sections)); err != nil {
@@ -1994,8 +1982,8 @@ func checkSectionsRead(body, text string, written map[string][]string) error {
 			continue
 		}
 		where := "a code block of the ticket"
-		if fence, _ := taskstate.OpenBlock(text); fence > 0 {
-			where = fmt.Sprintf("the code block of line %d, or one above it,", fence)
+		if fence, _, open := taskstate.OpenBlock(text); open {
+			where = fmt.Sprintf("the code block of line %d, or another one,", fence)
 		}
 		return fmt.Errorf("--text: %s is not closed and changes the section %q: close the block", where, strings.TrimPrefix(name, "## "))
 	}
@@ -2146,9 +2134,12 @@ func readTicketText(o *options, errout io.Writer) int {
 		return fail(errout, errors.New("--text has no ticket sections"))
 	}
 	if o.cmd != "note" {
-		if fence, heading := taskstate.OpenBlock(o.text); heading > 0 {
+		if fence, heading, open := taskstate.OpenBlock(o.text); heading > 0 {
 			name := strings.TrimPrefix(strings.Split(o.text, "\n")[heading-1], "## ")
-			return fail(errout, fmt.Errorf("--text: the code block of line %d, or one above it, is not closed and takes in the heading %q of line %d: close the block; one that quotes a block needs a longer fence", fence, name, heading))
+			if open {
+				return fail(errout, fmt.Errorf("--text: the code block of line %d, or another one, is not closed and takes in the heading %q of line %d: close the block; one that quotes a block needs a longer fence", fence, name, heading))
+			}
+			fmt.Fprintf(errout, "tk: раздел %q стоит внутри блока кода, строка %d\n", name, heading)
 		}
 	} else {
 		for i, line := range strings.Split(o.text, "\n") {
@@ -2988,21 +2979,42 @@ func warnUnwrittenFields(text string, errout io.Writer, bodies ...string) {
 	if name, ok := strings.CutPrefix(header[0], "# "); ok && !in(func(body string) bool { return strings.TrimSpace(title(body)) == strings.TrimSpace(name) }) {
 		differ = append(differ, "заголовок")
 	}
-	copied := strings.Join(header, "\n")
 	for _, prefix := range prefixes {
-		values := headerFieldValues(copied, prefix)
+		values := headerFieldValues(strings.Join(header, "\n"), prefix)
 		if !in(func(body string) bool { return slices.Equal(headerFieldValues(body, prefix), values) }) {
 			differ = append(differ, strings.TrimSuffix(prefix, ": "))
 		}
 	}
-	if len(differ) == 0 {
-		return
+	if len(differ) > 0 {
+		fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
+		var known []string
+		for _, body := range bodies {
+			known = append(known, headerParts(body)...)
+		}
+		printUnwritten(header, known, errout)
 	}
-	fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
-	for _, line := range header {
-		if !in(func(body string) bool { return slices.Contains(headerParts(body), line) }) {
+}
+
+func printUnwritten(lines, known []string, errout io.Writer) {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" && !slices.Contains(known, line) {
 			fmt.Fprintf(errout, "tk: не записана строка: %s\n", line)
 		}
+	}
+}
+
+// warnRepeatedSections prints what the ticket had under a heading that stood twice and has no more: the text for the
+// heading takes the place of both sections, and its author can have seen only the first.
+func warnRepeatedSections(before, after string, errout io.Writer) {
+	seen := map[string]bool{}
+	left := strings.Split(after, "\n")
+	for _, section := range parseTicketBody(before).sections {
+		name := normalizeSectionName(section.heading)
+		if seen[name] && slices.ContainsFunc(section.lines, func(line string) bool { return strings.TrimSpace(line) != "" && !slices.Contains(left, line) }) {
+			fmt.Fprintf(errout, "tk: раздел %q был в тикете дважды, второй заменён\n", strings.TrimPrefix(name, "## "))
+			printUnwritten(section.lines, left, errout)
+		}
+		seen[name] = true
 	}
 }
 
@@ -4844,14 +4856,9 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		if err != nil {
 			return fail(errout, err)
 		}
-		names := make([]string, 0, len(sections))
-		for name := range sections {
-			if name != "## Журнал" {
-				names = append(names, strings.TrimPrefix(name, "## "))
-			}
-		}
-		sort.Strings(names)
-		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+strings.Join(names, ", "))
+		delete(sections, "## Журнал")
+		names := strings.ReplaceAll(strings.Join(slices.Sorted(maps.Keys(sections)), ", "), "## ", "")
+		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+names)
 	}
 	if o.journal {
 		body = setHeaderValue(body, kindPrefix, "журнал")
@@ -4880,6 +4887,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 	}
 	fmt.Fprintln(out, newName)
 	warnUnwrittenFields(o.text, errout, t.body, body)
+	warnRepeatedSections(t.body, body, errout)
 	if missingWhy {
 		recordAdvice(o, "tk: приоритет "+prio+" установлен без причины; добавь причину через tk set "+t.slug+" --why TEXT")
 	}

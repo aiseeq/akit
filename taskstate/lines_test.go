@@ -61,23 +61,26 @@ func TestOpenBlock(t *testing.T) {
 	for name, test := range map[string]struct {
 		body           string
 		fence, heading int
+		open           bool
 	}{
-		"no block":                          {"## A\ntext", 0, 0},
-		"closed":                            {"## A\n```\nx\n```\n## B\n```sh\ny\n```", 0, 0},
-		"took in no heading":                {"## A\n```\nx\n```\n```sh\ny", 5, 0},
-		"closed by the next block":          {"## A\n```sh\nx\n## B\n```\ny\n```", 2, 4},
-		"words after the next fence":        {"## A\n```\nx\n## B\n```sh\ny\n```", 2, 4},
-		"two blocks below":                  {"## A\n```\nx\n## B\n```\ny\n```\n```sh\nz\n```", 2, 4},
-		"a chain through sections":          {"## A\n```\nx\n## B\n```\ny\n```\n## C\nz\n## D\n```\nv\n```", 2, 4},
-		"after a quote":                     {"## A\n```\n## Q\n```\n```sh\nx\n## B\n```\ny\n```", 5, 7},
-		"in the journal":                    {"## A\n```\n## Q\n```\n## Журнал\n```\nx", 0, 0},
-		"a quote":                           {"## A\n```\n# t\n## Q\nq\n```\ntext\n```\nx\n```\n## B\n```\ny\n```", 0, 0},
-		"a quote with blocks":               {"## A\n~~~\n## Q\n```\nq\n```\n~~~\n````\n## Q\n```sh\nq\n```\n````", 0, 0},
-		"a quote with a block in its notes": {"## A\n```\n## Журнал\n- a note\n      ```sh\n      ```\n```\n## B", 0, 0},
-		"an open block in another section":  {"## A\n```\n## Q\n```\n## B\n```\ny", 6, 0},
+		"no block":                          {"## A\ntext", 0, 0, false},
+		"closed":                            {"## A\n```\nx\n```\n## B\n```sh\ny\n```", 0, 0, false},
+		"took in no heading":                {"## A\n```\nx\n```\n```sh\ny", 5, 0, true},
+		"closed by the next block":          {"## A\n```sh\nx\n## B\n```\ny\n```", 2, 4, true},
+		"words after the next fence":        {"## A\n```\nx\n## B\n```sh\ny\n```", 2, 4, true},
+		"two blocks below":                  {"## A\n```\nx\n## B\n```\ny\n```\n```sh\nz\n```", 2, 4, true},
+		"a chain through sections":          {"## A\n```\nx\n## B\n```\ny\n```\n## C\nz\n## D\n```\nv\n```", 2, 4, true},
+		"after a quote":                     {"## A\n```\n## Q\n```\n```sh\nx\n## B\n```\ny\n```", 5, 7, true},
+		"in the journal":                    {"## A\n```\n## Q\n```\n## Журнал\n```\nx", 2, 3, false},
+		"an open block between two quotes":  {"## A\n~~~\n## Q\n~~~\n```sh\nx\n## B\n```\n## Q\n```\n```\ny\n```", 5, 7, true},
+		"a quote":                           {"## A\n```\n# t\n## Q\nq\n```\ntext\n```\nx\n```\n## B\n```\ny\n```", 2, 4, false},
+		"a quote with blocks":               {"## A\n~~~\n## Q\n```\nq\n```\n~~~\n````\n## Q\n```sh\nq\n```\n````", 2, 3, false},
+		"a longer fence below a quote":      {"## A\n```\n## Q\n```\n````\n```sh\nq\n```\n````", 2, 3, false},
+		"a quote with a block in its notes": {"## A\n```\n## Журнал\n- a note\n      ```sh\n      ```\n```\n## B", 2, 3, false},
+		"an open block in another section":  {"## A\n```\n## Q\n```\n## B\n```\ny", 2, 3, true},
 	} {
-		if fence, heading := OpenBlock(test.body); fence != test.fence || heading != test.heading {
-			t.Errorf("%s: block %d, heading %d, want %d, %d", name, fence, heading, test.fence, test.heading)
+		if fence, heading, open := OpenBlock(test.body); fence != test.fence || heading != test.heading || open != test.open {
+			t.Errorf("%s: block %d, heading %d, open %v, want %d, %d, %v", name, fence, heading, open, test.fence, test.heading, test.open)
 		}
 	}
 }
