@@ -270,7 +270,11 @@ blocks after it, and any other text outside a block is an error. With a FILE arg
 
 ## mut
 
-Runs Go tests against each exact-text mutation in isolation, restores the source file, and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it.
+Runs Go tests against each exact-text mutation in isolation and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it. A run that was stopped from outside (a signal, memory taken by other work) is an error too: its failed tests say nothing of the mutant.
+
+mut never writes the file it mutates. The tests get a copy with the mutant, mounted over the file in a mount namespace of their own, so `go build`, a test that reads the file as data and any process they start see the mutant, while a commit, another build or a second mut in the same tree see the file as it is. This needs Linux with unprivileged user namespaces, `unshare` and `mount`. If an editor or git replaces the file during the run, the mount is gone and that mutant is an error.
+
+In the namespace the mounted file can be written but not deleted, renamed or replaced, and files of root belong to nobody, so `sudo`, `ssh` and rootless `podman` fail. The run without the mutant has the same mount, so a test that needs any of these is an error, not a killed mutant. What a service outside runs for a test (a container, `systemd-run` without `--scope`) reads the file without the mutant.
 
     mut OLD NEW FILE -- <go test arguments>
     mut [-F SPEC] -- <go test arguments>
@@ -278,13 +282,13 @@ Runs Go tests against each exact-text mutation in isolation, restores the source
     SAMPLE_VAR=1 mut --env SAMPLE_VAR OLD NEW FILE -- ./...   # tests read SAMPLE_VAR
     mut --local OLD NEW FILE -- ./...   # tests need this machine
 
-With `--local` or `--test-db` all mutants of one call run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. Without these flags each run queues by itself: graft may choose the other machine, and it repeats here a run that wrote files there.
+All mutants of one call, also a single one, run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. The group goes to the other machine if graft (from its v2.176.0) names `mut` in `remote_heavy.programs` and both machines have the same mut; otherwise it stays here. A group that does not start is an error. graft repeats a group here if its tests write into the tree, so run such tests with `--local`. A group whose tests need the test database stays on this machine.
 
 Tests that need the project test database run with `--test-db`: each run then goes through `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
 
 A heavy run can move to another machine, which gets only the variables named with graft's `--env`; `mut --env NAME` (repeatable) passes each name on, so a test that reads the variable runs there as it does here.
 
-Tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy`, for the baseline and every mutant; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
+Only tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy` for the whole group; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
 
 ## secrets
 
