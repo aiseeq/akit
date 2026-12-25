@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"syscall"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `tlfeed — load transcripts into ClickHouse as they are written.
@@ -188,7 +190,7 @@ func parse(args []string) (options, error) {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	cliout.Run("tlfeed", 1, func(stdout io.Writer) int { return run(os.Args[1:], stdout, os.Stderr) })
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
