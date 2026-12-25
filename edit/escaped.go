@@ -33,23 +33,21 @@ func (p *Plan) escaped(e Edit) escapedText {
 		return res
 	}
 	for _, name := range e.Files {
-		text := p.files[name].cur
+		f := p.files[name]
+		text := f.cur
 		if !strings.Contains(text, plain) {
 			continue
 		}
-		var lines []int
-		line, at := 1, 0
+		var offs []int
 		for _, m := range pattern.FindAllStringIndex(text, -1) {
 			if res.real == "" {
 				res.real = escapedMeaning(e.Old, text[m[0]:m[1]])
 			}
-			line += strings.Count(text[at:m[0]], "\n")
-			at = m[0]
-			lines = append(lines, line)
+			offs = append(offs, m[0])
 		}
-		if len(lines) > 0 {
-			res.found += len(lines)
-			res.hits = append(res.hits, Hit{File: name, Lines: lines})
+		if len(offs) > 0 {
+			res.found += len(offs)
+			res.hits = append(res.hits, Hit{File: name, offs: offs, step: len(f.steps)})
 		}
 	}
 	return res

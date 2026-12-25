@@ -237,7 +237,10 @@ Exact-text replace with an expected match count, all or nothing: if any edit fin
 number of matches, no file changes and the answer names the mismatch (counts, line numbers, or a
 near-miss that differs only in indentation). Literal `\n` and `\t` in OLD are taken as typed; when the text is in
 the file with real line breaks and tabs, the answer says so and names the line. Replacements preserve extended attributes (including ACLs)
-and ownership; files with hard links are refused because replacing them would break those links. Exit 0
+and ownership; files with hard links are refused because replacing them would break those links. A file that changed
+after it was read is refused, so of two `sub` at once on one file neither edit is lost unsaid. If one of
+several files cannot be replaced, the others get their old text back; only `kill -9` or a power cut in
+the middle can leave some files replaced and a temp file `.NAME.sub-*`. Exit 0
 written, 1 mismatch, 2 usage/IO error.
 
     sub OLD NEW FILE... [-n N]         # exactly N matches across all FILEs (default 1)
@@ -254,7 +257,7 @@ written, 1 mismatch, 2 usage/IO error.
     sub path/to/file.go <<'EOF'        # every block edits this file, no path line needed
 
 `<<<<<<< SEARCH 3` expects 3 matches. Blocks apply in order; a path line sets the file for the
-blocks after it. With a FILE argument a path line may only repeat that file (`./a.go` for
+blocks after it, and any other text outside a block is an error. With a FILE argument a path line may only repeat that file (`./a.go` for
 `a.go` is fine), another path is an error. `sub -h` prints the full format.
 
 ## mut
