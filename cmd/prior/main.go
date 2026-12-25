@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/clihelp"
 	"github.com/aiseeq/akit/v2/internal/cliout"
+	"github.com/aiseeq/akit/v2/internal/needles"
 )
 
 const usage = `prior — поиск по инструкциям, механизмам, артефактам, памяти, пробам и репликам.
@@ -154,9 +156,9 @@ type query struct {
 	literals    []string // folded literal words; empty for words that contain regexp syntax
 	literalOnly bool
 	any         *regexp.Regexp
-	wordRuns    [][]runNeedle
-	// required — literals required for q.any to match, used to skip lines that cannot match.
-	required     []runNeedle
+	wordTexts   [][][]string // тексты, которые есть в любом совпадении слова (needles.Required)
+	// required — такие же тексты для q.any: не больше одной группы, строки без них регулярка не проверяет.
+	required     [][]string
 	requiredScan *lineScanner
 	args         []string      // слова поиска, как они заданы
 	found        []atomic.Bool // какие из них нашлись хотя бы в одном разделе; отмечает wordCounts.add
@@ -241,6 +243,7 @@ func isRegexp(word string) bool {
 
 func newQuery(words []string) (query, error) {
 	q := query{args: words, found: make([]atomic.Bool, len(words)), literalOnly: true, show: briefLimits, cropped: new(atomic.Bool)}
+	var branches []*syntax.Regexp
 	for _, w := range words {
 		re, err := regexp.Compile("(?i)" + w)
 		if err != nil {
@@ -253,20 +256,26 @@ func newQuery(words []string) (query, error) {
 			q.literalOnly = false
 			q.literals = append(q.literals, "")
 		}
-		literals, err := newRunFilter(re)
+		parsed, err := syntax.Parse(re.String(), syntax.Perl)
 		if err != nil {
-			return q, err
+			return q, fmt.Errorf("слово %q: %w", w, err)
 		}
-		q.wordRuns = append(q.wordRuns, literals)
+		q.wordTexts = append(q.wordTexts, needles.Required(parsed, byteLen))
+		branches = append(branches, parsed)
 	}
 	q.any = regexp.MustCompile("(?i)(?:" + strings.Join(words, ")|(?:") + ")") // каждое слово уже скомпилировалось
-	q.required = queryRunFilter(words, q.wordRuns)
-	q.requiredScan, _ = newLineScanner(q.required)
+	// Дерево собрано из слов, а не разобрано из q.any: парсер вынес бы общее начало слов, и тексты стали бы короче.
+	q.required = needles.Required(&syntax.Regexp{Op: syntax.OpAlternate, Sub: branches}, byteLen)
+	if len(q.required) > 0 {
+		q.requiredScan = newLineScanner(q.required[0])
+	}
 	return q, nil
 }
 
+func byteLen(text string) int { return len(text) }
+
 func (q query) matchWord(i int, text string) bool {
-	return matchFiltered(q.words[i], q.wordRuns[i], text)
+	return matchFiltered(q.words[i], q.wordTexts[i], text)
 }
 
 // matchWordFolded reports whether word i matches text; folded must be foldText(text). A word without regexp
@@ -275,7 +284,7 @@ func (q query) matchWordFolded(i int, text, folded string) bool {
 	if q.literalOnly {
 		return strings.Contains(folded, q.literals[i])
 	}
-	return matchFilteredFolded(q.words[i], q.wordRuns[i], text, folded)
+	return matchFilteredFolded(q.words[i], q.wordTexts[i], text, folded)
 }
 
 // matchAnyFolded reports whether q.any matches text; folded must be foldText(text).
@@ -548,7 +557,7 @@ func matchingLines(q query, data []byte) []queryLine {
 		pass := true
 		if len(q.required) > 0 {
 			folded = appendFold(folded[:0], line)
-			pass = runMayMatchBytes(folded, q.required)
+			pass = mayMatch(q.required, func(text string) bool { return bytes.Contains(folded, []byte(text)) })
 		}
 		if pass && q.any.Match(line) {
 			matches = append(matches, queryLine{number: newlines + 1, text: string(line)})

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,7 +50,7 @@ type instructionHit struct {
 	rows      []instructionLine
 }
 
-const instructionCacheVersion = 5
+const instructionCacheVersion = 6
 
 type instructionCache struct {
 	Version    int                          `json:"version"`
@@ -60,14 +59,9 @@ type instructionCache struct {
 }
 
 type instructionCached struct {
-	Size       int64  `json:"size"`
-	ModTime    int64  `json:"mtime"`
-	ChangeTime int64  `json:"ctime"`
-	Device     uint64 `json:"device"`
-	Inode      uint64 `json:"inode"`
-	BlobAt     int64  `json:"blob_at"`
-	BlobSize   int64  `json:"blob_size"`
-	Data       []byte `json:"-"`
+	fileStamp
+	BlobAt   int64 `json:"blob_at"`
+	BlobSize int64 `json:"blob_size"`
 }
 
 const instructionCacheName = "instructions-v3.json"
@@ -262,19 +256,12 @@ func readInstructionDocs(files []instructionFile, home string, q query, notes *[
 		*notes = append(*notes, fmt.Sprintf("(путь HOME не разрешился: %s: %v)", home, err))
 		return nil
 	}
-	lock, lockErr := lockInstructionCache()
+	unlock, lockErr := lockCache("instructions.lock")
 	if lockErr != nil {
 		*notes = append(*notes, fmt.Sprintf("(блокировка индекса инструкций не установилась: %v)", lockErr))
 		return nil
 	}
-	defer func() {
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-			logCacheError(err)
-		}
-		if err := lock.Close(); err != nil {
-			logCacheError(err)
-		}
-	}()
+	defer unlock()
 	index, indexedFiles, indexErr := loadCurrentInstructionIndex(files, notes)
 	if indexErr != nil {
 		logCacheError(indexErr)
@@ -347,26 +334,11 @@ func readInstructionCandidates(files []instructionFile, canonicalHome string, q 
 }
 
 func mapInstructionData() ([]byte, error) {
-	f, err := os.Open(cachePath(instructionDataName))
-	if err != nil {
-		return nil, fmt.Errorf("open instruction data cache: %w", err)
+	data, err := mapCacheFile(instructionDataName)
+	if err == nil && len(data) < instructionDataHeaderBytes {
+		return nil, errors.Join(fmt.Errorf("instruction data cache size is invalid"), syscall.Munmap(data))
 	}
-	info, statErr := f.Stat()
-	if statErr != nil {
-		return nil, errors.Join(statErr, f.Close())
-	}
-	if info.Size() < instructionDataHeaderBytes || info.Size() > int64(int(^uint(0)>>1)) {
-		return nil, errors.Join(fmt.Errorf("instruction data cache size is invalid"), f.Close())
-	}
-	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-	closeErr := f.Close()
-	if mapErr != nil || closeErr != nil {
-		if len(data) > 0 {
-			mapErr = errors.Join(mapErr, syscall.Munmap(data))
-		}
-		return nil, errors.Join(mapErr, closeErr)
-	}
-	return data, nil
+	return data, err
 }
 
 func readInstructionCachedFromMap(data []byte, entry instructionCached) ([]byte, error) {
@@ -415,36 +387,6 @@ func instructionDocument(file instructionFile, home string, data []byte) (instru
 		bodyOffset += newline + 1
 	}
 	return instructionDoc{path: filepath.ToSlash(rel), fragment: file.fragment, lines: lines, data: data[bodyOffset:]}, true, nil
-}
-
-func instructionData(path string, info os.FileInfo, cached instructionCached) ([]byte, instructionCached, bool, bool, error) {
-	device, inode, identityOK := fileIdentity(info)
-	stat, statOK := info.Sys().(*syscall.Stat_t)
-	changeTime := int64(0)
-	if statOK {
-		changeTime = stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
-	}
-	valid := identityOK && info.Mode().IsRegular() && cached.Size == info.Size() &&
-		statOK && cached.ModTime == info.ModTime().UnixNano() && cached.ChangeTime == changeTime && cached.Device == device && cached.Inode == inode
-	if valid && syscall.Access(path, accessRead) == nil {
-		data, err := decompressInstructionData(cached.Data, info.Size())
-		if err == nil {
-			return data, cached, true, false, nil
-		}
-		slog.Debug("prior instruction cache entry invalid", "path", path, "error", err)
-	}
-	data, err := readFileRaw(path)
-	if err != nil {
-		return nil, instructionCached{}, false, true, err
-	}
-	if !identityOK || !info.Mode().IsRegular() {
-		return data, instructionCached{}, false, true, nil
-	}
-	compressed, err := compressInstructionData(data)
-	if err != nil {
-		return nil, instructionCached{}, false, true, err
-	}
-	return data, instructionCached{Size: info.Size(), ModTime: info.ModTime().UnixNano(), ChangeTime: changeTime, Device: device, Inode: inode, Data: compressed}, true, true, nil
 }
 
 func compressInstructionData(data []byte) ([]byte, error) {

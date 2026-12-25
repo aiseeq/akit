@@ -8,7 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -19,8 +19,7 @@ const (
 	replyIndexName       = "replies-v1.idx"
 	replyIndexHeaderSize = 72
 	replyBlockSize       = 16
-	replyGramEntrySize   = 15
-	replyIndexVersion    = 2
+	replyIndexVersion    = 3
 	replyTailBytes       = 64 << 10
 	replyIndexMaxAge     = 24 * time.Hour
 )
@@ -28,45 +27,24 @@ const (
 type replyIndex struct {
 	data       []byte
 	blocks     []replyBlockOffset
-	blockAt    int
 	blockCount int
-	gramAt     int
-	gramCount  int
-	postingAt  int
-	gramTable  []replyGramEntry
+	grams      gramTable
 	builtAt    int64
 	tailCRC    uint32
 }
 
 type replyBlockOffset struct{ start, end int64 }
-type replyGramEntry struct {
-	gram   [3]byte
-	offset uint64
-	count  uint32
-}
 
 func loadReplyIndex(info os.FileInfo) (replyIndex, error) {
-	var index replyIndex
-	f, err := os.Open(cachePath(replyIndexName))
+	return mapReplyIndex(info, parseReplyIndex)
+}
+
+func mapReplyIndex(info os.FileInfo, parse func([]byte, os.FileInfo) (replyIndex, error)) (replyIndex, error) {
+	data, err := mapCacheFile(replyIndexName)
 	if err != nil {
-		return index, fmt.Errorf("open reply index: %w", err)
+		return replyIndex{}, err
 	}
-	indexInfo, err := f.Stat()
-	if err != nil {
-		return index, errors.Join(fmt.Errorf("stat reply index: %w", err), f.Close())
-	}
-	if indexInfo.Size() < replyIndexHeaderSize || indexInfo.Size() > int64(int(^uint(0)>>1)) {
-		return index, errors.Join(io.ErrUnexpectedEOF, f.Close())
-	}
-	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(indexInfo.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-	closeErr := f.Close()
-	if mapErr != nil || closeErr != nil {
-		if len(data) > 0 {
-			mapErr = errors.Join(mapErr, syscall.Munmap(data))
-		}
-		return index, errors.Join(mapErr, closeErr)
-	}
-	index, err = parseReplyIndex(data, info)
+	index, err := parse(data, info)
 	if err != nil {
 		return replyIndex{}, errors.Join(err, syscall.Munmap(data))
 	}
@@ -74,46 +52,29 @@ func loadReplyIndex(info os.FileInfo) (replyIndex, error) {
 }
 
 func parseReplyIndex(data []byte, info os.FileInfo) (replyIndex, error) {
-	var index replyIndex
-	if len(data) < replyIndexHeaderSize || !bytes.Equal(data[:8], replyIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != replyIndexVersion || !replySourceMatches(data, info) {
-		return index, fmt.Errorf("reply index is stale")
+	index, source, err := readReplyIndexHeader(data)
+	if err != nil {
+		return replyIndex{}, err
 	}
-	builtAt := int64(binary.LittleEndian.Uint64(data[60:68]))
-	if replyIndexExpired(builtAt, time.Now()) {
-		return index, fmt.Errorf("reply index full-build age exceeded")
+	if stamp, ok := stampOf(info); !ok || stamp != source {
+		return replyIndex{}, fmt.Errorf("reply index is stale")
 	}
-	blockCount := int(binary.LittleEndian.Uint32(data[52:56]))
-	gramCount := int(binary.LittleEndian.Uint32(data[56:60]))
-	blockAt := replyIndexHeaderSize
-	gramAt := blockAt + blockCount*replyBlockSize
-	postingAt := gramAt + gramCount*replyGramEntrySize
-	if blockCount < 0 || gramCount < 0 || gramAt > len(data) || postingAt > len(data) {
-		return index, fmt.Errorf("reply index bounds are invalid")
-	}
-	index.data, index.blockAt, index.blockCount = data, blockAt, blockCount
-	index.gramAt, index.gramCount, index.postingAt = gramAt, gramCount, postingAt
-	index.builtAt = builtAt
-	index.tailCRC = binary.LittleEndian.Uint32(data[68:72])
 	return index, nil
 }
 
-func (index replyIndex) gram(gram [3]byte) (replyGramEntry, bool) {
-	i := sort.Search(index.gramCount, func(i int) bool {
-		at := index.gramAt + i*replyGramEntrySize
-		return bytes.Compare(index.data[at:at+3], gram[:]) >= 0
-	})
-	if i == index.gramCount {
-		return replyGramEntry{}, false
+// readReplyIndexHeader is the index and the stamp of the journal it was built from.
+func readReplyIndexHeader(data []byte) (replyIndex, fileStamp, error) {
+	if len(data) < replyIndexHeaderSize || !bytes.Equal(data[:8], replyIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != replyIndexVersion {
+		return replyIndex{}, fileStamp{}, fmt.Errorf("reply index version is invalid")
 	}
-	at := index.gramAt + i*replyGramEntrySize
-	if !bytes.Equal(index.data[at:at+3], gram[:]) {
-		return replyGramEntry{}, false
+	index := replyIndex{data: data, blockCount: int(binary.LittleEndian.Uint32(data[52:56])),
+		builtAt: int64(binary.LittleEndian.Uint64(data[60:68])), tailCRC: binary.LittleEndian.Uint32(data[68:72])}
+	if replyIndexExpired(index.builtAt, time.Now()) {
+		return replyIndex{}, fileStamp{}, fmt.Errorf("reply index full-build age exceeded")
 	}
-	entry := replyGramEntry{gram: gram, offset: binary.LittleEndian.Uint64(index.data[at+3 : at+11]), count: binary.LittleEndian.Uint32(index.data[at+11 : at+15])}
-	if entry.offset > uint64(len(index.data)-index.postingAt) || uint64(entry.count) > (uint64(len(index.data)-index.postingAt)-entry.offset)/4 {
-		return replyGramEntry{}, false
-	}
-	return entry, true
+	var err error
+	index.grams, err = newGramTable(data, replyIndexHeaderSize+index.blockCount*replyBlockSize, int(binary.LittleEndian.Uint32(data[56:60])))
+	return index, readStamp(data[12:]), err
 }
 
 func (index replyIndex) block(id int, sourceSize int64) (replyBlockOffset, bool) {
@@ -124,22 +85,9 @@ func (index replyIndex) block(id int, sourceSize int64) (replyBlockOffset, bool)
 		block := index.blocks[id]
 		return block, block.start >= 0 && block.end >= block.start && block.end <= sourceSize
 	}
-	at := index.blockAt + id*replyBlockSize
-	if at < 0 || at > len(index.data)-replyBlockSize {
-		return replyBlockOffset{}, false
-	}
+	at := replyIndexHeaderSize + id*replyBlockSize
 	block := replyBlockOffset{int64(binary.LittleEndian.Uint64(index.data[at : at+8])), int64(binary.LittleEndian.Uint64(index.data[at+8 : at+16]))}
 	return block, block.start >= 0 && block.end >= block.start && block.end <= sourceSize
-}
-
-func replySourceMatches(header []byte, info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	device, inode, identityOK := fileIdentity(info)
-	return ok && identityOK && info.Mode().IsRegular() &&
-		int64(binary.LittleEndian.Uint64(header[12:20])) == info.Size() &&
-		int64(binary.LittleEndian.Uint64(header[20:28])) == info.ModTime().UnixNano() &&
-		int64(binary.LittleEndian.Uint64(header[28:36])) == stat.Ctim.Sec*1e9+stat.Ctim.Nsec &&
-		binary.LittleEndian.Uint64(header[36:44]) == device && binary.LittleEndian.Uint64(header[44:52]) == inode
 }
 
 func (index replyIndex) close() error {
@@ -190,31 +138,24 @@ func writeReplyIndex(data []byte, info os.FileInfo) (replyIndex, []byte, error) 
 	}
 	postings := make(map[[3]byte]map[uint32]struct{})
 	for id, block := range blocks {
-		folded := foldText(string(data[block.start:block.end]))
-		grams := make(map[[3]byte]struct{})
-		for at := 0; at+3 <= len(folded); at++ {
-			grams[[3]byte{folded[at], folded[at+1], folded[at+2]}] = struct{}{}
-		}
-		for gram := range grams {
+		for gram := range textGrams(foldText(string(data[block.start:block.end]))) {
 			if postings[gram] == nil {
 				postings[gram] = make(map[uint32]struct{})
 			}
 			postings[gram][uint32(id)] = struct{}{}
 		}
 	}
-	index, err := persistReplyIndex(info, blocks, postings, time.Now().UnixNano(), replyTailChecksum(data))
+	list := func(gram [3]byte) []byte { return postingList(postings[gram]) }
+	index, err := persistReplyIndex(info, blocks, sortedGrams(postings), list, time.Now().UnixNano(), replyTailChecksum(data))
 	return index, data, err
 }
 
-func persistReplyIndex(info os.FileInfo, blocks []replyBlockOffset, postings map[[3]byte]map[uint32]struct{}, builtAt int64, tailCRC uint32) (replyIndex, error) {
-	keys := sortedReplyGrams(postings)
-	out, err := encodeReplyIndexHeader(info, blocks, keys, builtAt, tailCRC)
+func persistReplyIndex(info os.FileInfo, blocks []replyBlockOffset, grams [][3]byte, postings func([3]byte) []byte, builtAt int64, tailCRC uint32) (replyIndex, error) {
+	out, err := encodeReplyIndexHeader(info, blocks, len(grams), builtAt, tailCRC)
 	if err != nil {
 		return replyIndex{}, err
 	}
-	table, postData := encodeIndexPostings(keys, postings)
-	out = append(out, table...)
-	out = append(out, postData...)
+	out = appendGramTable(out, grams, postings)
 	if err := saveCacheBytes(cachePath(replyIndexName), out); err != nil {
 		return replyIndex{}, fmt.Errorf("save reply index: %w", err)
 	}
@@ -225,21 +166,16 @@ func persistReplyIndex(info os.FileInfo, blocks []replyBlockOffset, postings map
 	return index, nil
 }
 
-func encodeReplyIndexHeader(info os.FileInfo, blocks []replyBlockOffset, keys [][3]byte, builtAt int64, tailCRC uint32) ([]byte, error) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	device, inode, identityOK := fileIdentity(info)
-	if !ok || !identityOK {
+func encodeReplyIndexHeader(info os.FileInfo, blocks []replyBlockOffset, grams int, builtAt int64, tailCRC uint32) ([]byte, error) {
+	stamp, ok := stampOf(info)
+	if !ok {
 		return nil, fmt.Errorf("reply journal identity is unavailable")
 	}
 	out := append([]byte{}, replyIndexMagic[:]...)
 	out = binary.LittleEndian.AppendUint32(out, replyIndexVersion)
-	out = binary.LittleEndian.AppendUint64(out, uint64(info.Size()))
-	out = binary.LittleEndian.AppendUint64(out, uint64(info.ModTime().UnixNano()))
-	out = binary.LittleEndian.AppendUint64(out, uint64(stat.Ctim.Sec*1e9+stat.Ctim.Nsec))
-	out = binary.LittleEndian.AppendUint64(out, device)
-	out = binary.LittleEndian.AppendUint64(out, inode)
+	out = appendStamp(out, stamp)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(blocks)))
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(keys)))
+	out = binary.LittleEndian.AppendUint32(out, uint32(grams))
 	out = binary.LittleEndian.AppendUint64(out, uint64(builtAt))
 	out = binary.LittleEndian.AppendUint32(out, tailCRC)
 	for _, block := range blocks {
@@ -249,23 +185,10 @@ func encodeReplyIndexHeader(info os.FileInfo, blocks []replyBlockOffset, keys []
 	return out, nil
 }
 
-func sortedReplyGrams(postings map[[3]byte]map[uint32]struct{}) [][3]byte {
-	keys := make([][3]byte, 0, len(postings))
-	for gram := range postings {
-		keys = append(keys, gram)
-	}
-	sortReplyGrams(keys)
-	return keys
-}
-
-func sortReplyGrams(keys [][3]byte) {
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
-}
-
 // appendReplyIndex extends a valid prior index when the journal gained complete blocks.
 // It reads only the appended bytes and reuses the old gram postings.
 func appendReplyIndex(source *os.File, info os.FileInfo) (replyIndex, bool, error) {
-	old, err := loadReplyIndexForAppend(info)
+	old, err := mapReplyIndex(info, parseReplyAppendIndex)
 	if err != nil || len(old.data) == 0 || len(old.blocks) == 0 {
 		return replyIndex{}, false, err
 	}
@@ -308,12 +231,7 @@ func appendReplyIndex(source *os.File, info os.FileInfo) (replyIndex, bool, erro
 			end = starts[i+1]
 		}
 		from, to := int(start-oldSize), int(end-oldSize)
-		folded := foldText(string(tail[from:to]))
-		grams := make(map[[3]byte]struct{})
-		for at := 0; at+3 <= len(folded); at++ {
-			grams[[3]byte{folded[at], folded[at+1], folded[at+2]}] = struct{}{}
-		}
-		for gram := range grams {
+		for gram := range textGrams(foldText(string(tail[from:to]))) {
 			postings[gram] = append(postings[gram], uint32(len(blocks)-len(starts)+i))
 		}
 	}
@@ -362,132 +280,39 @@ func replyAppendNeedsRebuild(source *os.File, old replyIndex, oldSize int64) (bo
 }
 
 func persistAppendedReplyIndex(info os.FileInfo, blocks []replyBlockOffset, old replyIndex, appended map[[3]byte][]uint32, tailCRC uint32) (replyIndex, error) {
-	keys := make([][3]byte, 0, len(old.gramTable)+len(appended))
-	for _, entry := range old.gramTable {
-		keys = append(keys, entry.gram)
+	merged := make(map[[3]byte][]byte, old.grams.count+len(appended))
+	for i := range old.grams.count {
+		gram, list, _ := old.grams.postings(i)
+		merged[gram] = list
 	}
-	for gram := range appended {
-		i := sort.Search(len(old.gramTable), func(i int) bool { return bytes.Compare(old.gramTable[i].gram[:], gram[:]) >= 0 })
-		if i == len(old.gramTable) || old.gramTable[i].gram != gram {
-			keys = append(keys, gram)
-		}
+	for gram, ids := range appended {
+		merged[gram] = appendPostings(slices.Clip(merged[gram]), ids)
 	}
-	sortReplyGrams(keys)
+	list := func(gram [3]byte) []byte { return merged[gram] }
+	return persistReplyIndex(info, blocks, sortedGrams(merged), list, old.builtAt, tailCRC)
+}
 
-	out, err := encodeReplyIndexHeader(info, blocks, keys, old.builtAt, tailCRC)
+// parseReplyAppendIndex reads the index of a journal that has grown since.
+func parseReplyAppendIndex(data []byte, info os.FileInfo) (replyIndex, error) {
+	index, source, err := readReplyIndexHeader(data)
 	if err != nil {
 		return replyIndex{}, err
 	}
-	postingAt := len(out) + len(keys)*replyGramEntrySize
-	postingData := make([]byte, 0)
-	for _, gram := range keys {
-		i := sort.Search(len(old.gramTable), func(i int) bool { return bytes.Compare(old.gramTable[i].gram[:], gram[:]) >= 0 })
-		count := 0
-		if i < len(old.gramTable) && old.gramTable[i].gram == gram {
-			count += int(old.gramTable[i].count)
-		}
-		count += len(appended[gram])
-		out = append(out, gram[:]...)
-		out = binary.LittleEndian.AppendUint64(out, uint64(len(postingData)))
-		out = binary.LittleEndian.AppendUint32(out, uint32(count))
-		if i < len(old.gramTable) && old.gramTable[i].gram == gram {
-			entry := old.gramTable[i]
-			start := old.postingAt + int(entry.offset)
-			end := start + int(entry.count)*4
-			postingData = append(postingData, old.data[start:end]...)
-		}
-		for _, id := range appended[gram] {
-			postingData = binary.LittleEndian.AppendUint32(postingData, id)
-		}
+	stamp, ok := stampOf(info)
+	if !ok || source.Size >= stamp.Size || source.Device != stamp.Device || source.Inode != stamp.Inode {
+		return replyIndex{}, fmt.Errorf("reply index cannot be appended")
 	}
-	if len(out) != postingAt {
-		return replyIndex{}, fmt.Errorf("reply index posting offset is invalid")
+	if err := index.grams.validate(); err != nil {
+		return replyIndex{}, err
 	}
-	out = append(out, postingData...)
-	if err := saveCacheBytes(cachePath(replyIndexName), out); err != nil {
-		return replyIndex{}, fmt.Errorf("save reply index: %w", err)
-	}
-	index, err := loadReplyIndex(info)
-	if err != nil {
-		return replyIndex{}, fmt.Errorf("reopen reply index: %w", err)
-	}
-	return index, nil
-}
-
-func loadReplyIndexForAppend(info os.FileInfo) (replyIndex, error) {
-	var index replyIndex
-	f, err := os.Open(cachePath(replyIndexName))
-	if err != nil {
-		return index, fmt.Errorf("open reply append index: %w", err)
-	}
-	stat, err := f.Stat()
-	if err != nil {
-		return index, errors.Join(fmt.Errorf("stat reply append index: %w", err), f.Close())
-	}
-	if stat.Size() < replyIndexHeaderSize || stat.Size() > int64(int(^uint(0)>>1)) {
-		return index, errors.Join(fmt.Errorf("reply append index size is invalid: %w", io.ErrUnexpectedEOF), f.Close())
-	}
-	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(stat.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-	closeErr := f.Close()
-	if mapErr != nil || closeErr != nil {
-		if len(data) > 0 {
-			mapErr = errors.Join(mapErr, syscall.Munmap(data))
-		}
-		return index, errors.Join(mapErr, closeErr)
-	}
-	index, err = parseReplyAppendIndex(data, info)
-	if err != nil {
-		return replyIndex{}, errors.Join(err, syscall.Munmap(data))
-	}
-	return index, nil
-}
-
-func parseReplyAppendIndex(data []byte, info os.FileInfo) (replyIndex, error) {
-	var index replyIndex
-	if len(data) < replyIndexHeaderSize {
-		return index, fmt.Errorf("reply append index header is truncated")
-	}
-	oldSize := int64(binary.LittleEndian.Uint64(data[12:20]))
-	if !bytes.Equal(data[:8], replyIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != replyIndexVersion || oldSize >= info.Size() {
-		return index, fmt.Errorf("reply index cannot be appended")
-	}
-	builtAt := int64(binary.LittleEndian.Uint64(data[60:68]))
-	if replyIndexExpired(builtAt, time.Now()) {
-		return index, fmt.Errorf("reply index full-build age exceeded")
-	}
-	if _, ok := info.Sys().(*syscall.Stat_t); !ok {
-		return index, fmt.Errorf("reply source stat is unavailable")
-	}
-	device, inode, identityOK := fileIdentity(info)
-	if !identityOK || binary.LittleEndian.Uint64(data[36:44]) != device || binary.LittleEndian.Uint64(data[44:52]) != inode {
-		return index, fmt.Errorf("reply source identity changed")
-	}
-	blocksN, gramsN, blockAt, gramAt, postingAt, err := replyIndexLayout(data)
-	if err != nil {
-		return index, fmt.Errorf("reply append index bounds: %w", err)
-	}
-	if int64(binary.LittleEndian.Uint64(data[28:36])) == 0 {
-		return index, fmt.Errorf("reply append index timestamp is invalid")
-	}
-	blocks := make([]replyBlockOffset, blocksN)
+	blocks := make([]replyBlockOffset, index.blockCount)
 	for i := range blocks {
-		at := blockAt + i*replyBlockSize
-		blocks[i] = replyBlockOffset{int64(binary.LittleEndian.Uint64(data[at : at+8])), int64(binary.LittleEndian.Uint64(data[at+8 : at+16]))}
-		if blocks[i].start < 0 || blocks[i].end < blocks[i].start || blocks[i].end > oldSize {
-			return index, fmt.Errorf("reply append block bounds are invalid")
+		if blocks[i], ok = index.block(i, source.Size); !ok {
+			return replyIndex{}, fmt.Errorf("reply append block bounds are invalid")
 		}
 	}
-	table := make([]replyGramEntry, gramsN)
-	for i := range table {
-		at := gramAt + i*replyGramEntrySize
-		copy(table[i].gram[:], data[at:at+3])
-		table[i].offset = binary.LittleEndian.Uint64(data[at+3 : at+11])
-		table[i].count = binary.LittleEndian.Uint32(data[at+11 : at+15])
-		if table[i].offset > uint64(len(data)-postingAt) || uint64(table[i].count) > (uint64(len(data)-postingAt)-table[i].offset)/4 {
-			return index, fmt.Errorf("reply append postings bounds are invalid")
-		}
-	}
-	return replyIndex{data: data, blocks: blocks, blockAt: blockAt, blockCount: blocksN, gramAt: gramAt, gramCount: gramsN, postingAt: postingAt, gramTable: table, builtAt: builtAt, tailCRC: binary.LittleEndian.Uint32(data[68:72])}, nil
+	index.blocks = blocks
+	return index, nil
 }
 
 func replyIndexExpired(builtAt int64, now time.Time) bool {
@@ -514,79 +339,8 @@ func replySourceTailChecksum(source *os.File, end int64) (uint32, error) {
 	return crc32.ChecksumIEEE(data), nil
 }
 
-func replyIndexLayout(data []byte) (blocksN, gramsN, blockAt, gramAt, postingAt int, err error) {
-	blocksN, gramsN = int(binary.LittleEndian.Uint32(data[52:56])), int(binary.LittleEndian.Uint32(data[56:60]))
-	blockAt = replyIndexHeaderSize
-	gramAt = blockAt + blocksN*replyBlockSize
-	postingAt = gramAt + gramsN*replyGramEntrySize
-	if gramAt > len(data) || postingAt > len(data) {
-		return 0, 0, 0, 0, 0, fmt.Errorf("reply append index sections exceed file size")
-	}
-	return blocksN, gramsN, blockAt, gramAt, postingAt, nil
-}
-
-func (index replyIndex) candidateBlocks(q query) ([]int, bool) {
-	if !q.literalOnly {
-		return nil, false
-	}
-	type postingRange struct {
-		offset uint64
-		count  uint32
-	}
-	selected := make(map[uint32]struct{})
-	for _, literal := range q.literals {
-		if len(literal) < 3 {
-			return nil, false
-		}
-		var postings []postingRange
-		var smallest postingRange
-		smallestIndex := -1
-		missing := false
-		for at := 0; at+3 <= len(literal); at++ {
-			gram := [3]byte{literal[at], literal[at+1], literal[at+2]}
-			entry, ok := index.gram(gram)
-			if !ok {
-				missing = true
-				break
-			}
-			posting := postingRange{offset: entry.offset, count: entry.count}
-			postings = append(postings, posting)
-			if len(postings) == 1 || posting.count < smallest.count {
-				smallest = posting
-				smallestIndex = len(postings) - 1
-			}
-		}
-		if missing || len(postings) == 0 {
-			continue
-		}
-		cursors := make([]uint32, len(postings))
-		for i := uint32(0); i < smallest.count; i++ {
-			at := index.postingAt + int(smallest.offset) + int(i)*4
-			id := binary.LittleEndian.Uint32(index.data[at : at+4])
-			for postingIndex, posting := range postings {
-				if postingIndex == smallestIndex {
-					continue
-				}
-				start := index.postingAt + int(posting.offset)
-				entries := index.data[start : start+int(posting.count)*4]
-				for cursors[postingIndex] < posting.count && binary.LittleEndian.Uint32(entries[int(cursors[postingIndex])*4:]) < id {
-					cursors[postingIndex]++
-				}
-				if cursors[postingIndex] == posting.count || binary.LittleEndian.Uint32(entries[int(cursors[postingIndex])*4:]) != id {
-					goto nextID
-				}
-			}
-			selected[id] = struct{}{}
-		nextID:
-		}
-	}
-	ids := make([]int, 0, len(selected))
-	for id := range selected {
-		ids = append(ids, int(id))
-	}
-	sort.Ints(ids)
-	return ids, true
-}
+// candidateBlocks are the blocks that may hold a word of the query, false when all of them have to be read.
+func (index replyIndex) candidateBlocks(q query) ([]int, bool) { return index.grams.candidates(q) }
 
 func indexedReplyBlocks(path string, q query) ([]replyHit, []byte, error) {
 	source, err := openPriorSource(path)
@@ -623,11 +377,7 @@ func indexedReplyBlocks(path string, q query) ([]replyHit, []byte, error) {
 	}
 	var mapped []byte
 	if len(ids) > 0 && info.Size() > 0 {
-		if info.Size() > int64(int(^uint(0)>>1)) {
-			return nil, full, fmt.Errorf("reply journal is too large to map")
-		}
-		mapped, err = syscall.Mmap(int(source.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-		if err != nil {
+		if mapped, err = mapFile(source, info.Size()); err != nil {
 			return nil, full, fmt.Errorf("map reply journal candidates: %w", err)
 		}
 		defer func() { logCacheError(syscall.Munmap(mapped)) }()

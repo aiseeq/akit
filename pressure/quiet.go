@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 // Тихий режим — срок, до которого машина занята, что бы ни показывали замеры: человеку нужна отзывчивая
@@ -83,24 +85,10 @@ func SetQuiet(path string, note QuietNote) error {
 }
 
 func writeReplace(path string, data []byte) error {
-	t, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("quiet mode: %w", err)
 	}
-	_, werr := t.Write(data)
-	if cerr := t.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Rename(t.Name(), path)
-	}
-	if werr != nil {
-		werr = fmt.Errorf("quiet mode: %w", werr)
-		if rerr := os.Remove(t.Name()); rerr != nil {
-			werr = errors.Join(werr, fmt.Errorf("temp file left: %w", rerr))
-		}
-	}
-	return werr
+	return nil
 }
 
 // ClearQuiet снимает тихий режим: удаляет срок в path и пометку; файла нет — режим уже снят.

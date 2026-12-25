@@ -2560,7 +2560,6 @@ func ticketEntries(dir string) ([]os.DirEntry, error) {
 func parseTasks(dir string, entries []os.DirEntry, tolerateUnknownStatus bool) ([]task, error) {
 	var ts []task
 	for _, en := range entries {
-		name, _ := parseTaskName(en.Name())
 		p := filepath.Join(dir, en.Name())
 		b, e := os.ReadFile(p)
 		if e != nil {
@@ -2570,19 +2569,11 @@ func parseTasks(dir string, entries []os.DirEntry, tolerateUnknownStatus bool) (
 		if e != nil {
 			return nil, e
 		}
-		created, err := time.ParseInLocation("20060102-1504", name.date+"-"+name.clock, time.Local)
-		if err != nil {
-			return nil, fmt.Errorf("invalid task filename %s: %w", en.Name(), err)
+		t, e := parseTaskFile(p, string(b), info, tolerateUnknownStatus)
+		if e != nil {
+			return nil, e
 		}
-		s := string(b)
-		st, err := taskstate.Status(s)
-		if err != nil {
-			if !tolerateUnknownStatus {
-				return nil, fmt.Errorf("%s: %w", p, err)
-			}
-			_, st, _ = taskstate.StatusLine(s)
-		}
-		ts = append(ts, task{path: p, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(s), body: s, created: created, changed: lastChange(s, info.ModTime()), statusErr: err != nil})
+		ts = append(ts, t)
 	}
 	return ts, nil
 }
@@ -6065,16 +6056,11 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 			}
 			continue
 		}
-		created, err := time.ParseInLocation("20060102-1504", parsed.date+"-"+parsed.clock, time.Local)
+		t, err := parseTaskFile(path, string(data), info, false)
 		if err != nil {
-			return nil, false, false, fmt.Errorf("invalid task filename %s: %w", name, err)
+			return nil, false, false, fmt.Errorf("wait reference: %w", err)
 		}
-		st, statusErr := taskstate.Status(string(data))
-		if statusErr != nil {
-			return nil, false, false, fmt.Errorf("read status in wait reference %s: %w", path, statusErr)
-		}
-		t := &task{path: path, slug: parsed.slug, status: st, prio: parsed.prio, diff: parsed.diff, title: title(string(data)), body: string(data), created: created, changed: lastChange(string(data), info.ModTime()), statusErr: statusErr != nil}
-		matches = append(matches, t)
+		matches = append(matches, &t)
 	}
 	if len(matches) > 1 {
 		return nil, false, true, nil
@@ -6529,7 +6515,7 @@ func lintTicket(path, shown string) ([]string, error) {
 		if e != nil {
 			continue
 		}
-		other, parseErr := parseTask(neighbor, string(b))
+		other, parseErr := parseTask(neighbor, string(b), false)
 		if parseErr != nil {
 			return nil, parseErr
 		}

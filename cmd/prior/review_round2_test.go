@@ -447,6 +447,16 @@ func TestReplyIndexAppendRebuildsAfterVersionChange(t *testing.T) {
 	}
 }
 
+func instructionCandidates(q query, index instructionIndex) map[string]bool {
+	out := make(map[string]bool)
+	for id, selected := range instructionCandidateIDs(q, index) {
+		if selected {
+			out[index.paths[id]] = true
+		}
+	}
+	return out
+}
+
 func mustQuery(t *testing.T, text string) query {
 	t.Helper()
 	q, err := newQuery([]string{text})

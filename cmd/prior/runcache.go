@@ -14,7 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 const (
@@ -162,15 +163,7 @@ func loadTranscriptLines(path string) (transcriptLinesCache, bool, error) {
 }
 
 func saveTranscriptLines(cache transcriptLinesCache) error {
-	cacheFile := transcriptLinesCachePath(cache.Path)
-	if cacheFile == "" {
-		return nil
-	}
-	data, err := json.Marshal(cache)
-	if err != nil {
-		return fmt.Errorf("индекс транскрипта не сериализовался: %w", err)
-	}
-	return saveCacheBytes(cacheFile, data)
+	return saveJSONCache(transcriptLinesCachePath(cache.Path), "индекс транскрипта", cache)
 }
 
 func loadReplyPrewarmCache() (replyPrewarmCache, bool, error) {
@@ -222,59 +215,12 @@ func canWritePriorCache() bool {
 }
 
 // saveCacheBytes replaces a cache file. The sync comes first: these formats do not notice data lost after the rename.
-func saveCacheBytes(path string, data []byte) (err error) {
+func saveCacheBytes(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
 		return fmt.Errorf("каталог кэша не создался: %w", err)
 	}
-	if err := removeInterruptedCacheTemps(filepath.Dir(path)); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".prior-cache-*.tmp")
-	if err != nil {
-		return fmt.Errorf("временный кэш не создался: %w", err)
-	}
-	name := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			removeErr := os.Remove(name)
-			if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("временный кэш не удалился: %w", removeErr))
-			}
-		}
-	}()
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		if err = os.Rename(name, path); err == nil {
-			renamed = true
-		}
-	}
-	if err != nil {
+	if err := atomicfile.WriteSync(path, data, 0o600); err != nil {
 		return fmt.Errorf("кэш не сохранился: %w", err)
-	}
-	return nil
-}
-
-// removeInterruptedCacheTemps removes the temporary files of killed processes: those an hour old, for a write takes
-// seconds.
-func removeInterruptedCacheTemps(dir string) error {
-	paths, err := filepath.Glob(filepath.Join(dir, ".prior-cache-*.tmp"))
-	if err != nil {
-		return fmt.Errorf("временный кэш не перечислился: %w", err)
-	}
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err == nil && time.Since(info.ModTime()) > time.Hour {
-			err = os.Remove(path)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("временный кэш не очистился: %w", err)
-		}
 	}
 	return nil
 }
