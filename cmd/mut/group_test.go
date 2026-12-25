@@ -62,13 +62,13 @@ func TestGroupQueuesOnceWithTheVerdictsOfSingleRuns(t *testing.T) {
 	spec := f.spec(t, fiveMutants)
 	queue := filepath.Join(f.dir, "queue")
 	count := "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '" + queue + "'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n"
-	run := func(script string) (string, string, int, int) {
+	run := func(script string, flags ...string) (string, string, int, int) {
 		t.Helper()
 		if err := os.WriteFile(queue, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 		f.graftScript(t, count+script)
-		out, stderr, code := f.runWithEnv(t, nil, "--local", "-F", spec, "--", "./...")
+		out, stderr, code := f.runWithEnv(t, nil, append(flags, "-F", spec, "--", "./...")...)
 		admissions, err := os.ReadFile(queue)
 		if err != nil {
 			t.Fatal(err)
@@ -213,6 +213,44 @@ func TestKilledGroupRestoresTheFile(t *testing.T) {
 		t.Errorf("got %d %q", code, out)
 	}
 	f.unchanged(t)
+}
+
+// graft repeats here a group whose tests wrote into the tree on the other machine. Killed halfway, the second run
+// leaves its mutant in the file whatever the first one said of its end.
+func TestRepeatedGroupRestoresTheFile(t *testing.T) {
+	f := newFixture(t, goodTest)
+	first := "echo '" + groupStarted + "'\necho '" + groupMutant + "0'\necho first\necho '" + groupDone + "{\"Done\":5}'\necho '" + groupStarted + "'\n"
+	f.graftScript(t, first+"echo '"+groupMutant+"4'\nsed -i 's/a + b/a * b/' calc.go\necho 'out of memory' >&2\nexit 137\n")
+	out, code := f.run(t, "-F", f.spec(t, fiveMutants), "--", "./...")
+	const repeats = "first\ngraft repeats the group on this machine, its verdicts count\n"
+	if code != 2 || out != repeats+"error: the group run broke off, exit 137: out of memory" {
+		t.Errorf("got %d %q", code, out)
+	}
+	f.unchanged(t)
+
+	calls := filepath.Join(f.dir, "calls")
+	f.graftScript(t, "echo \"$*\" >> '"+calls+"'\n"+first+"echo '"+groupDone+"{\"Done\":3}'\n")
+	absolute := strings.ReplaceAll(fiveMutants, "calc.go", f.path)
+	if out, code := f.run(t, "-F", f.spec(t, absolute), "--", "./..."); code != 0 || out != repeats+strings.TrimSuffix(repeats, "\n") {
+		t.Errorf("got %d %q", code, out)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(groups) != 2 || strings.Contains(groups[0], "--local") || !strings.HasPrefix(groups[1], "exec --heavy --local -- ") {
+		t.Fatalf("the rest of a repeated group stays here: %q", groups)
+	}
+	_, text, _ := strings.Cut(groups[0], groupFlag+" ")
+	text, _, _ = strings.Cut(text, " ")
+	g, err := decodeGroup(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Edits[0].Files; !slices.Equal(got, []string{"calc.go"}) { // the tree lies elsewhere on the other machine
+		t.Errorf("the group names the file %q", got)
+	}
 }
 
 // Someone changed the file besides the mutant: mut leaves it, says so, and gives a copy of the original. The text of

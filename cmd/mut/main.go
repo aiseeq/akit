@@ -33,7 +33,7 @@ Usage:
 
 Each SEARCH/REPLACE block is an independent mutant based on the original file.
 The baseline run and each mutant test run go under graft exec --heavy, so mut itself needs no outer graft exec.
-With --local or --test-db all mutants of a call run one after another under one admission of the heavy queue;
+All mutants of a call run one after another under one admission of the heavy queue, on the machine graft chooses;
 mutants not started within 10 minutes of the admission queue again.
 Two muts in one Git tree (or Go module) take turns: the later one says so on stderr and waits, or is an error under
 an outer graft exec --heavy.
@@ -55,11 +55,11 @@ Vet errors are reported as build failed (exit 2); a mutant outside the test pack
                 which raises the database of the graft test_db section and passes its DSN
   --env NAME    pass the caller's variable NAME to the tests (repeatable): graft exec --heavy --env NAME,
                 since a run moved to another machine gets only the variables named this way
-  --local       tests need this machine (its files, sockets, services): graft exec --heavy --local
-                keeps the runs here where remote_heavy would move them
+  --local       only for tests that need this machine (its files, sockets, services): graft exec --heavy --local
+                keeps the runs here where remote_heavy would move them; the queue is no shorter with it
   --past-load REASON
                 pass the CPU load limits of the heavy queue: graft exec --heavy --past-load REASON;
-                for the baseline and every mutant; REASON names the authorization, it must not be blank or
+                for the whole group; REASON names the authorization, it must not be blank or
                 start with "-"; no effect on a run remote_heavy moved to another machine: add --local
   -h            show this help
   --help-json   print machine-readable help

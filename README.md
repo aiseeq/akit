@@ -276,13 +276,13 @@ Two muts in one Git tree (outside Git, in one Go module) take turns, since the t
     SAMPLE_VAR=1 mut --env SAMPLE_VAR OLD NEW FILE -- ./...   # tests read SAMPLE_VAR
     mut --local OLD NEW FILE -- ./...   # tests need this machine
 
-With `--local` or `--test-db` all mutants of one call run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. Without these flags each run queues by itself: graft may choose the other machine, and it repeats here a run that wrote files there.
+All mutants of one call run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. The group goes to the other machine if graft (from its v2.176.0) names `mut` in `remote_heavy.programs` and both machines have the same mut; otherwise it stays here. The mutants go into a copy of the tree there. graft repeats a group here if its tests write into the tree, so run such tests with `--local`. A group whose tests need the test database stays on this machine.
 
 Tests that need the project test database run with `--test-db`: each run then goes through `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
 
 A heavy run can move to another machine, which gets only the variables named with graft's `--env`; `mut --env NAME` (repeatable) passes each name on, so a test that reads the variable runs there as it does here.
 
-Tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy`, for the baseline and every mutant; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
+Only tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy` for the whole group; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
 
 ## secrets
 

@@ -118,6 +118,7 @@ func newFixture(t *testing.T, test string) *fixture {
 		"if [ -n \"${" + mutAsMain + "+set}\" ]; then echo '" + mutAsMain + " reached the test command' >&2; exit 99; fi\n" +
 		"if [ -n \"${MUT_CAPTURE_ENV-}\" ]; then if [ \"${GRAFT_ADMITTED+x}\" = x ]; then printf 'admitted:%s\\n' \"$GRAFT_ADMITTED\"; else printf 'admitted:unset\\n'; fi >> \"$MUT_CAPTURE_ENV\"; printf 'priority:%s\\n' \"${GRAFT_PRIORITY-}\" >> \"$MUT_CAPTURE_ENV\"; fi\n" +
 		"echo 'graft: exec: moved to graft-heavy-1.scope (memory ceiling 10 GiB: 34% of RAM, the default)' >&2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n" +
+		"[ -z \"${MUT_TEST_OLD_MUT-}\" ] || [ \"$1\" != \"$MUT_TEST_OLD_MUT\" ] || exit 2\n" + // a mut that knows no groups
 		"export GRAFT_ADMITTED=1\nexec \"$@\"\n"
 	if err := os.WriteFile(graft, []byte(script), 0755); err != nil {
 		t.Fatal(err)
@@ -262,11 +263,11 @@ func TestGraftAdmitted(t *testing.T) {
 		t.Fatalf("child graft environment = %q", gotEnv)
 	}
 	// Without a group each run queues.
-	f.runWithEnv(t, admitted, "-F", spec, "--", "./...")
+	f.runWithEnv(t, append(admitted, "MUT_TEST_OLD_MUT="+mutBinary), "-F", spec, "--", "./...")
 	if gotEnv, err = os.ReadFile(capture); err != nil {
 		t.Fatal(err)
 	}
-	if single := strings.TrimPrefix(string(gotEnv), group); single != strings.Repeat("admitted:unset\npriority:x\n", 3) {
+	if single := strings.TrimPrefix(string(gotEnv), group); single != strings.Repeat("admitted:unset\npriority:x\n", 4) {
 		t.Fatalf("child graft environment without a group = %q", single)
 	}
 	f.unchanged(t)
@@ -890,8 +891,8 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 	}
 }
 
-// A group on this machine queues once; the baseline and every mutant go through graft with the same flags,
-// and without flags with exactly exec --heavy.
+// A group queues once, with --local only for tests that need this machine; the baseline and every mutant go through
+// graft with the same flags. Where the inner mut does not start, each run queues with all the flags.
 func TestGraftArgv(t *testing.T) {
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
@@ -906,21 +907,23 @@ for a in "$@"; do printf '[%s]' "$a" >> "$MUT_TEST_ARGV"; done
 echo >> "$MUT_TEST_ARGV"
 while [ "$1" != -- ]; do shift; done
 shift
+[ -z "${MUT_TEST_OLD_MUT-}" ] || [ "$1" != "$MUT_TEST_OLD_MUT" ] || exit 2
 exec "$@"
 `
 	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		flags       []string
-		group, want string // the flags of the group's admission, "" without one, and of each test run
+		flags               []string
+		group, want, single string // the flags of the group's admission, of each test run in it, of a run without a group
 	}{
-		{nil, "", ""},
-		{[]string{"--local"}, "[--local]", "[--local]"},
-		{[]string{"--past-load", "ticket 7, the owner's yes"}, "", "[--past-load][ticket 7, the owner's yes]"},
-		{[]string{"--past-load=a=b"}, "", "[--past-load][a=b]"},
-		{[]string{"--test-db"}, "[--local]", "[--test-db]"},
-		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--env][SAMPLE_VAR]", "[--local][--test-db][--env][SAMPLE_VAR]"},
+		{nil, "", "", ""},
+		{[]string{"--local"}, "[--local]", "[--local]", "[--local]"},
+		{[]string{"--past-load", "ticket 7, the owner's yes"}, "[--past-load][ticket 7, the owner's yes]", "", "[--past-load][ticket 7, the owner's yes]"},
+		{[]string{"--past-load=a=b"}, "[--past-load][a=b]", "", "[--past-load][a=b]"},
+		{[]string{"--test-db"}, "[--local]", "[--test-db]", "[--test-db]"},
+		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--env][SAMPLE_VAR]",
+			"[--local][--test-db][--env][SAMPLE_VAR]", "[--past-load][r][--local][--test-db][--env][SAMPLE_VAR]"},
 	} {
 		if err := os.WriteFile(log, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -934,18 +937,27 @@ exec "$@"
 		if err != nil {
 			t.Fatal(err)
 		}
-		runs := string(got)
-		if c.group != "" {
-			admission, rest, _ := strings.Cut(runs, "\n")
-			if want := "[exec][--heavy]" + c.group + "[--][" + mutBinary + "]"; !strings.HasPrefix(admission, want) {
-				t.Errorf("%q: the group's graft argv\n%s\nwant it to start with\n%s", c.flags, admission, want)
-			}
-			runs = rest
+		admission, runs, _ := strings.Cut(string(got), "\n")
+		if want := "[exec][--heavy]" + c.group + "[--][" + mutBinary + "]"; !strings.HasPrefix(admission, want) {
+			t.Errorf("%q: the group's graft argv\n%s\nwant it to start with\n%s", c.flags, admission, want)
 		}
 		// Мутант, база, второй мутант.
 		line := "[exec][--heavy]" + c.want + "[--][go][test][-timeout=0][-count=1][-json][./...]\n"
 		if runs != strings.Repeat(line, 3) {
 			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
+		}
+		if err := os.WriteFile(log, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, _, code := f.runWithEnv(t, []string{"MUT_TEST_ARGV=" + log, "MUT_TEST_OLD_MUT=" + mutBinary}, args...); code != 0 || strings.Count(out, "killed") != 2 {
+			t.Errorf("%q one by one: %d %q", c.flags, code, out)
+		}
+		if got, err = os.ReadFile(log); err != nil {
+			t.Fatal(err)
+		}
+		line = "[exec][--heavy]" + c.single + "[--][go][test][-timeout=0][-count=1][-json][./...]\n"
+		if _, runs, _ := strings.Cut(string(got), "\n"); runs != strings.Repeat(line, 3) {
+			t.Errorf("%q one by one: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
 		}
 		f.unchanged(t)
 	}
