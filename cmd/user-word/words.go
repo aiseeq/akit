@@ -32,6 +32,7 @@ type line struct {
 	t            time.Time
 	user         bool
 	ask          bool // ответ в окне вопроса
+	pasted       bool // у находки: искомое есть только во вставке
 	text         string
 	match        string
 	warning      string
@@ -97,14 +98,25 @@ func malformedTranscriptWarning(count int, first error) line {
 	return line{warning: fmt.Sprintf("skipped %d malformed transcript lines (%v)", count, first)}
 }
 
-// lastWith — индекс последней реплики пользователя с куском, -1 — нет такой.
-func lastWith(lines []line, frag string) int {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if lines[i].user && hasFragment(searchableText(lines[i]), frag) {
-			return i
+// lastWith — индекс последней реплики пользователя с куском, -1 — нет такой; found — набран он там или вставлен:
+// набранное, хоть и раньше, важнее вставки; matched — сколько таких реплик.
+func lastWith(lines []line, frag string) (at int, found place, matched int) {
+	at = -1
+	for i := range lines {
+		if !lines[i].user {
+			continue
 		}
+		here := fragmentPlace(searchableText(lines[i]), frag)
+		if here == nowhere || here < found {
+			continue
+		}
+		if here > found {
+			found, matched = here, 0
+		}
+		at = i
+		matched++
 	}
-	return -1
+	return at, found, matched
 }
 
 // Кусок сверяется без регистра, ё как е и с любыми пробелами и переносами между словами: отправитель цитирует
@@ -593,6 +605,9 @@ const stamp = "02.01 15:04:05"
 // briefLater — сколько поздних реплик до времени брифа показывать: между пометкой и брифом бывают часы работы.
 const briefLater = 20
 
+// briefHitsShown — сколько реплик с одной цитатой показывать.
+const briefHitsShown = 5
+
 // laterView — какие поздние реплики показывать после найденной и что сказать, если их нет.
 type laterView struct {
 	include  func(l, u line) bool
@@ -825,6 +840,9 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "%d hits, by time:\n", len(hits))
 	for _, h := range hits {
 		fmt.Fprintf(stdout, "%s  %s\n    …%s…\n", h.t.In(e.loc).Format("2006-01-02 15:04"), h.path, around(h.text, opts.frag))
+		if h.pasted {
+			fmt.Fprintln(stdout, "    "+pastedNote)
+		}
 	}
 	fmt.Fprintln(stdout)
 	fmt.Fprintln(stdout, "open one: user-word TRANSCRIPT.jsonl 'FRAGMENT' (the last hit in the file; for an earlier one, a longer fragment);")
@@ -874,7 +892,11 @@ func hitsIn(paths []string, opts options, e env, read func(string, func([]byte) 
 				warnings = append(warnings, l)
 				continue
 			}
-			if !l.user || !hasFragment(searchableText(l), opts.frag) {
+			if !l.user {
+				continue
+			}
+			found := fragmentPlace(searchableText(l), opts.frag)
+			if found == nowhere {
 				continue
 			}
 			if opts.since != "" && l.t.In(e.loc).Format(time.DateOnly) < opts.since {
@@ -885,6 +907,7 @@ func hitsIn(paths []string, opts options, e env, read func(string, func([]byte) 
 				continue
 			}
 			seen[key] = true
+			l.pasted = found == inPaste
 			hits = append(hits, hit{path: p, line: l})
 		}
 	}
@@ -933,6 +956,9 @@ func showHit(w io.Writer, h hit, mins int, loc *time.Location) error {
 	if at < 0 {
 		fmt.Fprintf(w, "(line %d changed since the search)\n\n", h.no)
 		return nil
+	}
+	if h.pasted {
+		fmt.Fprintln(w, pastedNote)
 	}
 	show(w, lines, at, mins, loc)
 	fmt.Fprintln(w)
@@ -1441,7 +1467,7 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 	writeWarnings(stderr, warnings)
 	contexts := make(map[string][]line)
 	quoteContexts := make(map[string]briefQuoteContext)
-	found, ambiguous, missing := 0, 0, 0
+	found, ambiguous, missing, pasted := 0, 0, 0, 0
 	for i := range words {
 		word := &words[i]
 		fmt.Fprintf(stdout, "== %d. %s\n", i+1, word.raw)
@@ -1450,14 +1476,7 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 			fmt.Fprintf(stderr, "user-word: %v\n", err)
 			return exitUsage
 		}
-		// Реплика, которой нет при перечитывании (живая сессия переписала файл), — не совпадение.
-		var located []hit
-		for _, h := range hits {
-			lines, loaded := contexts[h.path]
-			if !loaded || findLine(lines, h.line) >= 0 {
-				located = append(located, h)
-			}
-		}
+		located := locatedHits(hits, contexts)
 		if len(hits) > 0 && len(located) == 0 {
 			note = "transcript changed during lookup"
 		}
@@ -1466,20 +1485,25 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 			fmt.Fprintf(stdout, "not found: %s — %s\n", word.raw, note)
 			missing++
 			continue
+		case located[0].pasted: // все такие: набранное вытеснило бы вставку
+			pasted++
+			fmt.Fprintln(stdout, pastedNote)
+			if len(located) > 1 {
+				note = fmt.Sprintf("%d lines with the paste%s", len(located), firstShown(len(located)))
+			}
+			if note != "" {
+				fmt.Fprintf(stdout, "note: %s\n", note)
+			}
 		case len(located) > 1:
 			ambiguous++
-			shown := ""
-			if len(located) > 5 {
-				shown = ", first 5 shown"
-			}
-			fmt.Fprintf(stdout, "ambiguous: %d lines%s\n", len(located), shown)
+			fmt.Fprintf(stdout, "ambiguous: %d lines%s\n", len(located), firstShown(len(located)))
 		default:
 			found++
 			if note != "" {
 				fmt.Fprintf(stdout, "note: %s\n", note)
 			}
 		}
-		for _, h := range located[:min(len(located), 5)] {
+		for _, h := range located[:min(len(located), briefHitsShown)] {
 			lines, err := briefContextLines(h, *word, contexts, quoteContexts, until)
 			if err != nil {
 				fmt.Fprintf(stderr, "user-word: read transcript %s: %v\n", h.path, err)
@@ -1506,8 +1530,31 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 		}
 	}
 
+	if pasted > 0 {
+		fmt.Fprintf(stderr, "user-word: %d of %d quotes in text the user pasted, marked pasted: above\n", pasted, len(words))
+	}
 	fmt.Fprintf(stdout, "brief: %d user words: %d found, %d ambiguous, %d not found\n", len(words), found, ambiguous, missing)
 	return briefReportExit(missing, warnings)
+}
+
+// locatedHits — hits без реплик, которых нет при перечитывании (живая сессия переписала файл): это не совпадения.
+func locatedHits(hits []hit, contexts map[string][]line) []hit {
+	var located []hit
+	for _, h := range hits {
+		lines, loaded := contexts[h.path]
+		if !loaded || findLine(lines, h.line) >= 0 {
+			located = append(located, h)
+		}
+	}
+	return located
+}
+
+// firstShown — сколько из n реплик показано, если не все.
+func firstShown(n int) string {
+	if n > briefHitsShown {
+		return fmt.Sprintf(", first %d shown", briefHitsShown)
+	}
+	return ""
 }
 
 func briefReportExit(missing int, warnings []line) int {
@@ -2468,22 +2515,32 @@ func briefHitsUntil(word briefWord, e env, contexts map[string][]line, cached ma
 	return dayHits, "", nil
 }
 
+// makeBriefWordHits — реплики дня пометки, где цитата набрана; без них — те, где она только во вставке.
 func makeBriefWordHits(word briefWord, cached map[string][]hit, loc *time.Location) []hit {
-	var hits []hit
+	var typed, pasted []hit
 	seen := make(map[string]bool)
 	for _, day := range briefWordScanDays(word, loc) {
 		for _, h := range cached[day.Format(time.DateOnly)] {
-			if !hasWords(briefTextFragment(searchableText(h.line)), briefQuoteFragment(word.fragment)) || !hitOnMarkerDay(h, word) {
+			found := quotePlace(searchableText(h.line), word.fragment)
+			if found == nowhere || !hitOnMarkerDay(h, word) {
 				continue
 			}
 			key := h.path + "\x00" + h.t.String() + "\x00" + h.text
-			if !seen[key] {
-				seen[key] = true
-				hits = append(hits, h)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if h.pasted = found == inPaste; h.pasted {
+				pasted = append(pasted, h)
+			} else {
+				typed = append(typed, h)
 			}
 		}
 	}
-	return hits
+	if len(typed) > 0 {
+		return typed
+	}
+	return pasted
 }
 
 func hitOnMarkerDay(h hit, word briefWord) bool {
@@ -3173,13 +3230,10 @@ func matchBriefQuoteLines(path string, lines []line, byDay map[string][]func([]b
 }
 
 func matchesBriefQuote(line line, fragments []string) bool {
-	text := fold(briefTextFragment(searchableText(line)))
-	for _, fragment := range fragments {
-		if matchPartsFolded(text, fragment, true) {
-			return true
-		}
-	}
-	return false
+	return placeOf(searchableText(line), func(text string) bool {
+		text = fold(briefTextFragment(text))
+		return slices.ContainsFunc(fragments, func(fragment string) bool { return matchPartsFolded(text, fragment, true) })
+	}) != nowhere
 }
 
 func foldBriefQuotes(fragments map[string][]string) map[string][]string {
@@ -3908,15 +3962,8 @@ func briefPathMatches(path string) ([]string, error) {
 }
 
 func lastBriefLinkHit(path string, lines []line, fragment string) ([]hit, string, error) {
-	var last line
-	matched := 0
-	for _, l := range lines {
-		if l.user && hasFragment(searchableText(l), fragment) {
-			last = l
-			matched++
-		}
-	}
-	if matched == 0 {
+	at, found, matched := lastWith(lines, fragment)
+	if at < 0 {
 		var note strings.Builder
 		note.WriteString("fragment not found in transcript")
 		for _, l := range lines {
@@ -3931,6 +3978,8 @@ func lastBriefLinkHit(path string, lines []line, fragment string) ([]hit, string
 	if matched > 1 {
 		note = fmt.Sprintf("the last of %d user lines with the fragment; a longer fragment for an earlier one", matched)
 	}
+	last := lines[at]
+	last.pasted = found == inPaste
 	return []hit{{path: path, line: last}}, note, nil
 }
 

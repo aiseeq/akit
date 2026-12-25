@@ -123,6 +123,9 @@ func modelRecord(grant modelgrant.Grant, word userWord) string {
 	if word.ask {
 		source = "ответ пользователя в окне вопроса (ответ ← вопрос)"
 	}
+	if word.pasted {
+		source += "; строки с " + strings.TrimSpace(pastedLine) + " вставлены, их автор не установлен,"
+	}
 	text := fmt.Sprintf("%s — tl %s\n%s %s:\n%s", name, word.ref, source, word.at.Local().Format(journalStampLayout), word.text)
 	if word.before != "" {
 		text += "\nперед ней агент написал:\n" + word.before
@@ -155,6 +158,7 @@ type userWord struct {
 	ref       string // the full session id and the line
 	at        time.Time
 	ask       bool     // an answer in a question window; text has the questions too
+	pasted    bool     // a part of text was pasted; its lines begin with pastedLine
 	text      string   // this and the words of the agent are ready for the journal, the secrets hidden
 	questions []string // of the agent's message, above before
 	before    string   // the end of the agent's message the line answered
@@ -184,11 +188,56 @@ func findUserWord(home, ref string) (userWord, error) {
 	if ev == nil {
 		return refuse(whose)
 	}
-	word := userWord{ref: fmt.Sprintf("%s:%d", id, line), at: ev.Time, ask: ev.Role == transcript.Ask, text: journalText(ev.Shown())}
+	word := userWord{ref: fmt.Sprintf("%s:%d", id, line), at: ev.Time, ask: ev.Role == transcript.Ask}
+	word.text, word.pasted = markPasted(journalText(ev.Shown()))
+	said := ev.Text
+	if word.ask {
+		said = ev.Answer
+	}
+	if nothingTyped(said) {
+		return refuse("nothing but text the user pasted, its author is unknown")
+	}
 	if !word.ask {
 		word.questions, word.before, err = agentBefore(source.Path, line)
 	}
 	return word, err
+}
+
+// pastedLine begins every line of pasted text in the journal: no words in the paste can pass for typed ones.
+const pastedLine = "[вставка] "
+
+// markPasted puts pastedLine in place of the tags of the pastes in text, if it has any.
+func markPasted(text string) (marked string, pasted bool) {
+	var blocks []string
+	for _, part := range transcript.SplitPasted(text) {
+		block := part.Text
+		if part.Pasted {
+			pasted = true
+			block = pastedLine + strings.ReplaceAll(strings.Trim(block, "\n"), "\n", "\n"+pastedLine)
+		}
+		blocks = append(blocks, block)
+	}
+	if !pasted {
+		return text, false
+	}
+	blocks = slices.DeleteFunc(blocks, func(block string) bool { return strings.TrimSpace(block) == "" })
+	for i := range blocks {
+		blocks[i] = strings.Trim(blocks[i], "\n")
+	}
+	return strings.Join(blocks, "\n"), true
+}
+
+// nothingTyped tells whether the message is a paste alone, the quotes the user put around it aside.
+func nothingTyped(text string) bool {
+	pasted := false
+	for _, part := range transcript.SplitPasted(text) {
+		if part.Pasted {
+			pasted = true
+		} else if strings.TrimFunc(part.Text, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Quotation_Mark, r) || r == '`' }) != "" {
+			return false
+		}
+	}
+	return pasted
 }
 
 // agentBefore gives the end of the agent's last message above the line, unless the user has spoken in between.

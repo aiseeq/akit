@@ -33,6 +33,13 @@ The line itself and the user's next lines
 within MINUTES (default 30). Several lines with FRAGMENT: the last one, since
 the sender refers to the fresh decision; for an earlier one, a longer fragment.
 
+A long text the user pasted into a message (<pasted_content>) may be anyone's.
+A fragment found there, or running over its edge, is marked "pasted: whole or in
+part in text the user pasted; its author is unknown" in every form: it does not confirm the user's words, but the
+exit code is that of a found one. In a brief it is counted neither as found nor
+as not found; stderr says how many. A line where the user typed the fragment goes
+before one where it was pasted; --search lists both.
+
 --search looks through all session transcripts in ~/.claude/projects: up to 5
 hits in full, more — a list by time. --project keeps project folders whose path
 contains S (a project path like ~/git/akit works too).
@@ -62,7 +69,7 @@ Two-digit marker years use the usual 00–68 and 69–99 year ranges.
 Transcripts are read from the loader database, as by tl: a failing database reads the
 files with a warning on stderr; a machine without the database (no loader state, no
 server answering) reads them quietly; TL_BACKEND=files reads the files only.
-Exit: 0 found, 1 not found, 2 usage/IO error.
+Exit: 0 found (or pasted), 1 not found, 2 usage/IO error.
 `
 
 const (
@@ -228,11 +235,14 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "user-word: %v\n", err)
 		return exitUsage
 	}
-	at := lastWith(lines, opts.frag)
+	at, found, _ := lastWith(lines, opts.frag)
 	if at < 0 {
 		writeWarnings(stderr, lines)
 		fmt.Fprintf(stderr, "user-word: no user line with %q in %s\nin other sessions: user-word --search %q\n", opts.frag, opts.path, opts.frag)
 		return exitNone
+	}
+	if found == inPaste {
+		fmt.Fprintln(stdout, pastedNote)
 	}
 	show(stdout, lines, at, opts.mins, e.loc)
 	return 0

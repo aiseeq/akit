@@ -3,7 +3,9 @@ package transcript
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // UserSession gives the id of the Claude Code session a user talks to in the transcript path, or says what the file
@@ -50,4 +52,35 @@ func whoseWords(ev *Event) string {
 		return "the output of " + ev.Who
 	}
 	return fmt.Sprintf("a record of the program (%s %s)", ev.Role, ev.Who)
+}
+
+// TextPart is a run of a user's message: typed, or pasted from somewhere and so of an unknown author.
+type TextPart struct {
+	Text   string // without the tags of the paste
+	Pasted bool
+}
+
+var pasteOpen = regexp.MustCompile(`<pasted_content id="([^"<>\n]*)">`)
+
+// SplitPasted divides a message of the user into the typed and the pasted text: Claude Code puts a long paste between
+// <pasted_content id="X"> and </pasted_content id="X">. Without the closing tag the paste goes to the end. The words in
+// a paste may be anyone's: an agent's, a colleague's or the user's own.
+func SplitPasted(text string) []TextPart {
+	var parts []TextPart
+	for {
+		at := pasteOpen.FindStringSubmatchIndex(text)
+		if at == nil {
+			break
+		}
+		if at[0] > 0 {
+			parts = append(parts, TextPart{Text: text[:at[0]]})
+		}
+		pasted, rest, _ := strings.Cut(text[at[1]:], fmt.Sprintf("</pasted_content id=%q>", text[at[2]:at[3]]))
+		parts = append(parts, TextPart{Text: pasted, Pasted: true})
+		text = rest
+	}
+	if text != "" || len(parts) == 0 {
+		parts = append(parts, TextPart{Text: text})
+	}
+	return parts
 }

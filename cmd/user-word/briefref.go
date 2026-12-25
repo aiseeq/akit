@@ -689,38 +689,18 @@ func checkBriefRefs(words []briefWord, e env, until time.Time) (kept []briefWord
 			kept = append(kept, word)
 			continue
 		}
-		foreign := true
-		var together []string // слова пользователя по всем ссылкам
-		var first *hit
-		for _, ref := range word.refs {
+		foreign, err := word.checkRefs(until, func(ref string) (event briefRefEvent, err error) {
 			event, known := read[ref]
 			if !known {
-				var err error
 				if event, err = readBriefRef(e.home, ref); err != nil {
-					return nil, nil, fmt.Errorf("tl %s: %w", ref, err)
+					return event, fmt.Errorf("tl %s: %w", ref, err)
 				}
 				read[ref] = event
 			}
-			cause, alien := word.checkRef(event, until)
-			foreign = foreign && alien
-			if cause == "" {
-				word.badCause = ""
-				break
-			}
-			if word.badCause == "" {
-				word.badCause = "tl " + ref + ": " + cause
-			}
-			if event.words != nil && !event.words.Time.After(until) {
-				l := event.line()
-				together = append(together, briefTextFragment(searchableText(l)))
-				if first == nil {
-					first = &hit{path: event.path, line: l}
-				}
-			}
-		}
-		// Между репликами встаёт «…»: часть цитаты без пропуска лежит в одной реплике.
-		if word.hit == nil && len(together) > 1 && hasWords(strings.Join(together, " … "), briefQuoteFragment(word.fragment)) {
-			word.hit, word.badCause = first, ""
+			return event, nil
+		})
+		if err != nil {
+			return nil, nil, err
 		}
 		if word.hit != nil || !foreign || word.named {
 			kept = append(kept, word)
@@ -752,27 +732,77 @@ func uncheckedRefs(rows []int) string {
 	return fmt.Sprintf("%d %s with a tl reference not checked, %s %s of the brief", len(rows), noun, lines, strings.Join(numbers, ", "))
 }
 
-// checkRef ищет цитату в словах строки event и ставит hit; cause — почему её там нет, alien — слова не пользователя.
-func (w *briefWord) checkRef(event briefRefEvent, until time.Time) (cause string, alien bool) {
+// checkRefs сверяет цитату со строками всех её ссылок, которые даёт read, и ставит hit или badCause; foreign — все они не
+// слова пользователя. Набранное в любой из строк важнее вставки.
+func (w *briefWord) checkRefs(until time.Time, read func(ref string) (briefRefEvent, error)) (foreign bool, err error) {
+	foreign = true
+	var typed, whole []string // слова пользователя по всем ссылкам: набранные и вместе со вставками
+	var first *hit
+	for _, ref := range w.refs {
+		event, err := read(ref)
+		if err != nil {
+			return false, err
+		}
+		found, cause, alien := w.checkRef(event, until)
+		foreign = foreign && alien
+		if found != nil {
+			w.hit = found
+			if !found.pasted {
+				break
+			}
+		}
+		if cause != "" && w.badCause == "" {
+			w.badCause = "tl " + ref + ": " + cause
+		}
+		if event.words != nil && !event.words.Time.After(until) {
+			l := event.line()
+			typedText, wholeText, _ := pasteTexts(searchableText(l))
+			typed, whole = append(typed, typedText), append(whole, wholeText)
+			if first == nil {
+				first = &hit{path: event.path, line: l}
+			}
+		}
+	}
+	switch {
+	case w.hit != nil && !w.hit.pasted:
+	case w.together(typed):
+		w.hit = first
+	case w.hit == nil && w.together(whole):
+		first.pasted = true
+		w.hit = first
+	}
+	if w.hit != nil {
+		w.badCause = ""
+	}
+	return foreign, nil
+}
+
+// together — цитата лежит в нескольких репликах texts. Между ними встаёт «…»: часть цитаты без пропуска — в одной реплике.
+func (w *briefWord) together(texts []string) bool {
+	return len(texts) > 1 && hasWords(briefTextFragment(strings.Join(texts, " … ")), briefQuoteFragment(w.fragment))
+}
+
+// checkRef ищет цитату в словах строки event; cause — почему её там нет, alien — слова не пользователя.
+func (w *briefWord) checkRef(event briefRefEvent, until time.Time) (found *hit, cause string, alien bool) {
 	if event.missing != "" {
-		return event.missing, false
+		return nil, event.missing, false
 	}
 	if event.words == nil {
-		return "not the user's words: " + event.whose, true
+		return nil, "not the user's words: " + event.whose, true
 	}
 	l := event.line()
-	fragment := briefQuoteFragment(w.fragment)
+	at := quotePlace(searchableText(l), w.fragment)
 	switch {
-	case !hasWords(briefTextFragment(searchableText(l)), fragment):
-		if l.ask && hasWords(briefTextFragment(l.text), fragment) {
-			return "not the user's words: the question of the dialog, not the answer", true
+	case at == nowhere:
+		if l.ask && quotePlace(l.text, w.fragment) != nowhere {
+			return nil, "not the user's words: the question of the dialog, not the answer", true
 		}
-		return "the user's line has no such words", false
+		return nil, "the user's line has no such words", false
 	case l.t.After(until):
-		return "the line is later than the brief time", false
+		return nil, "the line is later than the brief time", false
 	}
-	w.hit = &hit{path: event.path, line: l}
-	return "", false
+	l.pasted = at == inPaste
+	return &hit{path: event.path, line: l}, "", false
 }
 
 // readBriefRef читает строку по ссылке: из базы, а если база её не даёт — из файла. Транскрипт, где в роли
