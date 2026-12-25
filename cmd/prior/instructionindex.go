@@ -9,9 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
-	"slices"
-	"sort"
 	"syscall"
 )
 
@@ -20,109 +17,53 @@ var instructionDataMagic = [8]byte{'P', 'R', 'I', 'D', 'A', 'T', '0', '1'}
 
 const instructionIndexName = "instructions-v3.idx"
 const instructionDataName = "instructions-v3.dat"
-const instructionGramEntryBytes = 15
 const instructionIndexHeaderBytes = 28
 const instructionDataHeaderBytes = 16
-const instructionFingerprintBytes = 56
-const (
-	instructionSizeOffset     = 0
-	instructionModTimeOffset  = 8
-	instructionChangeOffset   = 16
-	instructionDeviceOffset   = 24
-	instructionInodeOffset    = 32
-	instructionBlobAtOffset   = 40
-	instructionBlobSizeOffset = 48
-	instructionFingerprintEnd = 56
-)
-
-func encodeIndexPostings(keys [][3]byte, postings map[[3]byte]map[uint32]struct{}) ([]byte, []byte) {
-	table := make([]byte, 0, len(keys)*instructionGramEntryBytes)
-	data := make([]byte, 0)
-	for _, gram := range keys {
-		ids := slices.Sorted(maps.Keys(postings[gram]))
-		table = append(table, gram[:]...)
-		table = binary.LittleEndian.AppendUint64(table, uint64(len(data)))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(ids)))
-		for _, id := range ids {
-			data = binary.LittleEndian.AppendUint32(data, id)
-		}
-	}
-	return table, data
-}
+const instructionRecordBytes = fileStampBytes + 16 // the stamp, blob_at and blob_size
 
 type instructionIndex struct {
 	mapData    []byte
 	paths      []string
 	files      []instructionCached
 	generation uint64
-	gramAt     int
-	gramCount  int
-	postingsAt int
-}
-
-func lockInstructionCache() (*os.File, error) {
-	path := cachePath("instructions.lock")
-	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
-		return nil, fmt.Errorf("create instruction cache directory: %w", err)
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open instruction cache lock: %w", err)
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock instruction cache: %w", err), file.Close())
-	}
-	return file, nil
+	grams      gramTable
 }
 
 func loadInstructionIndex() (instructionIndex, error) {
-	var index instructionIndex
-	path := cachePath(instructionIndexName)
-	f, err := os.Open(path)
+	data, err := mapCacheFile(instructionIndexName)
 	if errors.Is(err, fs.ErrNotExist) {
-		return index, nil
+		return instructionIndex{}, nil
 	}
 	if err != nil {
-		return index, fmt.Errorf("open instruction index %s: %w", path, err)
+		return instructionIndex{}, err
 	}
-	info, err := f.Stat()
+	index, err := parseInstructionIndex(data)
 	if err != nil {
-		return index, errors.Join(fmt.Errorf("stat instruction index: %w", err), f.Close())
+		return instructionIndex{}, errors.Join(err, syscall.Munmap(data))
 	}
-	if info.Size() < instructionIndexHeaderBytes || info.Size() > int64(int(^uint(0)>>1)) {
-		return index, errors.Join(fmt.Errorf("instruction index size is invalid"), f.Close())
-	}
-	data, mapErr := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-	closeErr := f.Close()
-	if mapErr != nil || closeErr != nil {
-		if len(data) > 0 {
-			mapErr = errors.Join(mapErr, syscall.Munmap(data))
-		}
-		return index, errors.Join(mapErr, closeErr)
-	}
-	if !bytes.Equal(data[:8], instructionIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != instructionCacheVersion {
-		return index, errors.Join(fmt.Errorf("instruction index version is invalid"), syscall.Munmap(data))
+	return index, nil
+}
+
+func parseInstructionIndex(data []byte) (instructionIndex, error) {
+	index := instructionIndex{mapData: data}
+	if len(data) < instructionIndexHeaderBytes || !bytes.Equal(data[:8], instructionIndexMagic[:]) || binary.LittleEndian.Uint32(data[8:12]) != instructionCacheVersion {
+		return index, fmt.Errorf("instruction index version is invalid")
 	}
 	pathCount := int(binary.LittleEndian.Uint32(data[12:16]))
 	gramCount := int(binary.LittleEndian.Uint32(data[16:20]))
-	generation := binary.LittleEndian.Uint64(data[20:28])
-	if generation == 0 || pathCount < 0 || gramCount < 0 || pathCount > (len(data)-instructionIndexHeaderBytes)/4 {
-		return index, errors.Join(fmt.Errorf("instruction index counts are invalid"), syscall.Munmap(data))
+	index.generation = binary.LittleEndian.Uint64(data[20:28])
+	if index.generation == 0 || pathCount > (len(data)-instructionIndexHeaderBytes)/4 {
+		return index, fmt.Errorf("instruction index counts are invalid")
 	}
-	paths, files, at, err := parseInstructionIndexFiles(data, pathCount, instructionIndexHeaderBytes)
-	if err != nil {
-		return index, errors.Join(err, syscall.Munmap(data))
+	var at int
+	var err error
+	if index.paths, index.files, at, err = parseInstructionIndexFiles(data, pathCount, instructionIndexHeaderBytes); err != nil {
+		return index, err
 	}
-	if gramCount > (len(data)-at)/instructionGramEntryBytes {
-		return index, errors.Join(fmt.Errorf("instruction gram table is invalid"), syscall.Munmap(data))
+	if index.grams, err = newGramTable(data, at, gramCount); err != nil {
+		return index, err
 	}
-	tableAt := at
-	postingsAt := tableAt + gramCount*instructionGramEntryBytes
-	if err := validateInstructionGramTable(data, tableAt, postingsAt, gramCount); err != nil {
-		return index, errors.Join(err, syscall.Munmap(data))
-	}
-	index.mapData, index.paths, index.files, index.generation, index.gramAt, index.gramCount, index.postingsAt = data, paths, files, generation, tableAt, gramCount, postingsAt
-	return index, nil
+	return index, index.grams.validate()
 }
 
 func parseInstructionIndexFiles(data []byte, count, at int) ([]string, []instructionCached, int, error) {
@@ -134,45 +75,19 @@ func parseInstructionIndexFiles(data []byte, count, at int) ([]string, []instruc
 		}
 		n := int(binary.LittleEndian.Uint32(data[at : at+4]))
 		at += 4
-		if n > len(data)-at || instructionFingerprintBytes > len(data)-at-n {
+		if n > len(data)-at || instructionRecordBytes > len(data)-at-n {
 			return nil, nil, at, io.ErrUnexpectedEOF
 		}
 		path := string(data[at : at+n])
 		at += n
-		entry := instructionCached{
-			Size:       int64(binary.LittleEndian.Uint64(data[at+instructionSizeOffset : at+instructionModTimeOffset])),
-			ModTime:    int64(binary.LittleEndian.Uint64(data[at+instructionModTimeOffset : at+instructionChangeOffset])),
-			ChangeTime: int64(binary.LittleEndian.Uint64(data[at+instructionChangeOffset : at+instructionDeviceOffset])),
-			Device:     binary.LittleEndian.Uint64(data[at+instructionDeviceOffset : at+instructionInodeOffset]),
-			Inode:      binary.LittleEndian.Uint64(data[at+instructionInodeOffset : at+instructionBlobAtOffset]),
-			BlobAt:     int64(binary.LittleEndian.Uint64(data[at+instructionBlobAtOffset : at+instructionBlobSizeOffset])),
-			BlobSize:   int64(binary.LittleEndian.Uint64(data[at+instructionBlobSizeOffset : at+instructionFingerprintEnd])),
-		}
-		at += instructionFingerprintBytes
+		blob := data[at+fileStampBytes:]
+		entry := instructionCached{fileStamp: readStamp(data[at:]),
+			BlobAt: int64(binary.LittleEndian.Uint64(blob)), BlobSize: int64(binary.LittleEndian.Uint64(blob[8:]))}
+		at += instructionRecordBytes
 		paths = append(paths, path)
 		files = append(files, entry)
 	}
 	return paths, files, at, nil
-}
-
-func validateInstructionGramTable(data []byte, tableAt, postingsAt, gramCount int) error {
-	var previous [3]byte
-	postingBytes := uint64(len(data) - postingsAt)
-	for i := range gramCount {
-		record := data[tableAt+i*instructionGramEntryBytes : tableAt+(i+1)*instructionGramEntryBytes]
-		var gram [3]byte
-		copy(gram[:], record[:3])
-		if i > 0 && bytes.Compare(previous[:], gram[:]) >= 0 {
-			return fmt.Errorf("instruction gram table is unsorted")
-		}
-		previous = gram
-		offset := binary.LittleEndian.Uint64(record[3:11])
-		count := uint64(binary.LittleEndian.Uint32(record[11:15]))
-		if offset > postingBytes || count > (postingBytes-offset)/4 {
-			return fmt.Errorf("instruction gram posting is invalid")
-		}
-	}
-	return nil
 }
 
 func (index instructionIndex) close() error {
@@ -182,119 +97,22 @@ func (index instructionIndex) close() error {
 	return syscall.Munmap(index.mapData)
 }
 
-func instructionCandidates(q query, index instructionIndex) map[string]bool {
-	ids := instructionCandidateIDs(q, index)
-	out := make(map[string]bool)
-	for id, selected := range ids {
-		if selected {
-			out[index.paths[id]] = true
-		}
-	}
-	return out
-}
-
+// instructionCandidateIDs marks the files that may hold a word of the query.
 func instructionCandidateIDs(q query, index instructionIndex) []bool {
 	selected := make([]bool, len(index.paths))
-	if !q.literalOnly {
-		clear(selected)
+	ids, ok := index.grams.candidates(q)
+	if !ok {
 		for i := range selected {
 			selected[i] = true
 		}
 		return selected
 	}
-	for _, literal := range q.literals {
-		if len(literal) < 3 {
-			for i := range selected {
-				selected[i] = true
-			}
-			return selected
-		}
-		type postingRange struct {
-			offset uint64
-			count  int
-		}
-		var postings []postingRange
-		var smallestOffset uint64
-		smallestCount := int(^uint(0) >> 1)
-		smallestIndex := -1
-		missing := false
-		for at := 0; at+3 <= len(literal); at++ {
-			gram := [3]byte{literal[at], literal[at+1], literal[at+2]}
-			offset, count, ok := index.instructionPostingRange(gram)
-			if !ok {
-				missing = true
-				break
-			}
-			postings = append(postings, postingRange{offset, count})
-			if count < smallestCount {
-				smallestOffset, smallestCount, smallestIndex = offset, count, len(postings)-1
-			}
-		}
-		if missing || smallestCount == 0 {
-			continue
-		}
-		cursors := make([]int, len(postings))
-		for i := 0; i < smallestCount; i++ {
-			id := binary.LittleEndian.Uint32(index.mapData[index.postingsAt+int(smallestOffset)+i*4:])
-			if id >= uint32(len(selected)) {
-				continue
-			}
-			for postingIndex, posting := range postings {
-				if postingIndex == smallestIndex {
-					continue
-				}
-				entries := index.mapData[index.postingsAt+int(posting.offset):]
-				for cursors[postingIndex] < posting.count && binary.LittleEndian.Uint32(entries[cursors[postingIndex]*4:]) < id {
-					cursors[postingIndex]++
-				}
-				if cursors[postingIndex] == posting.count || binary.LittleEndian.Uint32(entries[cursors[postingIndex]*4:]) != id {
-					goto nextID
-				}
-			}
+	for _, id := range ids {
+		if id < len(selected) {
 			selected[id] = true
-		nextID:
 		}
 	}
 	return selected
-}
-
-func (index instructionIndex) instructionPostingRange(gram [3]byte) (uint64, int, bool) {
-	i := sort.Search(index.gramCount, func(i int) bool {
-		record := index.mapData[index.gramAt+i*instructionGramEntryBytes:]
-		return bytes.Compare(record[:3], gram[:]) >= 0
-	})
-	if i == index.gramCount {
-		return 0, 0, false
-	}
-	record := index.mapData[index.gramAt+i*instructionGramEntryBytes:]
-	if !bytes.Equal(record[:3], gram[:]) {
-		return 0, 0, false
-	}
-	return binary.LittleEndian.Uint64(record[3:11]), int(binary.LittleEndian.Uint32(record[11:15])), true
-}
-
-func (index instructionIndex) instructionPosting(gram [3]byte) ([]uint32, bool) {
-	i := sort.Search(index.gramCount, func(i int) bool {
-		record := index.mapData[index.gramAt+i*instructionGramEntryBytes:]
-		return bytes.Compare(record[:3], gram[:]) >= 0
-	})
-	if i == index.gramCount {
-		return nil, false
-	}
-	record := index.mapData[index.gramAt+i*instructionGramEntryBytes:]
-	if !bytes.Equal(record[:3], gram[:]) {
-		return nil, false
-	}
-	offset := binary.LittleEndian.Uint64(record[3:11])
-	count := int(binary.LittleEndian.Uint32(record[11:15]))
-	posting := make([]uint32, count)
-	for j := range posting {
-		posting[j] = binary.LittleEndian.Uint32(index.mapData[index.postingsAt+int(offset)+j*4:])
-		if posting[j] >= uint32(len(index.paths)) {
-			return nil, false
-		}
-	}
-	return posting, true
 }
 
 func instructionIndexValid(files []instructionFile, index instructionIndex) bool {
@@ -307,31 +125,16 @@ func instructionIndexValid(files []instructionFile, index instructionIndex) bool
 		}
 	}
 	for i, file := range files {
-		var stat syscall.Stat_t
-		if err := syscall.Stat(file.path, &stat); err != nil || !instructionFingerprintMatchesStat(&stat, index.files[i]) {
+		info, err := os.Stat(file.path)
+		if err != nil {
+			logCacheError(err)
+			return false
+		}
+		if stamp, ok := stampOf(info); !ok || stamp != index.files[i].fileStamp {
 			return false
 		}
 	}
 	return true
-}
-
-func instructionFingerprintMatchesStat(stat *syscall.Stat_t, cached instructionCached) bool {
-	if stat == nil || stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return false
-	}
-	return cached.Size == stat.Size && cached.ModTime == stat.Mtim.Sec*1e9+stat.Mtim.Nsec &&
-		cached.ChangeTime == stat.Ctim.Sec*1e9+stat.Ctim.Nsec && cached.Device == uint64(stat.Dev) && cached.Inode == stat.Ino
-}
-
-func instructionFingerprintMatches(info os.FileInfo, cached instructionCached) bool {
-	device, inode, identityOK := fileIdentity(info)
-	stat, statOK := info.Sys().(*syscall.Stat_t)
-	changeTime := int64(0)
-	if statOK {
-		changeTime = stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
-	}
-	return identityOK && info.Mode().IsRegular() && statOK && cached.Size == info.Size() &&
-		cached.ModTime == info.ModTime().UnixNano() && cached.ChangeTime == changeTime && cached.Device == device && cached.Inode == inode
 }
 
 func instructionDataGeneration() (uint64, error) {
@@ -444,14 +247,13 @@ func (state *instructionBuildState) addFile(file instructionFile, previous instr
 	if err != nil {
 		return fmt.Errorf("instruction stat %s: %w", file.path, err)
 	}
-	device, inode, identityOK := fileIdentity(info)
-	stat, statOK := info.Sys().(*syscall.Stat_t)
-	if !identityOK || !statOK || !info.Mode().IsRegular() {
+	stamp, ok := stampOf(info)
+	if !ok {
 		return nil
 	}
 	entry, wasCached := previous.Files[file.path]
 	oldID, hadIndex := state.oldIDs[file.path]
-	if state.append && wasCached && hadIndex && instructionFingerprintMatches(info, entry) {
+	if state.append && wasCached && hadIndex && stamp == entry.fileStamp {
 		state.reuseFile(file.path, entry, oldID)
 		return nil
 	}
@@ -463,8 +265,7 @@ func (state *instructionBuildState) addFile(file instructionFile, previous instr
 	if err != nil {
 		return fmt.Errorf("compress instruction %s: %w", file.path, err)
 	}
-	current := instructionCached{Size: info.Size(), ModTime: info.ModTime().UnixNano(), ChangeTime: stat.Ctim.Sec*1e9 + stat.Ctim.Nsec,
-		Device: device, Inode: inode, BlobSize: int64(len(compressed))}
+	current := instructionCached{fileStamp: stamp, BlobSize: int64(len(compressed))}
 	if state.append {
 		current.BlobAt = state.appendAt + int64(state.newBlobs.Len())
 		state.newBlobs.Write(compressed)
@@ -498,27 +299,18 @@ func (state *instructionBuildState) addFileIndex(path string, data []byte) {
 }
 
 func instructionTextGrams(data []byte) map[[3]byte]struct{} {
-	grams := make(map[[3]byte]struct{})
-	add := func(text string) {
-		for at := 0; at+3 <= len(text); at++ {
-			grams[[3]byte{text[at], text[at+1], text[at+2]}] = struct{}{}
-		}
-	}
-	add(foldText(string(data)))
+	grams := textGrams(foldText(string(data)))
 	for _, line := range splitInstructionLines(data) {
-		add(foldText(normalizeInstruction(line.text)))
+		maps.Copy(grams, textGrams(foldText(normalizeInstruction(line.text))))
 	}
 	return grams
 }
 
 func (state *instructionBuildState) preserveUnchangedPostings(old instructionIndex) {
-	for i := range old.gramCount {
-		record := old.mapData[old.gramAt+i*instructionGramEntryBytes:]
-		var gram [3]byte
-		copy(gram[:], record[:3])
-		ids, _ := old.instructionPosting(gram)
-		for _, oldID := range ids {
-			if int(oldID) < len(old.paths) {
+	for i := range old.grams.count {
+		gram, list, _ := old.grams.postings(i)
+		for ; len(list) > 0; list = list[4:] {
+			if oldID := binary.LittleEndian.Uint32(list); int(oldID) < len(old.paths) {
 				state.addUnchangedPosting(gram, old.paths[oldID], oldID)
 			}
 		}
@@ -541,11 +333,7 @@ func (state *instructionBuildState) addUnchangedPosting(gram [3]byte, path strin
 }
 
 func (state *instructionBuildState) encodeIndex(generation uint64) []byte {
-	keys := make([][3]byte, 0, len(state.postings))
-	for gram := range state.postings {
-		keys = append(keys, gram)
-	}
-	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+	keys := sortedGrams(state.postings)
 	index := append([]byte{}, instructionIndexMagic[:]...)
 	index = binary.LittleEndian.AppendUint32(index, instructionCacheVersion)
 	index = binary.LittleEndian.AppendUint32(index, uint32(len(state.paths)))
@@ -555,13 +343,11 @@ func (state *instructionBuildState) encodeIndex(generation uint64) []byte {
 		index = binary.LittleEndian.AppendUint32(index, uint32(len(path)))
 		index = append(index, path...)
 		entry := state.cache.Files[path]
-		for _, value := range []uint64{uint64(entry.Size), uint64(entry.ModTime), uint64(entry.ChangeTime), entry.Device, entry.Inode, uint64(entry.BlobAt), uint64(entry.BlobSize)} {
-			index = binary.LittleEndian.AppendUint64(index, value)
-		}
+		index = appendStamp(index, entry.fileStamp)
+		index = binary.LittleEndian.AppendUint64(index, uint64(entry.BlobAt))
+		index = binary.LittleEndian.AppendUint64(index, uint64(entry.BlobSize))
 	}
-	table, postingBytes := encodeIndexPostings(keys, state.postings)
-	index = append(index, table...)
-	return append(index, postingBytes...)
+	return appendGramTable(index, keys, func(gram [3]byte) []byte { return postingList(state.postings[gram]) })
 }
 
 func (state *instructionBuildState) save(indexData []byte, generation uint64) error {

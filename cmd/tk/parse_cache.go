@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
@@ -196,14 +197,11 @@ func statMatches(a, b os.FileInfo) bool {
 	return a.Size() == b.Size() && am == bm && ac == bc && aid == bid && os.SameFile(a, b)
 }
 
-func parseCachedBody(path, body string, info os.FileInfo, tolerateUnknownStatus bool) (task, error) {
+// parseTask reads what the name and the text of a ticket tell.
+func parseTask(path, body string, tolerateUnknownStatus bool) (task, error) {
 	name, ok := parseTaskName(filepath.Base(path))
 	if !ok {
 		return task{}, fmt.Errorf("invalid task name %s", path)
-	}
-	created, err := time.ParseInLocation("20060102-1504", name.date+"-"+name.clock, time.Local)
-	if err != nil {
-		return task{}, fmt.Errorf("invalid task filename %s: %w", filepath.Base(path), err)
 	}
 	st, err := taskstate.Status(body)
 	if err != nil {
@@ -212,7 +210,21 @@ func parseCachedBody(path, body string, info os.FileInfo, tolerateUnknownStatus 
 		}
 		_, st, _ = taskstate.StatusLine(body)
 	}
-	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, created: created, changed: lastChange(body, info.ModTime()), statusErr: err != nil}, nil
+	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, statusErr: err != nil}, nil
+}
+
+// parseTaskFile is parseTask with the times of the ticket.
+func parseTaskFile(path, body string, info os.FileInfo, tolerateUnknownStatus bool) (task, error) {
+	t, err := parseTask(path, body, tolerateUnknownStatus)
+	if err != nil {
+		return task{}, err
+	}
+	name, _ := parseTaskName(filepath.Base(path))
+	if t.created, err = time.ParseInLocation("20060102-1504", name.date+"-"+name.clock, time.Local); err != nil {
+		return task{}, fmt.Errorf("invalid task filename %s: %w", filepath.Base(path), err)
+	}
+	t.changed = lastChange(body, info.ModTime())
+	return t, nil
 }
 
 func loadCachedTaskFromEntries(ticket string, tolerateUnknownStatus bool, entries map[string]parseCacheEntry) (task, error) {
@@ -247,7 +259,7 @@ func loadCachedTaskFromEntries(ticket string, tolerateUnknownStatus bool, entrie
 	if !stable {
 		pre = post
 	}
-	parsed, err := parseCachedBody(ticket, string(body), pre, tolerateUnknownStatus)
+	parsed, err := parseTaskFile(ticket, string(body), pre, tolerateUnknownStatus)
 	if err != nil {
 		return task{}, err
 	}
@@ -386,27 +398,9 @@ func writeParseCacheEntries(path, binary string, entries map[string]parseCacheEn
 	if parseCacheBeforeFileWrite != nil {
 		parseCacheBeforeFileWrite(path)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".parse-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary parse cache: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set parse cache file mode: %w", err)
-	}
-	if _, err := tmp.Write(compressed.Bytes()); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temporary parse cache: %w", err)
-	}
-	// No fsync: the rename is atomic for running readers, and after a crash an empty or truncated cache is
-	// read as a miss. On btrfs an fsync waits for the running transaction commit, so it made a list command
-	// take seconds and count the commit's writes as its own.
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temporary parse cache: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	// Without WriteSync: after a crash an empty or truncated cache is read as a miss. On btrfs an fsync waits for the
+	// running transaction commit, so it made a list command take seconds and count the commit's writes as its own.
+	if err := atomicfile.Write(path, compressed.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("replace parse cache: %w", err)
 	}
 	return nil

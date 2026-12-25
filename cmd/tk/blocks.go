@@ -282,18 +282,6 @@ func findReferenceLocked(project, ref string) (string, task, error) {
 	return dir, t, findErr
 }
 
-func parseTask(path, body string) (task, error) {
-	name, ok := parseTaskName(filepath.Base(path))
-	if !ok {
-		return task{}, fmt.Errorf("invalid task name %s", path)
-	}
-	st, err := taskstate.Status(body)
-	if err != nil {
-		return task{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body}, nil
-}
-
 func attachBlocks(t task, o options, out, errout io.Writer, targets []string) int {
 	resolved, code := validateBlockAttachments(t, o, targets, errout)
 	if code != 0 {
@@ -508,7 +496,7 @@ func propagatePriority(start string, o options, out, errout io.Writer) int {
 			code = exitUsage
 			continue
 		}
-		source, err := parseTask(path, string(b))
+		source, err := parseTask(path, string(b), false)
 		if err != nil {
 			fmt.Fprintf(errout, "tk: warning: cannot read blocking chain at %s: %v\n", path, err)
 			code = exitUsage

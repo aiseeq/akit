@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/needles"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -46,7 +47,7 @@ type result struct {
 type filter struct {
 	opts  options
 	rawRE *regexp.Regexp
-	texts [][]string // --grep: what every match has (requiredTexts)
+	texts [][]string // --grep: what every match has (needles.Required)
 }
 
 func newFilter(opts options) (*filter, error) {
@@ -66,7 +67,7 @@ func newFilter(opts options) (*filter, error) {
 		return nil, fmt.Errorf("--grep: %w", err)
 	}
 	if opts.context == 0 {
-		f.texts = requiredTexts(parsed, utf8.RuneCountInString)
+		f.texts = needles.Required(parsed, utf8.RuneCountInString)
 	}
 	return f, nil
 }
@@ -78,7 +79,7 @@ func (f *filter) keepsBad(raw []byte) bool {
 	if f.rawRE != nil && !f.rawRE.Match(raw) {
 		return false
 	}
-	line, synthetic := strings.Map(foldKey, string(raw)), strings.Map(foldKey, transcript.SyntheticText())
+	line, synthetic := strings.Map(needles.Fold, string(raw)), strings.Map(needles.Fold, transcript.SyntheticText())
 	holds := func(text string) bool {
 		for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
 			// a number may be rounded in the event, and the words of an event itself are not in the line

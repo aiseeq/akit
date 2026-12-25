@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/internal/needles"
 )
 
 // grepCondition is --grep over the events table: match (RE2, the syntax and case folding of Go's regexp) over
@@ -21,7 +23,7 @@ func grepCondition(pattern string) (string, map[string]string, error) {
 		return "", nil, fmt.Errorf("--grep: %w", err)
 	}
 	params := map[string]string{"grep": chString("(?-s)(?i)" + pattern)}
-	groups := hayPrefilter(requiredTexts(parsed, hayLength))
+	groups := hayPrefilter(needles.Required(parsed, hayLength))
 	unindexed := func(group []hayChoice) bool {
 		return slices.ContainsFunc(group, func(c hayChoice) bool { return len(c.trigrams) == 0 })
 	}

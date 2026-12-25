@@ -15,28 +15,30 @@ import (
 
 func TestReviewInstructionSameMetadataEdit(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
-	root := t.TempDir()
-	path := filepath.Join(root, "a.md")
+	home := t.TempDir()
+	path := filepath.Join(home, "a.md")
 	write(t, path, "before\n")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, entry, _, _, err := instructionData(path, info, instructionCached{})
-	if err != nil {
-		t.Fatal(err)
+	found := func(word string) bool {
+		var notes []string
+		docs := readInstructionDocs([]instructionFile{{path: path}}, home, mustQuery(t, word), &notes)
+		if len(notes) != 0 {
+			t.Fatalf("notes: %q", notes)
+		}
+		return len(docs) == 1
+	}
+	if !found("before") {
+		t.Fatal("the first text is not found")
 	}
 	write(t, path, "needle\n")
 	if err = os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	info, err = os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, _, _, _, err := instructionData(path, info, entry)
-	if err != nil || string(data) != "needle\n" {
-		t.Fatalf("warm data %q error %v; wanted needle", data, err)
+	if !found("needle") || found("before") {
+		t.Fatal("an edit that kept the size and the time is not seen")
 	}
 }
 

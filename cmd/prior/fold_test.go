@@ -6,13 +6,15 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/internal/needles"
 )
 
 func TestFoldTextSpecialCaseFolds(t *testing.T) {
 	for _, input := range []string{"ASCII ascii", "КИРИЛЛИЦА кириллица", "ёЁ", "İiI", "Σσς", "KK", "ſecret"} {
 		var want strings.Builder
 		for _, r := range input {
-			want.WriteRune(foldRune(r))
+			want.WriteRune(needles.Fold(r))
 		}
 		if got := foldText(input); got != want.String() {
 			t.Errorf("foldText(%q) = %q, want %q", input, got, want.String())
@@ -22,7 +24,7 @@ func TestFoldTextSpecialCaseFolds(t *testing.T) {
 
 func TestFoldRuneFastMatchesBMP(t *testing.T) {
 	for r := rune(0); r <= 0xFFFF; r++ {
-		if got, want := foldRuneFast(r), foldRune(r); got != want {
+		if got, want := foldRuneFast(r), needles.Fold(r); got != want {
 			t.Fatalf("foldRuneFast(%U) = %U, want %U", r, got, want)
 		}
 	}
@@ -33,7 +35,7 @@ func TestFoldTextEquivalentAllRunes(t *testing.T) {
 		input := string(r)
 		var want strings.Builder
 		for _, folded := range input {
-			want.WriteRune(foldRune(folded))
+			want.WriteRune(needles.Fold(folded))
 		}
 		if got := foldText(input); got != want.String() {
 			t.Fatalf("rune %U: foldText = %q, want %q", r, got, want.String())
@@ -44,7 +46,7 @@ func TestFoldTextEquivalentAllRunes(t *testing.T) {
 			input := string([]byte{byte(b), byte(c), 'a'})
 			var want strings.Builder
 			for _, folded := range input {
-				want.WriteRune(foldRune(folded))
+				want.WriteRune(needles.Fold(folded))
 			}
 			if got := foldText(input); got != want.String() {
 				t.Fatalf("bytes %02x %02x: foldText = %q, want %q", b, c, got, want.String())
@@ -207,5 +209,44 @@ func TestDecodeRuneMatchesUTF8(t *testing.T) {
 			check([]byte{0xe2, byte(a), byte(b)})
 			check([]byte{byte(a), byte(b), 0x80})
 		}
+	}
+}
+
+// A word of the query is filtered by the texts --grep of tl is: a class, an optional character and a join of
+// alternatives give texts too, and the texts of the query are those of its words, not of their common beginning.
+func TestQueryRequiresTheTextsOfItsWords(t *testing.T) {
+	for _, tc := range []struct {
+		words []string
+		want  [][]string
+	}{
+		{[]string{`слов[оа]`}, [][]string{{"слова", "слово"}}},
+		{[]string{`300 ?тыс`, `ABC`}, [][]string{{"300 тыс", "300тыс", "abc"}}},
+		{[]string{"проверка", "прогон", "проект", "программа", "правка"}, [][]string{{"правка", "проверка", "прогон", "программа", "проект"}}},
+		{[]string{`task.*id`}, [][]string{{"task"}}},
+		{[]string{`x`, ``}, nil},
+		{[]string{`x`, `\d+`}, nil},
+	} {
+		q, err := newQuery(tc.words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(q.required, tc.want) {
+			t.Errorf("%q: %q, want %q", tc.words, q.required, tc.want)
+		}
+		if _, scan := q.scanner(); scan != (tc.want != nil) {
+			t.Errorf("%q: scanner %v", tc.words, scan)
+		}
+	}
+}
+
+func TestMayMatchNeedsEveryGroup(t *testing.T) {
+	required := [][]string{{"ab", "cd"}, {"ef"}}
+	for text, want := range map[string]bool{"cd ef": true, "ab cd": false, "ef": false, "": false} {
+		if got := mayMatch(required, func(needle string) bool { return strings.Contains(text, needle) }); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+	if !mayMatch(nil, func(string) bool { return false }) {
+		t.Error("no required texts reject a line")
 	}
 }
