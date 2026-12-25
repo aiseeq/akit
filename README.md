@@ -264,7 +264,11 @@ blocks after it. With a FILE argument a path line may only repeat that file (`./
 
 ## mut
 
-Runs Go tests against each exact-text mutation in isolation, restores the source file, and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it.
+Runs Go tests against each exact-text mutation in isolation, restores the source file, and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it. A run that was stopped from outside (a signal, memory taken by other work) is an error too: its failed tests say nothing of the mutant.
+
+The file goes back when the tests end, at once on SIGINT, SIGTERM or SIGHUP, and after a SIGKILL of mut by its keeper, a second process in a session of its own; only what kills both, such as the end of their systemd scope or a power cut, leaves the mutant in the file. An edit someone makes to the file during the run stays: mut takes out only its mutant, or says that it could not and names a copy of the original.
+
+Two muts in one Git tree (outside Git, in one Go module) take turns, since the tests of one would run on the mutant of the other. The lock is on the folder itself. Other builds and tests in the tree do see the mutant.
 
     mut OLD NEW FILE -- <go test arguments>
     mut [-F SPEC] -- <go test arguments>

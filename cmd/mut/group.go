@@ -109,6 +109,7 @@ func runInner(o opts, graft graftCall, sigc <-chan os.Signal, stdout io.Writer) 
 	fmt.Fprintln(stdout, groupStarted)
 	start := time.Now()
 	r := runner{graft: graft, args: o.testArgs, sigc: sigc, stdout: stdout, many: g.Many, baseline: g.Baseline, redNamed: g.RedNamed}
+	defer r.keeper.end()
 	done := r.judge(g.Edits, func(done int) bool {
 		if !groupCanContinue(done, sinceStart(start)) {
 			return false
@@ -221,7 +222,7 @@ func (r *runner) runGroup(cmd *exec.Cmd, edits []edit.Edit, files []*mutation) (
 		case strings.TrimSpace(text) != "":
 			reason = text
 		}
-	})
+	}, nil)
 	if !ended && current >= 0 {
 		r.putBack(files[current], edits[current])
 	}
@@ -263,18 +264,7 @@ func (r *runner) putBack(f *mutation, e edit.Edit) {
 
 // restoreMutant restores the file if it holds the mutant, and tells of a file that someone else has changed.
 func restoreMutant(f *mutation, e edit.Edit) error {
-	current, err := os.ReadFile(f.path)
-	if err != nil {
-		return fmt.Errorf("read %s after the group: %w", f.path, err)
-	}
-	if bytes.Equal(current, f.original) {
-		return nil
-	}
-	if !bytes.Equal(current, e.Apply(f.original)) {
-		return errors.New(notRestored(f.path, sourceCopy(f.original)))
-	}
-	if err := restore(f.path, f.original, f.mode, f.mtime); err != nil {
-		return fmt.Errorf("restore %s: %w", f.path, err)
-	}
-	return nil
+	m := *f
+	m.changed = e.Apply(f.original)
+	return m.undo()
 }

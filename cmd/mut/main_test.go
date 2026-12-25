@@ -39,6 +39,9 @@ func TestLoadForeignSpec(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == keeperFlag { // started by mut itself
+		os.Exit(runMain(os.Stdout))
+	}
 	if os.Getenv(mutAsMain) == "1" {
 		// The test commands mut runs must not start as mut themselves.
 		_ = os.Unsetenv(mutAsMain)
@@ -495,16 +498,14 @@ func TestHelpExitsZero(t *testing.T) {
 	}
 }
 
-func TestInterruptRestores(t *testing.T) {
-	test := `package calc
-import("os";"time";"testing")
-func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}
-`
-	f := newFixture(t, test)
-	cmd := exec.Command(mutBinary, "a + b", "a - b", "calc.go", "--", "./...")
+// start runs mut in the background, in a process group of its own.
+func (f *fixture) start(t *testing.T, args ...string) (*exec.Cmd, *bytes.Buffer) {
+	t.Helper()
+	cmd := exec.Command(mutBinary, args...)
 	cmd.Dir = f.dir
 	cmd.Env = mutEnv(t, f.bin)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 5 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
@@ -515,6 +516,16 @@ func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i
 			t.Errorf("clean mut's process group: %v", err)
 		}
 	})
+	return cmd, &out
+}
+
+func TestInterruptRestores(t *testing.T) {
+	test := `package calc
+import("os";"time";"testing")
+func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}
+`
+	f := newFixture(t, test)
+	cmd, out := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
 	waitForMarker(t, filepath.Join(f.dir, "started"))
 	// The whole group gets it, as from the terminal on Ctrl-C.
 	if _, err := proc.StopChild(cmd.Process.Pid, 20*time.Second, func() error {
@@ -732,6 +743,7 @@ func TestTimeLimitOfTests(t *testing.T) {
 		{"-mod=mod -timeout=4m", []string{"./..."}, "test -timeout=4m -count=1 -json ./..."},
 		{"-timeout=4m", []string{"-timeout=3m", "./..."}, "test -timeout=4m -count=1 -json -timeout=3m ./..."},
 		{"-test.timeout=4m", []string{"./..."}, "test -timeout=4m -count=1 -json ./..."},
+		{"", []string{".", "-args", "-json", "-count=3"}, "test -timeout=0 -count=1 -json . -args -json -count=3"},
 	} {
 		f := newFixture(t, goodTest)
 		seen := filepath.Join(f.dir, "seen")
