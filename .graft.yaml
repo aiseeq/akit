@@ -1,6 +1,6 @@
 # Коммит akit — graft: graft commit -m "…" — гейт, git add -A, проверки, коммит, push.
 schema: 1
-graft: '>=2.174.0'
+graft: '>=2.178.0'
 # go fix -diff ./... идёт после go vet с его окружением: модернизаторы тулчейна не оставляют правок.
 go_fix:
   enabled: true
@@ -23,7 +23,7 @@ tasks:
     run:
       - go test -timeout 0 -short -p {threads} -json {args} ./...
   test-heavy:
-    desc: все тесты вместе с медленными, которые гейт пропускает по -short; запускать перед release, также выполняется при install
+    desc: все тесты вместе с медленными, которые гейт пропускает по -short; порядок выпуска — поднять модули Go и закоммитить, прогнать test-heavy на чистом main, затем GRAFT_MODULES_HOLD=1 graft release и graft install
     tests: go
     heavy: true
     remote: true
@@ -39,7 +39,9 @@ tasks:
   install:
     desc: поставить утилиты из bin/ в bin_dir (~/bin), только закоммиченное
     heavy: true
-    deps: [build, test-heavy]
+    # Установка сверяет запись о прогоне test-heavy на этом дереве и сама тесты не гоняет.
+    verify: full
+    deps: [build]
     run:
       - {install: bin/*}
       # The loader runs from ~/bin all the time: without a restart it stays on the version before.
@@ -56,6 +58,10 @@ gate:
   - task: test
   # glint падает кодом выхода на находке high и выше (умолчание fail_on); остальные проверяет tk done.
   - task: glint
+
+verify:
+  full: [test-heavy]
+  subsets: [test]
 
 version:
   mode: git-tag
