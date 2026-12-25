@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 func runSub(t *testing.T, stdin string, args ...string) (code int, out, errOut string) {
@@ -238,5 +244,67 @@ func TestDashBeforeFileNamesTheRightCall(t *testing.T) {
 	code, _, errOut := runSub(t, "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n", "-", path)
 	if want := `blocks on stdin need no "-": sub ` + path; code != exitUsage || !strings.Contains(errOut, want) || content(t, path) != "a\n" {
 		t.Errorf("code %d, stderr %q, want %q", code, errOut, want)
+	}
+}
+
+// A signal in the middle of writing must not leave temporary files or half of the files replaced.
+func TestWritingIsNotInterrupted(t *testing.T) {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+	notIgnored := func() { // Reset alone leaves Ignored true
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, sigs...)
+		signal.Stop(c)
+	}
+	notIgnored() // the tests before have written too
+	t.Cleanup(notIgnored)
+	path := tempFile(t, "a\n")
+	if code, _, errOut := runSub(t, "", "--dry-run", "a", "b", path); code != 0 || signal.Ignored(syscall.SIGTERM) {
+		t.Errorf("a dry run: code %d, stderr %q, SIGTERM ignored: %v", code, errOut, signal.Ignored(syscall.SIGTERM))
+	}
+	if code, _, errOut := runSub(t, "", "a", "b", path); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			t.Errorf("%v would stop the writing", sig)
+		}
+	}
+}
+
+// Edits of one file made at once are all accepted, and none is lost.
+func TestEditsAtOnce(t *testing.T) {
+	const many = 8
+	var text strings.Builder
+	for i := range many {
+		fmt.Fprintf(&text, "slot%d=old\n", i)
+	}
+	path := tempFile(t, text.String())
+	refusals := make([]string, many)
+	var wg sync.WaitGroup
+	for i := range many {
+		wg.Go(func() {
+			var out bytes.Buffer
+			slot := fmt.Sprintf("slot%d=", i)
+			if code := run(options{args: []string{slot + "old", slot + "new", path}}, strings.NewReader(""), &out, &out); code != 0 {
+				refusals[i] = out.String()
+			}
+		})
+	}
+	wg.Wait()
+	if got, want := content(t, path), strings.ReplaceAll(text.String(), "old", "new"); got != want {
+		t.Errorf("the file holds %q; refusals %q", got, refusals)
+	}
+}
+
+// A dry run waits for nobody.
+func TestDryRunTakesNoLock(t *testing.T) {
+	path := tempFile(t, "a\n")
+	unlock, err := edit.Lock([]edit.Edit{{Files: []string{path}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if code, _, errOut := runSub(t, "", "--dry-run", "a", "b", path); code != 0 {
+		t.Errorf("code %d, stderr %q", code, errOut)
 	}
 }

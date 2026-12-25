@@ -4,7 +4,6 @@
 package edit
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -23,11 +22,24 @@ type Edit struct {
 	Want   int
 	Origin string // откуда правка, для ответа: «аргументы» или «блок 2 (строка 7)»
 	Create bool   // New — всё содержимое одного отсутствующего или пустого обычного файла; Old пуст
+
+	// anyEOL — все строки задания кончались на CRLF: это перевод строк самого задания, и файл может быть с любым.
+	// Old и New держат LF, для файла с CRLF textsFor вернёт CRLF.
+	anyEOL bool
 }
 
 // Apply — содержимое файла после правки: первые Want вхождений Old заменены на New.
 func (e Edit) Apply(content []byte) []byte {
-	return bytes.Replace(content, []byte(e.Old), []byte(e.New), e.Want)
+	old, repl := e.textsFor(string(content))
+	return bytes.Replace(content, []byte(old), []byte(repl), e.Want)
+}
+
+// textsFor — искомый и новый текст правки для файла с содержимым content.
+func (e Edit) textsFor(content string) (old, repl string) {
+	if e.anyEOL && strings.Contains(content, "\r\n") {
+		return strings.ReplaceAll(e.Old, "\n", "\r\n"), strings.ReplaceAll(e.New, "\n", "\r\n")
+	}
+	return e.Old, e.New
 }
 
 // Relative — та же правка с путями файлов от папки dir: в другой копии дерева абсолютный путь неверен.
@@ -61,7 +73,8 @@ const SpecHelp = `Spec format (stdin or -F file), one or more blocks:
   new text (may be empty)
   >>>>>>> REPLACE
 
-The path line names the file for the blocks after it, until the next path line.
+The path line names the file for the blocks after it, until the next path line;
+any other text outside a block is an error.
 "<<<<<<< SEARCH 3" expects exactly 3 matches (default 1). Text is matched
 exactly, as a substring: whitespace and indentation count. A line that is a
 marker (spaces around it ignored) cannot be part of the text; use the OLD NEW
@@ -86,21 +99,28 @@ func parseSpec(r io.Reader, fixed string) ([]Edit, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read spec: %w", err)
 	}
-	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	// CRLF у части строк — это текст: его написали ради файла с CRLF.
+	anyEOL := bytes.Contains(raw, []byte("\r\n")) && bytes.Count(raw, []byte("\r\n")) == bytes.Count(raw, []byte("\n"))
+	if anyEOL {
+		raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	}
+	edits, err := parseBlocks(raw, fixed)
+	for i := range edits {
+		edits[i].anyEOL = anyEOL
+	}
+	return edits, err
+}
+
+func parseBlocks(raw []byte, fixed string) ([]Edit, error) {
 	if !hasSearchMarkers(raw) {
 		return parseForeignSpec(raw, fixed)
 	}
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
 	p := &specParser{file: fixed, fixed: fixed}
-	for sc.Scan() {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		p.lineNo++
-		if err := p.line(sc.Text()); err != nil {
+		if err := p.line(line); err != nil {
 			return nil, err
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read spec: %w", err)
 	}
 	if p.divider != 0 {
 		return nil, p.dividerErr()
@@ -110,6 +130,9 @@ func parseSpec(r io.Reader, fixed string) ([]Edit, error) {
 	}
 	if len(p.edits) == 0 {
 		return nil, fmt.Errorf("spec has no SEARCH/REPLACE blocks")
+	}
+	if err := p.unusedPath(); err != nil {
+		return nil, err
 	}
 	return p.edits, nil
 }
@@ -134,6 +157,7 @@ const (
 type specParser struct {
 	edits   []Edit
 	file    string
+	pathAt  int    // строка пути, после которой ещё не было блока; 0 — такой нет
 	fixed   string // файл из аргумента: строка пути может быть только им
 	cur     Edit
 	section int
@@ -163,7 +187,7 @@ func (p *specParser) line(line string) error {
 			return fmt.Errorf("line %d: SEARCH block without a file path line before it", p.lineNo)
 		}
 		p.cur = Edit{Files: []string{p.file}, Want: want, Origin: fmt.Sprintf("block %d (line %d)", len(p.edits)+1, p.lineNo)}
-		p.section, p.oldBuf, p.newBuf = inSearch, nil, nil
+		p.section, p.oldBuf, p.newBuf, p.pathAt = inSearch, nil, nil, 0
 		return nil
 	}
 	if mark == markDivider || mark == markReplace {
@@ -176,8 +200,20 @@ func (p *specParser) line(line string) error {
 		}
 		return nil
 	}
-	p.file = path
+	if err := p.unusedPath(); err != nil {
+		return err
+	}
+	p.file, p.pathAt = path, p.lineNo
 	return nil
+}
+
+// unusedPath — отказ, если после строки пути не было блока: это правка в другой разметке или хвост нового текста,
+// и молча пропустить её значит потерять.
+func (p *specParser) unusedPath() error {
+	if p.pathAt == 0 {
+		return nil
+	}
+	return fmt.Errorf("line %d: %s is outside a block, and no %q follows it as a file path", p.pathAt, quoteShort(p.file), markSearch)
 }
 
 // samePath — два написания одного пути: ./a.go и a.go, относительный и абсолютный.
