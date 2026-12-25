@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"math/rand/v2"
 	"os"
@@ -88,6 +89,12 @@ func TestGramTableValidate(t *testing.T) {
 	if table(9, "abc", "abd").validate() == nil {
 		t.Error("a list out of the file is valid")
 	}
+	if table(0, "abc", "abd").validate() == nil {
+		t.Error("an empty list is valid")
+	}
+	if table(2, "abc", "abd").validate() == nil {
+		t.Error("a list that runs into the next one is valid")
+	}
 	if table(1, "abd", "abc").validate() == nil {
 		t.Error("an unsorted table is valid")
 	}
@@ -113,11 +120,17 @@ func TestLockCacheIsExclusive(t *testing.T) {
 	}
 }
 
-// A list out of the file hides no replies: they are read whole, as the instructions are when their index is broken.
+// A list of a wrong length hides no replies: they are read whole, as the instructions are when their index is broken.
 func TestReplyIndexWithABrokenListReadsTheJournal(t *testing.T) {
+	for name, length := range map[string]uint32{"out of the file": 0xff000001, "empty": 0, "cut": 1} {
+		t.Run(name, func(t *testing.T) { testReplyIndexWithAList(t, length) })
+	}
+}
+
+func testReplyIndexWithAList(t *testing.T, length uint32) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	path := filepath.Join(t.TempDir(), "user-replies.md")
-	text := "### first\nold phrase\n\n### second\nnew needle\n"
+	text := "### first\nold needle\n\n### second\nnew needle\n"
 	write(t, path, text)
 	q := mustQuery(t, "needle")
 	if _, _, err := indexedReplyBlocks(path, q); err != nil {
@@ -134,14 +147,14 @@ func TestReplyIndexWithABrokenListReadsTheJournal(t *testing.T) {
 	for i := range index.grams.count {
 		at := index.grams.at + i*gramEntryBytes
 		if string(data[at:at+3]) == "nee" {
-			data[at+14] = 0xff // the high byte of the length
+			binary.LittleEndian.PutUint32(data[at+11:], length)
 		}
 	}
 	if err := os.WriteFile(cachePath(replyIndexName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := indexedReplyBlocks(path, q)
-	if want := replyBlocks(text, q); err != nil || len(want) != 1 || !reflect.DeepEqual(got, want) {
+	if want := replyBlocks(text, q); err != nil || len(want) != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, %v, want %v", got, err, want)
 	}
 }

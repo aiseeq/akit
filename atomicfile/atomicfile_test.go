@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -49,9 +50,11 @@ func TestWriteRemovesOnlyAbandonedFilesOfItsPath(t *testing.T) {
 	path := filepath.Join(dir, "state[1].json") // a name with the signs of a glob
 	now := time.Now()
 	for name, age := range map[string]time.Duration{
-		".state[1].json.tmp-old":   2 * staleAge,
-		".state[1].json.tmp-alive": staleAge / 2,
-		".other.json.tmp-old":      2 * staleAge,
+		".state[1].json.tmp-101":  2 * staleAge,
+		".state[1].json.tmp-102":  staleAge / 2,
+		".state[1].json.tmp-note": 2 * staleAge, // not a name that Write gives
+		".state[1].json.tmp-":     2 * staleAge,
+		".other.json.tmp-103":     2 * staleAge,
 	} {
 		file := filepath.Join(dir, name)
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -65,9 +68,27 @@ func TestWriteRemovesOnlyAbandonedFilesOfItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := names(t, dir)
-	want := []string{".other.json.tmp-old", ".state[1].json.tmp-alive", "state[1].json"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+	want := []string{".other.json.tmp-103", ".state[1].json.tmp-", ".state[1].json.tmp-102", ".state[1].json.tmp-note", "state[1].json"}
+	if !slices.Equal(got, want) {
 		t.Errorf("files %q, want %q", got, want)
+	}
+}
+
+func TestWriteIntoAFolderThatCannotBeListed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists every folder")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	path := filepath.Join(dir, "state")
+	if err := Write(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "x" {
+		t.Fatalf("read %q, %v", data, err)
 	}
 }
 

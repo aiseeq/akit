@@ -51,21 +51,27 @@ func write(path string, data []byte, perm fs.FileMode, sync bool) error {
 	return nil
 }
 
-// sweep removes the temporary files that killed writers of the same path left.
+// sweep removes the temporary files that killed writers of the same path left. What it may not see or remove stays:
+// that is no reason to refuse the write.
 func sweep(dir, prefix string) error {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("look for abandoned temporary files: %w", err)
 	}
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) {
+		random, ours := strings.CutPrefix(entry.Name(), prefix)
+		if !ours || random == "" || strings.Trim(random, "0123456789") != "" || !entry.Type().IsRegular() {
 			continue
 		}
 		info, err := entry.Info()
 		if err == nil && time.Since(info.ModTime()) > staleAge {
 			err = os.Remove(filepath.Join(dir, entry.Name()))
 		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) { // another writer has renamed or removed it
+		// A file that is gone was renamed or removed by another writer.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
 			return fmt.Errorf("remove an abandoned temporary file: %w", err)
 		}
 	}

@@ -13,7 +13,7 @@ const gramEntryBytes = 15
 
 // gramTable is the trigrams of numbered texts in an index file: a record of gramEntryBytes for each trigram, sorted
 // by it — the trigram, the offset of its posting list from postingsAt and the length of the list — and the lists,
-// sorted numbers of the texts.
+// sorted numbers of the texts. No list is empty, each begins where the one before it ends, the last ends with the file.
 type gramTable struct {
 	data       []byte // the whole file
 	at         int
@@ -28,15 +28,19 @@ func newGramTable(data []byte, at, count int) (gramTable, error) {
 	return gramTable{data: data, at: at, count: count, postingsAt: at + count*gramEntryBytes}, nil
 }
 
-// postings are the trigram of the i-th record and the bytes of its list, false when the list is out of the file.
+// postings are the trigram of the i-th record and the bytes of its list, false when the list is not in its place.
 func (t gramTable) postings(i int) ([3]byte, []byte, bool) {
 	record := t.data[t.at+i*gramEntryBytes : t.at+(i+1)*gramEntryBytes]
 	lists := t.data[t.postingsAt:]
 	offset, count := binary.LittleEndian.Uint64(record[3:11]), uint64(binary.LittleEndian.Uint32(record[11:]))
-	if offset > uint64(len(lists)) || count > (uint64(len(lists))-offset)/4 {
+	end := uint64(len(lists))
+	if i+1 < t.count {
+		end = binary.LittleEndian.Uint64(t.data[t.at+(i+1)*gramEntryBytes+3:])
+	}
+	if offset >= end || end > uint64(len(lists)) || end-offset != count*4 {
 		return [3]byte(record), nil, false
 	}
-	return [3]byte(record), lists[offset : offset+count*4], true
+	return [3]byte(record), lists[offset:end], true
 }
 
 // find is the list of a trigram, empty when no text has it, and false when the file is broken.
