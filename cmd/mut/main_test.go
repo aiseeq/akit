@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/v2/edit"
 	"github.com/aiseeq/akit/v2/proc"
 )
 
@@ -886,29 +885,6 @@ exec "$@"
 			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
 		}
 		f.unchanged(t)
-	}
-}
-
-// The database on another machine has the schema of the tree without the mutant.
-func TestAMutantOfTheSchemaStaysHere(t *testing.T) {
-	far, here := []string{"exec", "--heavy", "--test-db"}, []string{"exec", "--heavy", "--local"}
-	for _, tc := range []struct {
-		files []string
-		want  []string
-	}{
-		{[]string{"store/orders.go"}, far},
-		{[]string{"store/orders.go", "migrations/002_orders.sql"}, here},
-		{[]string{"internal/Migrate/orders.go"}, here},
-		{[]string{"store/orders.go", "seed.json"}, here},
-	} {
-		o := opts{testDB: true}
-		if got := o.groupArgs([]edit.Edit{{Files: tc.files}}); !slices.Equal(got, tc.want) {
-			t.Errorf("%q: %q, want %q", tc.files, got, tc.want)
-		}
-	}
-	o := opts{}
-	if got := o.groupArgs([]edit.Edit{{Files: []string{"seed.sql"}}}); !slices.Equal(got, []string{"exec", "--heavy"}) {
-		t.Errorf("without the database: %q", got)
 	}
 }
 

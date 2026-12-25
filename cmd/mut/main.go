@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -89,23 +88,14 @@ func (o *opts) graftArgs() []string {
 	return o.withEnv(args)
 }
 
-// groupArgs is graftArgs for a whole group. On this machine every test run raises the database itself and brings it to
-// the schema of its tree. A group that may go to another machine gets the database there from graft, already with a
-// schema, so a mutant of the schema has to stay here.
-func (o *opts) groupArgs(edits []edit.Edit) []string {
-	local := o.local || o.testDB && slices.ContainsFunc(edits, changesSchema)
-	args := o.placeArgs(local)
-	if o.testDB && !local {
+// groupArgs is graftArgs for a whole group, which may go to another machine. With --test-db the outer graft raises the
+// database there, and the graft of each test run brings it to the schema of the tree with the mutant (graft v2.179.0).
+func (o *opts) groupArgs() []string {
+	args := o.placeArgs(o.local)
+	if o.testDB && !o.local {
 		args = append(args, "--test-db")
 	}
 	return o.withEnv(args)
-}
-
-// changesSchema tells whether the mutant may change the database the tests get: an SQL file, a migration in Go.
-func changesSchema(e edit.Edit) bool {
-	return slices.ContainsFunc(e.Files, func(file string) bool {
-		return filepath.Ext(file) != ".go" || strings.Contains(strings.ToLower(file), "migrat")
-	})
 }
 
 func (o *opts) placeArgs(local bool) []string {
