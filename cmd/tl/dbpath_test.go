@@ -1352,7 +1352,7 @@ func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 		`{"timestamp":"2026-10-25T10:10:03Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":73,"window_minutes":10080}}}}`,
 	)
 	probeServe(t, &e, []string{path}, nil)
-	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
+	code, out, errOut := runTL(t, e, "--all", "--since", "2d", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
 	if code != 0 || errOut != "" {
 		t.Fatalf("raw JSON: exit %d, stderr %q", code, errOut)
 	}
@@ -1391,7 +1391,7 @@ func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 	if _, err := parseArgs([]string{"--json"}, e.now); err == nil || !strings.Contains(err.Error(), "--raw") {
 		t.Fatalf("--json without --raw error = %v", err)
 	}
-	for _, args := range [][]string{{"--raw", "x", "--json", "--usage"}, {"--raw", "x", "--json", "--grep", "x"}, {"--raw", "x", "--json", "--worktime"}, {"--raw", "x", "--json", "--open-questions"}, {"--raw", "x", "--json", "--wait", "go"}} {
+	for _, args := range [][]string{{"--raw", "x", "--json", "--usage"}, {"--raw", "x", "--json", "--grep", "x", "-C", "1"}, {"--raw", "x", "--json", "--worktime"}, {"--raw", "x", "--json", "--open-questions"}, {"--raw", "x", "--json", "--wait", "go"}} {
 		if _, err := parseArgs(args, e.now); err == nil {
 			t.Errorf("parseArgs(%q) succeeded", args)
 		}

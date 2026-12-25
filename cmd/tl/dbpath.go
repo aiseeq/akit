@@ -1808,11 +1808,13 @@ func (d *dbPath) rawJSONRefs(refs []eventRef, stdout, stderr io.Writer) (int, er
 	for id, file := range files {
 		inDB = append(inDB, stored{src: sources[id], file: file})
 	}
-	table, err := d.readRawLines(inDB)
-	if err != nil {
-		return 0, err
+	if d.opts.raw != "" {
+		table, err := d.readRawLines(inDB)
+		if err != nil {
+			return 0, err
+		}
+		d.rawLines = table
 	}
-	d.rawLines = table
 	hits, err := d.storedHits(inDB)
 	if err != nil {
 		return 0, err
