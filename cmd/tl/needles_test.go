@@ -213,6 +213,11 @@ func (g patternGen) line(text string) string {
 	}
 }
 
+// rawLines are lines without the runes the prefilter of --raw does not know.
+func (g patternGen) rawLines(pattern string, n int) []string {
+	return slices.DeleteFunc(g.lines(pattern, n), func(line string) bool { return strings.ContainsAny(line, rawOtherForms) })
+}
+
 func (g patternGen) lines(pattern string, n int) []string {
 	re, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 	if err != nil {
@@ -221,9 +226,7 @@ func (g patternGen) lines(pattern string, n int) []string {
 	re = re.Simplify()
 	var lines []string
 	for range n {
-		if line := g.line(g.sample(re)); !strings.ContainsAny(line, rawOtherForms) { // the prefilter does not know them
-			lines = append(lines, line)
-		}
+		lines = append(lines, g.line(g.sample(re)))
 	}
 	return append(lines, `{"type":"user"}`, "")
 }
@@ -243,7 +246,7 @@ func TestRawSearchesLoseNothing(t *testing.T) {
 		if len(searches) > 0 {
 			filtered++
 		}
-		for _, raw := range g.lines(pattern, 8) {
+		for _, raw := range g.rawLines(pattern, 8) {
 			match, passes := re.MatchString(raw), passesSearches(raw, searches)
 			if match {
 				matched++
@@ -262,6 +265,97 @@ func TestRawSearchesLoseNothing(t *testing.T) {
 	}
 }
 
+// TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass as well.
+func TestGrepPrefilterLosesNothing(t *testing.T) {
+	g := patternGen{rand.New(rand.NewPCG(5, 6))}
+	matched, rejected, rare := 0, 0, 0
+	const patterns = 4000
+	for range patterns {
+		pattern := g.pattern(4)
+		re := regexp.MustCompile("(?i)" + pattern)
+		cond, params, err := grepCondition(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		passes := serverPrefilter(t, cond, func(name string) string { return params[name] })
+		for _, text := range g.lines(pattern, 8) {
+			match, pass := re.MatchString(text), passes(lowerUTF8(text))
+			if match && !pass {
+				t.Fatalf("lost: pattern %q, text %q, %s %q", pattern, text, cond, params)
+			}
+			if !pass {
+				rejected++
+			}
+			if match {
+				matched++
+				if strings.ContainsAny(text, rawOtherForms) {
+					rare++
+				}
+			}
+		}
+	}
+	if matched < 2*patterns || rejected < patterns/2 || rare < patterns/10 {
+		t.Errorf("the test proves little: %d texts matched, %d of them with a rare form, %d rejected", matched, rare, rejected)
+	}
+}
+
+// TestGrepConditionPrefersTheIndex: a condition reads hay only where the index answers nothing, and asks nothing twice.
+func TestGrepConditionPrefersTheIndex(t *testing.T) {
+	const has, like = "hasAllTokens(hay, {hay0_%d:Array(String)})", "hay LIKE {hay0_%d:String}"
+	for pattern, want := range map[string][]string{
+		`build failed`:     {"(" + has + ")", "bui uil ild"},
+		`error.*:`:         {"(" + has + ")", "err rro ror"},
+		`ab|error`:         {"(" + like + " OR " + like + ")", ""},
+		`x-(ab|abc|error)`: {"(" + has + " OR " + has + ")", "x-a -ab"},
+		`(Астра|вода).*(мера|цена)`: {"(" + has + " OR " + has + ")", "мер ера"},
+	} {
+		cond, params, err := grepCondition(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := strings.Count(want[0], "%d")
+		args := make([]any, n)
+		for i := range args {
+			args[i] = i
+		}
+		if got := fmt.Sprintf(want[0], args...) + " AND match(concat(who, ' ', text), {grep:String})"; cond != got {
+			t.Errorf("%q: %s, want %s", pattern, cond, got)
+		}
+		tokens := chArray(params["hay0_0"])
+		for token := range strings.FieldsSeq(want[1]) {
+			if !slices.Contains(tokens, token) {
+				t.Errorf("%q: no token %q in %q", pattern, token, tokens)
+			}
+		}
+	}
+}
+
+// TestKeepsBad: a line that is not JSON counts under --grep when it may hold a match, however it is escaped.
+func TestKeepsBad(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, line string
+		want          bool
+	}{
+		{`say "yes`, `{"text":"say \"YES`, true},
+		{"say\nyes", `{"text":"say\nYes`, true},
+		{`say (yes|no)`, `{"text":"say No`, true},
+		{`say (yes|no)`, `{"text":"say it`, false},
+		{`say (yes)?`, `{"text":"say it`, true},
+		{`task`, "{\"text\":\"TA\u017fK", true},
+		{`limit 50%`, `{"used":49.6`, true}, // the event has the number rounded and the word added
+		{`say.*50`, `{"used":49.6`, false},
+		{`.*`, `{`, true},
+	} {
+		f, err := newFilter(options{grep: tc.pattern})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.keepsBad([]byte(tc.line)); got != tc.want {
+			t.Errorf("%q over %q: %v, want %v", tc.pattern, tc.line, got, tc.want)
+		}
+	}
+}
+
 // TestLiveRawCondition asks the server the same: match alone and match after the prefilter answer with the same lines.
 func TestLiveRawCondition(t *testing.T) {
 	c := liveDB(t)
@@ -274,7 +368,7 @@ func TestLiveRawCondition(t *testing.T) {
 			t.Fatal(err)
 		}
 		var lines []string
-		for _, line := range g.lines(pattern, 40) {
+		for _, line := range g.rawLines(pattern, 40) {
 			long := strings.Repeat("ab, ", 2000) // the server searches long and short lines in different ways
 			lines = append(lines, line, long+line+long)
 		}
