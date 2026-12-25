@@ -5436,9 +5436,8 @@ func TestFindCallsAfterCommentContinuationThatBreaksParse(t *testing.T) {
 	}
 }
 
-// A script with a real syntax error and many continued comments costs a
-// bounded number of reparses, not one per continuation.
-func TestCommentContinuationRetryOnSyntaxErrorIsBounded(t *testing.T) {
+// A script with a real syntax error and many comments ending in a backslash is not reparsed for each of them.
+func TestCommentContinuationOnSyntaxErrorIsLinear(t *testing.T) {
 	// The work grows with the script and not with the square of it: allocations count it whatever the machine does.
 	work := func(continuations int) float64 {
 		src := strings.Repeat("zz 1 # c \\\nzz 2\n", continuations) + "if then fi\n"
@@ -5449,7 +5448,7 @@ func TestCommentContinuationRetryOnSyntaxErrorIsBounded(t *testing.T) {
 		})
 	}
 	const times = 8
-	short, long := work(2*commentRetryLimit), work(2*commentRetryLimit*times)
+	short, long := work(32), work(32*times)
 	if long > 2*times*short {
 		t.Fatalf("%v allocations for a script, %v for one %d times as long", short, long, times)
 	}

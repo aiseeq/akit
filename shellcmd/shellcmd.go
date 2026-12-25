@@ -534,13 +534,7 @@ func staticScriptSafe(file *syntax.File, src string, callsSafe bool) bool {
 	if staticArgManipulationText(src) && staticUnsafeArgManipulation(file, src) {
 		return false
 	}
-	unsafe := false
-	checkFunctions := strings.Contains(src, "(") || strings.Contains(src, "function")
-	checkAssignments := false
-	if (checkFunctions || checkAssignments) && staticUnsafeDeclaration(file, checkFunctions, checkAssignments) {
-		unsafe = true
-	}
-	if unsafe {
+	if (strings.Contains(src, "(") || strings.Contains(src, "function")) && definesFunction(file) {
 		return false
 	}
 	return callsSafe
@@ -795,16 +789,7 @@ func unsafeDeclarationWords(command string, args []*syntax.Word, src string) boo
 			}
 			continue
 		}
-		if lhs, _, hasEqual := strings.Cut(raw, "="); hasEqual {
-			if !literalPrefix(lhs) {
-				return true
-			}
-			if staticUnsafeVariable(lhs) {
-				return true
-			}
-			continue
-		}
-		if !literalWord(word, src) {
+		if strings.Contains(raw, "=") || !literalWord(word, src) {
 			return true
 		}
 	}
@@ -911,36 +896,15 @@ func sourceWord(word *syntax.Word, src string) string {
 	return src[start:end]
 }
 
-func literalPrefix(source string) bool {
-	name, _, ok := strings.Cut(source, "=")
-	if !ok || name == "" {
-		return false
-	}
-	name = strings.ReplaceAll(strings.ReplaceAll(name, "'", ""), `"`, "")
-	for i, r := range name {
-		if !(r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9' || r == '[' || r == ']' || r == '+') {
-			return false
-		}
-	}
-	return true
-}
-
-func staticUnsafeDeclaration(file *syntax.File, checkFunctions, checkAssignments bool) bool {
-	unsafe := false
+func definesFunction(file *syntax.File) bool {
+	found := false
 	syntax.Walk(file, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.FuncDecl:
-			if checkFunctions {
-				unsafe = true
-			}
-		case *syntax.Assign:
-			if checkAssignments && n.Name != nil && staticUnsafeVariable(n.Name.Value) {
-				unsafe = true
-			}
+		if _, ok := node.(*syntax.FuncDecl); ok {
+			found = true
 		}
-		return !unsafe
+		return !found
 	})
-	return unsafe
+	return found
 }
 
 func staticUnsafeCommandName(name string) bool {
@@ -1176,8 +1140,8 @@ func nestedBacktickOffset(offset int, spans [][2]int) bool {
 	return depth > 1
 }
 
-func continuedCommentLine(src string, start, end int) (slash, continuedAt, commentEnd int) {
-	slash, continuedAt = -1, -1
+func continuedCommentLine(src string, start, end int) (continuedAt, commentEnd int) {
+	continuedAt = -1
 	end = min(end, len(src))
 	commentEnd = end
 	for newline := start + 1; newline < end; newline++ {
@@ -1193,63 +1157,15 @@ func continuedCommentLine(src string, start, end int) (slash, continuedAt, comme
 			last--
 		}
 		if (slashEnd-last)%2 == 1 {
-			if slash < 0 {
-				slash, continuedAt = slashEnd, newline+1
+			if continuedAt < 0 {
+				continuedAt = newline + 1
 			}
 			continue
 		}
 		commentEnd = newline + 1
 		break
 	}
-	return slash, continuedAt, commentEnd
-}
-
-func commentContinuations(file *syntax.File, src string) []int {
-	nodes := collectCommentNodes(file)
-	var offsets []int
-	for _, comment := range nodes.comments {
-		start, end := int(comment.Pos().Offset()), int(comment.End().Offset())
-		if end < len(src) && end > 0 && src[end] == '\n' && src[end-1] == '\r' {
-			end++
-		}
-		if start < 0 || start >= len(src) {
-			continue
-		}
-		inBackquote := false
-		for _, span := range nodes.backquotes {
-			if start >= span[0] && start < span[1] {
-				inBackquote = true
-				break
-			}
-		}
-		if offsetInSpans(start, nodes.heredocs) {
-			continue
-		}
-		if inBackquote {
-			// End positions in backquotes omit removed escapes. Find the
-			// newline from the original comment start instead.
-			if !strings.HasSuffix(comment.Text, "\\\n") {
-				continue
-			}
-			newline := strings.IndexByte(src[start:], '\n')
-			if newline <= 0 {
-				continue
-			}
-			last := start + newline - 1
-			first := last
-			for first > start && src[first-1] == '\\' {
-				first--
-			}
-			if (last-first+1)%2 == 0 {
-				offsets = append(offsets, last)
-			}
-			continue
-		}
-		if slash, _, _ := continuedCommentLine(src, start, end); slash >= 0 {
-			offsets = append(offsets, slash)
-		}
-	}
-	return offsets
+	return continuedAt, commentEnd
 }
 
 func offsetInSpans(offset int, spans [][2]int) bool {
@@ -1276,7 +1192,7 @@ func preprocessedCommentCommands(file *syntax.File, src string) [][2]int {
 			if start < container[0] || start >= container[1] {
 				continue
 			}
-			_, continuedAt, end := continuedCommentLine(src, start, container[1])
+			continuedAt, end := continuedCommentLine(src, start, container[1])
 			if continuedAt >= 0 && continuedAt < end {
 				ignored = append(ignored, [2]int{continuedAt, end})
 			}
@@ -1441,120 +1357,31 @@ func restoreCarriageReturnParseError(pe syntax.ParseError, marker byte) syntax.P
 }
 
 func parseShellEncoded(src string) (*syntax.File, string, [][2]int, error) {
-	if !strings.Contains(src, "#") || !hasBackslashLineEnding(src) {
-		file, full, err := parseShellVariant(src, false)
-		return file, full, nil, err
+	originalFile, originalFull, err := parseShellVariant(src, false)
+	if err != nil || !strings.Contains(src, "#") || !hasBackslashLineEnding(src) {
+		return originalFile, originalFull, nil, err
 	}
-	originalFile, originalFull, originalErr := parseShellVariant(src, false)
 	working := src
-	retries := commentRetryLimit
 	for range strings.Count(src, "\\\n") + strings.Count(src, "\\\r\n") + 1 {
-		file, parsedFull, err := parseShellVariant(working, true)
+		file, full, err := parseShellVariant(working, true)
 		if err != nil {
-			recovered, ok := retryCommentContinuation(working, &retries)
-			if !ok {
-				return originalFile, originalFull, nil, originalErr
-			}
-			working = recovered
-			continue
+			return file, full, nil, err
 		}
-		offsets := commentContinuations(file, working)
-		if len(offsets) == 0 {
-			ignored := preprocessedCommentCommands(file, working)
-			if joined := commentOutLines(working, ignored); joined != working {
-				// A here-document opened on a joined line takes the lines below it.
-				_, _, err := parseShellVariant(joined, true)
-				if err == nil {
-					working = joined
-					continue
-				}
-				if heredocInSpans(file, ignored) {
-					return nil, src, nil, err
-				}
+		ignored := preprocessedCommentCommands(file, working)
+		if joined := commentOutLines(working, ignored); joined != working {
+			// A here-document opened on a joined line takes the lines below it.
+			_, _, err := parseShellVariant(joined, true)
+			if err == nil {
+				working = joined
+				continue
 			}
-			return file, parsedFull, ignored, nil
-		}
-		data := []byte(working)
-		for _, offset := range offsets {
-			if offset >= 0 && offset < len(data) {
-				data[offset] = ' '
+			if heredocInSpans(file, ignored) {
+				return nil, src, nil, err
 			}
 		}
-		working = string(data)
+		return file, full, ignored, nil
 	}
-	return originalFile, originalFull, nil, originalErr
-}
-
-// commentRetryLimit bounds the reparses spent on a script that fails to
-// parse: each one blanks a single backslash, so a large script with a real
-// syntax error and many line continuations costs a few parses, not one per
-// continuation.
-const commentRetryLimit = 16
-
-// retryCommentContinuation blanks one backslash that ends a line after a #
-// on the same line, when the reparse succeeds and puts the backslash inside a
-// comment: bash ends a comment at the newline, the parser continues it.
-func retryCommentContinuation(src string, budget *int) (string, bool) {
-	for _, pos := range commentBackslashCandidates(src) {
-		if *budget <= 0 {
-			break
-		}
-		*budget--
-		data := []byte(src)
-		data[pos] = ' '
-		candidate := string(data)
-		// A failed reparse only means this backslash is not the cause.
-		if file, _, err := parseShellVariant(candidate, true); err == nil && insideComment(file, pos) {
-			return candidate, true
-		}
-	}
-	return "", false
-}
-
-// commentBackslashCandidates lists the backslashes of runs that end a line
-// after a # on the same line, each leaving an odd number of backslashes from
-// it to the newline: one continues the line at the top level, and inside
-// backquotes \\ becomes \, so an even run continues it there.
-func commentBackslashCandidates(src string) []int {
-	var candidates []int
-	for start := 0; start < len(src); {
-		slash := strings.IndexByte(src[start:], '\\')
-		if slash < 0 {
-			break
-		}
-		slash += start
-		end := slash
-		for end < len(src) && src[end] == '\\' {
-			end++
-		}
-		start = end
-		newline := end
-		if newline < len(src) && src[newline] == '\r' {
-			newline++
-		}
-		if newline >= len(src) || src[newline] != '\n' {
-			continue
-		}
-		lineStart := strings.LastIndexByte(src[:slash], '\n') + 1
-		if !strings.Contains(src[lineStart:slash], "#") {
-			continue
-		}
-		for pos := slash; pos < end; pos++ {
-			if (end-pos)%2 == 1 {
-				candidates = append(candidates, pos)
-			}
-		}
-	}
-	return candidates
-}
-
-func insideComment(file *syntax.File, offset int) bool {
-	for _, comment := range collectCommentNodes(file).comments {
-		if int(comment.Pos().Offset()) <= offset && offset < int(comment.End().Offset()) {
-			return true
-		}
-	}
-	return false
+	return originalFile, originalFull, nil, nil
 }
 
 func parseShellVariant(src string, keepComments bool) (file *syntax.File, full string, err error) {
