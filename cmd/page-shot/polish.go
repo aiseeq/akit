@@ -86,9 +86,9 @@ func recordPolish(page, faults, by string) error {
 		return err
 	}
 	if cleanPolishes(string(data)+row, page) >= skipAfter {
-		fmt.Printf("%d выдач подряд без косяков: следующую выдачу этой страницы можно дать без полировки\n", skipAfter)
+		fmt.Fprintf(&stdout, "%d выдач подряд без косяков: следующую выдачу этой страницы можно дать без полировки\n", skipAfter)
 	} else {
-		fmt.Println("полировать и следующую выдачу")
+		fmt.Fprintln(&stdout, "полировать и следующую выдачу")
 	}
 	return nil
 }

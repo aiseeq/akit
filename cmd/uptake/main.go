@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/secretmask"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/akit/v2/timearg"
@@ -1383,32 +1384,38 @@ Writes report.md and TSV tables (counts, examples, errors, repeats, ...) to DIR.
 Exit: 0 written, 1 read/write error, 2 usage error.
 `
 
-func main() {
+// stdout is the output of the run.
+var stdout cliout.Writer
+
+func main() { os.Exit(stdout.Exit("uptake", runMain(), 1)) }
+
+func runMain() int {
 	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(&stdout, usage)
+		return 0
 	}
 	args, err := parseUptakeArgs(os.Args[1:], time.Now())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "uptake:", err, "(uptake -h for usage)")
-		os.Exit(2)
+		return 2
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "uptake: home directory:", err)
-		os.Exit(1)
+		return 1
 	}
 	u := newRun(args.since, args.until, args.seed, args.out, home)
 	db, err := transcriptdb.NewFromEnv()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "uptake: transcript database:", err)
-		os.Exit(1)
+		return 1
 	}
 	u.transcriptDB = db.WithTool("uptake")
 	if err := u.runUptake(args.since, args.until); err != nil {
 		fmt.Fprintln(os.Stderr, "uptake:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // uptakeArgs — разобранные аргументы командной строки.
@@ -1510,18 +1517,18 @@ func (u *run) runUptake(since, until time.Time) error {
 	if err := u.writeTables(); err != nil {
 		return fmt.Errorf("write report: %w", err)
 	}
-	fmt.Printf("Окно: %s — %s (%s)\nТранскриптов: %d\n", since.In(time.Local).Format("2006-01-02 15:04 MST"), until.In(time.Local).Format("2006-01-02 15:04 MST"), time.Local, len(sources)+u.databaseFiles)
+	fmt.Fprintf(&stdout, "Окно: %s — %s (%s)\nТранскриптов: %d\n", since.In(time.Local).Format("2006-01-02 15:04 MST"), until.In(time.Local).Format("2006-01-02 15:04 MST"), time.Local, len(sources)+u.databaseFiles)
 	if u.databaseFiles > 0 {
-		fmt.Printf("Транскриптов из ClickHouse: %d\n", u.databaseFiles)
+		fmt.Fprintf(&stdout, "Транскриптов из ClickHouse: %d\n", u.databaseFiles)
 	}
 	if len(u.skippedDatabaseFiles) > 0 {
-		fmt.Printf("Пропущено транскриптов из ClickHouse: %d\n", len(u.skippedDatabaseFiles))
+		fmt.Fprintf(&stdout, "Пропущено транскриптов из ClickHouse: %d\n", len(u.skippedDatabaseFiles))
 	}
-	fmt.Printf("Отчёт: %s\n", filepath.Join(u.outputDir, "report.md"))
+	fmt.Fprintf(&stdout, "Отчёт: %s\n", filepath.Join(u.outputDir, "report.md"))
 	if u.unreadFiles > 0 || u.badLines > 0 || len(u.hookReadErrors) > 0 || u.hookBadLines > 0 {
 		unread := u.unreadFiles + len(u.hookReadErrors)
 		bad := u.badLines + u.hookBadLines
-		fmt.Printf("Не прочитано файлов: %d; повреждённых строк: %d\n", unread, bad)
+		fmt.Fprintf(&stdout, "Не прочитано файлов: %d; повреждённых строк: %d\n", unread, bad)
 		return fmt.Errorf("incomplete input: %d unread files, %d damaged lines", unread, bad)
 	}
 	return nil

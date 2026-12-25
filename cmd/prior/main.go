@@ -2,7 +2,7 @@
 // Программы разбора (inventory, daydigest) зовутся внешними по путям в ~/.claude/improve/bin: их код живёт в своём
 // репозитории.
 //
-// Коды выхода: 0 — поиск прошёл (найдено или нет — в выводе), 2 — ошибка вызова.
+// Коды выхода: 0 — поиск прошёл (найдено или нет — в выводе), 2 — ошибка вызова или записи ответа.
 package main
 
 import (
@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `prior — поиск по инструкциям, механизмам, артефактам, памяти, пробам и репликам.
@@ -54,7 +55,7 @@ usage: prior [--full] <слово> [слово…] - слова темы, люб
 
 Транскрипты prior ищет в базе загрузчика (как tl): база сбоит — файлы, с предупреждением в stderr; на машине без
 базы (нет состояния загрузчика и сервер не отвечает) — файлы молча; TL_BACKEND=files — только файлы.
-Exit: 0 поиск выполнен или справка напечатана; 2 ошибка аргументов, подготовки поиска или записи справки JSON.
+Exit: 0 поиск выполнен или справка напечатана; 2 ошибка аргументов, подготовки поиска или записи ответа.
 Для профиля CPU: PRIOR_CPUPROFILE=<файл> prior <слова…>.
 `
 
@@ -69,14 +70,9 @@ var machineHelp = func() clihelp.Help {
 	return help
 }()
 
-func main() {
-	code := runMain()
-	if code != 0 {
-		os.Exit(code)
-	}
-}
+func main() { cliout.Run("prior", exitUsage, runMain) }
 
-func runMain() (code int) {
+func runMain(stdout io.Writer) int {
 	if profile := os.Getenv("PRIOR_CPUPROFILE"); profile != "" {
 		f, err := os.Create(profile)
 		if err != nil {
@@ -97,11 +93,11 @@ func runMain() (code int) {
 	}
 	words, full, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "prior: write help: %v\n", err)
 			return exitUsage
 		}
@@ -125,7 +121,7 @@ func runMain() (code int) {
 		q.show = fullLimits
 	}
 	activePriorDB = priorBackend(home, os.Stderr)
-	run(q, home, os.Stdout)
+	run(q, home, stdout)
 	return 0
 }
 
@@ -393,12 +389,7 @@ func run(q query, home string, w io.Writer) {
 			answer = reply(q, home, s)
 		}
 	}
-	if _, err := hints.WriteTo(w); err != nil {
-		fmt.Fprintf(os.Stderr, "prior: write hints: %v\n", err)
-	}
-	if _, err := io.WriteString(w, answer); err != nil {
-		fmt.Fprintf(os.Stderr, "prior: write answer: %v\n", err)
-	}
+	fmt.Fprint(w, hints.String(), answer) // a failed write is told by cliout
 }
 
 // reply — разделы ответа и строка о том, где взять остаток. В кратком ответе реплики стоят вторыми: вывод часто режут

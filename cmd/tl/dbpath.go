@@ -206,6 +206,10 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.json {
+		// stdout is for programs, so what the listing says of the hidden roles in its summary goes to stderr
+		if note := strings.TrimPrefix(res.raw.notes()+res.raw.problem(), "; "); note != "" {
+			fmt.Fprintln(stderr, "tl: "+note)
+		}
 		return d.writeRawJSON(rawRefsForHits(listedHits(res.hits, opts), d.files), stdout, stderr)
 	}
 	if opts.usage {
@@ -1858,6 +1862,7 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 	q := chQuery{Name: "raw-json", Table: table, SQL: rawJSONSQL, Settings: rawSettings}
 	badJSON := 0
 	rows, written := 0, 0
+	var writeErr error
 	err := d.c.EachTSV(d.ctx, q, func(row []string) error {
 		rows++
 		if len(row) != 3 {
@@ -1875,12 +1880,16 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 			}
 			return fmt.Errorf("mask raw JSON line %d: %w", line, err)
 		}
-		if _, err := fmt.Fprintln(stdout, masked); err != nil {
-			return fmt.Errorf("write raw JSON line: %w", err)
+		if _, writeErr = fmt.Fprintln(stdout, masked); writeErr != nil {
+			return fmt.Errorf("write raw JSON line: %w", writeErr)
 		}
 		written++
 		return nil
 	})
+	if writeErr != nil { // not a refusal of the database
+		fmt.Fprintf(stderr, "tl: write output: %v\n", writeErr)
+		return exitRead, nil
+	}
 	if err != nil {
 		if written > 0 && errors.Is(err, context.DeadlineExceeded) {
 			fmt.Fprintln(stderr, "tl: JSON output is incomplete: deadline exceeded; narrow the request with --since or --max")

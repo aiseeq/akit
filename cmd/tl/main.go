@@ -24,6 +24,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/buildversion"
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/timearg"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
@@ -57,7 +58,8 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 Unparsable line counts include only lines retained for parsing.
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
                 masked like all output (see Masking)
-  --json        with --raw: print each matching jsonl line as JSON
+  --json        with --raw: print each matching jsonl line as JSON; the lines only in
+                hidden roles are counted on stderr
   --around N    with --grep: N characters of text on each side of every match, not the
                 start of the event; near matches share a piece, "…(+K)…" stands for K
                 characters left out. An event without a match in its text (-C) keeps --width
@@ -221,7 +223,7 @@ var machineHelp = func() clihelp.Help {
 }()
 
 func main() {
-	os.Exit(start(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
+	cliout.Run("tl", exitRead, func(stdout io.Writer) int { return start(os.Args[1:], time.Now(), stdout, os.Stderr) })
 }
 
 // start parses the arguments and runs tl. What it prints itself is masked like the output of run: an
