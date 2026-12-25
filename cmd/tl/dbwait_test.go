@@ -1054,10 +1054,10 @@ func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
 }
 
 func TestDBWaitAnswers(t *testing.T) {
-	e, files, _ := waitCorpus(t)
 	local := time.Local
-	time.Local = time.FixedZone("CET", 3600) // before the server starts: its goroutines read the zone with the clock
+	time.Local = time.FixedZone("CET", 3600) // of the names of the rollouts; set before the server starts: its goroutines read the zone with the clock
 	t.Cleanup(func() { time.Local = local })
+	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, &e, files)
 	answers := map[string]bool{}
 	data, err := os.ReadFile("testdata/waits.json")
@@ -1617,6 +1617,9 @@ func TestDBWaitAdmission(t *testing.T) {
 
 // The call run under the queue searches only what its caller could not.
 func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("CET", 3600) // of the names of the rollouts; set before the server starts: its goroutines read the zone with the clock
+	t.Cleanup(func() { time.Local = local })
 	e, files, keep := waitCorpus(t)
 	ch := newWaitCH(t, files)
 	srv := e.serve(t, ch)

@@ -166,32 +166,19 @@ func TestStdinDirectoryRejectedBeforeRun(t *testing.T) {
 func TestStderrCaptureUnlinkedWhileCommandRuns(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	opts := options{command: []string{"sh", "-c", "sleep 0.3"}, runs: 1, okExit: map[int]bool{0: true}}
-	done := make(chan error, 1)
-	go func() {
-		res, _, err := runCommand(opts, nil)
-		cleanupResult(res)
-		done <- err
-	}()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
-				t.Fatalf("temporary stderr entry remained: %v, %v", entries, err)
-			}
-			return
-		default:
-			if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
-				t.Fatalf("temporary stderr entry remained while running: %v, %v", entries, err)
-			}
-			time.Sleep(time.Millisecond)
-		}
+	// the command looks itself: from outside the entry is seen between its creation and its removal
+	opts := options{command: []string{"sh", "-c", `ls -A "$TMPDIR" >&2`}, runs: 1, okExit: map[int]bool{0: true}}
+	res, _, err := runCommand(opts, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("command did not finish")
+	defer cleanupResult(res)
+	if found, err := stderrContains(res.stderrFile, []byte("timeit-stderr")); err != nil || found {
+		t.Fatalf("the command sees the capture of its stderr: %v, %v", found, err)
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary stderr entry remained: %v, %v", entries, err)
+	}
 }
 
 func TestBackgroundChildDoesNotHoldOutputPipes(t *testing.T) {

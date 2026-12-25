@@ -12,6 +12,7 @@ import (
 )
 
 func TestTaskSourceLaunchAndValidation(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".tk-next-source")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s' '[{\"key\":\"K1\",\"title\":\"one\\nline\",\"status\":\"open\",\"prio\":\"HIGH\",\"url\":\"https://example.test\",\"extra\":1},{\"key\":\"bad\",\"title\":\"bad\",\"prio\":\"WRONG\"}]'\nprintf '%s' \"$1\" > \"$TMPDIR/source-arg\"\n"), 0o700); err != nil {

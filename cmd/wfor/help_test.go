@@ -31,12 +31,12 @@ func TestMachineHelp(t *testing.T) {
 		if f == "-h" || f == "--help" || f == "--help-json" {
 			return a
 		}
-		return append(a, "idle")
+		return append(a, "file", "x")
 	}, func(f string) []string {
 		if f == "-h" || f == "--help" || f == "--help-json" {
 			return []string{f}
 		}
-		return []string{f, "idle"}
+		return []string{f, "file", "x"}
 	}, func(a []string) error {
 		_, e := parseArgs(a, time.Now)
 		if errors.Is(e, errHelp) || errors.Is(e, errHelpJSON) {

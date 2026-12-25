@@ -3658,7 +3658,7 @@ func TestRunMainUntilExactTimeAfterWordKeepsExistingDeadline(t *testing.T) {
 		t.Fatalf("ls --json: code=%d out=%q err=%q", code, jsonOut.String(), jsonErr.String())
 	}
 	var rows []taskJSON
-	if err := json.Unmarshal(jsonOut.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Due != "2026-11-13T00:00:00+01:00" || lastStderrLine(errout.String()) != "" {
+	if err := json.Unmarshal(jsonOut.Bytes(), &rows); err != nil || len(rows) != 1 || rows[0].Due != time.Date(2026, 11, 13, 0, 0, 0, 0, time.Local).Format(time.RFC3339) || lastStderrLine(errout.String()) != "" {
 		t.Fatalf("exact time after word changed: rows=%#v stderr=%q err=%v", rows, errout.String(), err)
 	}
 }

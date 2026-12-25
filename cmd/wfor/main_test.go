@@ -538,7 +538,10 @@ func TestIdleAtTheDeadline(t *testing.T) {
 		"leaves":  `trap 'kill $p; echo context canceled; echo DONE >>` + log + `; exit 1' TERM; echo waiting: load 9; sleep 60 & p=$!; wait`,
 		"ignores": `trap 'echo DONE >>` + log + `' TERM; echo waiting: load 9; while :; do sleep 0.05; done`,
 	} {
-		if err := errors.Join(os.WriteFile(log, []byte("start\n"), 0o600), os.WriteFile(graft, []byte("#!/bin/sh\n"+script+"\n"), 0o755)); err != nil {
+		syscall.ForkLock.RLock() // a command that a parallel test starts meanwhile would hold the script open for writing
+		err := errors.Join(os.WriteFile(log, []byte("start\n"), 0o600), os.WriteFile(graft, []byte("#!/bin/sh\n"+script+"\n"), 0o755))
+		syscall.ForkLock.RUnlock()
+		if err != nil {
 			t.Fatal(err)
 		}
 		line, err := newLineCond("DONE", log, false, 0)
