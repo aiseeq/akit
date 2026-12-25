@@ -81,9 +81,9 @@ func TestContextAnchorGroups(t *testing.T) {
 		{"see https://x", anchorURL},
 		{"Authorization: x", anchorHeader},
 		{`/usr/bin/curl -u a:b`, anchorCurl},
-		{`"a\nsudo -S ls"`, anchorTool},
-		{"mysqldump -px", anchorTool},
-		{"gh auth login", anchorTool},
+		{`"a\nsudo -S ls"`, anchorSudo},
+		{"mysqldump -px", anchorMysql},
+		{"gh auth login", anchorGh},
 	} {
 		if got := contextAnchorGroups(tc.text); got != tc.want {
 			t.Errorf("%q: groups %b, want %b", tc.text, got, tc.want)
@@ -768,7 +768,8 @@ func TestEnglishLabelsDoNotSuppressMainNameMatches(t *testing.T) {
 		if strings.Contains(got, secret) || found["password"] == 0 {
 			t.Errorf("English candidate suppressed main name match: %q -> %q, counts %v", input, got, found)
 		}
-		groups, russianStarts, _ := contextAnchorScan(input)
+		scan := scanText(input)
+		groups, russianStarts := scan.groups, scan.russianStarts
 		mainPath := &masking{found: make(map[string]int)}
 		withoutEnglish := maskContext(input, mainPath, groups&^anchorEnCandidate, russianStarts, nil)
 		if strings.Contains(withoutEnglish, secret) || mainPath.found["password"] == 0 {

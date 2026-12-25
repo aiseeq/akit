@@ -47,7 +47,8 @@ func newPlaceholders(value, kept rune) *placeholders {
 // placeholdersFor picks separators text does not hold; nil when it holds every
 // private-use rune of the basic plane but one.
 func placeholdersFor(text string) *placeholders {
-	if !strings.ContainsRune(text, '') && !strings.ContainsRune(text, '') {
+	// Every private-use rune up to U+EFFF starts with the byte 0xEE, which plain text does not have.
+	if strings.IndexByte(text, 0xEE) < 0 || !strings.ContainsRune(text, '') && !strings.ContainsRune(text, '') {
 		return defaultPlaceholders()
 	}
 	var free []rune
@@ -116,6 +117,9 @@ func (t *Tagger) Tag(value string) string {
 
 // holdsPlaceholder reports whether s may hold a placeholder of this call.
 func (m *masking) holdsPlaceholder(s string) bool {
+	if len(m.values) == 0 && len(m.kept) == 0 {
+		return false
+	}
 	return strings.Contains(s, m.ph.value) || strings.Contains(s, m.ph.kept)
 }
 
