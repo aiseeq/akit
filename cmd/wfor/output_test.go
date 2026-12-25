@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aiseeq/akit/v2/internal/cliouttest"
@@ -16,4 +18,20 @@ func TestAnswerNotWritten(t *testing.T) {
 		c.Name, c.Failed = "wfor", exitUsage
 		cliouttest.Check(t, c)
 	}
+}
+
+// The write of the answer into a pipe nobody reads ends wfor at once: the commands have ended before it.
+func TestCommandsEndBeforeTheAnswer(t *testing.T) {
+	var pid string
+	cliouttest.Check(t, cliouttest.Command{
+		Name: "wfor", Failed: exitUsage,
+		Args: []string{"ok", "echo $$ >pid; sleep 60", "file", "pid", "--any", "--every", "10ms"},
+		Setup: func(home string) {
+			pid = filepath.Join(home, "pid")
+			if err := os.RemoveAll(pid); err != nil {
+				t.Fatal(err)
+			}
+		},
+	})
+	assertEnded(t, pid)
 }
