@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"io/fs"
 	"maps"
@@ -102,7 +103,7 @@ type goneCond struct {
 
 func (c *goneCond) check(context.Context) (bool, error) {
 	st, err := os.Lstat(c.path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) { // ENOTDIR: a file has taken the place of the directory
 		c.gone = true
 		return true, nil
 	}
@@ -125,23 +126,22 @@ func (c *goneCond) state() string {
 // lineCond — в файле есть строка по регулярному выражению. Файл читается с места прошлой проверки; заменён (mv,
 // перезапись на месте) — читается сначала. Недописанная последняя строка тоже проверяется.
 type lineCond struct {
-	re        *regexp.Regexp
-	path      string
-	literal   string
-	literalRE bool
-	off       int64       // сколько байт файла уже прочитано целыми строками
-	eventOff  int64       // сколько байт уже проверено на перевод строки между тиками
-	tailOff   int64       // сколько байт неполной строки проверено на literal RE между тиками
-	file      os.FileInfo // прочитанный файл: другой inode — файл заменён
-	head      []byte      // начало прочитанного и
-	edge      []byte      // байты перед off: не совпали — файл перезаписан на месте
-	lines     int         // номер последней целой строки
-	tail      []byte      // недописанная последняя строка
-	last      string      // короткая последняя непустая строка — для ответа
-	hit       string
-	hitLine   int
-	absent    bool
-	skipped   bool // начато с --new или --after: повтор вызова должен продолжить с той же строки
+	re      *regexp.Regexp
+	path    string
+	off     int64        // сколько байт файла уже прочитано целыми строками
+	file    os.FileInfo  // прочитанный файл: другой inode — файл заменён
+	settled bool         // время файла при чтении было давним: следующая запись его сменит
+	sum     maphash.Hash // прочитанные целые строки, пока их не больше verifyLen; дальше сверяются только
+	head    []byte       // начало прочитанного и
+	edge    []byte       // байты перед off
+	lines   int          // номер последней целой строки
+	tail    []byte       // недописанная последняя строка
+	matched bool         // tail уже сверен с выражением
+	last    string       // короткая последняя непустая строка — для ответа
+	hit     string
+	hitLine int
+	absent  bool
+	skipped bool // начато с --new или --after: повтор вызова должен продолжить с той же строки
 	// partial — с --new файл кончался неполной строкой: она начата до старта и не в счёт, пока не кончится
 	partial bool
 }
@@ -856,6 +856,13 @@ func closeAfterWatcher(done <-chan struct{}, closeFDs func()) {
 // markLen — сколько байт начала и края прочитанного сверяется, чтобы узнать перезапись на месте.
 const markLen = 64
 
+// verifyLen — до этого размера прочитанное сверяется целиком: файл состояния переписывают на месте той же длины, с тем
+// же началом и концом. Больший файл — журнал, у него сверяются только начало и край.
+const verifyLen = 256 << 10
+
+// mtimeGrain — две записи ближе этого могут оставить файлу одно время.
+const mtimeGrain = 2 * time.Second
+
 // newLineCond — условие line. onlyNew (--new): прежнее содержимое файла не в счёт, только дописанное после старта;
 // after > 0 (--after N): не в счёт первые N строк — так повтор вызова продолжает с места прошлого.
 func newLineCond(expr, path string, onlyNew bool, after int) (*lineCond, error) {
@@ -863,8 +870,7 @@ func newLineCond(expr, path string, onlyNew bool, after int) (*lineCond, error) 
 	if err != nil {
 		return nil, fmt.Errorf("line %q: %w", expr, err)
 	}
-	literal, complete := re.LiteralPrefix()
-	c := &lineCond{re: re, path: path, literal: literal, literalRE: complete && literal != ""}
+	c := &lineCond{re: re, path: path}
 	if onlyNew || after > 0 {
 		c.skipped = true
 		if err := c.skipLines(onlyNew, after); err != nil {
@@ -874,27 +880,43 @@ func newLineCond(expr, path string, onlyNew bool, after int) (*lineCond, error) 
 	return c, nil
 }
 
+// open does not wait for a writer of a pipe and refuses what cannot be read again from its start.
+func (c *lineCond) open() (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(c.path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", c, err)
+	}
+	st, err := f.Stat()
+	if err == nil && !st.Mode().IsRegular() && !st.IsDir() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%s: %w", c, err)
+	}
+	return f, st, nil
+}
+
 // skipLines пропускает все целые строки файла (all) или первые n; неполная последняя строка, которую они
-// покрывают, пропускается целиком, когда допишется.
+// покрывают, пропускается целиком, когда допишется. В файле меньше n строк — это уже другой файл: он в счёт весь.
 func (c *lineCond) skipLines(all bool, n int) error {
-	f, err := os.Open(c.path)
+	f, st, err := c.open()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", c, err)
+		return err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("%s: %w", c, err)
-	}
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return fmt.Errorf("%s: %w", c, err)
 	}
 	end := bytes.LastIndexByte(data, '\n') + 1
-	lines := bytes.Count(data[:end], []byte("\n"))
+	lines, begun := bytes.Count(data[:end], []byte("\n")), end < len(data)
+	if !all && n > lines && (n > lines+1 || !begun) {
+		return nil
+	}
 	if !all && n < lines {
 		end = 0
 		for range n {
@@ -903,10 +925,10 @@ func (c *lineCond) skipLines(all bool, n int) error {
 		lines = n
 	}
 	c.file, c.lines = st, lines
-	c.partial = end < len(data) && (all || n > lines)
+	if c.partial = begun && (all || n > lines); c.partial {
+		c.tail = bytes.Clone(data[end:])
+	}
 	c.consumed(data[:end])
-	c.eventOff = max(c.eventOff, c.off)
-	c.tailOff = c.off
 	// последняя строка пропущенного — в ответ по таймауту, пока не дописано новое
 	for line := range bytes.Lines(data[:end]) {
 		if s := shortBytes(line); s != "" {
@@ -916,7 +938,7 @@ func (c *lineCond) skipLines(all bool, n int) error {
 	return nil
 }
 
-// consumed — прочитаны целые строки chunk: off вперёд, метки начала и края — по ним.
+// consumed — прочитаны целые строки chunk: off вперёд, метки прочитанного — по ним.
 func (c *lineCond) consumed(chunk []byte) {
 	if len(chunk) == 0 {
 		return
@@ -926,19 +948,33 @@ func (c *lineCond) consumed(chunk []byte) {
 	}
 	c.off += int64(len(chunk))
 	c.edge = bytes.Clone(chunk[max(0, len(chunk)-markLen):])
+	if c.off <= verifyLen {
+		_, _ = c.sum.Write(chunk) // never fails
+	}
 }
 
-// replaced — файл уже не тот, что читали: другой inode, короче прочитанного или другие байты начала и края.
+// replaced — файл уже не тот, что читали: другой inode, короче прочитанного или прочитанное в нём другое.
 func (c *lineCond) replaced(f *os.File, st os.FileInfo) (bool, error) {
-	if c.file != nil && !os.SameFile(c.file, st) || st.Size() < c.off || st.Size() < c.eventOff {
+	if c.file != nil && !os.SameFile(c.file, st) || st.Size() < c.off {
 		return true, nil
+	}
+	if c.off <= verifyLen {
+		var now maphash.Hash
+		now.SetSeed(c.sum.Seed())
+		n, err := io.Copy(&now, io.NewSectionReader(f, 0, c.off))
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", c, err)
+		}
+		return n < c.off || now.Sum64() != c.sum.Sum64(), nil
 	}
 	for _, m := range []struct {
 		at   int64
 		want []byte
 	}{{0, c.head}, {c.off - int64(len(c.edge)), c.edge}} {
 		got := make([]byte, len(m.want))
-		if _, err := f.ReadAt(got, m.at); err != nil {
+		if _, err := f.ReadAt(got, m.at); errors.Is(err, io.EOF) { // cut since the Stat
+			return true, nil
+		} else if err != nil {
 			return false, fmt.Errorf("%s: %w", c, err)
 		}
 		if !bytes.Equal(got, m.want) {
@@ -948,7 +984,7 @@ func (c *lineCond) replaced(f *os.File, st os.FileInfo) (bool, error) {
 	return false, nil
 }
 
-func (c *lineCond) check(ctx context.Context) (bool, error) {
+func (c *lineCond) check(context.Context) (bool, error) {
 	st, err := os.Stat(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		c.absent = true
@@ -957,12 +993,19 @@ func (c *lineCond) check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
-	// eventOff за off — читан незаконченный хвост: его могли срезать с прежним mtime
-	if c.file != nil && c.eventOff <= c.off && st.Size() == c.off && os.SameFile(c.file, st) && c.file.Size() == st.Size() && c.file.ModTime().Equal(st.ModTime()) {
+	if c.unchanged(st) {
 		c.absent = false
 		return false, nil
 	}
 	return c.checkContent(true)
+}
+
+// unchanged — всё, что есть в файле, уже прочитано и сверено. Прочитанное длиннее прежнего размера — файл дописали
+// между его Stat и чтением: дописанное могли срезать с прежним временем.
+func (c *lineCond) unchanged(st os.FileInfo) bool {
+	return c.settled && os.SameFile(c.file, st) && c.file.ModTime().Equal(st.ModTime()) &&
+		c.file.Size() == st.Size() && st.Size() == c.off+int64(len(c.tail)) &&
+		(len(c.tail) == 0 || c.partial || c.matched)
 }
 
 func (c *lineCond) checkEvent() (bool, error) {
@@ -970,153 +1013,60 @@ func (c *lineCond) checkEvent() (bool, error) {
 }
 
 func (c *lineCond) checkContent(allowIncomplete bool) (bool, error) {
-	f, err := os.Open(c.path)
+	f, st, err := c.open()
 	if errors.Is(err, fs.ErrNotExist) {
 		c.absent = true
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
+		return false, err
 	}
 	defer f.Close()
 	c.absent = false
-	st, err := f.Stat()
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
 	replaced, err := c.replaced(f, st)
 	if err != nil {
 		return false, err
 	}
 	if replaced {
-		c.off, c.eventOff, c.tailOff, c.lines, c.tail, c.head, c.edge, c.partial = 0, 0, 0, 0, nil, nil, nil, false
+		c.off, c.lines, c.head, c.edge, c.tail, c.last, c.partial = 0, 0, nil, nil, nil, "", false
+		c.sum.Reset()
 	}
-	c.file = st
-	if len(c.tail) > 0 {
-		previous := make([]byte, len(c.tail))
-		n, readErr := f.ReadAt(previous, c.off)
-		if readErr != nil && readErr != io.EOF {
-			return false, fmt.Errorf("%s: %w", c, readErr)
-		}
-		if n != len(c.tail) || !bytes.Equal(previous, c.tail) {
-			c.tailOff = c.off
-			c.tail = nil
-		}
-	}
-	return c.scanContent(f, allowIncomplete)
-}
-
-func (c *lineCond) scanContent(f *os.File, allowIncomplete bool) (bool, error) {
-	scanAt := max(c.eventOff, c.off)
-	if _, err := f.Seek(scanAt, io.SeekStart); err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	newData, err := io.ReadAll(f)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	c.eventOff = scanAt + int64(len(newData))
-	if !bytes.Contains(newData, []byte{'\n'}) {
-		return c.checkIncomplete(f, allowIncomplete)
-	}
-	startOff := c.off
-	if _, err := f.Seek(startOff, io.SeekStart); err != nil {
+	c.file, c.settled = st, time.Since(st.ModTime()) > mtimeGrain
+	if _, err := f.Seek(c.off, io.SeekStart); err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", c, err)
 	}
+	return c.scan(data, allowIncomplete), nil
+}
+
+// scan ищет в data — всём, что в файле после off.
+func (c *lineCond) scan(data []byte, allowIncomplete bool) bool {
+	if !bytes.HasPrefix(data, c.tail) {
+		c.partial = false // начатую до старта строку срезали, на её месте новая
+	}
 	end := bytes.LastIndexByte(data, '\n') + 1
-	first := c.partial
 	for line := range bytes.Lines(data[:end]) {
 		c.lines++
-		if first {
-			first, c.partial = false, false
+		if c.partial {
+			c.partial = false
 			continue
 		}
 		if c.match(bytes.TrimRight(line, "\r\n"), c.lines) {
-			return true, nil
+			return true
 		}
 	}
 	c.consumed(data[:end])
-	c.tail = data[end:]
-	c.eventOff = max(c.eventOff, startOff+int64(len(data)))
-	c.tailOff = c.off
-	if allowIncomplete && len(c.tail) > 0 && !c.partial {
-		if c.literalRE {
-			return c.matchLiteralTail(f, c.eventOff)
-		}
-		return c.match(c.tail, c.lines+1), nil
+	if end > 0 || !bytes.Equal(data, c.tail) {
+		c.tail, c.matched = bytes.Clone(data[end:]), false
 	}
-	return false, nil
-}
-
-func (c *lineCond) checkIncomplete(f *os.File, allow bool) (bool, error) {
-	if !allow || c.partial {
-		if c.partial {
-			c.tailOff = c.eventOff
-		}
-		return false, nil
+	if !allowIncomplete || c.partial || c.matched || len(c.tail) == 0 {
+		return false
 	}
-	if c.literalRE {
-		return c.matchLiteralTail(f, c.eventOff)
-	}
-	if _, err := f.Seek(c.off, io.SeekStart); err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	c.tail = data
-	return len(c.tail) > 0 && c.match(c.tail, c.lines+1), nil
-}
-
-func (c *lineCond) matchLiteralTail(f *os.File, end int64) (bool, error) {
-	stateLen := min(int64(4096), max(int64(0), end-c.off))
-	if stateLen > 0 {
-		state := make([]byte, int(stateLen))
-		n, err := f.ReadAt(state, c.off)
-		if err != nil && err != io.EOF {
-			return false, fmt.Errorf("%s: %w", c, err)
-		}
-		if n > 0 {
-			c.last = shortBytes(state[:n])
-		}
-	}
-	start := min(max(c.off, c.tailOff-int64(len(c.literal))+1), end)
-	data := make([]byte, end-start)
-	if len(data) > 0 {
-		n, err := f.ReadAt(data, start)
-		if err != nil && err != io.EOF {
-			return false, fmt.Errorf("%s: %w", c, err)
-		}
-		data = data[:n]
-	}
-	fullTail := make([]byte, max(int64(0), end-c.off))
-	if len(fullTail) > 0 {
-		n, err := f.ReadAt(fullTail, c.off)
-		if err != nil && err != io.EOF {
-			return false, fmt.Errorf("%s: %w", c, err)
-		}
-		fullTail = fullTail[:n]
-	}
-	c.tail = fullTail
-	c.tailOff = end
-	if !bytes.Contains(data, []byte(c.literal)) {
-		return false, nil
-	}
-	if _, err := f.Seek(c.off, io.SeekStart); err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	line, err := io.ReadAll(f)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", c, err)
-	}
-	c.hit, c.hitLine = string(line), c.lines+1
-	c.last = shortBytes(line)
-	return true, nil
+	c.matched = true
+	return c.match(c.tail, c.lines+1)
 }
 
 func (c *lineCond) match(line []byte, n int) bool {
@@ -1132,8 +1082,12 @@ func (c *lineCond) match(line []byte, n int) bool {
 
 func (c *lineCond) String() string { return fmt.Sprintf("line '%s' in %s", c.re, c.path) }
 
-// resume — сколько строк пропустить повтору (--after): прочитанные и начатая до старта неполная.
+// resume — сколько строк пропустить повтору (--after): прочитанные и начатая до старта неполная. Файла нет — тот, что
+// появится, в счёт весь.
 func (c *lineCond) resume() int {
+	if c.absent {
+		return 0
+	}
 	if c.partial {
 		return c.lines + 1
 	}
@@ -1141,7 +1095,7 @@ func (c *lineCond) resume() int {
 }
 
 func (c *lineCond) state() string {
-	if c.hit != "" {
+	if c.hitLine > 0 {
 		return fmt.Sprintf("line %d: %s", c.hitLine, short(c.hit))
 	}
 	if c.absent {
@@ -1415,58 +1369,133 @@ func (c *timeCond) state() string {
 
 var cancelByStopWithObserver = proc.CancelByStopWithObserver
 
+// background — условие, которое ждёт своей команды, не задерживая остальные.
+type background interface {
+	wakes(chan<- struct{}) // куда сообщать, что его пора проверить
+	settle()               // дождаться конца начатой команды; её итог отдаст следующий check
+}
+
 // okCond — команда bash вышла с кодом 0. Запускается не чаще раза в every.
 type okCond struct {
 	cmd         string
 	every       time.Duration
 	next        time.Time
 	now         func() time.Time
+	wake        chan<- struct{}
+	running     chan okRun // начатый запуск
 	runs        int
 	code        int
 	out         string
 	lastCommand *exec.Cmd
 }
 
+// okRun — конец одного запуска.
+type okRun struct {
+	cmd      *exec.Cmd
+	out      string
+	err      error // чем кончилась сама команда
+	stopErr  error // не остановлено то, что она оставила
+	degraded bool
+}
+
+func (c *okCond) wakes(wake chan<- struct{}) { c.wake = wake }
+
+func (c *okCond) settle() {
+	if c.running != nil {
+		c.running <- <-c.running
+	}
+}
+
+// signalWake never blocks: a wake that is not taken yet covers this one too.
+func signalWake(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
 func (c *okCond) check(ctx context.Context) (bool, error) {
-	if c.now().Before(c.next) {
+	if c.running != nil {
+		select {
+		case run := <-c.running:
+			c.running = nil
+			if ok, err := c.ended(ctx, run); ok || err != nil {
+				return ok, err
+			}
+		default:
+			return false, nil
+		}
+	}
+	if ctx.Err() != nil || c.now().Before(c.next) {
 		return false, nil
 	}
 	c.next = c.now().Add(c.every)
-	cmd := exec.CommandContext(ctx, "bash", "-c", c.cmd)
-	c.lastCommand = cmd
+	running, wake := make(chan okRun, 1), c.wake
+	c.running = running
+	time.AfterFunc(c.every, func() { signalWake(wake) }) // a tick may come just before next
+	go func() {
+		running <- runOnce(ctx, c.cmd)
+		signalWake(wake)
+	}()
+	return false, nil
+}
+
+func runOnce(ctx context.Context, command string) (run okRun) {
+	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	run.cmd = cmd
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var cancelDegraded bool
-	if err := cancelByStopWithObserver(cmd, 0, syscall.SIGKILL, func(degraded bool, _ error) { cancelDegraded = degraded }); err != nil {
-		return false, err
+	if run.stopErr = cancelByStopWithObserver(cmd, 0, syscall.SIGKILL, func(degraded bool, _ error) { run.degraded = degraded }); run.stopErr != nil {
+		return run
 	}
 	cmd.WaitDelay = 100 * time.Millisecond
-	out, err := cmd.CombinedOutput()
-	if cancelDegraded {
-		fmt.Fprintln(os.Stderr, "остановлен только прямой потомок: pidfd недоступен")
-	}
+	var out outputEnd
+	cmd.Stdout, cmd.Stderr = &out, &out
+	run.err = cmd.Run()
+	run.out = lastLine(out)
 	if cmd.Process != nil {
 		// Bash may have exited while commands it started are still running.
-		if _, stopErr := proc.StopChildGroup(cmd, 0, syscall.SIGKILL); stopErr != nil {
-			return false, fmt.Errorf("%s: stop leftover processes: %w", c, stopErr)
-		}
+		_, run.stopErr = proc.StopChildGroup(cmd, 0, syscall.SIGKILL)
 	}
-	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // ErrWaitDelay: the command itself succeeded
-		c.runs, c.code, c.out = c.runs+1, 0, lastLine(out)
+	return run
+}
+
+// outputEnd keeps the end of the output of a command, however much it writes.
+type outputEnd []byte
+
+const outputEndLen = 64 << 10
+
+func (o *outputEnd) Write(p []byte) (int, error) {
+	*o = append(*o, p...)
+	if extra := len(*o) - outputEndLen; extra > outputEndLen {
+		*o = append((*o)[:0], (*o)[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (c *okCond) ended(ctx context.Context, run okRun) (bool, error) {
+	c.lastCommand = run.cmd
+	if run.degraded {
+		fmt.Fprintln(os.Stderr, "остановлен только прямой потомок: pidfd недоступен")
+	}
+	if run.stopErr != nil {
+		return false, fmt.Errorf("%s: stop leftover processes: %w", c, run.stopErr)
+	}
+	if run.err == nil || errors.Is(run.err, exec.ErrWaitDelay) { // ErrWaitDelay: the command itself succeeded
+		c.runs, c.code, c.out = c.runs+1, 0, run.out
 		return true, nil
 	}
 	if ctx.Err() != nil {
-		// запуск оборван таймаутом самого ожидания: в ответе остаётся прошлый целый запуск
+		// запуск оборван концом самого ожидания: в ответе остаётся прошлый целый запуск
 		return false, nil
 	}
 	c.runs++
-	c.out = lastLine(out)
+	c.out = run.out
 	var exitErr *exec.ExitError
-	switch {
-	case errors.As(err, &exitErr):
+	if errors.As(run.err, &exitErr) {
 		c.code = exitErr.ExitCode()
 		return false, nil
 	}
-	return false, fmt.Errorf("%s: %w", c, err)
+	return false, fmt.Errorf("%s: %w", c, run.err)
 }
 
 func (c *okCond) String() string { return fmt.Sprintf("ok '%s'", short(c.cmd)) }
@@ -1517,7 +1546,8 @@ func shortBytes(b []byte) string {
 // запускается один раз в фоне, а check только смотрит, вышел ли он.
 type idleCond struct {
 	graft string
-	done  chan error
+	wake  chan<- struct{}
+	done  chan error // итог graft; остаётся здесь и после check
 	out   syncBuf
 	met   bool
 }
@@ -1540,6 +1570,14 @@ func (b *syncBuf) Bytes() []byte {
 	return bytes.Clone(b.buf.Bytes())
 }
 
+func (c *idleCond) wakes(wake chan<- struct{}) { c.wake = wake }
+
+func (c *idleCond) settle() {
+	if c.done != nil {
+		c.done <- <-c.done
+	}
+}
+
 func (c *idleCond) check(ctx context.Context) (bool, error) {
 	if c.done == nil {
 		c.done = make(chan error, 1)
@@ -1548,23 +1586,29 @@ func (c *idleCond) check(ctx context.Context) (bool, error) {
 			c.done = nil
 			return false, fmt.Errorf("idle: %w", err)
 		}
+		cmd.WaitDelay = 3 * time.Second // after the stop above; the output may be held by what graft has left
 		cmd.Stdout, cmd.Stderr = &c.out, &c.out
 		if err := cmd.Start(); err != nil {
 			c.done = nil
 			return false, fmt.Errorf("idle: %w", err)
 		}
-		go func() { c.done <- cmd.Wait() }()
+		done, wake := c.done, c.wake
+		go func() {
+			done <- cmd.Wait()
+			signalWake(wake)
+		}()
 	}
 	select {
 	case err := <-c.done:
-		if ctx.Err() != nil {
+		c.done <- err
+		switch {
+		case err == nil || errors.Is(err, exec.ErrWaitDelay):
+			c.met = true
+			return true, nil
+		case ctx.Err() != nil:
 			return false, nil
 		}
-		if err != nil {
-			return false, fmt.Errorf("idle: graft exec --heavy: %w: %s", err, lastLine(c.out.Bytes()))
-		}
-		c.met = true
-		return true, nil
+		return false, fmt.Errorf("idle: graft exec --heavy: %w: %s", err, lastLine(c.out.Bytes()))
 	default:
 		return false, nil
 	}

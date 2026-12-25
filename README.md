@@ -578,7 +578,8 @@ absent, last line of the log, last exit and output of the command). Exit 0 done,
 The default timeout is 30m: an agent whose client wakes it when a background task ends runs `wfor`
 as one (not with `&`) and ends its turn. After a timeout the answer says how to go on; with `--new`
 it gives `--after N`, so lines written between the calls still count. A line begun before the start
-does not count under `--new`, even when it is finished later, and `--after N` counts it among the N.
+does not count under `--new`, even when it is finished later, and `--after N` counts it among the N. A
+log with fewer lines than N is a new one, put there between the calls, and counts whole.
 
     wfor line '^(ok|FAIL)' test.log                # a line in a log (FILE may not exist yet)
     wfor exit 31337 31338                          # processes ended (zombies count as ended)
@@ -587,7 +588,8 @@ does not count under `--new`, even when it is finished later, and `--after N` co
 
 Conditions: `file PATH`, `gone PATH`, `line RE FILE`, `exit PID...`, `time T`, `ok CMD`, `idle`. The `ok`
 command runs in a process group of its own, killed when it exits and on timeout; a process that leaves the
-group (`setsid`, a daemon) is left running, and the timeout still holds.
+group (`setsid`, a daemon) is left running, and the timeout still holds. The other conditions are checked
+while the command runs. What has come by the deadline counts, however long `--every` is.
 A heavy command after the wait goes as `graft exec --heavy -- CMD`, not `wfor idle && CMD`: graft
 waits the same way and keeps the command in its queue. `wfor -h` prints all flags.
 

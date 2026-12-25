@@ -40,7 +40,7 @@ func TestOKCondWarnsWhenCancelStopDegrades(t *testing.T) {
 		_ = w.Close()
 	})
 	cond := &okCond{cmd: "true", every: time.Second, now: time.Now}
-	ok, checkErr := cond.check(context.Background())
+	ok, checkErr := checkToEnd(context.Background(), cond)
 	_ = w.Close()
 	os.Stderr = oldStderr
 	got, err := io.ReadAll(r)
@@ -61,7 +61,19 @@ func TestMain(m *testing.M) {
 	if err := proc.BecomeChildSubreaper(); err != nil {
 		panic(err)
 	}
+	if okPID := os.Getenv(signalHelperEnv); okPID != "" {
+		os.Exit(waitForSignal(okPID))
+	}
 	os.Exit(m.Run())
+}
+
+// checkToEnd checks a condition whose command goes on in the background, and waits for the end of that command.
+func checkToEnd(ctx context.Context, c *okCond) (bool, error) {
+	if ok, err := c.check(ctx); ok || err != nil {
+		return ok, fmt.Errorf("the check that starts the command = %t: %w", ok, err)
+	}
+	c.settle()
+	return c.check(ctx)
 }
 
 func wfor(t *testing.T, args ...string) (int, string, string) {
@@ -1231,30 +1243,30 @@ func TestLineTruncateResetsConsumedOffset(t *testing.T) {
 	}
 }
 
-func TestLineReplaceDetectsTruncateBeforeEventOffset(t *testing.T) {
+// An event reads an unfinished line without judging it; then a shorter one takes its place.
+func TestLineShorterTailAfterAnEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log")
-	if err := os.WriteFile(path, []byte("old partial line"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("DONE old\nold partial line"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Open(path)
+	c, err := newLineCond("^DONE", path, false, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
+	if ok, err := c.checkEvent(); ok || err != nil {
+		t.Fatalf("event: %t, %v", ok, err)
+	}
+	if err := os.WriteFile(path, []byte("DONE old\nshort"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	line := &lineCond{path: path, off: 0, eventOff: st.Size(), file: st}
-	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+	if ok, err := c.check(t.Context()); ok || err != nil || c.state() != "1 lines, last: short" {
+		t.Errorf("a shorter tail: %t, %v, %s; want no line from before the start", ok, err, c.state())
+	}
+	if err := os.WriteFile(path, []byte("DONE old\nDONE\nshort"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err = f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replaced, err := line.replaced(f, st); err != nil || !replaced {
-		t.Fatalf("truncate before event offset: replaced=%v err=%v", replaced, err)
+	if ok, err := c.check(t.Context()); !ok || err != nil || c.state() != "line 2: DONE" {
+		t.Errorf("a whole line in place of the tail: %t, %v, %s", ok, err, c.state())
 	}
 }
 
@@ -1732,7 +1744,7 @@ func TestOk(t *testing.T) {
 	now := time.Now()
 	failed := &okCond{cmd: "echo not yet; exit 3", every: time.Second, now: func() time.Time { return now }}
 	for range 2 { // the second check is before the next run
-		ok, err := failed.check(context.Background())
+		ok, err := checkToEnd(context.Background(), failed)
 		if ok || err != nil || failed.state() != "1 run(s), last exit 3, output: not yet" {
 			t.Fatalf("failed command state: ok=%v err=%v state=%q", ok, err, failed.state())
 		}
@@ -1740,7 +1752,7 @@ func TestOk(t *testing.T) {
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	cut := &okCond{cmd: "true", every: time.Second, now: time.Now}
-	if ok, err := cut.check(ended); ok || err != nil || cut.state() != "no run finished yet" {
+	if ok, err := checkToEnd(ended, cut); ok || err != nil || cut.state() != "no run finished yet" {
 		t.Errorf("a run cut by the end of the wait: ok=%v err=%v state=%q", ok, err, cut.state())
 	}
 	failed.next = time.Now().Add(time.Hour)
@@ -1784,7 +1796,7 @@ func TestOkTimeoutKillsProcessGroup(t *testing.T) {
 func TestOkKillsLeftoverProcesses(t *testing.T) {
 	pidPath := filepath.Join(t.TempDir(), "pid")
 	cond := &okCond{cmd: "sleep 2 & echo $! >" + pidPath + "; exit 0", every: time.Second, now: time.Now}
-	ok, err := cond.check(context.Background())
+	ok, err := checkToEnd(context.Background(), cond)
 	if !ok || err != nil {
 		t.Fatalf("successful command returned ok=%v err=%v", ok, err)
 	}
@@ -1810,8 +1822,8 @@ func TestRepeatedOkChecksReapOrphans(t *testing.T) {
 	if os.Getenv("WFOR_ORPHAN_REAPER_HELPER") == "1" {
 		groups := make(map[int]bool)
 		for range 8 {
-			cond := &okCond{cmd: "sleep 0.01 & exit 1", now: time.Now}
-			if ok, err := cond.check(context.Background()); ok || err != nil {
+			cond := &okCond{cmd: "sleep 0.01 & exit 1", every: time.Hour, now: time.Now}
+			if ok, err := checkToEnd(context.Background(), cond); ok || err != nil {
 				os.Exit(70)
 			}
 			groups[cond.lastCommand.Process.Pid] = true
@@ -2286,5 +2298,344 @@ func TestLineCondReadsAgainAfterCutTail(t *testing.T) {
 	}
 	if done, err := c.check(t.Context()); err != nil || !done {
 		t.Errorf("done = %v, %v, want the line written over the cut tail", done, err)
+	}
+}
+
+// A command that goes on does not hold back the other conditions, and does not outlive the answer.
+func TestALongCommandDoesNotHideTheOthers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, pidPath := filepath.Join(dir, "result"), filepath.Join(dir, "pid")
+	later(t, 300*time.Millisecond, func() error { return appendFile(path, "x") })
+	start := time.Now()
+	code, out, errOut := wfor(t, "ok", "echo $$ >"+pidPath+"; sleep 60", "file", path, "--any", "--timeout", "20s")
+	if code != 0 || !strings.Contains(out, "file "+path) || time.Since(start) > 10*time.Second {
+		t.Errorf("code %d after %s: %s%s", code, time.Since(start), out, errOut)
+	}
+	assertEnded(t, pidPath)
+}
+
+// assertEnded checks that the process whose PID is in the file, if it got as far as writing it, runs no more.
+func assertEnded(t *testing.T, pidPath string) {
+	t.Helper()
+	data, err := os.ReadFile(pidPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := proc.ReadStat("/proc", pid); err == nil && !stat.Ended() {
+		t.Errorf("process %d still runs: %+v", pid, stat)
+	}
+}
+
+// What has come since the last check counts at the deadline: a check interval may be longer than the wait.
+func TestTheDeadlineSeesWhatHasCome(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lock, log := filepath.Join(dir, "lock"), filepath.Join(dir, "log")
+	for _, path := range []string{lock, log} {
+		if err := appendFile(path, "x\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later(t, 200*time.Millisecond, func() error { return errors.Join(os.Remove(lock), appendFile(log, "DONE")) })
+	code, out, _ := wfor(t, "gone", lock, "line", "DONE", log, "--every", "1h", "--timeout", "2s")
+	if code != 0 || !strings.Contains(out, "gone "+lock+" (removed)") || !strings.Contains(out, "(line 2: DONE)") {
+		t.Errorf("code %d: %s", code, out)
+	}
+}
+
+// A run is due an interval after the run before, not at the first tick after that.
+func TestOkRunsAtItsInterval(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "runs")
+	const every = 400 * time.Millisecond
+	if code, out, _ := wfor(t, "ok", "date +%s%N >>"+path+"; exit 1", "--every", every.String(), "--timeout", "4s"); code != exitTimeout {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []int
+	for s := range strings.FieldsSeq(string(data)) {
+		at, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, at)
+	}
+	var gaps []time.Duration
+	for i := 1; i < len(runs); i++ {
+		gaps = append(gaps, time.Duration(runs[i]-runs[i-1]))
+	}
+	slices.Sort(gaps)
+	if len(gaps) < 2 || gaps[len(gaps)-2] > every*3/2 { // one late run is a busy machine
+		t.Errorf("gaps between runs %s, want about %s", gaps, every)
+	}
+}
+
+func TestOkKeepsOnlyTheEndOfTheOutput(t *testing.T) {
+	var out outputEnd
+	for i := range 100_000 {
+		if _, err := fmt.Fprintf(&out, "line %d\n", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(out) > 2*outputEndLen || lastLine(out) != "line 99999" {
+		t.Errorf("%d bytes kept, last line %q", len(out), lastLine(out))
+	}
+}
+
+// A state file rewritten in place with the same length, start and end is another content.
+func TestLineStateFileRewrittenInTheMiddle(t *testing.T) {
+	state := func(s string) []byte {
+		return []byte(strings.Repeat("h", 2*markLen) + "\n" + s + "\n" + strings.Repeat("t", 2*markLen) + "\n")
+	}
+	path := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(path, state("running"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newLineCond("^success$", path, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(t.Context()); ok || err != nil {
+		t.Fatalf("before: %t, %v", ok, err)
+	}
+	if err := os.WriteFile(path, state("success"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(t.Context()); !ok || err != nil || c.state() != "line 2: success" {
+		t.Errorf("rewritten: %t, %v, %s", ok, err, c.state())
+	}
+}
+
+// Of a log too long to compare whole its start and end are compared.
+func TestLineLongLogReplaced(t *testing.T) {
+	block := strings.Repeat("x", markLen) + "\n"
+	log := strings.Repeat(block, verifyLen/len(block)+2)
+	path := filepath.Join(t.TempDir(), "log")
+	for _, text := range []string{"DONE" + log[4:], log[:len(log)-5] + "DONE\n"} {
+		if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := newLineCond("DONE", path, false, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, next := range []struct {
+			text string
+			want bool
+		}{{log, false}, {log + block, false}, {text, true}} {
+			if err := os.WriteFile(path, []byte(next.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := c.check(t.Context()); ok != next.want || err != nil {
+				t.Errorf("%d bytes: %t, %v; want %t", len(next.text), ok, err, next.want)
+			}
+		}
+	}
+}
+
+// A file cut between the stat and the read is a replaced one, not a failed check.
+func TestLineFileCutDuringTheCheck(t *testing.T) {
+	block := strings.Repeat("x", markLen) + "\n"
+	for _, blocks := range []int{3, verifyLen/len(block) + 2} {
+		path := filepath.Join(t.TempDir(), "log")
+		if err := os.WriteFile(path, []byte(strings.Repeat(block, blocks)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := newLineCond("DONE", path, true, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, st, err := c.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := os.Truncate(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if replaced, err := c.replaced(f, st); !replaced || err != nil {
+			t.Errorf("%d blocks: replaced %t, %v", blocks, replaced, err)
+		}
+	}
+}
+
+// A quiet file is not read again, with an unfinished last line too; a file written a moment ago is, because the next
+// write may leave it the same time.
+func TestLineQuietFileIsNotReadAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("one\ntail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newLineCond("DONE", path, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{0, time.Hour} {
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := c.check(t.Context()); ok || err != nil {
+			t.Fatalf("%t, %v", ok, err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quiet := c.unchanged(st); quiet != (age > 0) {
+			t.Errorf("written %s ago: not read again = %t", age, quiet)
+		}
+	}
+}
+
+// Between the calls of one wait the log was replaced by a shorter one, or was away at the end of the first call.
+func TestAfterOnAnotherFileCountsItWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("start\nDONE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := wfor(t, "line", "^DONE", path, "--after", "9", "--every", "10ms", "--timeout", "100ms"); code != 0 || !strings.Contains(out, "(line 2: DONE)") {
+		t.Errorf("a file of 2 lines after 9: code %d: %s", code, out)
+	}
+	if code, out, _ := wfor(t, "line", "^DONE", path, "--after", "2", "--every", "10ms", "--timeout", "100ms"); code != exitTimeout {
+		t.Errorf("the same file: code %d: %s", code, out)
+	}
+	c, err := newLineCond("^DONE", path, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.check(t.Context()); ok || err != nil || c.resume() != 0 {
+		t.Errorf("the file is away: %t, %v, go on after %d; want 0, a new file counts whole", ok, err, c.resume())
+	}
+}
+
+func TestLineRefusesAPipe(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		code, _, errOut := wfor(t, "line", "x", path, "--timeout", "100ms")
+		if code != exitUsage || !strings.Contains(errOut, "not a regular file") {
+			t.Errorf("code %d: %s", code, errOut)
+		}
+	}()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the wait for a writer of the pipe has no deadline")
+	}
+}
+
+func TestAnEmptyLineIsNamedInTheAnswer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := appendFile(path, "one\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := wfor(t, "line", "^$", path, "--timeout", "1s"); code != 0 || !strings.Contains(out, "(line 2: )") {
+		t.Errorf("code %d: %s", code, out)
+	}
+}
+
+func TestGoneUnderAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := appendFile(path, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := wfor(t, "gone", filepath.Join(path, "x"), "--timeout", "1s"); code != 0 {
+		t.Errorf("code %d: %s%s", code, out, errOut)
+	}
+}
+
+// With --any a condition that is met is the answer, whatever the check of another one gives.
+func TestAnyIsNotStoppedByAnotherError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file")
+	if err := appendFile(path, "x"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"line", "x", dir, "file", path}, {"file", path, "line", "x", dir}} {
+		if code, out, errOut := wfor(t, append(args, "--any", "--timeout", "1s")...); code != 0 {
+			t.Errorf("%q: code %d: %s%s", args, code, out, errOut)
+		}
+	}
+}
+
+// SIGTERM ends the commands of the conditions, then wfor itself, by that signal.
+func TestSignalEndsTheCommands(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	graftPID, okPID := filepath.Join(dir, "graft.pid"), filepath.Join(dir, "ok.pid")
+	if err := os.WriteFile(filepath.Join(dir, "graft"), []byte("#!/bin/sh\necho $$ >"+graftPID+"\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), signalHelperEnv+"="+okPID, "PATH="+dir+":"+os.Getenv("PATH"))
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{graftPID, okPID} {
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if data, err := os.ReadFile(path); err == nil && bytes.HasSuffix(data, []byte("\n")) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Error("the commands did not start")
+				break
+			}
+		}
+	}
+	if err := proc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if status := cmd.ProcessState.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != syscall.SIGTERM || out.Len() > 0 {
+		t.Errorf("ended by %s: %s", cmd.ProcessState, out.String())
+	}
+	assertEnded(t, graftPID)
+	assertEnded(t, okPID)
+}
+
+const signalHelperEnv = "AKIT_WFOR_SIGNAL_HELPER"
+
+func waitForSignal(okPID string) int {
+	opts, err := parseArgs([]string{"ok", "echo $$ >" + okPID + "; sleep 60", "idle", "--timeout", "1m"}, time.Now)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return exitUsage
+	}
+	return runUntilSignal(opts, os.Stdout, os.Stderr)
+}
+
+// The end of the wait takes graft out of its queue before the answer is over.
+func TestIdleGraftDoesNotOutliveTheWait(t *testing.T) {
+	dir := t.TempDir()
+	graft, pidPath, have := filepath.Join(dir, "graft"), filepath.Join(dir, "pid"), filepath.Join(dir, "have")
+	if err := errors.Join(appendFile(have, "x"), os.WriteFile(graft, []byte("#!/bin/sh\ntrap 'kill $p; sleep 0.3; exit 1' TERM\nsleep 60 & p=$!\necho $$ >"+pidPath+"\nwait\n"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{have, have + ".none"} {
+		opts := options{conds: []cond{&idleCond{graft: graft}, &fileCond{path: file}}, any: true, every: time.Second, timeout: 300 * time.Millisecond}
+		run(t.Context(), opts, io.Discard, io.Discard)
+		assertEnded(t, pidPath)
 	}
 }

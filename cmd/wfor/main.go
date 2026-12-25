@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -53,7 +54,8 @@ Flags:
   --every D       check interval (default 1s; ok commands 10s)
   --any           done when one condition is met
   --new           line: only lines appended after the start count (not one begun before it)
-  --after N       line: only lines after line N count (to continue a wait)
+  --after N       line: only lines after line N count (to continue a wait); a file
+                  with fewer lines is a new one and counts whole
   --help-json     print machine-readable help
 
 Exit: 0 done, 1 not yet (timeout), 2 usage error or a check failed (no access, bad file).
@@ -104,7 +106,37 @@ func main() {
 		fmt.Fprintf(os.Stderr, "wfor: %v\n(wfor -h for usage)\n", err)
 		os.Exit(exitUsage)
 	}
-	os.Exit(run(context.Background(), opts, os.Stdout, os.Stderr))
+	os.Exit(runUntilSignal(opts, os.Stdout, os.Stderr))
+}
+
+// runUntilSignal is run that a signal ends as it would end any program, after the commands of the conditions: they have
+// process groups of their own, and the signal does not reach them.
+func runUntilSignal(opts options, stdout, stderr io.Writer) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	signals := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{unix.SIGTERM, unix.SIGINT, unix.SIGHUP} {
+		if !signal.Ignored(sig) { // nohup and & of a script
+			signal.Notify(signals, sig)
+		}
+	}
+	got := make(chan os.Signal, 1)
+	go func() {
+		sig := <-signals
+		signal.Reset() // the second one ends the process at once
+		got <- sig
+		cancel()
+	}()
+	code := run(ctx, opts, stdout, stderr)
+	select {
+	case sig := <-got:
+		self, err := os.FindProcess(os.Getpid())
+		if code == exitTimeout && err == nil && self.Signal(sig) == nil {
+			time.Sleep(time.Second) // the signal comes
+		}
+	default:
+	}
+	return code
 }
 
 // parsed — аргументы до сборки условий: ok и line зависят от флагов, которые могут стоять после них.
@@ -261,8 +293,23 @@ func (p *parsed) build(s []string, now func() time.Time) (cond, error) {
 
 func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 	start := time.Now()
+	stopped := ctx
 	ctx, cancel := context.WithTimeout(ctx, opts.timeout)
-	defer cancel()
+	commandWake := make(chan struct{}, 1)
+	for _, c := range opts.conds {
+		if b, ok := c.(background); ok {
+			b.wakes(commandWake)
+		}
+	}
+	endCommands := func() {
+		cancel()
+		for _, c := range opts.conds {
+			if b, ok := c.(background); ok {
+				b.settle()
+			}
+		}
+	}
+	defer endCommands()
 	met := make([]bool, len(opts.conds))
 	tick := time.NewTicker(opts.every)
 	defer tick.Stop()
@@ -282,13 +329,15 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			}
 		})
 	}
-	defer func() {
-		cleanupAll()
-	}()
-	eventCheck := false
+	defer cleanupAll()
+	over, eventCheck := false, false
 	var changedPaths map[string]struct{}
 	for {
 		retryWithoutWatchers, checkErr := checkConditions(ctx, opts.conds, met, eventCheck, changedPaths, watchersDisabled)
+		if done(met, opts.any) {
+			fmt.Fprintf(stdout, "wfor: done in %s: %s\n", since(start), describe(opts.conds, met, true))
+			return 0
+		}
 		if checkErr != nil {
 			if retryWithoutWatchers {
 				cleanupAll()
@@ -298,23 +347,26 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "wfor: %v\n", checkErr)
 			return exitUsage
 		}
-		if done(met, opts.any) {
-			fmt.Fprintf(stdout, "wfor: done in %s: %s\n", since(start), describe(opts.conds, met, true))
-			return 0
+		if over {
+			if stopped.Err() == nil {
+				fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
+			}
+			return exitTimeout
 		}
 		select {
 		case <-ctx.Done():
-			fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
-			return exitTimeout
 		case <-tick.C:
 			eventCheck = false
+		case <-commandWake:
+			eventCheck = false
 		case event := <-wake:
-			if !waitEventDebounce(ctx) {
-				fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
-				return exitTimeout
-			}
+			waitEventDebounce(ctx)
 			eventCheck = true
 			changedPaths = event.paths
+		}
+		if ctx.Err() != nil { // what has come since the last check counts too
+			over, eventCheck = true, false
+			endCommands()
 		}
 	}
 }
@@ -383,7 +435,8 @@ func forwardExitWakeEvents(ctx context.Context, events <-chan struct{}, wake cha
 	}
 }
 
-func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck bool, changedPaths map[string]struct{}, watchersDisabled bool) (bool, error) {
+// checkConditions checks what is not met yet. An error of one condition does not hide that another is met.
+func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck bool, changedPaths map[string]struct{}, watchersDisabled bool) (retry bool, failed error) {
 	for i, c := range conds {
 		if met[i] {
 			continue
@@ -401,17 +454,18 @@ func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck b
 		}
 		ok, err := checkCondition(ctx, c, eventCheck)
 		if err != nil {
-			if !watchersDisabled && (errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE)) {
-				if oc, ok := c.(*okCond); ok {
-					oc.next = time.Time{}
-				}
-				return true, err
+			lacksFDs := !watchersDisabled && (errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE))
+			if oc, ok := c.(*okCond); ok && lacksFDs {
+				oc.next = time.Time{}
 			}
-			return false, err
+			if failed == nil {
+				retry, failed = lacksFDs, err
+			}
+			continue
 		}
 		met[i] = ok
 	}
-	return false, nil
+	return retry, failed
 }
 
 func conditionFilePath(c cond) string {
@@ -434,8 +488,8 @@ func checkCondition(ctx context.Context, c cond, eventCheck bool) (bool, error) 
 	return c.check(ctx)
 }
 
-func waitEventDebounce(ctx context.Context) bool {
-	return waitContext(ctx, inotifyCheckInterval)
+func waitEventDebounce(ctx context.Context) {
+	waitContext(ctx, inotifyCheckInterval)
 }
 
 // timeoutReport — чего ещё ждём и что видно сейчас; выполненное — следом; как ждать дальше:
