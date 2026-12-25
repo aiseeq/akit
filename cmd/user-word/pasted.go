@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/aiseeq/akit/v2/transcript"
@@ -17,7 +16,7 @@ const (
 )
 
 // pastedNote — исход «кусок только во вставке», один во всех режимах: не found и не not found.
-const pastedNote = "pasted: only in text the user pasted; its author is unknown"
+const pastedNote = "pasted: whole or in part in text the user pasted; its author is unknown"
 
 // pasteTexts — набранное, где на месте каждой вставки «…», и весь текст без меток вставки; pastes — вставки есть.
 func pasteTexts(text string) (typed, whole string, pastes bool) {
@@ -41,7 +40,7 @@ func placeOf(text string, has func(string) bool) place {
 	switch {
 	case has(typed):
 		return inTyped
-	case pastes && (has(whole) || has(text)): // text — кусок с самой меткой вставки
+	case pastes && has(whole):
 		return inPaste
 	}
 	return nowhere
@@ -55,9 +54,4 @@ func fragmentPlace(text, fragment string) place {
 func quotePlace(text, quote string) place {
 	quote = briefQuoteFragment(quote)
 	return placeOf(text, func(s string) bool { return hasWords(briefTextFragment(s), quote) })
-}
-
-// pastedQuotes — сообщение о цитатах брифа, которых нет среди набранных слов: в итоговой строке их не видно.
-func pastedQuotes(pasted, total int) string {
-	return fmt.Sprintf("%d of %d quotes only in text the user pasted, marked pasted: above", pasted, total)
 }

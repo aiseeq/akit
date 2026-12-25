@@ -34,8 +34,8 @@ within MINUTES (default 30). Several lines with FRAGMENT: the last one, since
 the sender refers to the fresh decision; for an earlier one, a longer fragment.
 
 A long text the user pasted into a message (<pasted_content>) may be anyone's.
-A fragment found only there is marked "pasted: only in text the user pasted; its
-author is unknown" in every form: it does not confirm the user's words, but the
+A fragment found there, or running over its edge, is marked "pasted: whole or in
+part in text the user pasted; its author is unknown" in every form: it does not confirm the user's words, but the
 exit code is that of a found one. In a brief it is counted neither as found nor
 as not found; stderr says how many. A line where the user typed the fragment goes
 before one where it was pasted; --search lists both.

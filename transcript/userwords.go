@@ -3,6 +3,7 @@ package transcript
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -59,45 +60,27 @@ type TextPart struct {
 	Pasted bool
 }
 
-const pasteTag = `pasted_content`
+var pasteOpen = regexp.MustCompile(`<pasted_content id="([^"<>\n]*)">`)
 
 // SplitPasted divides a message of the user into the typed and the pasted text: Claude Code puts a long paste between
 // <pasted_content id="X"> and </pasted_content id="X">. Without the closing tag the paste goes to the end. The words in
 // a paste may be anyone's: an agent's, a colleague's or the user's own.
 func SplitPasted(text string) []TextPart {
-	const open, quote = "<" + pasteTag + ` id="`, `">`
 	var parts []TextPart
-	rest := text
-	for from := 0; ; {
-		i := strings.Index(rest[from:], open)
-		if i < 0 {
+	for {
+		at := pasteOpen.FindStringSubmatchIndex(text)
+		if at == nil {
 			break
 		}
-		i += from
-		id, after, ok := strings.Cut(rest[i+len(open):], quote)
-		if !ok || strings.ContainsAny(id, "\"<>\n") {
-			from = i + len(open)
-			continue
+		if at[0] > 0 {
+			parts = append(parts, TextPart{Text: text[:at[0]]})
 		}
-		if i > 0 {
-			parts = append(parts, TextPart{Text: rest[:i]})
-		}
-		pasted, tail := cutPasteEnd(after, id)
+		pasted, rest, _ := strings.Cut(text[at[1]:], fmt.Sprintf("</pasted_content id=%q>", text[at[2]:at[3]]))
 		parts = append(parts, TextPart{Text: pasted, Pasted: true})
-		rest, from = tail, 0
+		text = rest
 	}
-	if rest != "" || len(parts) == 0 {
-		parts = append(parts, TextPart{Text: rest})
+	if text != "" || len(parts) == 0 {
+		parts = append(parts, TextPart{Text: text})
 	}
 	return parts
-}
-
-// cutPasteEnd cuts the text after an opening tag at the closing one: with the same id, else without any.
-func cutPasteEnd(text, id string) (pasted, rest string) {
-	for _, end := range []string{fmt.Sprintf("</%s id=%q>", pasteTag, id), "</" + pasteTag + ">"} {
-		if pasted, rest, ok := strings.Cut(text, end); ok {
-			return pasted, rest
-		}
-	}
-	return text, ""
 }

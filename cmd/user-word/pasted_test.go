@@ -83,7 +83,7 @@ func TestPastedQuote(t *testing.T) {
 				mustHave(t, name, out, pastedNote+"\n")
 				if isBrief {
 					mustHave(t, name, out, "1 user words: 0 found, 0 ambiguous, 0 not found")
-					mustHave(t, name, errOut, "1 of 1 quotes only in text the user pasted")
+					mustHave(t, name, errOut, "1 of 1 quotes in text the user pasted")
 				}
 			case none:
 				mustLack(t, name, out+errOut, "pasted:")

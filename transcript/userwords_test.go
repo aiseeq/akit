@@ -60,9 +60,8 @@ func TestSplitPasted(t *testing.T) {
 			[]TextPart{pasted("x"), typed(" yes "), pasted("y"), typed(" no")}},
 		"a paste of a paste": {"<pasted_content id=\"a\">x <pasted_content id=\"b\">y</pasted_content id=\"b\"> z</pasted_content id=\"a\"> yes",
 			[]TextPart{pasted("x <pasted_content id=\"b\">y</pasted_content id=\"b\"> z"), typed(" yes")}},
-		"a plain closing tag": {"<pasted_content id=\"a\">x</pasted_content> yes", []TextPart{pasted("x"), typed(" yes")}},
-		"no closing tag":      {"look: <pasted_content id=\"a\">x\ny", []TextPart{typed("look: "), pasted("x\ny")}},
-		"a word about tags":   {"why is <pasted_content> shown?", []TextPart{typed("why is <pasted_content> shown?")}},
+		"no closing tag":    {"look: <pasted_content id=\"a\">x\ny", []TextPart{typed("look: "), pasted("x\ny")}},
+		"a word about tags": {"why is <pasted_content> shown?", []TextPart{typed("why is <pasted_content> shown?")}},
 	} {
 		if got := SplitPasted(c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", name, got, c.want)

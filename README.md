@@ -553,7 +553,7 @@ A long text the user pasted into a message stands there between `<pasted_content
 its author may be anyone: an agent, a colleague or the user. A fragment that is only
 in such text, or runs over its edge, is marked in every form of the command, `--search` too:
 
-    pasted: only in text the user pasted; its author is unknown
+    pasted: whole or in part in text the user pasted; its author is unknown
 
 It does not confirm the user's words, and it is no error of the brief: the last line of
 `--brief` counts it neither as found nor as not found, stderr says how many such quotes there

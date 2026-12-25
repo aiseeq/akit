@@ -1531,7 +1531,7 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 	}
 
 	if pasted > 0 {
-		fmt.Fprintf(stderr, "user-word: %s\n", pastedQuotes(pasted, len(words)))
+		fmt.Fprintf(stderr, "user-word: %d of %d quotes in text the user pasted, marked pasted: above\n", pasted, len(words))
 	}
 	fmt.Fprintf(stdout, "brief: %d user words: %d found, %d ambiguous, %d not found\n", len(words), found, ambiguous, missing)
 	return briefReportExit(missing, warnings)
