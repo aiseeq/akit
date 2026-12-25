@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -14,180 +13,146 @@ import (
 	"github.com/aiseeq/akit/v2/proc"
 )
 
-// source replaces calc.go of the fixture.
-func (f *fixture) source(t *testing.T, src string) {
-	t.Helper()
-	f.original = []byte(src)
-	if err := os.WriteFile(f.path, f.original, 0644); err != nil {
-		t.Fatal(err)
-	}
-	f.stamp(t)
-}
-
 // plainGraft runs the command as it is, after the shell commands of before.
 func (f *fixture) plainGraft(t *testing.T, before string) {
 	t.Helper()
 	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\nexport GRAFT_ADMITTED=1\n"+before+"\nexec \"$@\"\n")
 }
 
-// restoredSoon waits for the original bytes in the file.
-func (f *fixture) restoredSoon(t *testing.T) {
-	t.Helper()
-	for range 200 {
-		got, err := os.ReadFile(f.path)
-		if err == nil && bytes.Equal(got, f.original) {
-			time.Sleep(20 * time.Millisecond) // its time comes after the bytes
-			f.unchanged(t)
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	got, err := os.ReadFile(f.path)
-	t.Fatalf("the mutant is still in the file: %q, %v", got, err)
+// waitFor is a shell command that says it has started and lasts until the test makes the file.
+func waitFor(started, file string) string {
+	return "touch " + started + "; i=0; until [ -e " + file + " ] || [ $i -gt 2000 ]; do sleep 0.01; i=$((i+1)); done"
 }
 
-// The file may hold the text of the mutant as its own. Restored by someone during the run, it stays as they left it.
-func TestTextOfTheFileIsNotTakenForTheMutant(t *testing.T) {
-	const src = "package calc\nfunc Add(a, b int) int { return a + b }\nfunc Sub(a, b int) int { return a - b }\n"
-	for name, c := range map[string]struct{ check, want string }{
-		"original put back":      {"cp calc.txt calc.go", src},
-		"put back and edited":    {"{ cat calc.txt; echo '// theirs'; } > calc.go", src + "// theirs\n"},
-		"edited beside a mutant": {"echo '// theirs' >> calc.go", src + "// theirs\n"},
-	} {
-		f := newFixture(t, goodTest)
-		f.source(t, src)
-		if err := os.WriteFile(filepath.Join(f.dir, "calc.txt"), []byte(src), 0644); err != nil {
+func (f *fixture) touch(t *testing.T, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Other work in the tree, a commit first of all, must never meet a mutant: not while mut waits in the queue, not while
+// the tests run, not after a SIGKILL.
+func TestTheTreeNeverHoldsTheMutant(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, "cp calc.go seen; "+waitFor("running", "finish")+"; "+sumsRight)
+	f.plainGraft(t, waitFor("queued", "admitted"))
+	cmd, _ := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
+	waitForMarker(t, filepath.Join(f.dir, "queued"))
+	f.unchanged(t)
+	f.touch(t, "admitted")
+	waitForMarker(t, filepath.Join(f.dir, "running"))
+	f.unchanged(t)
+	if seen, err := os.ReadFile(filepath.Join(f.dir, "seen")); err != nil || !strings.Contains(string(seen), "a - b") {
+		t.Errorf("the tests saw %q, %v", seen, err)
+	}
+	if _, err := proc.StopChildGroup(cmd, 0, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	f.unchanged(t)
+}
+
+// A mutant shows in whatever way the tests read its file.
+func TestFileReadWhileTheTestsRun(t *testing.T) {
+	f := newFixture(t, `package calc
+import ("os";"os/exec";"strings";"testing")
+func has(t *testing.T, text, want string) { t.Helper(); if !strings.Contains(text, want) { t.Fatalf("no %q in %q", want, text) } }
+func TestSource(t *testing.T) { b, _ := os.ReadFile("calc.go"); has(t, string(b), "(a, b int)") }
+func TestData(t *testing.T) { b, _ := os.ReadFile("testdata/query.sql"); has(t, string(b), "id = 1") }
+func TestScript(t *testing.T) { b, _ := exec.Command("./hello.sh").CombinedOutput(); has(t, string(b), "hello") }
+`)
+	if err := os.Mkdir(filepath.Join(f.dir, "testdata"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"testdata/query.sql": "WHERE id = 1\n", "hello.sh": "#!/bin/sh\necho hello\n"} {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0755); err != nil {
 			t.Fatal(err)
 		}
-		f.fakeGo(t, c.check)
-		out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-		if code != 2 || !strings.Contains(out, "calc.go changed during the run") {
-			t.Errorf("%s: got %d %q", name, code, out)
-		}
-		if got, err := os.ReadFile(f.path); err != nil || string(got) != c.want {
-			t.Errorf("%s: the file holds %q, want %q (%v)\n%s", name, got, c.want, err, out)
+	}
+	block := func(file, old, new string) string {
+		return file + "\n<<<<<<< SEARCH\n" + old + "\n=======\n" + new + "\n>>>>>>> REPLACE\n"
+	}
+	spec := block("calc.go", "(a, b int)", "(a int, b int)") + block("testdata/query.sql", "id = 1", "id = 2") + block("hello.sh", "hello", "bye")
+	out, code := f.run(t, "-F", f.spec(t, spec), "--", "./...")
+	for _, want := range []string{"calc.go:2 killed: FAIL TestSource", "testdata/query.sql:1 killed: FAIL TestData", "hello.sh:2 killed: FAIL TestScript"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("no %q in %d %q", want, code, out)
 		}
 	}
+	f.unchanged(t)
 }
 
-func TestRevert(t *testing.T) {
-	const src = "one\ntwo\ntwo\nthree\n"
-	for _, c := range []struct{ old, new, now, want string }{
-		{"one", "two", "two\ntwo\ntwo\nthree\nfour\n", "one\ntwo\ntwo\nthree\nfour\n"},
-		{"three", "two", "zero\none\ntwo\ntwo\ntwo\n", "zero\none\ntwo\ntwo\nthree\n"},
-		{"one\n", "", "two\ntwo\nthree\nfour\n", "one\ntwo\ntwo\nthree\nfour\n"},
-		{"one", "1", "zero\n1\ntwo\ntwo\nthree\nfour\n", "zero\none\ntwo\ntwo\nthree\nfour\n"}, // edits on both sides
-		{"one", "two", "two\ntwo\nthree\n", ""},                                                // whose line is gone, the mutant or one of the file?
-		{"one", "two", "zero\ntwo\ntwo\nthree\n", ""},                                          // both edited and removed
-		{"one\n", "", "zero\ntwo\ntwo\nthree\n", ""},                                           // an edit in the very place of the deleted text
-		{"one", "two", "two\nzero\ntwo\ntwo\ntwo\nthree\nfour\n", ""},                          // the same beside another edit
-		{"one", "two", "two\ntwo\ntwo\ntwo\nthree\n", ""},                                      // a line equal to the mutant is new
+// Tests that write into the file write into the copy. Tests that replace it cannot, with the mutant or without it.
+func TestTestsThatChangeTheFile(t *testing.T) {
+	for check, want := range map[string]string{
+		"echo '// more' >> calc.go; true":                  "survived: ",
+		"cp calc.go new && mv new calc.go && " + sumsRight: "error: fails without the mutant: ",
 	} {
-		m := mutation{original: []byte(src), old: []byte(c.old), new: []byte(c.new)}
-		m.changed = bytes.ReplaceAll(m.original, m.old, m.new)
-		got, ok := m.revert([]byte(c.now))
-		if ok != (c.want != "") || ok && string(got) != c.want {
-			t.Errorf("%q for %q, then %q: got %q, %v; want %q", c.new, c.old, c.now, got, ok, c.want)
+		f := newFixture(t, goodTest)
+		f.fakeGo(t, check)
+		if out, _ := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); !strings.HasPrefix(out, want) {
+			t.Errorf("%s: got %q, want %q", check, out, want)
 		}
+		f.unchanged(t)
+	}
+	// What the mount breaks shows only in a run with the same file mounted.
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, "cp go.mod new && mv new go.mod && "+sumsRight)
+	spec := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\ngo.mod\n<<<<<<< SEARCH\nfixture\n=======\nother\n>>>>>>> REPLACE\n"
+	out, code := f.run(t, "-F", f.spec(t, spec), "--", "./...")
+	if first, second, _ := strings.Cut(out, "\n"); code != 2 || !strings.HasPrefix(first, "calc.go:2 killed: ") || !strings.HasPrefix(second, "go.mod:1 error: fails without the mutant: ") {
+		t.Errorf("got %d %q", code, out)
 	}
 }
 
-// A test of the mutant may delete the very tree: the answer still says where the original is.
-func TestDeletedFileNamesItsCopy(t *testing.T) {
+// Git and editors replace a file, and the tests then read theirs.
+func TestFileReplacedDuringTheRun(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.fakeGo(t, "rm calc.go")
-	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-	_, rest, told := strings.Cut(out, "calc.go is gone after the run, not restored (source copy: ")
-	if code != 2 || !told {
-		t.Fatalf("got %d %q", code, out)
+	f.fakeGo(t, waitFor("started", "finish"))
+	cmd, out := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
+	waitForMarker(t, filepath.Join(f.dir, "started"))
+	theirs := filepath.Join(f.dir, "theirs")
+	if err := os.WriteFile(theirs, []byte("package calc\n"), 0644); err != nil {
+		t.Fatal(err)
 	}
-	if saved, err := os.ReadFile(strings.TrimSuffix(rest, ")")); err != nil || !bytes.Equal(saved, f.original) {
-		t.Errorf("copy: %q, %v", saved, err)
+	if err := os.Rename(theirs, f.path); err != nil {
+		t.Fatal(err)
+	}
+	f.touch(t, "finish")
+	_ = cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(out.String(), "calc.go was replaced by another file during the run") {
+		t.Errorf("got %d %q", code, out)
+	}
+	if now, err := os.ReadFile(f.path); err != nil || string(now) != "package calc\n" {
+		t.Errorf("the file holds %q, %v", now, err)
 	}
 }
 
-// A file mut may not write is no reason to leave the other mutants.
-func TestReadOnlyFileIsAnErrorOfItsMutantOnly(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes to a read-only file")
-	}
+// Nothing is written to the file, so mut needs no right to.
+func TestReadOnlyFile(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.fakeGo(t, "grep -q 'module fixture' go.mod")
+	f.fakeGo(t, sumsRight)
 	if err := os.Chmod(f.path, 0444); err != nil {
 		t.Fatal(err)
 	}
-	spec := f.spec(t, "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\ngo.mod\n<<<<<<< SEARCH\nfixture\n=======\nother\n>>>>>>> REPLACE\n")
-	out, code := f.run(t, "-F", spec, "--", "./...")
-	first, second, _ := strings.Cut(out, "\n")
-	if code != 2 || !strings.HasPrefix(first, "calc.go:2 error: write calc.go: ") || strings.Contains(first, "restore") || !strings.HasPrefix(second, "go.mod:1 killed: ") {
+	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); code != 0 || !strings.HasPrefix(out, "killed: ") {
 		t.Errorf("got %d %q", code, out)
 	}
 	f.unchanged(t)
 }
 
-func TestBrokenWrite(t *testing.T) {
-	for _, c := range []struct {
-		current, previous, next string
-		want                    bool
-	}{
-		{"abXY", "abcd", "abXYZ", true},   // the file grows
-		{"abXd", "abcd", "abXY", true},    // half of the new bytes
-		{"aXcd", "abcd", "aX", true},      // written, not cut yet
-		{"abXYZ1", "abcd", "abXY", false}, // more than either
-		{"zbXd", "abcd", "abXY", false},
-		{"ab", "abcd", "abXY", false}, // mut never leaves a file cut short
-	} {
-		if got := brokenWrite([]byte(c.current), []byte(c.previous), []byte(c.next)); got != c.want {
-			t.Errorf("%q of %q over %q: %v", c.current, c.next, c.previous, got)
-		}
-	}
-}
-
-// SIGKILL leaves mut no time to restore the file: its keeper does.
-func TestKilledMutRestoresTheFile(t *testing.T) {
-	for _, local := range []bool{false, true} {
-		f := newFixture(t, goodTest)
-		f.fakeGo(t, "touch started; sleep 5")
-		args := []string{"a + b", "a - b", "calc.go", "--", "./..."}
-		if local { // graft kills the inner mut together with the tests or, as here, alone
-			f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\ncase \"$1\" in go) exec \"$@\";; esac\n"+
-				"\"$@\" & until [ -e started ]; do sleep 0.01; done; kill -9 $!; wait $!\n")
-			args = append([]string{"--local"}, args...)
-		}
-		cmd, out := f.start(t, args...)
-		waitForMarker(t, filepath.Join(f.dir, "started"))
-		if !local {
-			// The whole group, but not the keeper, which is in a session of its own.
-			if _, err := proc.StopChild(cmd.Process.Pid, 20*time.Second, func() error {
-				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		f.restoredSoon(t)
-		_ = cmd.Wait()
-		if local && !strings.Contains(out.String(), "the group run broke off, exit 137") {
-			t.Errorf("got %q", out)
-		}
-	}
-}
-
-// graft has up to a minute to clean up after a signal, and mut may be killed before that.
-func TestSignalRestoresTheFileAtOnce(t *testing.T) {
+// Two muts in one tree run at once, and each sees its own mutant only.
+func TestTwoMutsInOneTree(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "trap '' TERM\ntouch started\ni=0; until [ -e finish ] || [ $i -gt 1000 ]; do sleep 0.01; i=$((i+1)); done\nexit 125\n")
-	cmd, out := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
+	f.fakeGo(t, "if grep -q 'a - b' calc.go; then "+waitFor("started", "finish")+"; fi; "+sumsRight)
+	cmd, first := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
 	waitForMarker(t, filepath.Join(f.dir, "started"))
-	if err := proc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+	if out, code := f.run(t, "a + b", "b + a", "calc.go", "--", "./..."); code != 1 || !strings.HasPrefix(out, "survived: ") {
+		t.Errorf("the second mut: %d %q", code, out)
 	}
-	f.restoredSoon(t)
-	if err := os.WriteFile(filepath.Join(f.dir, "finish"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_ = cmd.Wait()
-	if code := cmd.ProcessState.ExitCode(); code != exitTerminate || !strings.Contains(out.String(), "error: interrupted") {
-		t.Errorf("got %d %q", code, out)
+	f.touch(t, "finish")
+	if err := cmd.Wait(); err != nil || !strings.HasPrefix(first.String(), "killed: FAIL TestAdd") {
+		t.Errorf("the first mut: %v %q", err, first)
 	}
 	f.unchanged(t)
 }
@@ -214,58 +179,6 @@ func TestSignalThatReachesGraftFirst(t *testing.T) {
 	f := newFixture(t, goodTest)
 	f.graftScript(t, "(sleep 0.05; kill -TERM $PPID) </dev/null >/dev/null 2>&1 &\nexit 143\n")
 	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); code != exitTerminate || !strings.HasPrefix(out, "error: interrupted") {
-		t.Errorf("got %d %q", code, out)
-	}
-	f.unchanged(t)
-}
-
-// Two muts in one tree would run their tests on each other's mutants.
-func TestMutsOfOneTreeTakeTurns(t *testing.T) {
-	f := newFixture(t, goodTest)
-	f.fakeGo(t, "touch started; sleep 0.3; "+sumsRight)
-	other := filepath.Join(f.dir, "other.go")
-	const src = "package calc\n\nconst unused = 1\n"
-	if err := os.WriteFile(other, []byte(src), 0644); err != nil {
-		t.Fatal(err)
-	}
-	cmd, first := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
-	waitForMarker(t, filepath.Join(f.dir, "started"))
-	out, stderr, code := f.runWithEnv(t, nil, "unused = 1", "unused = 2", "other.go", "--", "./...")
-	if code != 1 || !strings.HasPrefix(out, "survived: ") || !strings.Contains(stderr, "another mut works in ") {
-		t.Errorf("the second mut: %d %q, stderr %q", code, out, stderr)
-	}
-	if err := cmd.Wait(); err != nil || !strings.HasPrefix(first.String(), "killed: FAIL TestAdd") {
-		t.Errorf("the first mut: %v %q", err, first)
-	}
-	f.unchanged(t)
-}
-
-// Admitted by an outer graft, mut must not wait for one that may be waiting for this admission.
-func TestAdmittedMutDoesNotWaitForAnother(t *testing.T) {
-	f := newFixture(t, goodTest)
-	f.plainGraft(t, "")
-	dir, err := os.Open(f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	out, _, code := f.runWithEnv(t, []string{"GRAFT_ADMITTED=1"}, "a + b", "a - b", "calc.go", "--", "./...")
-	if code != 2 || !strings.HasPrefix(out, "error: another mut works in ") {
-		t.Errorf("got %d %q", code, out)
-	}
-	f.unchanged(t)
-}
-
-// graft runs the tests once more here when they wrote files on the other machine; only that run counts.
-func TestRunThatGraftRepeats(t *testing.T) {
-	f := newFixture(t, goodTest)
-	f.fakeGo(t, "true")
-	f.plainGraft(t, `printf '{"Action":"start","Package":"fixture"}\n{"Action":"run","Package":"fixture","Test":"TestAdd"}\n{"Action":"fail","Package":"fixture","Test":"TestAdd"}\n{"Action":"fail","Package":"fixture"}\n{"Action":"start","Package":"fixture"}\n'
-echo "graft: exec: pc exited 1 and wrote files there: out.txt, running here" >&2`)
-	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); code != 1 || !strings.HasPrefix(out, "survived: ") {
 		t.Errorf("got %d %q", code, out)
 	}
 	f.unchanged(t)

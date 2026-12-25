@@ -39,9 +39,6 @@ func TestLoadForeignSpec(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == keeperFlag { // started by mut itself
-		os.Exit(runMain(os.Stdout))
-	}
 	if os.Getenv(mutAsMain) == "1" {
 		// The test commands mut runs must not start as mut themselves.
 		_ = os.Unsetenv(mutAsMain)
@@ -118,7 +115,6 @@ func newFixture(t *testing.T, test string) *fixture {
 		"if [ -n \"${" + mutAsMain + "+set}\" ]; then echo '" + mutAsMain + " reached the test command' >&2; exit 99; fi\n" +
 		"if [ -n \"${MUT_CAPTURE_ENV-}\" ]; then if [ \"${GRAFT_ADMITTED+x}\" = x ]; then printf 'admitted:%s\\n' \"$GRAFT_ADMITTED\"; else printf 'admitted:unset\\n'; fi >> \"$MUT_CAPTURE_ENV\"; printf 'priority:%s\\n' \"${GRAFT_PRIORITY-}\" >> \"$MUT_CAPTURE_ENV\"; fi\n" +
 		"echo 'graft: exec: moved to graft-heavy-1.scope (memory ceiling 10 GiB: 34% of RAM, the default)' >&2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n" +
-		"[ -z \"${MUT_TEST_OLD_MUT-}\" ] || [ \"$1\" != \"$MUT_TEST_OLD_MUT\" ] || exit 2\n" + // a mut that knows no groups
 		"export GRAFT_ADMITTED=1\nexec \"$@\"\n"
 	if err := os.WriteFile(graft, []byte(script), 0755); err != nil {
 		t.Fatal(err)
@@ -258,17 +254,9 @@ func TestGraftAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group := "admitted:unset\npriority:x\n" + strings.Repeat("admitted:1\npriority:x\n", 3)
-	if string(gotEnv) != group {
+	want := "admitted:unset\npriority:x\n" + strings.Repeat("admitted:1\npriority:x\n", 3)
+	if string(gotEnv) != want {
 		t.Fatalf("child graft environment = %q", gotEnv)
-	}
-	// Without a group each run queues.
-	f.runWithEnv(t, append(admitted, "MUT_TEST_OLD_MUT="+mutBinary), "-F", spec, "--", "./...")
-	if gotEnv, err = os.ReadFile(capture); err != nil {
-		t.Fatal(err)
-	}
-	if single := strings.TrimPrefix(string(gotEnv), group); single != strings.Repeat("admitted:unset\npriority:x\n", 4) {
-		t.Fatalf("child graft environment without a group = %q", single)
 	}
 	f.unchanged(t)
 }
@@ -520,7 +508,7 @@ func (f *fixture) start(t *testing.T, args ...string) (*exec.Cmd, *bytes.Buffer)
 	return cmd, &out
 }
 
-func TestInterruptRestores(t *testing.T) {
+func TestInterrupt(t *testing.T) {
 	test := `package calc
 import("os";"time";"testing")
 func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}
@@ -550,7 +538,8 @@ func TestSignalWaitsForGraftButNotItsDetachedChild(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, syscall.SIGTERM)
 		defer signal.Stop(signals)
-		verdict := runTests(graftCall{argv: []string{os.Getenv("MUT_FAKE_GRAFT")}}, []string{"./..."}, signals)
+		r := runner{graft: []string{os.Getenv("MUT_FAKE_GRAFT")}, args: []string{"./..."}, sigc: signals}
+		verdict := r.runTests(os.Getenv("MUT_SOURCE"), nil)
 		os.Exit(verdict.Code)
 	}
 	dir := t.TempDir()
@@ -569,7 +558,7 @@ func TestSignalWaitsForGraftButNotItsDetachedChild(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSignalWaitsForGraftButNotItsDetachedChild$")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	helperTmp := t.TempDir()
-	cmd.Env = append(os.Environ(), "MUT_SIGNAL_HELPER=1", "MUT_FAKE_GRAFT="+fakeGraft, "MUT_READY="+ready, "MUT_SLEEP_PID="+pidFile, "TMPDIR="+helperTmp)
+	cmd.Env = append(os.Environ(), "MUT_SIGNAL_HELPER=1", "MUT_FAKE_GRAFT="+fakeGraft, "MUT_SOURCE="+newFixture(t, goodTest).path, "MUT_READY="+ready, "MUT_SLEEP_PID="+pidFile, "TMPDIR="+helperTmp)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +606,11 @@ func TestSignalAfterInterruptReachesGraft(t *testing.T) {
 	}
 	signals := make(chan os.Signal, 2)
 	result := make(chan verdict, 1)
-	go func() { result <- runTests(graftCall{argv: []string{fakeGraft}}, []string{"./..."}, signals) }()
+	source := newFixture(t, goodTest).path
+	go func() {
+		r := runner{graft: []string{fakeGraft}, args: []string{"./..."}, sigc: signals}
+		result <- r.runTests(source, nil)
+	}()
 	waitForMarker(t, ready)
 	signals <- os.Interrupt
 	signals <- syscall.SIGTERM
@@ -673,60 +666,6 @@ func TestSpecMultiple(t *testing.T) {
 		t.Fatalf("got %d %q", code, out)
 	}
 	f.unchanged(t)
-}
-func TestChangedDuringRun(t *testing.T) {
-	test := `package calc
-import("os";"testing")
-func TestAdd(t *testing.T){os.WriteFile("calc.go",[]byte("package calc\nfunc Add(a, b int) int { return a - b }\n// foreign edit\n"),0644)}
-`
-	f := newFixture(t, test)
-	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-	if code != 2 || !strings.Contains(out, "mutant reverted in place, other changes kept") {
-		t.Fatalf("got %d %q", code, out)
-	}
-	gotSource, err := os.ReadFile(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSource := append(bytes.TrimSuffix(f.original, []byte("\n")), []byte("\n// foreign edit\n")...)
-	if !bytes.Equal(gotSource, wantSource) {
-		t.Fatalf("source after revert: %q, want %q", gotSource, wantSource)
-	}
-	copyPath := strings.TrimSpace(strings.SplitN(out, "source copy: ", 2)[1])
-	copyPath = strings.TrimSuffix(copyPath, ")")
-	got, err := os.ReadFile(copyPath)
-	if err != nil {
-		t.Fatalf("copy %q: %v", copyPath, err)
-	}
-	if !bytes.Equal(got, f.original) {
-		t.Fatalf("copy differs: %q", got)
-	}
-}
-func TestChangedDuringRunMutantGone(t *testing.T) {
-	test := `package calc
-import("os";"testing")
-func TestAdd(t *testing.T){os.WriteFile("calc.go",[]byte("foreign edit"),0644)}
-`
-	f := newFixture(t, test)
-	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
-	if code != 2 || !strings.Contains(out, "the mutant may still be in the file") {
-		t.Fatalf("got %d %q", code, out)
-	}
-	gotSource, err := os.ReadFile(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotSource) != "foreign edit" {
-		t.Fatalf("source changed to %q", gotSource)
-	}
-	copyPath := strings.TrimSpace(strings.SplitN(strings.SplitN(out, "not restored: ", 2)[1], ";", 2)[0])
-	got, err := os.ReadFile(copyPath)
-	if err != nil {
-		t.Fatalf("copy %q: %v", copyPath, err)
-	}
-	if !bytes.Equal(got, f.original) {
-		t.Fatalf("copy differs: %q", got)
-	}
 }
 
 // The time limit of go test is off by default; the caller's own, in GOFLAGS or, later and so stronger, in the
@@ -891,8 +830,8 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 	}
 }
 
-// A group queues once, with --local only for tests that need this machine; the baseline and every mutant go through
-// graft with the same flags. Where the inner mut does not start, each run queues with all the flags.
+// A group queues once, with --local only for tests that need this machine; the baseline and every mutant stay where
+// the group is.
 func TestGraftArgv(t *testing.T) {
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
@@ -907,23 +846,22 @@ for a in "$@"; do printf '[%s]' "$a" >> "$MUT_TEST_ARGV"; done
 echo >> "$MUT_TEST_ARGV"
 while [ "$1" != -- ]; do shift; done
 shift
-[ -z "${MUT_TEST_OLD_MUT-}" ] || [ "$1" != "$MUT_TEST_OLD_MUT" ] || exit 2
 exec "$@"
 `
 	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		flags               []string
-		group, want, single string // the flags of the group's admission, of each test run in it, of a run without a group
+		flags       []string
+		group, want string // the flags of the group's admission and of each test run in it
 	}{
-		{nil, "", "", ""},
-		{[]string{"--local"}, "[--local]", "[--local]", "[--local]"},
-		{[]string{"--past-load", "ticket 7, the owner's yes"}, "[--past-load][ticket 7, the owner's yes]", "", "[--past-load][ticket 7, the owner's yes]"},
-		{[]string{"--past-load=a=b"}, "[--past-load][a=b]", "", "[--past-load][a=b]"},
-		{[]string{"--test-db"}, "[--local]", "[--test-db]", "[--test-db]"},
+		{nil, "", "[--local]"},
+		{[]string{"--local"}, "[--local]", "[--local]"},
+		{[]string{"--past-load", "ticket 7, the owner's yes"}, "[--past-load][ticket 7, the owner's yes]", "[--local]"},
+		{[]string{"--past-load=a=b"}, "[--past-load][a=b]", "[--local]"},
+		{[]string{"--test-db"}, "[--local]", "[--local][--test-db]"},
 		{[]string{"--env", "SAMPLE_VAR", "--test-db", "--local", "--past-load", "r"}, "[--past-load][r][--local][--env][SAMPLE_VAR]",
-			"[--local][--test-db][--env][SAMPLE_VAR]", "[--past-load][r][--local][--test-db][--env][SAMPLE_VAR]"},
+			"[--local][--test-db][--env][SAMPLE_VAR]"},
 	} {
 		if err := os.WriteFile(log, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -946,24 +884,11 @@ exec "$@"
 		if runs != strings.Repeat(line, 3) {
 			t.Errorf("%q: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
 		}
-		if err := os.WriteFile(log, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if out, _, code := f.runWithEnv(t, []string{"MUT_TEST_ARGV=" + log, "MUT_TEST_OLD_MUT=" + mutBinary}, args...); code != 0 || strings.Count(out, "killed") != 2 {
-			t.Errorf("%q one by one: %d %q", c.flags, code, out)
-		}
-		if got, err = os.ReadFile(log); err != nil {
-			t.Fatal(err)
-		}
-		line = "[exec][--heavy]" + c.single + "[--][go][test][-timeout=0][-count=1][-json][./...]\n"
-		if _, runs, _ := strings.Cut(string(got), "\n"); runs != strings.Repeat(line, 3) {
-			t.Errorf("%q one by one: graft argv\n%swant 3 of\n%s", c.flags, runs, line)
-		}
 		f.unchanged(t)
 	}
 }
 
-// graft refuses such reasons too, but only once the file is mutated.
+// graft refuses such reasons too, but only after a wait in the queue.
 func TestPastLoadNeedsReason(t *testing.T) {
 	f := newFixture(t, goodTest)
 	started := filepath.Join(f.dir, "graft-started")
