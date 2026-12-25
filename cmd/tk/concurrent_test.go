@@ -217,7 +217,7 @@ func TestATicketThatCannotBeReadIsNotReportedMissing(t *testing.T) {
 	}
 	_, err := find(dir, "one")
 	var errout bytes.Buffer
-	reportFindError(err, "one", &errout)
+	reportFindError(err, options{id: "one"}, &errout)
 	if err == nil || strings.Contains(errout.String(), "not found") || !strings.Contains(errout.String(), "20260101-1001-MED-gone.md") {
 		t.Fatalf("error %v, said %q", err, errout.String())
 	}
