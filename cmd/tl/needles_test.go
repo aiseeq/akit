@@ -307,7 +307,8 @@ func TestGrepConditionPrefersTheIndex(t *testing.T) {
 		`error.*:`:         {"(" + has + ")", "err rro ror"},
 		`ab|error`:         {"(" + like + " OR " + like + ")", ""},
 		`x-(ab|abc|error)`: {"(" + has + " OR " + has + ")", "x-a -ab"},
-		`(Астра|вода).*(мера|цена)`: {"(" + has + " OR " + has + ")", "мер ера"},
+		`(Астра|вода).*(мера|цена)`:   {"(" + has + " OR " + has + ")", "мер ера"},
+		`paper.*tale-supper|zebra.*x`: {"(" + has + " OR " + has + ")", "tal upp"}, // of two equal longest pieces the text with more trigrams
 	} {
 		cond, params, err := grepCondition(pattern)
 		if err != nil {

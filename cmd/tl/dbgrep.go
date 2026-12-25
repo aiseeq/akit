@@ -117,13 +117,13 @@ func hayPieces(text string) []string {
 	return pieces
 }
 
-// hayLength is the length of the longest piece of a text: what the index and LIKE reject by.
+// hayLength compares texts by what the index and LIKE reject by: the longest piece, then the number of trigrams.
 func hayLength(text string) int {
-	longest := 0
-	for _, piece := range hayPieces(text) {
+	longest, pieces := 0, hayPieces(text)
+	for _, piece := range pieces {
 		longest = max(longest, utf8.RuneCountInString(piece))
 	}
-	return longest
+	return longest<<16 + len(trigrams(pieces))
 }
 
 // hayLike is the LIKE pattern over hay of the pieces of one text.
