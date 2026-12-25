@@ -20,7 +20,7 @@ var beforeRename = func() {} // место чужой записи в теста
 
 // Write записывает изменённые файлы: сначала все во временные рядом с целью, затем переименованием поверх. Если файл
 // изменился на диске после чтения, временный не записался или один из файлов не заменился — не меняется ни один.
-// Возвращает имена записанных файлов.
+// Возвращает имена записанных файлов. От других правок план бережёт Lock, взятый до Build.
 func (p *Plan) Write() ([]string, error) {
 	changed, names, err := p.check()
 	if err != nil {
@@ -47,11 +47,6 @@ func (p *Plan) Write() ([]string, error) {
 		swaps = append(swaps, &swap{file: f, tmp: tmp, held: true})
 	}
 	beforeRename()
-	unlock, err := lockDirs(changed)
-	defer unlock()
-	if err != nil {
-		return nil, cleanup(err)
-	}
 	// Временные файлы пишутся долго: чужая запись за это время не должна пропасть под переименованием.
 	for i, f := range changed {
 		if !f.exists {
@@ -134,18 +129,36 @@ func (s *swap) takeBack() error {
 	return nil
 }
 
-// lockWait — сколько ждать другую запись в той же папке: сама она занимает миллисекунды.
-var lockWait = 5 * time.Second
+// lockWait — сколько ждать другие правки в той же папке: каждая держит замок, пока её файлы пишутся на диск.
+var lockWait = 30 * time.Second
 
-// lockDirs не пускает другой Write в папки файлов, пока этот сверяет их и заменяет: иначе оба увидели бы файл
-// прежним, и второй затёр бы правку первого. Замок на папке, а не на файле: файл при замене становится другим. Где
-// замка нет (сетевая файловая система, папка без права чтения), остаётся одна сверка.
-func lockDirs(files []*file) (unlock func(), err error) {
+// Lock не пускает другие правки в папки файлов до вызова unlock. Его берут до Build и отпускают после Write: тогда
+// вторая правка читает файл уже после первой, а не затирает её и не получает отказа. Замок на папке, а не на файле:
+// файл при замене становится другим. Где замка нет (сетевая файловая система, папка без права чтения), остаётся сверка
+// в Write; путь, которого нет, назовёт Build.
+func Lock(edits []Edit) (unlock func(), err error) {
 	dirs := map[place]string{}
-	for _, f := range files {
-		dirs[place{dev: f.place.dev, ino: f.place.ino}] = filepath.Dir(f.path)
+	for _, e := range edits {
+		for _, name := range e.Files {
+			path, err := filepath.EvalSymlinks(name)
+			if errors.Is(err, os.ErrNotExist) {
+				path, err = name, nil // файл ещё не создан
+			}
+			if err != nil {
+				return nil, err
+			}
+			at, err := placeOf(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue // нет и папки
+			}
+			if err != nil {
+				return nil, err
+			}
+			at.name = ""
+			dirs[at] = filepath.Dir(path)
+		}
 	}
-	// Один порядок у всех: два Write с общими папками не ждут друг друга по кругу.
+	// Один порядок у всех: две правки с общими папками не ждут друг друга по кругу.
 	order := slices.SortedFunc(maps.Keys(dirs), func(a, b place) int {
 		return cmp.Or(cmp.Compare(a.dev, b.dev), cmp.Compare(a.ino, b.ino))
 	})
@@ -160,7 +173,8 @@ func lockDirs(files []*file) (unlock func(), err error) {
 		if fd, err := unix.Open(dirs[at], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
 			fds = append(fds, fd)
 			if !flock(fd, deadline) {
-				return unlock, fmt.Errorf("%s stays locked by another process, nothing written", dirs[at])
+				unlock()
+				return nil, fmt.Errorf("%s stays locked by another process", dirs[at])
 			}
 		}
 	}

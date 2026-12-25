@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 func runSub(t *testing.T, stdin string, args ...string) (code int, out, errOut string) {
@@ -264,5 +268,43 @@ func TestWritingIsNotInterrupted(t *testing.T) {
 		if !signal.Ignored(sig) {
 			t.Errorf("%v would stop the writing", sig)
 		}
+	}
+}
+
+// Edits of one file made at once are all accepted, and none is lost.
+func TestEditsAtOnce(t *testing.T) {
+	const many = 8
+	var text strings.Builder
+	for i := range many {
+		fmt.Fprintf(&text, "slot%d=old\n", i)
+	}
+	path := tempFile(t, text.String())
+	refusals := make([]string, many)
+	var wg sync.WaitGroup
+	for i := range many {
+		wg.Go(func() {
+			var out bytes.Buffer
+			slot := fmt.Sprintf("slot%d=", i)
+			if code := run(options{args: []string{slot + "old", slot + "new", path}}, strings.NewReader(""), &out, &out); code != 0 {
+				refusals[i] = out.String()
+			}
+		})
+	}
+	wg.Wait()
+	if got, want := content(t, path), strings.ReplaceAll(text.String(), "old", "new"); got != want {
+		t.Errorf("the file holds %q; refusals %q", got, refusals)
+	}
+}
+
+// A dry run waits for nobody.
+func TestDryRunTakesNoLock(t *testing.T) {
+	path := tempFile(t, "a\n")
+	unlock, err := edit.Lock([]edit.Edit{{Files: []string{path}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if code, _, errOut := runSub(t, "", "--dry-run", "a", "b", path); code != 0 {
+		t.Errorf("code %d, stderr %q", code, errOut)
 	}
 }

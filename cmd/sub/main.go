@@ -31,9 +31,10 @@ Some unambiguous foreign edit forms are accepted; SEARCH/REPLACE is preferred.
 
 An empty OLD creates one missing or empty regular file; it refuses a nonempty
 file, a link or a non-file target. --dry-run only checks and never creates it.
-A file is replaced whole, and one that changed after it was read is refused: run
-sub again. kill -9 or a power cut in the middle of writing may leave a temp file
-.NAME.sub-* and only some of several files replaced.
+A file is replaced whole. Several sub at once in one folder go one after another;
+a file that another program changed after it was read is refused: run sub again.
+kill -9 or a power cut in the middle of writing may leave a temp file .NAME.sub-*
+and only some of several files replaced.
 If any edit finds a different number of matches, no file is changed and the
 answer says where: expected/found counts and line numbers, or near-misses
 that differ only in indentation. Literal \n and \t in OLD are taken as typed;
@@ -168,6 +169,14 @@ func run(opts options, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if notice, ok := edit.ForeignNotice(edits); ok {
 		fmt.Fprintln(stderr, notice)
+	}
+	if !opts.dryRun {
+		unlock, err := edit.Lock(edits)
+		if err != nil {
+			fmt.Fprintf(stderr, "sub: %v; nothing changed\n", err)
+			return exitUsage
+		}
+		defer unlock()
 	}
 	plan, err := edit.Build(edits)
 	if err != nil {

@@ -237,8 +237,9 @@ Exact-text replace with an expected match count, all or nothing: if any edit fin
 number of matches, no file changes and the answer names the mismatch (counts, line numbers, or a
 near-miss that differs only in indentation). Literal `\n` and `\t` in OLD are taken as typed; when the text is in
 the file with real line breaks and tabs, the answer says so and names the line. Replacements preserve extended attributes (including ACLs)
-and ownership; files with hard links are refused because replacing them would break those links. A file that changed
-after it was read is refused, so of two `sub` at once on one file neither edit is lost unsaid. If one of
+and ownership; files with hard links are refused because replacing them would break those links. Several `sub`
+at once in one folder go one after another, each reading what the one before it wrote; a file changed by another
+program after it was read is refused, not overwritten. If one of
 several files cannot be replaced, the others get their old text back; only `kill -9` or a power cut in
 the middle can leave some files replaced and a temp file `.NAME.sub-*`. Exit 0
 written, 1 mismatch, 2 usage/IO error.

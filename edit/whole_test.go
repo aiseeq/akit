@@ -215,43 +215,55 @@ func lockDir(t *testing.T, dir string) (unlock func()) {
 	return func() { _ = d.Close() }
 }
 
-// Two writes of one folder go one after the other, and the second one sees what the first one did.
-func TestWriteWaitsForAnotherOne(t *testing.T) {
+// Two edits of one folder go one after the other: the lock is on the folder of the file itself, not of a link to it.
+func TestLockWaitsForAnotherEdit(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"f": "old"})
-	path := filepath.Join(dir, "f")
-	plan := build(t, one(path, "old", "new"))
-	unlock := lockDir(t, dir)
-	done := make(chan error, 1)
-	go func() {
-		_, err := plan.Write()
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("written beside another write: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := os.WriteFile(path, []byte("of another"), 0o640); err != nil {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(dir, "f"), link); err != nil {
 		t.Fatal(err)
 	}
-	unlock()
-	if err := <-done; err == nil || readFile(t, path) != "of another" {
-		t.Errorf("%v: %q", err, readFile(t, path))
+	for _, name := range []string{filepath.Join(dir, "f"), link, filepath.Join(dir, "new")} {
+		release := lockDir(t, dir)
+		done := make(chan error, 1)
+		go func() {
+			unlock, err := Lock([]Edit{one(name, "old", "new")})
+			if err == nil {
+				unlock()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			t.Fatalf("%s: locked beside another edit: %v", name, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		release()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
-func TestWriteDoesNotWaitForever(t *testing.T) {
+func TestLockDoesNotWaitForever(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"f": "old"})
-	path := filepath.Join(dir, "f")
 	defer lockDir(t, dir)()
 	defer func(was time.Duration) { lockWait = was }(lockWait)
 	lockWait = 10 * time.Millisecond
-	if _, err := build(t, one(path, "old", "new")).Write(); err == nil || !strings.Contains(err.Error(), "locked by another process, nothing written") {
+	if _, err := Lock([]Edit{one(filepath.Join(dir, "f"), "old", "new")}); err == nil || !strings.Contains(err.Error(), "locked by another process") {
 		t.Errorf("%v", err)
 	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || readFile(t, path) != "old" {
-		t.Errorf("%v, %v: %q", entries, err, readFile(t, path))
+}
+
+// What cannot be locked is not a refusal, Build names a wrong path; one folder is locked once.
+func TestLockOfOddPaths(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"f": "old", "g": "old"})
+	names := []string{filepath.Join(dir, "none", "f"), filepath.Join(dir, "f"), filepath.Join(dir, "g"), dir + "/./f"}
+	unlock, err := Lock([]Edit{{Files: names}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	unlock()
+	lockDir(t, dir)() // free again
 }
 
 // When one of the files cannot be replaced, those before it get their old text back.
