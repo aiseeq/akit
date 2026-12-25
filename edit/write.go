@@ -145,7 +145,7 @@ func Lock(edits []Edit) (unlock func(), err error) {
 				path, err = name, nil // файл ещё не создан
 			}
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("resolve %s: %w", name, err)
 			}
 			at, err := placeOf(path)
 			if errors.Is(err, os.ErrNotExist) {
