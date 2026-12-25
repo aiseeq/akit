@@ -86,9 +86,9 @@ var machineHelp = clihelp.NewRoot("wfor", []string{"-h", "--help", "--help-json"
 
 func init() { machineHelp.Commands[0].NoEquals = true; machineHelp.Commands[0].NoDashdash = true }
 
-func main() { cliout.Run("wfor", exitUsage, runMain) }
+func main() { cliout.Run("wfor", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	if err := proc.BecomeChildSubreaper(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		fmt.Fprintf(os.Stderr, "wfor: enable child subreaper: %v\n", err)
 		return exitUsage

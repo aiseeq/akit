@@ -134,9 +134,9 @@ var machineHelp = func() clihelp.Help {
 // errUnknownFlag — флаг, которого нет в set.
 var errUnknownFlag = errors.New("unknown flag")
 
-func main() { cliout.Run("busy", exitUsage, runMain) }
+func main() { cliout.Run("busy", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	opts, err := parseArgsWithCleanup(os.Args[1:], time.Now(), os.Stderr)
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, usage)

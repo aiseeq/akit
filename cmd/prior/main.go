@@ -70,9 +70,9 @@ var machineHelp = func() clihelp.Help {
 	return help
 }()
 
-func main() { cliout.Run("prior", exitUsage, runMain) }
+func main() { cliout.Run("prior", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	if profile := os.Getenv("PRIOR_CPUPROFILE"); profile != "" {
 		f, err := os.Create(profile)
 		if err != nil {

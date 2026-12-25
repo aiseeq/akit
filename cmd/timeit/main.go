@@ -90,9 +90,9 @@ var machineHelp = func() clihelp.Help {
 	return help
 }()
 
-func main() { cliout.Run("timeit", exitError, runMain) }
+func main() { cliout.Run("timeit", exitError, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	if err := proc.BecomeChildSubreaper(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		fmt.Fprintf(os.Stderr, "timeit: enable child subreaper: %v\n", err)
 		return exitError

@@ -66,9 +66,9 @@ var errHelp = errors.New("help")
 // errDirty — в собранной выгрузке личные данные, в OUT_DIR она не попала: подробности уже напечатаны.
 var errDirty = errors.New("export is not clean")
 
-func main() { cliout.Run("claude-rules-export", exitUsage, runMain) }
+func main() { cliout.Run("claude-rules-export", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "claude-rules-export: %v\n", err)

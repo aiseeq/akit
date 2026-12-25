@@ -57,9 +57,9 @@ type options struct {
 
 type env struct{ home, configHome string }
 
-func main() { cliout.Run(commandName, exitData, runMain) }
+func main() { cliout.Run(commandName, exitData, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, usage)

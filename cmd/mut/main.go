@@ -142,9 +142,9 @@ func verdictOf(text string, code int, killed bool) verdict {
 	return verdict{Text: text, Code: code, Killed: killed}
 }
 
-func main() { cliout.Run("mut", 2, runMain) }
+func main() { cliout.Run("mut", 2, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	o, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, usage)

@@ -70,9 +70,9 @@ type options struct {
 	args   []string
 }
 
-func main() { cliout.Run("sub", exitUsage, runMain) }
+func main() { cliout.Run("sub", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, usage+edit.SpecHelp+"\n"+subSpecHelp)

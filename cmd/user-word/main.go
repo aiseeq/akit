@@ -91,9 +91,9 @@ type options struct {
 
 var errHelp = errors.New("help")
 
-func main() { cliout.Run("user-word", exitUsage, runMain) }
+func main() { cliout.Run("user-word", exitUsage, program) }
 
-func runMain(stdout io.Writer) int {
+func program(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
 		fmt.Fprint(stdout, usage)
