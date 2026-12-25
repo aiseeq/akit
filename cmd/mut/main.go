@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/proc"
 
 	"github.com/aiseeq/akit/v2/edit"
@@ -38,7 +39,7 @@ Output: killed (the mutant fails a test), survived (tests pass; skipped ones are
 named, and a survivor whose only passes were parents of skipped subtests says so),
 or error (also when every test that ran was skipped, with the reason).
 Tests that fail without the mutant do not count for it and are named once, after the first killed mutant.
-Exit: 0 all killed, 1 at least one survived, 2 an error; 130/143/129 on
+Exit: 0 all killed, 1 at least one survived, 2 an error, also in writing the answer; 130/143/129 on
 SIGINT/SIGTERM/SIGHUP. Build errors are included in the verdict, up to 5 lines.
 The tests run without go test's own time limit unless -timeout is given, here or in GOFLAGS;
 a package stopped at the limit, with the mutant or without it, is an error, not a killed mutant.
@@ -141,24 +142,26 @@ func verdictOf(text string, code int, killed bool) verdict {
 	return verdict{Text: text, Code: code, Killed: killed}
 }
 
-func main() {
+func main() { cliout.Run("mut", 2, runMain) }
+
+func runMain(stdout io.Writer) int {
 	o, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "mut: write help: %v\n", err)
-			os.Exit(2)
+			return 2
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mut: %v\n(mut -h for usage)\n", err)
-		os.Exit(2)
+		return 2
 	}
-	os.Exit(run(o, os.Stdin, os.Stdout))
+	return run(o, os.Stdin, stdout)
 }
 
 var errHelp = errors.New("help")

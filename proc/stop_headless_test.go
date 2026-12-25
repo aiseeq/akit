@@ -59,6 +59,9 @@ func ended(t *testing.T, pid int) {
 
 func TestSignalDescendantReachesAProcessWithoutItsMainThreadAndItsChild(t *testing.T) {
 	_, parent, child, wait := headlessFamily(t)
+	if err := proc.SignalChild(parent, syscall.SIGCONT); err != nil {
+		t.Errorf("signal to the child itself: %v", err)
+	}
 	// The child first: it is the parent that stands between it and the caller.
 	for _, pid := range []int{child, parent} {
 		if err := proc.SignalDescendant(pid, syscall.SIGKILL); err != nil {

@@ -28,9 +28,6 @@ func MainWorktree(root, gitDir, commonDir string, git func(...string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("listing worktrees: %w", err)
 	}
-	if out == "" {
-		return "", errors.New("git worktree list returned no entries")
-	}
 	first := strings.SplitN(strings.TrimRight(out, "\n"), "\n\n", 2)[0]
 	var worktree string
 	for line := range strings.SplitSeq(first, "\n") {

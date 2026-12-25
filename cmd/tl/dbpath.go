@@ -206,6 +206,10 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.json {
+		// stdout is for programs, so what the listing says of the hidden roles in its summary goes to stderr
+		if note := strings.TrimPrefix(res.raw.notes()+res.raw.problem(), "; "); note != "" {
+			fmt.Fprintln(stderr, "tl: "+note)
+		}
 		return d.writeRawJSON(rawRefsForHits(listedHits(res.hits, opts), d.files), stdout, stderr)
 	}
 	if opts.usage {
@@ -856,6 +860,8 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	w.params["kinds"] = chStrings(kinds)
 	w.params["roles"] = chStrings(roles)
 	conds := []string{"file_id IN {files:Array(UInt64)}", "kind IN {kinds:Array(String)}", "role IN {roles:Array(String)}"}
+	// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its files row
+	// writes it; the listing ends where the files row says, and nothing is read from disk
 	w.params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
 	conds = append(conds, "line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))")
 	filter, err := eventFilter(opts, w.params)
@@ -1530,9 +1536,7 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 			return nil, nil, fmt.Errorf("events: %w", p.err)
 		}
 		s, ok := byID[id]
-		if !ok || line > s.file.evLines {
-			// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its
-			// files row writes it; the listing ends where the files row says, and nothing is read from disk
+		if !ok {
 			continue
 		}
 		h := sortedHit{hit: hit{src: s.src, ev: dbEvent(line, ms, row[4], row[5], row[7])}, seq: seq, rank: roleRank[transcript.Role(row[4])], part: row[9],
@@ -1770,13 +1774,12 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		} else {
 			var err error
 			if result, err = d.showRef(ref, width, stdout, stderr, empty); err != nil {
-				empty.print(stdout, refs[:i])
-				return 0, err
+				return 0, err // the call prints nothing then: runOutput
 			}
 		}
 		code = max(code, result)
 		if group := groups[ref.id]; group[len(group)-1] == i {
-			empty.print(stdout, refs[i:i+1])
+			empty.print(stdout, ref.id)
 		}
 	}
 	return code, nil
@@ -1859,6 +1862,7 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 	q := chQuery{Name: "raw-json", Table: table, SQL: rawJSONSQL, Settings: rawSettings}
 	badJSON := 0
 	rows, written := 0, 0
+	var writeErr error
 	err := d.c.EachTSV(d.ctx, q, func(row []string) error {
 		rows++
 		if len(row) != 3 {
@@ -1876,12 +1880,16 @@ func (d *dbPath) writeRawJSON(refs []rawRef, stdout, stderr io.Writer) (int, err
 			}
 			return fmt.Errorf("mask raw JSON line %d: %w", line, err)
 		}
-		if _, err := fmt.Fprintln(stdout, masked); err != nil {
-			return fmt.Errorf("write raw JSON line: %w", err)
+		if _, writeErr = fmt.Fprintln(stdout, masked); writeErr != nil {
+			return fmt.Errorf("write raw JSON line: %w", writeErr)
 		}
 		written++
 		return nil
 	})
+	if writeErr != nil { // not a refusal of the database
+		fmt.Fprintf(stderr, "tl: write output: %v\n", writeErr)
+		return exitRead, nil
+	}
 	if err != nil {
 		if written > 0 && errors.Is(err, context.DeadlineExceeded) {
 			fmt.Fprintln(stderr, "tl: JSON output is incomplete: deadline exceeded; narrow the request with --since or --max")

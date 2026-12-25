@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,8 +33,9 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 			texts: []string{"early moment", "revealed by query", "revealed by event"},
 		},
 		{
+			// At the full height the bubble is gone, so that the frame of the hover is the only one to show it.
 			name:  "hover bubble",
-			page:  `<!doctype html><meta charset=utf-8><style>body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='bubble text<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
+			page:  `<!doctype html><meta charset=utf-8><style>body{min-height:1400px}body,button{font:16px "Golos Text"}@media (min-height:1000px){#tip{display:none}}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;font-family:Georgia}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='bubble text<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`,
 			args:  []string{"--at", "0s"},
 			texts: []string{"bubble text"},
 		},
@@ -77,10 +79,11 @@ func TestPageShotChecksFontsInEveryCapturedState(t *testing.T) {
 	}
 }
 
-// The fonts of the full-height state are checked in a taller window, which no frame is to show.
-func TestPageShotHoverFrameKeepsWindowHeight(t *testing.T) {
+// The fonts of the full-height state are checked in a taller window, which no frame is to show. That window is as high as
+// the page: the font of a still higher one is no finding.
+func TestPageShotHoverFramesKeepWindowHeight(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "page.html")
-	page := `<!doctype html><meta charset=utf-8><style>body{min-height:1400px}body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`
+	page := `<!doctype html><meta charset=utf-8><style>body{min-height:1400px}body,button{font:16px "Golos Text"}#tip{position:fixed;top:50px;left:150px;opacity:0;background:white;color:black;}@media(min-height:1600px){#b{font-family:Georgia}}</style><button id=b>hover</button><div id=tip></div><script>window.Gazette={};b.onmouseenter=()=>{tip.innerHTML='tip<br>'.repeat(15);tip.style.opacity=1};b.onmouseleave=()=>tip.style.opacity=0</script>`
 	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -90,17 +93,24 @@ func TestPageShotHoverFrameKeepsWindowHeight(t *testing.T) {
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("page-shot: %v: %s", err, text)
 	}
-	frame, err := os.Open(filepath.Join(out, "1440x900-hover-01.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer frame.Close()
-	size, err := png.DecodeConfig(frame)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size.Height != 900 {
-		t.Errorf("hover frame is %d px high, want the window's 900", size.Height)
+	for _, window := range viewports {
+		data, err := os.ReadFile(filepath.Join(out, window.name()+"-hover-01.png"))
+		if window.width != 1440 && window.width != 390 {
+			if !os.IsNotExist(err) {
+				t.Errorf("%s: a hover frame in a window without hover checks: %v", window.name(), err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := int(math.Round(float64(window.height) * window.scale)); size.Height != want {
+			t.Errorf("%s: hover frame is %d px high, want the window's %d", window.name(), size.Height, want)
+		}
 	}
 }
 

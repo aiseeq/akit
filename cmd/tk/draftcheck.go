@@ -998,7 +998,7 @@ func runWithDraftCheck(dir string, o options, errout io.Writer, run func(options
 		return runUnchecked(o, errout, run) // the command reports it, a transfer looks into its ledger
 	}
 	if err != nil {
-		return reportFindError(err, o.id, errout)
+		return reportFindError(err, o, errout)
 	}
 	if !judge.concerns(t, o) {
 		return runUnchecked(o, errout, run)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/timearg"
 	"golang.org/x/sys/unix"
@@ -56,7 +57,8 @@ Flags:
   --after N       line: only lines after line N count (to continue a wait)
   --help-json     print machine-readable help
 
-Exit: 0 done, 1 not yet (timeout), 2 usage error or a check failed (no access, bad file).
+Exit: 0 done, 1 not yet (timeout), 2 usage error, a check failed (no access, bad file)
+or the answer not written.
 `
 
 const (
@@ -83,28 +85,30 @@ var machineHelp = clihelp.NewRoot("wfor", []string{"-h", "--help", "--help-json"
 
 func init() { machineHelp.Commands[0].NoEquals = true; machineHelp.Commands[0].NoDashdash = true }
 
-func main() {
+func main() { cliout.Run("wfor", exitUsage, runMain) }
+
+func runMain(stdout io.Writer) int {
 	if err := proc.BecomeChildSubreaper(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		fmt.Fprintf(os.Stderr, "wfor: enable child subreaper: %v\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	opts, err := parseArgs(os.Args[1:], time.Now)
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "wfor: write help: %v\n", err)
-			os.Exit(exitUsage)
+			return exitUsage
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "wfor: %v\n(wfor -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(context.Background(), opts, os.Stdout, os.Stderr))
+	return run(context.Background(), opts, stdout, os.Stderr)
 }
 
 // parsed — аргументы до сборки условий: ok и line зависят от флагов, которые могут стоять после них.
@@ -293,7 +297,6 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			if retryWithoutWatchers {
 				cleanupAll()
 				eventCheck = false
-				changedPaths = nil
 				continue
 			}
 			fmt.Fprintf(stderr, "wfor: %v\n", checkErr)
@@ -309,7 +312,6 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 			return exitTimeout
 		case <-tick.C:
 			eventCheck = false
-			changedPaths = nil
 		case event := <-wake:
 			if !waitEventDebounce(ctx) {
 				fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
@@ -396,11 +398,7 @@ func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck b
 					continue
 				}
 			} else {
-				path := conditionFilePath(c)
-				if path == "" {
-					continue
-				}
-				if _, changed := changedPaths[path]; !changed {
+				if _, changed := changedPaths[conditionFilePath(c)]; !changed {
 					continue
 				}
 			}

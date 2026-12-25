@@ -511,6 +511,36 @@ func TestAnOpenTicketNamedInTheWaitStillKeepsIt(t *testing.T) {
 	}
 }
 
+// A wait often names its own ticket, as in the path of a file it waits for: that ticket is open as long as it waits.
+func TestTheOwnNameInAWaitDoesNotHoldIt(t *testing.T) {
+	for _, until := range []string{
+		"2099-01-01 10:00: then finish late-waiter",
+		"2099-01-01 10:00: reports/late-waiter/next.txt",
+		"2099-01-01 10:00: git/p1/late-waiter",
+		"2099-01-01 10:00: 20260101-1100-MED-late-waiter",
+		"2099-01-01 10:00: after open-one, then finish late-waiter",
+	} {
+		q := newUnblockQueue(t)
+		q.ticket(q.dir, "blocker", "в работе")
+		q.ticket(q.dir, "open-one", "в работе")
+		q.waiting("late-waiter", until)
+		q.run("set", "blocker", "--blocks", "late-waiter")
+		if q.wakes("late-waiter") {
+			t.Fatalf("%q: woke on its own name", until)
+		}
+		q.done("blocker")
+		if strings.Contains(until, "open-one") {
+			if q.wakes("late-waiter") {
+				t.Errorf("%q: woke with the named ticket open", until)
+			}
+			q.done("open-one")
+		}
+		if !q.wakes("late-waiter") {
+			t.Errorf("%q: the wait was stranded", until)
+		}
+	}
+}
+
 // The record of a lost blocker passes every reader of the journal.
 func TestUnblockedRecordPassesTheReaders(t *testing.T) {
 	q := newUnblockQueue(t)

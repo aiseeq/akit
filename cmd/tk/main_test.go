@@ -227,6 +227,18 @@ func TestSetAddsMissingSectionsInTemplateOrder(t *testing.T) {
 	}
 }
 
+func TestSetWritesEverySectionItReads(t *testing.T) {
+	body := "# T\n\nСтатус: открыт\n\n## Приёмка\ncheck\n\n## Журнал\n- existing\n"
+	for text, want := range map[string]string{
+		"    ```\n## План\nplan text\n    ```\n\n## Приёмка\nnew": "plan text",
+		"the work\n\n## Приёмка\nnew":                             "## Что сделать\nthe work\n",
+	} {
+		if got, err := replaceExistingTicketSections(body, text); err != nil || !strings.Contains(got, want) {
+			t.Errorf("%q: no %q in %q, %v", text, want, got, err)
+		}
+	}
+}
+
 func TestRepeatedJournalSectionsKeepCompletionAndActors(t *testing.T) {
 	body := "# Closed\n\nСтатус: готово\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-01-01 10:00 готово — old-checker: old check\n## Журнал\n- 2026-01-02 10:00 готово — final-checker: final check\n"
 	checker, check, _ := completion(body)
@@ -1791,10 +1803,15 @@ func TestPlanTimeoutFlag(t *testing.T) {
 
 func TestPlanItemStopsLeftoverChild(t *testing.T) {
 	dir := t.TempDir()
-	start := time.Now()
-	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "sleep 60 & echo $! >pid; echo first >&2"}, 50*time.Second, io.Discard)
-	if elapsed := time.Since(start); elapsed > 10*time.Second || result.exit != 0 || result.warned || result.stderr != "first" {
-		t.Fatalf("leftover child: %v %#v", elapsed, result)
+	// The child outlives the time limit, so warned tells a wait for it, and writes down a request to exit: a leftover
+	// is to be killed without one, since a request comes with time to answer it.
+	child := `trap 'echo >asked; exit' TERM; echo $BASHPID >pid; sleep 60 & wait`
+	result := runPlanItem(dir, planJSON{Name: "bg", Cmd: "(" + child + ") & until [ -s pid ]; do sleep 0.01; done; echo first >&2"}, 50*time.Second, io.Discard)
+	if result.exit != 0 || result.warned || result.stderr != "first" {
+		t.Fatalf("leftover child: %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "asked")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover child was asked to exit and given time for that: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "pid"))
 	if err != nil {

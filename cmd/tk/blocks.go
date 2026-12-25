@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,9 @@ func currentProject(o options) string {
 	}
 	return ""
 }
+
+// ownProject is the main tree of the project the command works in.
+func ownProject(o options) string { return cmp.Or(o.mainRoot, o.baseRoot) }
 
 func ticketRef(from, to, slug string) (string, error) {
 	fromRoot, err := normalizedRoot(from)
@@ -132,10 +136,10 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 	if err != nil {
 		parts := strings.Split(raw, "/")
 		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(ticketref.RootNames, parts[0]) {
-			return blockTarget{}, fmt.Errorf("ticket %q not found in %s", raw, dir)
+			return blockTarget{}, fmt.Errorf("ticket %q not found in %s%s", raw, dir, linkHint(ownProject(o), raw))
 		}
 		if errors.Is(err, os.ErrNotExist) {
-			return blockTarget{}, fmt.Errorf("%w%s", err, rootTicketHint(raw))
+			return blockTarget{}, fmt.Errorf("%w%s", err, linkHint(ownProject(o), raw))
 		}
 		return blockTarget{}, err
 	}
@@ -144,27 +148,6 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 		return blockTarget{}, err
 	}
 	return blockTarget{root: project, dir: dir, id: t.slug, ref: ref, status: t.status, body: t.body}, nil
-}
-
-// rootTicketHint names the tickets of the folders that are no project, for a bare slug the project does not have.
-func rootTicketHint(raw string) string {
-	if strings.Contains(raw, "/") {
-		return ""
-	}
-	var hint strings.Builder
-	for _, root := range ticketref.RootNames {
-		folders, err := ticketref.RootFolders(root)
-		if err == nil && len(folders) == 1 { // of several folders the reference would name none
-			_, err = findWithArchive(filepath.Join(folders[0], "docs", "tasks"), raw)
-			if err == nil {
-				fmt.Fprintf(&hint, "; there is %s/%s", root, raw)
-			}
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(&hint, "; %s/%s not checked: %v", root, raw, err)
-		}
-	}
-	return hint.String()
 }
 
 func resolveBlockLocation(o options, raw string) (string, string, string, string, error) {
@@ -290,7 +273,7 @@ func findReferenceLocked(project, ref string) (string, task, error) {
 	if err != nil {
 		return dir, task{}, err
 	}
-	release, err := lockTasks(dir)
+	release, err := lockForCommand(dir, "") // without the folder the ticket can still be in the archive
 	if err != nil {
 		return dir, task{}, err
 	}
@@ -648,7 +631,7 @@ func transferredRecord(rows []transferRecord, id string) (transferRecord, bool) 
 	id = strings.TrimSuffix(id, ".md")
 	// The ledger only grows and a slug can come back: the latest record is the live one.
 	for _, row := range slices.Backward(rows) {
-		if row.Slug == id || row.Stem == id {
+		if row.Slug == id || row.Stem == id || sameCreation(row.Stem+".md", id+".md") {
 			return row, true
 		}
 	}
@@ -689,7 +672,7 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 			return fail(errout, err)
 		}
 		if missing {
-			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference%s\n", raw, rootTicketHint(raw))
+			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference%s\n", raw, linkHint(ownProject(o), raw))
 		}
 		_, err = mutateTask(filepath.Dir(t.path), t.slug, func(current task) (string, error) {
 			if !slices.Contains(headerLinks(current.body, blocksPrefix), canonical) {
@@ -758,7 +741,11 @@ func unblockTransferredKey(o options, key string, out, errout io.Writer) int {
 		}
 		t, err := readTaskLocked(dir, id)
 		if err != nil {
-			return reportFindError(err, raw, errout)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(errout, "tk: task %q not found%s\n", raw, linkHint(ownProject(o), raw))
+				return exitNone
+			}
+			return fail(errout, err)
 		}
 		matches, ledgerDirs, err := transferredUnblockRefs(t, key)
 		if err != nil {

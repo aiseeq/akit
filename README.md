@@ -5,6 +5,11 @@ Console tools for coding agents, one toolkit in the unix way: each tool does one
 Built for Claude Code and codex agents on Linux; some tools read files of the author's own agent
 setup under `~/.claude` (noted per tool). MIT license.
 
+An answer that was not written (a full disk under `> file`) is never exit 0, except in `tlfeed`: the tool exits
+with its code of an error, and stderr says that the output is lost and with which code the work itself ended, so
+a command that has changed something is not to be repeated. A reader that has gone (`| head -1`) ends the tool by
+SIGPIPE, silently. An output closed by the caller (`>&-`) cannot be told from `/dev/null` and gives no error.
+
 Layout: library packages at the root (`edit`, `transcript`, `frozen`, …), one command per tool in `cmd/<tool>`. The `frozen` package reads and parses the frozen-project list for `tk` and other callers.
 Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/bin` from committed code only, prints each tool's revision.
 
@@ -107,7 +112,7 @@ not told apart and the line names the missing judgement. Use `--io-full` to chan
 finite positive number (or a positive duration) is an error. Use busy instead of reading `/proc/loadavg`
 by hand to decide whether to start heavy work now: it applies both CPU numbers and the rest of the rule
 in one call. Exit 0 free, 1 busy,
-2 usage or reading error. `pressure.ReadLoadAvg` reads the system load average for watching long
+2 usage, reading or write error. `pressure.ReadLoadAvg` reads the system load average for watching long
 overload. `busy --quiet 2h --why "call"` keeps the machine busy until then, whatever it measures; the
 busy line and graft's wait name the session that set it and why. `--ignore-quiet` judges a
 measurement taken inside quiet mode by the readings alone; `--quiet-off` ends it.
@@ -235,7 +240,8 @@ to refresh stale cards, `daydigest` to append replies) are called by path in `~/
 
 Exact-text replace with an expected match count, all or nothing: if any edit finds a different
 number of matches, no file changes and the answer names the mismatch (counts, line numbers, or a
-near-miss that differs only in indentation). Replacements preserve extended attributes (including ACLs)
+near-miss that differs only in indentation). Literal `\n` and `\t` in OLD are taken as typed; when the text is in
+the file with real line breaks and tabs, the answer says so and names the line. Replacements preserve extended attributes (including ACLs)
 and ownership; files with hard links are refused because replacing them would break those links. Exit 0
 written, 1 mismatch, 2 usage/IO error.
 
@@ -383,10 +389,12 @@ Each check runs in
 `BASHOPTS`, `LD_*`, `MALLOC_*` and the other variables glibc drops for setuid programs (`GCONV_PATH`, `LOCPATH`, …; `TMPDIR`
 stays) from the caller's environment (what changes bash itself; the
 programs a check calls are found by the caller's `PATH`), within the limit above (8 minutes, or `--timeout`); processes it leaves in its process group are killed. A `## План` section
-can also be supplied with `--text` to `tk new` or `tk set`; set replaces only supplied sections and keeps other sections and the journal. The file can be a copy of a ticket: its header is not written, stderr names the fields that differ from the ticket and repeats their lines, and other header lines go to `Что сделать` unless the ticket has them in its header. A `## ` line inside a closed ``` or ~~~ block is text, not a section; a block left open that would hide a heading is refused with the number of its line. `tk start` requires a nonempty `Приёмка` or `Чем проверить` section; a missing section also blocks start, except for journal tickets. A `## Вход` section (context: request source and facts) goes
+can also be supplied with `--text` to `tk new` or `tk set`; set replaces only supplied sections and keeps other sections and the journal. The file can be a copy of a ticket: its header is not written, stderr names the fields that differ from the ticket and repeats their lines, and other header lines go to `Что сделать` unless the ticket has them in its header. A `## ` line inside a closed ``` or ~~~ block is text, not a section; a block left open that would hide a heading is refused with the number of its line. A heading inside a closed block is named on stderr, and so is the text that `set` erases when the ticket has the section twice. `tk start` requires a nonempty `Приёмка` or `Чем проверить` section; a missing section also blocks start, except for journal tickets. A `## Вход` section (context: request source and facts) goes
 before `Что сделать` and is omitted when absent.
 
-Ticket IDs accept the slug, the full file name, or the file name without `.md`. Outside a Git
+Ticket IDs accept the slug, the full file name, or the file name without `.md`. When a ticket is not
+found, the refusal names the tickets with that name in other projects and in the archives, with the file and the
+reference to use. Outside a Git
 repository, `tk` uses the nearest `docs/tasks/` up to `$HOME`; `new` creates it in the current
 directory when none exists. `tk ls --all` includes closed tickets; `--status STATUS` filters by
 status, `--by NAME` filters by executor (or opening actor on older tickets), and `--due` lists
@@ -582,7 +590,7 @@ SIGHUP also exits with 128 plus the signal number. Usage, launch and write error
 Wait for conditions in one call, with a timeout, instead of a `while … sleep` loop. The answer
 says what was met and when; on timeout, what is still missing and what it looks like now (file
 absent, last line of the log, last exit and output of the command). Exit 0 done, 1 not yet,
-2 usage error or a failed check.
+2 usage error, a failed check or an answer not written.
 
 The default timeout is 30m: an agent whose client wakes it when a background task ends runs `wfor`
 as one (not with `&`) and ends its turn. After a timeout the answer says how to go on; with `--new`

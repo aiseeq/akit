@@ -899,7 +899,7 @@ func TestOpenBlockThatTakesInASectionOfTheFileIsRefused(t *testing.T) {
 	w.write(path, "# T\n\n## Что сделать\nwork\n```sh\ngo build\n\n## Приёмка\n```\nnew check\n```\n")
 	for _, args := range [][]string{{"set", "task"}, {"new", "other"}} {
 		w.run(exitUsage, append(args, "--text", path)...)
-		w.wantIn(w.err, "code block of line 5, or one above it, is not closed", `heading "Приёмка" of line 8`)
+		w.wantIn(w.err, "code block of line 5, or another one, is not closed", `heading "Приёмка" of line 8`)
 	}
 	if w.ticket("task") != before || w.ticket("other") != "" {
 		t.Fatalf("a refused text is written:\n%s\n%s", w.ticket("task"), w.ticket("other"))
@@ -910,13 +910,38 @@ func TestOpenBlockThatTakesInASectionOfTheFileIsRefused(t *testing.T) {
 	w.run(0, "set", "task", "--text", path)
 	w.write(path, "## Что сделать\n```\nnever closed\n")
 	w.run(exitUsage, "set", "task", "--text", path)
-	w.wantIn(w.err, "code block of line 2, or one above it, is not closed", `section "Приёмка"`)
+	w.wantIn(w.err, "code block of line 2, or another one, is not closed", `section "Приёмка"`)
 
 	const quoted = "~~~\n# old\n\nСтатус: готово\n\n## Что сделать\n```sh\ngo build\n```\n\n## Приёмка\nquoted\n~~~"
 	w.write(path, "## Что сделать\n"+quoted+"\n\n## Приёмка\n```sh\ngo test\n```\n")
 	for _, args := range [][]string{{"set", "task"}, {"new", "other"}} {
 		w.run(0, append(args, "--text", path)...)
 		w.wantIn(w.ticket(args[1]), "## Что сделать\n"+quoted+"\n\n## Приёмка\n```sh\ngo test\n```\n")
+	}
+}
+
+func TestHeadingInsideAClosedBlockIsNamed(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	w.create(0, "task")
+	w.write(path, "## Что сделать\n```\nmake\n\n## Приёмка\nnew check\n```\n")
+	for _, args := range [][]string{{"set", "task"}, {"new", "other"}} {
+		w.run(0, append(args, "--text", path)...)
+		if want := "tk: раздел \"Приёмка\" стоит внутри блока кода, строка 5\n"; strings.Count(w.err, want) != 1 {
+			t.Fatalf("%s: want one %q in %q", args[0], want, w.err)
+		}
+		w.wantIn(w.ticket(args[1]), "## Что сделать\n```\nmake\n\n## Приёмка\nnew check\n```\n")
+	}
+}
+
+func TestTextOfManyOpenBlocksIsReadInTime(t *testing.T) {
+	w := newDraftWorld(t)
+	path := filepath.Join(w.home, "text.md")
+	w.write(path, "## Что сделать\n"+strings.Repeat("```sh\ngo build ./cmd/x\n", 4000)+"\n## Приёмка\ncheck\n")
+	start := time.Now()
+	w.run(0, "new", "task", "--text", path)
+	if took := time.Since(start); took > 2*time.Second { // a hundredth of it is enough, a search to the end from each took ten
+		t.Fatalf("4000 open blocks took %s", took)
 	}
 }
 
@@ -1009,6 +1034,34 @@ func TestSetOfItsOwnFileJoinsARepeatedSectionOnce(t *testing.T) {
 		w.write(path, w.ticket("task"))
 		w.run(0, "set", "task", "--text", path)
 		w.wantIn(w.ticket("task"), "\n\n## Что сделать\none\n\ntwo\n\n## Приёмка\ncheck\n\n## Журнал\n")
+	}
+}
+
+func TestCopyWithTheHeaderTheCommandChangesIsNoNews(t *testing.T) {
+	w := newDraftWorld(t)
+	w.create(0, "task")
+	path := filepath.Join(w.home, "copy.md")
+	w.write(path, w.ticket("task"))
+	w.run(0, "set", "task", "--title", "another title", "--text", path)
+	if w.err != "" {
+		t.Fatalf("stderr %q", w.err)
+	}
+}
+
+func TestTextForARepeatedSectionNamesWhatItErases(t *testing.T) {
+	w := newDraftWorld(t)
+	w.put("task", "one\n\n## Что сделать\ntwo\nkept", "")
+	path := filepath.Join(w.home, "text.md")
+	w.write(path, "## Что сделать\nnew\nkept\n")
+	w.run(0, "set", "task", "--text", path)
+	if want := "tk: раздел \"Что сделать\" был в тикете дважды, второй заменён\ntk: не записана строка: two\n"; w.err != want {
+		t.Fatalf("stderr %q, want %q", w.err, want)
+	}
+	w.wantIn(w.ticket("task"), "\n\n## Что сделать\nnew\nkept\n\n## Приёмка\n")
+	w.put("whole", "one\n\n## Что сделать\nkept", "")
+	w.run(0, "set", "whole", "--text", path)
+	if w.err != "" {
+		t.Fatalf("nothing is lost, stderr %q", w.err)
 	}
 }
 

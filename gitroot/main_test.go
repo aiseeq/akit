@@ -92,8 +92,10 @@ func TestMainWorktreeOutput(t *testing.T) {
 		bare                             bool
 	}{
 		{name: "normal", list: "worktree /main\nHEAD abc\n\nworktree /linked\n", gitDir: "/common", want: "/main"},
+		{name: "line ends of Windows", list: "worktree /main\r\nHEAD abc\r\n\r\n", gitDir: "/common", want: "/main"},
 		{name: "bare", list: "worktree /common\nbare\n", gitDir: "/common", bare: true},
 		{name: "owner", list: "worktree /common\n", gitDir: "/common", want: "/root"},
+		{name: "owner, unclean paths", list: "worktree /common/\n", gitDir: "/x/../common", want: "/root"},
 		{name: "configured", list: "worktree /common\n", gitDir: "/other", config: "../main\n", want: "/main"},
 		{name: "absolute config", list: "worktree /common\n", gitDir: "/other", config: "/elsewhere\n", want: "/elsewhere"},
 		{name: "missing config", list: "worktree /common\n", gitDir: "/other", configErr: failure},
@@ -128,16 +130,20 @@ func TestMainWorktreeOutput(t *testing.T) {
 	}
 }
 
-// The folder above a bare .git holds no files of the repository: its linked tree stays the root.
-func TestMainProjectOfABareDotGit(t *testing.T) {
+// The main tree is the same from anywhere in the repository. The folder above a bare .git holds no files of the
+// repository: its linked tree stays the root.
+func TestMainProject(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	project, linked := filepath.Join(base, "project"), filepath.Join(base, "linked")
+	plain, plainLinked, folder := filepath.Join(base, "plain"), filepath.Join(base, "plain-linked"), filepath.Join(base, "plain", "sub")
 	for _, args := range [][]string{
 		{"init", "-q", "--bare", filepath.Join(project, ".git")},
 		{"-C", filepath.Join(project, ".git"), "worktree", "add", "-q", "--orphan", "-b", "linked", linked},
+		{"init", "-q", plain},
+		{"-C", plain, "worktree", "add", "-q", "--orphan", "-b", "linked", plainLinked},
 	} {
 		cmd := exec.Command("git", args...)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
@@ -145,8 +151,34 @@ func TestMainProjectOfABareDotGit(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
-	root, main, err := MainProject(linked)
-	if root != linked || main != project || err != nil {
-		t.Fatalf("MainProject(%s) = %q, %q, %v; want %q, %q", linked, root, main, err, linked, project)
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, root, main string }{
+		{linked, linked, project},
+		{plain, plain, plain}, {folder, plain, plain}, {plainLinked, plain, plain},
+		{base, base, ""},
+	} {
+		root, main, err := MainProject(tc.path)
+		if root != tc.root || main != tc.main || err != nil {
+			t.Errorf("MainProject(%s) = %q, %q, %v; want %q, %q", tc.path, root, main, err, tc.root, tc.main)
+		}
+	}
+}
+
+// Git that fails is not a path outside Git, nor a repository with files.
+func TestMainProjectReportsAFailureOfGit(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for name, script := range map[string]string{
+		"no answer":           "exit 1",
+		"bare or not unknown": `case "$*" in *--is-bare-repository) exit 1 ;; esac; echo /repo/.git`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if root, main, err := MainProject("/repo/sub"); err == nil || root != "/repo/sub" {
+			t.Errorf("%s: MainProject = %q, %q, %v; want the path itself and an error", name, root, main, err)
+		}
 	}
 }

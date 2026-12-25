@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 var errHelp = errors.New("help")
@@ -19,7 +21,9 @@ is required; the lexically latest .html file under that directory is used.
 A changed block stamped since the snapshot keeps its stamp. Exit: 0 done, 1 any error.
 `
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, time.Now)) }
+func main() {
+	cliout.Run("page-upd", 1, func(stdout io.Writer) int { return run(os.Args[1:], stdout, os.Stderr, time.Now) })
+}
 
 func run(args []string, stdout, stderr io.Writer, now func() time.Time) int {
 	code, err := execute(args, now)

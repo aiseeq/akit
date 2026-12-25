@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -61,7 +62,7 @@ var viewports = []viewport{
 	{390, 844, 1},
 }
 
-// Коды выхода: 1 - съёмка не удалась, 2 - кадры сняты, но есть горизонтальный
+// Коды выхода: 1 - съёмка не удалась или ответ не записан, 2 - кадры сняты, но есть горизонтальный
 // скролл, наложение подписей, неверное выравнивание значков или шрифт вне набора страницы.
 const (
 	exitError  = 1
@@ -78,6 +79,9 @@ var (
 	errUsage    = errors.New("ошибка использования page-shot")
 )
 
+// stdout is the output of the run.
+var stdout cliout.Writer
+
 func main() {
 	err := run()
 	code := exitCode(err)
@@ -90,9 +94,7 @@ func main() {
 	default:
 		fmt.Fprintln(os.Stderr, "page-shot:", err)
 	}
-	if code != 0 {
-		os.Exit(code)
-	}
+	os.Exit(stdout.Exit("page-shot", code, exitError))
 }
 
 func exitCode(err error) int {
@@ -311,7 +313,7 @@ type windowShot struct {
 // Chrome; what a window printed is replayed in the order of viewports, as a run
 // one window after another would print it.
 func shootViewports(allocCtx context.Context, target, dir string, moments []time.Duration) error {
-	return shootViewportsWith(allocCtx, target, dir, moments, os.Stdout, os.Stderr, nil)
+	return shootViewportsWith(allocCtx, target, dir, moments, &stdout, os.Stderr, nil)
 }
 
 func shootViewportsWith(allocCtx context.Context, target, dir string, moments []time.Duration, stdout, stderr io.Writer, windowContext func(int, context.Context) context.Context) error {
@@ -857,7 +859,7 @@ func emit(ctx context.Context, stderr bool, text string) {
 	if stderr {
 		fmt.Fprint(os.Stderr, text)
 	} else {
-		fmt.Fprint(os.Stdout, text)
+		fmt.Fprint(&stdout, text)
 	}
 }
 
@@ -878,7 +880,7 @@ func flushOnSignal(logs []*shotLog) func() {
 			mu.Lock()
 			if !stopped {
 				for _, log := range logs {
-					log.replay(os.Stdout, os.Stderr)
+					log.replay(&stdout, os.Stderr)
 				}
 			}
 			signal.Reset(sig)

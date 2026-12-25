@@ -1,7 +1,6 @@
 package taskstate
 
 import (
-	"cmp"
 	"iter"
 	"strings"
 )
@@ -15,17 +14,22 @@ func Lines(body string) iter.Seq2[string, bool] {
 	return func(yield func(string, bool) bool) {
 		block := 0 // the lines left of the block
 		journal := false
+		endless := map[fence]bool{} // the search for the end of such a fence has failed above, and would each time
 		for rest, more := body, true; more; {
 			var line string
 			line, rest, more = strings.Cut(rest, "\n")
-			if block == 0 && !journal {
-				block = blockLines(line, rest)
+			if f := fenceOf(line); block == 0 && !journal && f.mark != "" && !endless[f] {
+				block = f.linesTo(rest)
+				endless[f] = block == 0
 			}
 			code := block > 0
 			if code {
 				block--
 			} else if IsHeading(line) {
 				journal = line == journalHeading
+			}
+			if line == journalHeading {
+				clear(endless) // below it a deep fence has an end that it had not above
 			}
 			if !yield(line, code) {
 				return
@@ -47,103 +51,83 @@ func Title(body string) (title string, ok bool) {
 	return "", false
 }
 
-// OpenBlock finds a block that the author did not close: its line, from 1, and the line of the first heading it took in,
-// 0 when it took none. The marks pair up in order: the next block closes the open one, and either a mark is left without
-// a pair before the next heading, or a fence with words, which only opens, stands inside. A block that quotes a ticket
-// leaves neither.
-func OpenBlock(body string) (fenceLine, headingLine int) {
-	lines := strings.Split(body, "\n")
-	journal := false
-	single := 0
-	open, hidden, openMark := 0, 0, "" // the block with a heading inside, while its last line can be the first of another
-	for at := 0; at < len(lines); at++ {
-		line := lines[at]
-		if IsHeading(line) {
-			journal = line == journalHeading
-			open = 0
-		}
-		if journal || !opens(line) {
-			continue
-		}
-		mark, _ := fence(line)
-		sameKind := strings.HasPrefix(mark, openMark)
-		follows := open > 0 && sameKind && strings.TrimSpace(line) == mark
-		n := blockLines(line, strings.Join(lines[at+1:], "\n"))
-		if n == 0 {
-			if follows {
-				return open, hidden
-			}
-			single = cmp.Or(single, at+1)
-			continue
-		}
-		heading, inner := 0, false
-		for i, text := range lines[at+1 : at+n-1] {
-			if heading == 0 && IsHeading(text) {
-				heading = at + i + 2
-			}
-			within, depth := fence(text)
-			inner = inner || opens(text) && strings.HasPrefix(within, mark) && depth <= closingDepth(line)
-		}
+// OpenBlock finds a block that took in a heading: the lines of its fence and of the heading, from 1. It tells whether a
+// block of body is left open: some fence has no pair, or one with words, which only opens, stands inside that block or
+// one below. A block that quotes a ticket leaves neither. Without such a block fenceLine is that of a fence without a pair.
+func OpenBlock(body string) (fenceLine, headingLine int, open bool) {
+	n, unpaired, journal := 0, 0, false
+	block, start, nested := fence{}, 0, false
+	paired := true // the blocks above end where they should: a fence with words has begun one
+	for line, code := range Lines(body) {
+		n++
+		f := fenceOf(line)
 		switch {
-		case follows:
-		case heading > 0:
-			open, hidden, openMark = at+1, heading, mark
-		case sameKind:
-			open = 0
-		default:
-			inner = false
+		case !code && IsHeading(line):
+			journal = line == journalHeading
+		case !code:
+			if f.mark != "" && !journal && unpaired == 0 {
+				unpaired = n
+			}
+		case block.mark == "":
+			block, start, nested = f, n, false
+			paired = paired || f.words
+		case !f.words && f.fits(block, block.depth()):
+			block = fence{}
+		case IsHeading(line) && paired:
+			fenceLine, headingLine, paired = start, n, false
+		case f.fits(block, block.depth()):
+			nested = true
 		}
-		if inner && open > 0 {
-			return open, hidden
+		if nested && headingLine > 0 {
+			return fenceLine, headingLine, true
 		}
-		at += n - 1
 	}
-	return single, 0
+	if headingLine == 0 {
+		fenceLine = unpaired
+	}
+	return fenceLine, headingLine, unpaired > 0
+}
+
+// fence is a line that can begin a block: a run of three or more ` or ~, and words after it. Without words it can end one.
+type fence struct {
+	mark   string
+	indent int
+	words  bool
+}
+
+func fenceOf(line string) fence {
+	text := strings.TrimSpace(line)
+	for _, char := range []string{"`", "~"} {
+		words := strings.TrimLeft(text, char)
+		if mark := text[:len(text)-len(words)]; len(mark) >= 3 && (char == "~" || !strings.Contains(words, char)) {
+			return fence{mark, len(line) - len(strings.TrimLeft(line, " \t")), words != ""}
+		}
+	}
+	return fence{}
+}
+
+// depth is the greatest indent of the fence that ends the block of f: a deeper one is text of the block.
+func (f fence) depth() int { return max(f.indent, 3) }
+
+// fits tells whether f, if it has no words, ends the block.
+func (f fence) fits(block fence, depth int) bool {
+	return strings.HasPrefix(f.mark, block.mark) && f.indent <= depth
 }
 
 // noteIndent is the least indent of the lines of a journal record after its first one.
 const noteIndent = 6
 
-// blockLines counts the lines of the block that line opens before rest, 0 when it opens none or nothing closes it.
-func blockLines(line, rest string) int {
-	if !opens(line) {
-		return 0
-	}
-	mark, _ := fence(line)
-	limit := closingDepth(line)
-	n := 1
-	for next := range strings.SplitSeq(rest, "\n") {
+// linesTo counts the lines of the block that f begins above rest, 0 when nothing ends it.
+func (f fence) linesTo(rest string) int {
+	n, depth := 1, f.depth()
+	for line := range strings.SplitSeq(rest, "\n") {
 		n++
-		if next == journalHeading {
-			limit = min(limit, noteIndent-1) // a block in a record of the journal does not close one above it
+		if line == journalHeading {
+			depth = min(depth, noteIndent-1) // a block in a record of the journal does not close one above it
 		}
-		closing, depth := fence(next)
-		if strings.HasPrefix(closing, mark) && depth <= limit && strings.TrimSpace(next) == closing {
+		if end := fenceOf(line); !end.words && end.fits(f, depth) {
 			return n
 		}
 	}
 	return 0
-}
-
-// opens tells whether the line has the form of the first one of a block.
-func opens(line string) bool {
-	mark, _ := fence(line)
-	return mark != "" && (mark[0] != '`' || !strings.Contains(strings.TrimLeft(strings.TrimSpace(line), "`"), "`"))
-}
-
-// closingDepth is the greatest indent of the fence that closes the block of line: a deeper one is text of the block.
-func closingDepth(line string) int {
-	_, indent := fence(line)
-	return max(indent, 3)
-}
-
-// fence is the run of three or more ` or ~ that begins the line, and its indent.
-func fence(line string) (mark string, indent int) {
-	text := strings.TrimLeft(line, " \t")
-	for _, char := range []string{"`", "~"} {
-		if mark := text[:len(text)-len(strings.TrimLeft(text, char))]; len(mark) >= 3 {
-			return mark, len(line) - len(text)
-		}
-	}
-	return "", 0
 }

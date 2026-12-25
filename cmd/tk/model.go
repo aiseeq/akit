@@ -97,7 +97,7 @@ func writeModelGrant(root string, o options) (record, ref string, err error) {
 		return journal(setModelGrant(t.body, grant), record), nil
 	})
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", declinedError(fmt.Sprintf("task %q not found in %s", o.id, dir))
+		return "", "", declinedError(fmt.Sprintf("task %q not found in %s%s", o.id, dir, elsewhereHint(root, o.id)))
 	}
 	return record, ref, err
 }

@@ -3,7 +3,7 @@
 // пользователя в той же сессии за N минут: уточнения вроде «но один сегодняшний деплой» часто идут отдельным
 // сообщением. Реплика — набранная человеком, поставленная в очередь или ответ в окне вопроса.
 //
-// Коды выхода: 0 — реплика нашлась, 1 — нет, 2 — ошибка вызова или чтения.
+// Коды выхода: 0 — реплика нашлась, 1 — нет, 2 — ошибка вызова, чтения или записи ответа.
 package main
 
 import (
@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `user-word — the user's own words from another session's transcript, around a fragment.
@@ -89,22 +91,24 @@ type options struct {
 
 var errHelp = errors.New("help")
 
-func main() {
+func main() { cliout.Run("user-word", exitUsage, runMain) }
+
+func runMain(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "user-word: %v\n(user-word -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "user-word: %v\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(opts, env{home: home, loc: time.Local}, os.Stdout, os.Stderr))
+	return run(opts, env{home: home, loc: time.Local}, stdout, os.Stderr)
 }
 
 // env — то, что user-word берёт из окружения; в тестах подменяется.
