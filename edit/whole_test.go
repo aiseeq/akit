@@ -1,11 +1,13 @@
 package edit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -244,14 +246,70 @@ func TestLockWaitsForAnotherEdit(t *testing.T) {
 	}
 }
 
+// A folder that another program keeps locked is written without the lock.
 func TestLockDoesNotWaitForever(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"f": "old"})
 	defer lockDir(t, dir)()
 	defer func(was time.Duration) { lockWait = was }(lockWait)
 	lockWait = 10 * time.Millisecond
-	if _, err := Lock([]Edit{one(filepath.Join(dir, "f"), "old", "new")}); err == nil || !strings.Contains(err.Error(), "locked by another process") {
-		t.Errorf("%v", err)
+	e := one(filepath.Join(dir, "f"), "old", "new")
+	unlock, err := Lock([]Edit{e})
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer unlock()
+	if _, err := build(t, e).Write(); err != nil || readFile(t, e.Files[0]) != "new" {
+		t.Errorf("%v: %q", err, readFile(t, e.Files[0]))
+	}
+}
+
+func TestLockTakesEveryFolder(t *testing.T) {
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	var e Edit
+	for _, dir := range dirs {
+		e.Files = append(e.Files, filepath.Join(dir, "f"))
+	}
+	unlock, err := Lock([]Edit{e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	for i, dir := range dirs {
+		d, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(int(d.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Errorf("folder %d is free: %v", i, err)
+		}
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Two edits that name the same folders in different order never wait for each other in a circle.
+func TestLocksOfSeveralFoldersDoNotCross(t *testing.T) {
+	x, y := filepath.Join(t.TempDir(), "f"), filepath.Join(t.TempDir(), "f")
+	var wg sync.WaitGroup
+	for _, files := range [][]string{{x, y}, {y, x}} {
+		wg.Go(func() {
+			for range 1000 {
+				start := time.Now()
+				unlock, err := Lock([]Edit{{Files: files}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				unlock()
+				if time.Since(start) >= lockWait {
+					t.Error("the locks were waited for in a circle")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // What cannot be locked is not a refusal, Build names a wrong path; one folder is locked once.
@@ -298,6 +356,45 @@ func TestWriteTakesBackWhatItReplaced(t *testing.T) {
 	}
 	if after, err := os.Stat("a"); err != nil || !os.SameFile(before, after) {
 		t.Errorf("a is another file now: %v", err)
+	}
+}
+
+// What another program wrote over a replaced file is not wiped by taking the file back, and the answer names the file.
+func TestTakeBackLeavesWhatAnotherWrote(t *testing.T) {
+	for name, foreign := range map[string]func() error{
+		"in place": func() error { return os.WriteFile("a", []byte("bob"), 0o600) },
+		"replaced": func() error {
+			if err := os.WriteFile("other", []byte("bob"), 0o600); err != nil {
+				return fmt.Errorf("write: %w", err)
+			}
+			return os.Rename("other", "a")
+		},
+	} {
+		for _, exists := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, exists %v", name, exists), func(t *testing.T) {
+				t.Chdir(writeFiles(t, map[string]string{"tmp": "new"}))
+				if exists {
+					if err := os.WriteFile("a", []byte("old"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s := &swap{file: &file{path: "a", exists: exists}, tmp: "tmp", held: true}
+				if err := s.put(false); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(20 * time.Millisecond) // the clock of the file system moves in ticks
+				if err := foreign(); err != nil {
+					t.Fatal(err)
+				}
+				left, err := failed([]*swap{s}, []string{"a"}, errors.New("replace b"), func(err error) error { return err })
+				if !slices.Equal(left, []string{"a"}) || !strings.Contains(err.Error(), "take back a: another program changed it") || strings.Contains(err.Error(), "nothing written") {
+					t.Errorf("%q, %v", left, err)
+				}
+				if got := readFile(t, "a"); got != "bob" {
+					t.Errorf("a holds %q", got)
+				}
+			})
+		}
 	}
 }
 

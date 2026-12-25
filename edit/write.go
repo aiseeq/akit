@@ -85,8 +85,20 @@ func failed(done []*swap, names []string, err error, cleanup func(error) error) 
 // swap — замена файла его временным. Пока не заменены остальные файлы, прежний лежит под временным именем.
 type swap struct {
 	*file
-	tmp  string
-	held bool // под именем tmp есть файл: ещё не поставленный новый или прежний
+	tmp    string
+	held   bool        // под именем tmp есть файл: ещё не поставленный новый или прежний
+	placed unix.Stat_t // отпечаток нового файла сразу после замены
+	unseen error       // почему отпечатка нет
+}
+
+// stamp — отпечаток файла, который сейчас на месте. Чтение файла и запись его блоков на диск отпечатка не меняют.
+func (s *swap) stamp() (unix.Stat_t, error) {
+	var st unix.Stat_t
+	if err := unix.Lstat(s.path, &st); err != nil {
+		return st, fmt.Errorf("stat the new file: %w", err)
+	}
+	st.Atim, st.Blocks = unix.Timespec{}, 0
+	return st, nil
 }
 
 // put ставит временный файл на место; после last возвращать уже нечего, и прежний файл не хранится.
@@ -99,6 +111,7 @@ func (s *swap) put(last bool) error {
 	case !last:
 		err := unix.Renameat2(unix.AT_FDCWD, s.tmp, unix.AT_FDCWD, s.path, unix.RENAME_EXCHANGE)
 		if err == nil {
+			s.placed, s.unseen = s.stamp()
 			return nil
 		}
 		if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
@@ -111,16 +124,24 @@ func (s *swap) put(last bool) error {
 		}
 	}
 	s.held = false
+	s.placed, s.unseen = s.stamp()
 	return nil
 }
 
-// takeBack отменяет put.
+// takeBack отменяет put, если на месте всё ещё поставленный файл: чужую запись поверх него возврат бы стёр.
 func (s *swap) takeBack() error {
 	flags := uint(unix.RENAME_EXCHANGE)
 	if !s.exists {
 		flags = unix.RENAME_NOREPLACE
 	} else if !s.held {
 		return errors.New("the file system keeps no old copy")
+	}
+	now, err := s.stamp()
+	if err := cmp.Or(s.unseen, err); err != nil {
+		return fmt.Errorf("is it still ours: %w", err)
+	}
+	if now != s.placed {
+		return errors.New("another program changed it after the replacement, left as it is")
 	}
 	if err := unix.Renameat2(unix.AT_FDCWD, s.path, unix.AT_FDCWD, s.tmp, flags); err != nil {
 		return fmt.Errorf("rename back: %w", err)
@@ -129,13 +150,13 @@ func (s *swap) takeBack() error {
 	return nil
 }
 
-// lockWait — сколько ждать другие правки в той же папке: каждая держит замок, пока её файлы пишутся на диск.
-var lockWait = 30 * time.Second
+// lockWait — сколько всего ждать замков. Правка держит свой миллисекунды, а чужая программа может держать папку часами.
+var lockWait = 5 * time.Second
 
 // Lock не пускает другие правки в папки файлов до вызова unlock. Его берут до Build и отпускают после Write: тогда
 // вторая правка читает файл уже после первой, а не затирает её и не получает отказа. Замок на папке, а не на файле:
-// файл при замене становится другим. Где замка нет (сетевая файловая система, папка без права чтения), остаётся сверка
-// в Write; путь, которого нет, назовёт Build.
+// файл при замене становится другим. Где замка нет (сетевая файловая система, папка без права чтения) или его за
+// lockWait не отдали, остаётся сверка в Write; путь, которого нет, назовёт Build.
 func Lock(edits []Edit) (unlock func(), err error) {
 	dirs := map[place]string{}
 	for _, e := range edits {
@@ -170,26 +191,26 @@ func Lock(edits []Edit) (unlock func(), err error) {
 	}
 	deadline := time.Now().Add(lockWait)
 	for _, at := range order {
-		if fd, err := unix.Open(dirs[at], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
-			fds = append(fds, fd)
-			if !flock(fd, deadline) {
-				unlock()
-				return nil, fmt.Errorf("%s stays locked by another process", dirs[at])
-			}
+		fd, err := unix.Open(dirs[at], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT) {
+			continue // читать папку нельзя или её уже нет
 		}
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("open the directory %s: %w", dirs[at], err)
+		}
+		fds = append(fds, fd)
+		flock(fd, deadline)
 	}
 	return unlock, nil
 }
 
-// flock ждёт замка до deadline; false — его всё ещё держит другой процесс.
-func flock(fd int, deadline time.Time) bool {
+// flock ждёт замка до deadline.
+func flock(fd int, deadline time.Time) {
 	for {
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) || time.Now().After(deadline) {
+			return
 		}
 		time.Sleep(time.Millisecond)
 	}

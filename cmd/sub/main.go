@@ -31,8 +31,9 @@ Some unambiguous foreign edit forms are accepted; SEARCH/REPLACE is preferred.
 
 An empty OLD creates one missing or empty regular file; it refuses a nonempty
 file, a link or a non-file target. --dry-run only checks and never creates it.
-A file is replaced whole. Several sub at once in one folder go one after another;
-a file that another program changed after it was read is refused: run sub again.
+A file is replaced whole. Several sub at once in one folder go one after another
+by a lock (flock) on the folder; if another program holds it, sub writes without
+it after 5 seconds. A file changed after it was read is refused: run sub again.
 kill -9 or a power cut in the middle of writing may leave a temp file .NAME.sub-*
 and only some of several files replaced.
 If any edit finds a different number of matches, no file is changed and the
