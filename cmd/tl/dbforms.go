@@ -275,7 +275,7 @@ func (d *dbPath) worktimeQuery(ids []uint64, keys bool) (chQuery, error) {
 	params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
 	cond += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
 	if keys {
-		keyCond, keyParams, err := worktimeCondition(d.opts.grep)
+		keyCond, keyParams, err := grepCondition(worktimePattern(d.opts.grep))
 		if err != nil {
 			return chQuery{}, err
 		}
@@ -284,17 +284,6 @@ func (d *dbPath) worktimeQuery(ids []uint64, keys bool) (chQuery, error) {
 	}
 	// The times are grouped and sorted in Go; sorting them on the server would only add memory pressure.
 	return chQuery{Name: "worktime", SQL: "SELECT file_id, toUnixTimestamp64Milli(ts) FROM events WHERE " + cond, Params: params}, nil
-}
-
-// worktimeCondition is the key over the events table: the condition of --grep for the pattern of the key. A key
-// without regexp operators stands in hay as one run, so the prefilter takes it whole, with its punctuation.
-func worktimeCondition(key string) (string, map[string]string, error) {
-	pattern := worktimePattern(key)
-	if plainWorktimeKey(key) {
-		cond, params := hayCondition(pattern, [][]string{{key}})
-		return cond, params, nil
-	}
-	return grepCondition(pattern)
 }
 
 func appendWorktimeRow(result map[string][]time.Time, byID map[uint64]source, row []string) error {

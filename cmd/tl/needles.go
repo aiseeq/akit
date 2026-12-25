@@ -8,10 +8,8 @@ import (
 	"unicode/utf8"
 )
 
-// The prefilter of --raw. The pattern is matched against the very string the needles are searched in, so a needle
-// keeps the punctuation of the pattern: an escaped quote or a \uXXXX of the JSON is the same bytes for both.
 const (
-	rawMaxTexts   = 4   // texts a part of a pattern may match before it is cut in two
+	maxTexts      = 4   // texts a part of a pattern may match before it is cut in two
 	rawMaxNeedles = 12  // a search of more needles costs as much as match, and over 255 the server refuses
 	rawMaxRunes   = 128 // a longer needle rejects nothing more
 	rawMinBytes   = 2   // a single byte is in almost every line
@@ -21,17 +19,18 @@ const (
 // does not: --raw finds a word spelled with them only by a pattern that has them itself.
 const rawOtherForms = "\u017f\u212a\u1c80\u1c81\u1c82\u1c83\u1c84\u1c85\u1c86"
 
-// rawPart is what is known of the matches of a part of a pattern: either texts, every text it matches with anchors
-// and \b taken for nothing, or, when texts is nil, need: a match holds one text of every group.
-type rawPart struct {
-	texts []string
-	need  [][]string
+// requiredTexts are the texts every match of the regexp has, whatever the case: one of each group. The runes are
+// those of foldKey. Of the texts that would do, the longest are taken, by the length the search has a use for.
+func requiredTexts(re *syntax.Regexp, length func(string) int) [][]string {
+	return partOf(re.Simplify(), length).groups()
 }
 
-// rawSearches are the needles every line that matches the regexp has: one of each group.
+// rawSearches are the needles every raw line that matches the regexp has: one of each group. The pattern is matched
+// against the very string the needles are searched in, so a needle keeps the punctuation of the pattern: an escaped
+// quote or a \uXXXX of the JSON is the same bytes for both.
 func rawSearches(re *syntax.Regexp) [][]string {
 	var searches [][]string
-	for _, group := range partOf(re.Simplify()).groups() {
+	for _, group := range requiredTexts(re, utf8.RuneCountInString) {
 		if needles := needlesOf(group); len(needles) > 0 {
 			searches = append(searches, needles)
 		}
@@ -39,8 +38,15 @@ func rawSearches(re *syntax.Regexp) [][]string {
 	return searches
 }
 
+// patternPart is what is known of the matches of a part of a pattern: either texts, every text it matches with anchors
+// and \b taken for nothing, or, when texts is nil, need: a match holds one text of every group.
+type patternPart struct {
+	texts []string
+	need  [][]string
+}
+
 // groups are the conditions of a part. Texts give one group, or none when an empty text is among them.
-func (p rawPart) groups() [][]string {
+func (p patternPart) groups() [][]string {
 	if p.texts == nil {
 		return p.need
 	}
@@ -54,29 +60,29 @@ func (p rawPart) groups() [][]string {
 }
 
 // partOf reads a simplified regexp, one without counted repeats.
-func partOf(re *syntax.Regexp) rawPart {
+func partOf(re *syntax.Regexp, length func(string) int) patternPart {
 	switch re.Op {
 	case syntax.OpEmptyMatch, syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText,
 		syntax.OpWordBoundary, syntax.OpNoWordBoundary:
-		return rawPart{texts: []string{""}}
+		return patternPart{texts: []string{""}}
 	case syntax.OpLiteral:
-		return rawPart{texts: literalTexts(re.Rune)}
+		return patternPart{texts: literalTexts(re.Rune)}
 	case syntax.OpCharClass:
-		return rawPart{texts: classTexts(re.Rune)}
+		return patternPart{texts: classTexts(re.Rune)}
 	case syntax.OpCapture:
-		return partOf(re.Sub[0])
+		return partOf(re.Sub[0], length)
 	case syntax.OpQuest:
-		if sub := partOf(re.Sub[0]); sub.texts != nil {
-			return rawPart{texts: addTexts([]string{""}, sub.texts)}
+		if sub := partOf(re.Sub[0], length); sub.texts != nil {
+			return patternPart{texts: addTexts([]string{""}, sub.texts)}
 		}
 	case syntax.OpPlus:
-		return concatPart([]*syntax.Regexp{re})
+		return concatPart([]*syntax.Regexp{re}, length)
 	case syntax.OpConcat:
-		return concatPart(re.Sub)
+		return concatPart(re.Sub, length)
 	case syntax.OpAlternate:
-		return alternatePart(re.Sub)
+		return alternatePart(re.Sub, length)
 	}
-	return rawPart{}
+	return patternPart{}
 }
 
 func literalTexts(runes []rune) []string {
@@ -98,7 +104,7 @@ func classTexts(ranges []rune) []string {
 			if !oneFormRune(r) {
 				return nil
 			}
-			if texts = addTexts(texts, []string{string(foldKey(r))}); len(texts) > rawMaxTexts {
+			if texts = addTexts(texts, []string{string(foldKey(r))}); len(texts) > maxTexts {
 				return nil
 			}
 		}
@@ -112,11 +118,11 @@ func oneFormRune(r rune) bool { return utf8.ValidRune(r) && r != utf8.RuneError 
 
 // concatPart joins the texts of neighbours. A part without texts, or too many texts, cuts the match in two: what is
 // joined so far becomes a condition of its own.
-func concatPart(subs []*syntax.Regexp) rawPart {
+func concatPart(subs []*syntax.Regexp, length func(string) int) patternPart {
 	var need [][]string
 	texts, whole := []string{""}, true
 	cut := func(next []string) {
-		need = append(need, rawPart{texts: texts}.groups()...)
+		need = append(need, patternPart{texts: texts}.groups()...)
 		texts, whole = next, false
 	}
 	for _, re := range subs {
@@ -124,13 +130,13 @@ func concatPart(subs []*syntax.Regexp) rawPart {
 		if repeated {
 			re = re.Sub[0]
 		}
-		sub := partOf(re)
+		sub := partOf(re, length)
 		if sub.texts == nil {
 			cut([]string{""})
 			need = append(need, sub.need...)
 			continue
 		}
-		if len(texts)*len(sub.texts) > rawMaxTexts {
+		if len(texts)*len(sub.texts) > maxTexts {
 			cut([]string{""})
 		}
 		texts = joinTexts(texts, sub.texts)
@@ -139,42 +145,37 @@ func concatPart(subs []*syntax.Regexp) rawPart {
 		}
 	}
 	if whole {
-		return rawPart{texts: texts}
+		return patternPart{texts: texts}
 	}
 	cut(nil)
-	return rawPart{need: need}
+	return patternPart{need: need}
 }
 
 // alternatePart is the texts of all the branches or, where a branch has none, one group of the best of every branch.
 // A branch without conditions leaves the whole without them.
-func alternatePart(subs []*syntax.Regexp) rawPart {
-	parts := make([]rawPart, len(subs))
+func alternatePart(subs []*syntax.Regexp, length func(string) int) patternPart {
+	parts := make([]patternPart, len(subs))
 	var texts, group []string
 	whole := true
 	for i, re := range subs {
-		parts[i] = partOf(re)
+		parts[i] = partOf(re, length)
 		whole = whole && parts[i].texts != nil
 		texts = addTexts(texts, parts[i].texts)
 	}
-	if whole && len(texts) <= rawMaxTexts {
-		return rawPart{texts: texts}
+	if whole && len(texts) <= maxTexts {
+		return patternPart{texts: texts}
+	}
+	shortest := func(texts []string) int {
+		return length(slices.MinFunc(texts, func(a, b string) int { return length(a) - length(b) }))
 	}
 	for _, part := range parts {
 		groups := part.groups()
 		if len(groups) == 0 {
-			return rawPart{}
+			return patternPart{}
 		}
-		group = addTexts(group, slices.MaxFunc(groups, func(a, b []string) int { return shortestText(a) - shortestText(b) }))
+		group = addTexts(group, slices.MaxFunc(groups, func(a, b []string) int { return shortest(a) - shortest(b) }))
 	}
-	return rawPart{need: [][]string{group}}
-}
-
-func shortestText(texts []string) int {
-	shortest := rawMaxRunes
-	for _, text := range texts {
-		shortest = min(shortest, utf8.RuneCountInString(text))
-	}
-	return shortest
+	return patternPart{need: [][]string{group}}
 }
 
 // addTexts are the texts of both lists, each once.

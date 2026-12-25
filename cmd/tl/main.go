@@ -54,12 +54,14 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 2026-10-25T10:05:00, 2026-10-25T10:05:00Z, 2026-10-25T10:05:00+01:00,
                 or ago: 30m 2h 3d (default --all window: 7d)
   --until T     up to time T, same forms
-  --grep RE     events whose text matches RE (case-insensitive)
+  --grep RE     events whose text matches RE (case-insensitive); the name of the tool or attachment and a
+                space stand before it: --role cmd --grep '^Agent ' finds the calls of a tool in seconds
+                over months. Of Write and Edit it sees the path.
                 Unparsable line counts include only lines retained for parsing.
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
-                masked like all output (see Masking)
-  --json        with --raw: print each matching jsonl line as JSON; the lines only in
-                hidden roles are counted on stderr
+                masked like all output (see Masking). It reads every line: slow over weeks
+  --json        with --grep or --raw: print the jsonl line of each matching event as JSON, once;
+                with --raw the lines only in hidden roles are counted on stderr
   --around N    with --grep: N characters of text on each side of every match, not the
                 start of the event; near matches share a piece, "…(+K)…" stands for K
                 characters left out. An event without a match in its text (-C) keeps --width
@@ -384,11 +386,14 @@ func setSwitch(opts *options, name string) bool {
 
 // checkCombos отвергает флаги, которые не работают друг без друга или вместе.
 func checkCombos(opts options) error {
-	if opts.json && opts.raw == "" {
-		return errors.New("--json works with --raw")
+	if opts.json && opts.raw == "" && opts.grep == "" {
+		return errors.New("--json works with --grep or --raw")
 	}
-	if opts.json && (opts.usage || opts.worktime || opts.openQuestions || opts.grep != "" || opts.waitProg != "" || opts.waitAll) {
-		return errors.New("--json cannot be used with --usage, --grep, --worktime, --open-questions or --wait")
+	if opts.json && (opts.usage || opts.worktime || opts.openQuestions || opts.waitProg != "" || opts.waitAll) {
+		return errors.New("--json cannot be used with --usage, --worktime, --open-questions or --wait")
+	}
+	if opts.json && (opts.context > 0 || opts.around > 0) {
+		return errors.New("--json cannot be used with -C or --around: it prints the whole line of each match")
 	}
 	if err := checkWorktimeCombos(opts); err != nil {
 		return err
@@ -758,6 +763,11 @@ func runOutput(opts options, e env, stdout io.Writer, stderr *bytes.Buffer) int 
 		}
 		stderr.Reset()
 		return refuse(opts, stderr, "database: "+err.Error())
+	}
+	if len(refs) == 0 {
+		if hint := rawHint(opts, e.now); hint != "" {
+			fmt.Fprintln(stderr, hint)
+		}
 	}
 	return code
 }

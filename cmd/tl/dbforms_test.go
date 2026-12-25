@@ -80,7 +80,7 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 		{"İ", nil, ""},
 		{"(?-i:FOO)", []string{"foo"}, ""},
 	} {
-		cond, params, err := worktimeCondition(tc.key)
+		cond, params, err := grepCondition(worktimePattern(tc.key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 			t.Errorf("%q: LIKE %q, want %q: %s", tc.key, params["hay0_0"], tc.like, cond)
 		}
 	}
-	if _, _, err := worktimeCondition("("); err == nil {
+	if _, _, err := grepCondition(worktimePattern("(")); err == nil {
 		t.Error("a key that is no regexp went to the server")
 	}
 }
