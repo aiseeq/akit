@@ -62,6 +62,16 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if code := refuseOpenQuestions(t, errout); code != 0 {
 		return code
 	}
+	stem := strings.TrimSuffix(filepath.Base(t.path), ".md")
+	rows, err := readTransferLedger(dir)
+	if err != nil {
+		return transferError(errout, filepath.Join(dir, ".transferred.jsonl"), err.Error())
+	}
+	for i := range rows {
+		if sameCreation(rows[i].Stem+".md", t.path) {
+			return finishTransfer(t, &rows[i], out, errout)
+		}
+	}
 	project := o.mainRoot
 	if project == "" {
 		project = o.baseRoot
@@ -79,7 +89,6 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if err := trustedSource(commandPath); err != nil {
 		return transferError(errout, commandPath, err.Error())
 	}
-	stem := strings.TrimSuffix(filepath.Base(t.path), ".md")
 	stdout, _, runErr := runBoundedCommand(commandPath, []string{filepath.Base(project), stem, o.parent, o.estimate}, []byte(t.body), 30*time.Second)
 	if runErr != nil {
 		return transferError(errout, commandPath, runErr.Error())
@@ -101,6 +110,27 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if result.Hint != "" {
 		fmt.Fprintln(out, result.Hint)
 	}
+	return 0
+}
+
+// finishTransfer removes a ticket that the ledger has as transferred: the transfer was cut before the removal, and
+// another call of the command would open a second item. A ticket changed since stays: the item lacks the change.
+func finishTransfer(t task, row *transferRecord, out, errout io.Writer) int {
+	at, err := time.Parse(time.RFC3339, row.At)
+	if err != nil {
+		return transferError(errout, t.path, "ledger time: "+err.Error())
+	}
+	info, err := os.Stat(t.path)
+	if err != nil {
+		return transferError(errout, t.path, err.Error())
+	}
+	if info.ModTime().After(at) {
+		return transferError(errout, t.path, fmt.Sprintf("уже перенесён: %s %s, но файл изменён позже: внеси изменения туда и удали файл", row.Key, row.URL))
+	}
+	if err := os.Remove(t.path); err != nil {
+		return transferError(errout, t.path, err.Error())
+	}
+	fmt.Fprintf(out, "%s уже перенесён: %s %s\n", row.Slug, row.Key, row.URL)
 	return 0
 }
 

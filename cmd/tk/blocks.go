@@ -648,7 +648,7 @@ func transferredRecord(rows []transferRecord, id string) (transferRecord, bool) 
 	id = strings.TrimSuffix(id, ".md")
 	// The ledger only grows and a slug can come back: the latest record is the live one.
 	for _, row := range slices.Backward(rows) {
-		if row.Slug == id || row.Stem == id {
+		if row.Slug == id || row.Stem == id || sameCreation(row.Stem+".md", id+".md") {
 			return row, true
 		}
 	}

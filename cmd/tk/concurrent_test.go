@@ -177,3 +177,48 @@ func TestConcurrentStartsAssignTicketToOneActor(t *testing.T) {
 		t.Fatalf("ticket has unexpected executor %q: %s", owner, data)
 	}
 }
+
+// Another tk renames and archives tickets while this one reads the folder without its lock.
+func TestReadingAFolderSeesEveryTicketWhileOneIsRenamed(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := t.TempDir()
+	const count = 40
+	for i := range count {
+		writeRunMainTask(t, dir, fmt.Sprintf("20260101-10%02d-MED-ticket-%d.md", i, i), "# t\n\nСтатус: открыт\n\n## Журнал\n")
+	}
+	names := []string{filepath.Join(dir, "20260101-1039-MED-ticket-39.md"), filepath.Join(dir, "20260101-1039-LOW-ticket-39.md")}
+	turn := 0
+	for i := range 300 {
+		for name, read := range map[string]func(string) ([]task, error){"load": load, "loadCachedTasks": loadCachedTasks} {
+			from, to := names[turn%2], names[(turn+1)%2]
+			turn++
+			renamed := make(chan error, 1)
+			go func() {
+				time.Sleep(time.Duration(i%50) * 20 * time.Microsecond)
+				renamed <- os.Rename(from, to)
+			}()
+			tasks, err := read(dir)
+			if err := <-renamed; err != nil {
+				t.Fatal(err)
+			}
+			if err != nil || len(tasks) != count {
+				t.Fatalf("%s: %d tickets of %d, %v", name, len(tasks), count, err)
+			}
+		}
+	}
+}
+
+// A ticket that is a link to nothing is not a ticket that is not there.
+func TestATicketThatCannotBeReadIsNotReportedMissing(t *testing.T) {
+	dir := t.TempDir()
+	writeRunMainTask(t, dir, "20260101-1000-MED-one.md", "# one\n\nСтатус: открыт\n\n## Журнал\n")
+	if err := os.Symlink("nothing", filepath.Join(dir, "20260101-1001-MED-gone.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := find(dir, "one")
+	var errout bytes.Buffer
+	reportFindError(err, "one", &errout)
+	if err == nil || strings.Contains(errout.String(), "not found") || !strings.Contains(errout.String(), "20260101-1001-MED-gone.md") {
+		t.Fatalf("error %v, said %q", err, errout.String())
+	}
+}

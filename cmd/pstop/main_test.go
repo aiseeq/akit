@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -29,6 +31,56 @@ func TestRunOwnUnitFlagRoutesToOwnUnitAction(t *testing.T) {
 	code := run([]string{"--own-unit", "--grace", "1500ms", "--signal", "KILL", "77"}, &stdout, &stderr)
 	if code != 0 || calls != 1 || stdout.String() != "pstop: 77 already exited\n" || stderr.Len() != 0 {
 		t.Fatalf("run = code %d, calls %d, stdout %q, stderr %q", code, calls, stdout.String(), stderr.String())
+	}
+}
+
+// A call that names no process stops none, and its exit code says that nothing was stopped.
+func TestRunRefusesBadArguments(t *testing.T) {
+	oldShell := stopFromShellAction
+	defer func() { stopFromShellAction = oldShell }()
+	stopFromShellAction = func(pid int, _ time.Duration, _ unix.Signal) (proc.StopResult, error) {
+		t.Errorf("stopped %d", pid)
+		return proc.StopResult{}, nil
+	}
+	for _, args := range [][]string{{}, {"77", "78"}, {"name"}, {"--signal", "NOTASIGNAL", "77"}, {"--unknown", "77"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code == 0 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// The report and the exit code say what became of the tree: a kill, a stop that may have left descendants, a failure
+// halfway through.
+func TestRunReportsTheStop(t *testing.T) {
+	oldShell := stopFromShellAction
+	defer func() { stopFromShellAction = oldShell }()
+	for name, tc := range map[string]struct {
+		result         proc.StopResult
+		err            error
+		code           int
+		stdout, stderr string
+	}{
+		"exited":           {stdout: "pstop: 77 exited after SIGTERM in "},
+		"already exited":   {result: proc.StopResult{AlreadyExited: true}, stdout: "pstop: 77 already exited\n"},
+		"killed":           {result: proc.StopResult{Killed: 2}, stdout: "pstop: 77 killed 2 processes after 2s grace\n"},
+		"degraded":         {result: proc.StopResult{Degraded: true}, stdout: "pstop: 77 exited", stderr: "pstop: degraded stop; descendants may remain\n"},
+		"failed":           {err: errors.New("no access"), code: 1, stderr: "pstop: no access\n"},
+		"failed on a kill": {result: proc.StopResult{Killed: 1}, err: errors.New("one is left"), code: 1, stdout: "pstop: 77 killed 1 process after 2s grace\n", stderr: "pstop: one is left\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stopFromShellAction = func(pid int, grace time.Duration, sig unix.Signal) (proc.StopResult, error) {
+				if pid != 77 || grace != 2*time.Second || sig != unix.SIGTERM {
+					t.Errorf("stop of (%d, %s, %s), want 77 with the defaults", pid, grace, unix.SignalName(sig))
+				}
+				return tc.result, tc.err
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"77"}, &stdout, &stderr)
+			if code != tc.code || !strings.HasPrefix(stdout.String(), tc.stdout) || (tc.stdout == "") != (stdout.Len() == 0) || stderr.String() != tc.stderr {
+				t.Errorf("code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+			}
+		})
 	}
 }
 
