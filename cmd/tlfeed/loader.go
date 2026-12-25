@@ -203,7 +203,7 @@ func (l *loader) ensureSchema() error {
 func (l *loader) loadKnown() error {
 	var rows [][]string
 	if err := l.retry("read files", func() error {
-		data, err := l.srv.query(context.Background(), "SELECT "+fileColumns+" FROM "+l.cfg.db+".files FINAL FORMAT TabSeparated", 10*time.Minute)
+		data, err := l.srv.query(context.Background(), "SELECT "+fileColumns+" FROM "+l.cfg.db+".files FINAL ORDER BY ver FORMAT TabSeparated", 10*time.Minute)
 		rows = tsvRows(data)
 		return err
 	}); err != nil {
@@ -237,6 +237,9 @@ func (l *loader) loadKnown() error {
 		if l.restoreMetadata(f, r) {
 			metadata = append(metadata, f)
 		}
+		// a transcript deleted and another one made at its path: the row written last is followed there, and checkTail
+		// takes the other one when its bytes are at the path
+		l.vanished(f.src.Path)
 		l.add(f)
 		if d {
 			dirty = append(dirty, f)
@@ -497,7 +500,7 @@ func (l *loader) visit(path string) error {
 		return nil
 	}
 	started = time.Now()
-	err = l.checkTail(f, st.Size())
+	f, err = l.checkTail(f, st)
 	l.firstTail += time.Since(started)
 	if err != nil {
 		return err
@@ -547,10 +550,14 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if f, err = l.renamed(src, transcript.Inode(st), st.Size()); err != nil {
-			return nil, err
+		if f, err = l.known(path, transcript.Inode(st), st.Size(), nil); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if f == nil {
+		if f != nil {
+			if err := l.moveTo(f, src); err != nil {
+				return nil, err
+			}
+		} else {
 			f = &file{}
 			started = time.Now()
 			if err := l.describe(f, src); err != nil {
@@ -595,34 +602,51 @@ func (l *loader) refreshSubMetadata() error {
 	return nil
 }
 
-// checkTail compares the loaded bytes with the file: shorter than loaded, or the last loaded bytes changed — the
-// file is loaded again.
-func (l *loader) checkTail(f *file, size int64) error {
-	if f.ingested == 0 {
-		return nil
+// checkTail — the file whose loaded bytes are at the path of f. Its inode and bytes are those of f: f. They are of
+// another known file, moved over f or there before it: that one. Of none: f was cut or written anew and is loaded again.
+func (l *loader) checkTail(f *file, st os.FileInfo) (*file, error) {
+	path, ino := f.src.Path, transcript.Inode(st)
+	sum, ok, err := tailAt(path, f.ingested)
+	same := ok && sum == f.tail
+	if same && (f.inode == ino || f.inode == 0) { // no inode: a new file, lookup has just searched
+		return f, nil
 	}
-	sum, ok, err := tailAt(f.src.Path, f.ingested)
+	own := f
+	if !same {
+		own = nil
+	}
+	var there *file
+	if err == nil {
+		there, err = l.known(path, ino, st.Size(), own)
+	}
+	if err == nil && there != own {
+		var src transcript.Source
+		if src, err = l.readSource(path); err == nil {
+			return there, l.moveTo(there, src)
+		}
+	}
 	if err != nil {
-		l.fileErr(f.src.Path, err) // gone between stat and read, or a read error: the next pass looks again
+		l.fileErr(path, err) // gone between stat and read, or a read error: the next pass looks again
 		f.stale = true
-		return nil
+		return f, nil
 	}
-	if ok && sum == f.tail {
-		return nil
+	if same {
+		return f, nil
 	}
 	why := "loaded bytes changed"
 	if !ok {
-		why = fmt.Sprintf("size %d below loaded %d", size, f.ingested)
+		why = fmt.Sprintf("size %d below loaded %d", st.Size(), f.ingested)
 	}
-	return l.rewind(f, why)
+	return f, l.rewind(f, why)
 }
 
-// renamed finds a known file that now lives at src: the same inode, its old path gone, and the loaded bytes
+// known finds a known file that now lives at path: the same inode, its old path gone, and the loaded bytes
 // still there. A new file that got the inode of a deleted one does not have those bytes and gets its own id.
 // The same goes for a deleted file that comes back at its path (rebuilt from raw): with its loaded bytes it keeps
-// its id, without them it is a new file and the old rows stay.
-func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, error) {
-	path := src.Path
+// its id, without them it is a new file and the old rows stay. best — the file followed at the path, when it has its
+// bytes there. Several may have them, a transcript and its copy: the one of this inode is there, then the one with
+// more lines loaded.
+func (l *loader) known(path string, ino uint64, size int64, best *file) (*file, error) {
 	for _, f := range l.all {
 		if f.ingested == 0 || size < f.ingested {
 			continue
@@ -634,48 +658,51 @@ func (l *loader) renamed(src transcript.Source, ino uint64, size int64) (*file, 
 		} else if f.inode != ino || l.alive(f.src.Path, ino) {
 			continue
 		}
-		sum, ok, err := tailAt(path, f.ingested)
-		if err != nil {
-			l.fileErr(path, err)
-			return nil, nil
-		}
-		if !ok || sum != f.tail {
+		if best != nil && (f.inode != ino && best.inode == ino || (f.inode == ino) == (best.inode == ino) && f.ingested <= best.ingested) {
 			continue
 		}
-		if f.src.Path == path {
-			l.logf("%s: back, id %d kept", path, f.id)
-		} else {
-			l.logf("%s: renamed from %s, id %d kept", path, f.src.Path, f.id)
+		sum, ok, err := tailAt(path, f.ingested)
+		if err != nil {
+			return nil, err
 		}
-		if l.files[f.src.Path] == f {
-			delete(l.files, f.src.Path)
+		if ok && sum == f.tail {
+			best = f
 		}
-		newKind, _ := kindOf(l.cfg.home, src)
-		kindChanged := f.kind != newKind
-		if kindChanged {
-			// Flush the queued rows while their path and kind still match the stored events. If
-			// interrupted after this write, the old path will be discovered as renamed next time.
-			if err := l.flush(); err != nil {
-				return nil, err
-			}
-		}
-		oldKind := f.kind
-		if err := l.describe(f, src); err != nil {
-			l.logf("%v", err)
-		}
-		f.gone = false
-		l.files[path] = f
-		l.dirs.addFileDir(path, f.mtime)
-		if f.kind != oldKind {
-			if err := l.reloadEvents(f, "file kind changed"); err != nil {
-				return nil, err
-			}
-		} else {
-			l.batch.touch(f)
-		}
-		return f, nil
 	}
-	return nil, nil
+	return best, nil
+}
+
+// moveTo — a known file is at the path of src now; the one followed there is gone.
+func (l *loader) moveTo(f *file, src transcript.Source) error {
+	path := src.Path
+	if f.src.Path == path {
+		l.logf("%s: back, id %d kept", path, f.id)
+	} else {
+		l.logf("%s: renamed from %s, id %d kept", path, f.src.Path, f.id)
+	}
+	l.vanished(path)
+	if l.files[f.src.Path] == f {
+		delete(l.files, f.src.Path)
+	}
+	oldKind := f.kind
+	if newKind, _ := kindOf(l.cfg.home, src); newKind != oldKind {
+		// Flush the queued rows while their path and kind still match the stored events. If
+		// interrupted after this write, the old path will be discovered as renamed next time.
+		if err := l.flush(); err != nil {
+			return err
+		}
+	}
+	if err := l.describe(f, src); err != nil {
+		l.logf("%v", err)
+	}
+	f.gone, f.complete = false, f.size // vanished took the lines not loaded yet for lost
+	l.files[path] = f
+	l.dirs.addFileDir(path, f.mtime)
+	if f.kind != oldKind {
+		return l.reloadEvents(f, "file kind changed")
+	}
+	l.batch.touch(f)
+	return nil
 }
 
 // alive: the old path still has the inode — a second link, both paths are files of their own. An old path that
@@ -830,6 +857,9 @@ func (l *loader) filesHeld(fs []*file, gens []uint64) string {
 		}
 		fmt.Fprintf(&ids, "%d", f.id)
 		fmt.Fprintf(&pairs, "(%d,%d)", f.id, gens[i])
+		if gens[i] != f.gen { // its own row, sent again when the answer was lost
+			fmt.Fprintf(&pairs, ",(%d,%d)", f.id, f.gen)
+		}
 	}
 	return fmt.Sprintf("file_id NOT IN (SELECT file_id FROM %s.files FINAL WHERE file_id IN (%s) AND (file_id, gen) NOT IN (%s))",
 		l.cfg.db, ids.String(), pairs.String())
@@ -974,6 +1004,13 @@ func (l *loader) loadOnce(f *file) error {
 // feed parses one piece of complete lines that starts at byte at; raw rows go for lines past f.lines and event
 // rows for lines past f.evLines, so a parser that reads the file again from the start sends nothing twice.
 func (l *loader) feed(f *file, data []byte, at int64) error {
+	end, tail := at+int64(len(data)), f.tail
+	if end > f.ingested {
+		var err error
+		if tail, err = f.tailWith(data, at); err != nil {
+			return err
+		}
+	}
 	first := f.follow.Lines() + 1
 	var evs []transcript.Event
 	err := f.follow.Feed(data, func(e transcript.Event) {
@@ -984,7 +1021,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	if err != nil {
 		return err
 	}
-	f.parsed = at + int64(len(data))
+	f.parsed = end
 	f.takeMeta(f.follow.Meta())
 	if f.id == 0 {
 		// the first event with a time in the lines seen so far; none yet (a file cut before its first event) — mtime
@@ -1032,19 +1069,8 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		}
 	}
 	b.results(f)
-	if end := at + int64(len(data)); end > f.ingested {
-		f.lines, f.ingested = line-1, end
-		if len(data) >= tailBytes {
-			f.tail = transcriptdb.TailSum(data[len(data)-tailBytes:])
-		} else {
-			// a short piece: the sum takes bytes before it from the file; unreadable now — the sum stays wrong
-			// and the next look at the file loads it again
-			sum, _, err := tailAt(f.src.Path, end)
-			if err != nil {
-				l.fileErr(f.src.Path, err)
-			}
-			f.tail = sum
-		}
+	if end > f.ingested {
+		f.lines, f.ingested, f.tail = line-1, end, tail
 	}
 	f.evLines = max(f.evLines, line-1)
 	if b.raw.Len()+b.events.Len()+b.waits.Len() >= l.cfg.batch {

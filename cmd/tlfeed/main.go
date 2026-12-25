@@ -78,8 +78,8 @@ Flags:
                    fewer parts for ClickHouse to merge
   --idle D         a file that has not grown this long releases its parser (default 1h)
   --sweep D        every known file and every folder inotify does not watch is looked at once per D,
-                   changed or not (default 5m); inotify watches the Claude projects and the codex
-                   sessions of worker tasks written to within 48h; state.db_through does not guarantee
+                   changed or not (default 5m); inotify watches the Claude projects, the sessions of Codex
+                   homes and those of worker tasks written to within 48h; state.db_through does not guarantee
                    freshness for older worker tasks, which are found only by this sweep, up to D late
                    (with --no-inotify, folders are polled instead, and old worker tasks still wait for the sweep)
   --rescan D       full listing of the transcripts (default 1h)

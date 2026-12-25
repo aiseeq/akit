@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -196,25 +197,51 @@ func newID(path string, at time.Time, taken func(uint64) bool) uint64 {
 	return id
 }
 
-// tailAt reads the tailBytes bytes before end of the file and sums them; ok false — the file is shorter.
+// tailAt sums the tailBytes bytes before end of the file; ok false — the file is shorter.
 func tailAt(path string, end int64) (uint64, bool, error) {
+	b, ok, err := bytesBefore(path, end)
+	return transcriptdb.TailSum(b), ok, err
+}
+
+func bytesBefore(path string, end int64) ([]byte, bool, error) {
 	if end == 0 {
-		return 0, true, nil
+		return nil, true, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, false, fmt.Errorf("tail sum: %w", err)
+		return nil, false, fmt.Errorf("tail sum: %w", err)
 	}
 	defer f.Close()
 	from := max(end-tailBytes, 0)
 	b := make([]byte, end-from)
 	if _, err := f.ReadAt(b, from); err != nil {
 		if errors.Is(err, io.EOF) {
-			return 0, false, nil
+			return nil, false, nil
 		}
-		return 0, false, fmt.Errorf("tail sum: %w", err)
+		return nil, false, fmt.Errorf("tail sum: %w", err)
 	}
-	return transcriptdb.TailSum(b), true, nil
+	return b, true, nil
+}
+
+// tailWith — the tail sum with data, read at byte at, loaded. The file may have been written anew since checkTail: its
+// rest would follow the lines of the old content, and a sum taken from the file would agree with it for good. So the
+// loaded bytes are compared once more, and the sum is of the bytes compared and of data.
+func (f *file) tailWith(data []byte, at int64) (uint64, error) {
+	before, ok, err := bytesBefore(f.src.Path, at)
+	sum := func(end int64) uint64 {
+		b := data[:end-at]
+		if len(b) < tailBytes {
+			b = slices.Concat(before, b)
+		}
+		return transcriptdb.TailSum(b[max(len(b)-tailBytes, 0):])
+	}
+	if err == nil && (!ok || sum(f.ingested) != f.tail) {
+		err = errors.New("written anew while it was read: the next pass loads it again")
+	}
+	if err != nil {
+		return 0, err
+	}
+	return sum(at + int64(len(data))), nil
 }
 
 // pieces reads the file from off up to size in pieces of about n bytes, each ending at a line end, and gives

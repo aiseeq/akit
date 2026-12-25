@@ -82,12 +82,14 @@ func (l *loader) start() ([]string, error) {
 	}
 	l.firstAdoptScan += time.Since(started)
 	started = time.Now()
+	// the folders first: what comes into one after the listing is a change of its mtime
+	l.dirs.watchClaude()
+	l.dirs.learn(l.now())
 	paths, err := l.listAll()
 	if err != nil {
 		return nil, err
 	}
 	l.firstList += time.Since(started)
-	l.dirs.watchClaude()
 	seen := map[string]bool{}
 	for _, p := range paths {
 		seen[p] = true

@@ -484,11 +484,7 @@ func TestRenameKindChangeFlushesQueuedRowsBeforeDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := l.readSource(newPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := l.renamed(src, transcript.Inode(st), st.Size()); err != errStopped {
+	if _, err := l.lookup(newPath, st); err != errStopped {
 		t.Fatalf("rename interruption: %v", err)
 	}
 	select {
@@ -577,12 +573,8 @@ func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		src, err := l.readSource(newPath)
+		f, err := l.lookup(newPath, st)
 		if err != nil {
-			return err
-		}
-		f, err := l.renamed(src, transcript.Inode(st), st.Size())
-		if err != nil || f == nil {
 			return err
 		}
 		f.size, f.mtime, f.inode = st.Size(), st.ModTime(), transcript.Inode(st)

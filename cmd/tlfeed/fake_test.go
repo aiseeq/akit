@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -420,7 +421,11 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.rows[m[1]] = kept
 	case q == "OPTIMIZE TABLE tq.files FINAL": // the versions stay: a reader takes the newest
 	case filesSelRe.MatchString(q):
-		for _, row := range f.latestFiles() {
+		rows := f.latestFiles()
+		if strings.Contains(q, " ORDER BY ver ") {
+			slices.SortStableFunc(rows, func(a, b []string) int { return cmp.Compare(ver(a), ver(b)) })
+		}
+		for _, row := range rows {
 			fmt.Fprintln(w, escapeRow(row))
 		}
 	case blobsSelRe.MatchString(q):
@@ -455,20 +460,20 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var heldRe = regexp.MustCompile(`file_id NOT IN \(SELECT file_id FROM \w+\.files FINAL WHERE file_id IN \([\d,]+\) AND \(file_id, gen\) NOT IN \(((?:\(\d+,\d+\),?)+)\)\)`)
 
-// held — the files of rows (files rows) that have no row yet or whose latest row has the gen of pairs.
+// held — the files of rows (files rows) that have no row yet or whose latest row has a gen of pairs.
 func (f *fakeCH) held(rows [][]string, pairs string) map[string]bool {
 	gen := map[string]string{}
 	for _, row := range f.latestFiles() {
 		gen[row[fileCol["file_id"]]] = row[fileCol["gen"]]
 	}
-	want := map[string]string{}
+	want := map[[2]string]bool{}
 	for _, p := range pairRe.FindAllStringSubmatch(pairs, -1) {
-		want[p[1]] = p[2]
+		want[[2]string{p[1], p[2]}] = true
 	}
 	out := map[string]bool{}
 	for _, r := range rows {
 		id := r[fileCol["file_id"]]
-		if g, ok := gen[id]; !ok || g == want[id] {
+		if g, ok := gen[id]; !ok || want[[2]string{id, g}] {
 			out[id] = true
 		}
 	}

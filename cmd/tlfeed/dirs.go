@@ -227,13 +227,16 @@ func (d *dirs) addFileDir(path string, mt time.Time) {
 	}
 }
 
-// watched — folders inotify watches from the start: the roots and the Claude project tree (a few thousand
-// folders: new sessions and subagents appear there, appends go to the transcripts in them). In the worker tree the
-// folders from codex/sessions down are watched only for a task that changed lately (activate); the task folders
-// above them only when they appear while the loader runs.
+// watched — folders inotify watches from the start: the roots, the Claude project tree (a few thousand folders: new
+// sessions and subagents appear there, appends go to the transcripts in them) and the session tree of a Codex home, a
+// folder a day, where a session may come after weeks without one (a root with globs is a home a run: only those that
+// changed lately). In the worker tree the folders from codex/sessions down are watched only for a task that changed
+// lately (activate); the task folders above them only when they appear while the loader runs.
 func (d *dirs) watched(dir, _ string) bool {
 	sep := string(filepath.Separator)
-	return strings.HasPrefix(dir+sep, d.claude+sep) || d.isRoot(dir)
+	return strings.HasPrefix(dir+sep, d.claude+sep) || d.isRoot(dir) || slices.ContainsFunc(d.codexRoots, func(root string) bool {
+		return transcript.CodexRootBase(root) == root && strings.HasPrefix(dir, root+sep)
+	})
 }
 
 func (d *dirs) isRoot(dir string) bool { return slices.Contains(d.roots, dir) }
@@ -282,8 +285,36 @@ func (d *dirs) watchClaude() {
 	}
 }
 
+// learn registers the folders on the way to transcripts that hold none yet (a day or a task whose rollout is not
+// written): the mtime of a folder nobody knows tells nothing. Only those changed lately: thousands of old tasks never
+// got a rollout, and the full listing is enough for them.
+func (d *dirs) learn(now time.Time) {
+	old := func(mt time.Time) bool { return !mt.IsZero() && now.Sub(mt) > recentTask }
+	for _, dir := range slices.Clone(d.order) {
+		if old(d.known[dir]) {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			d.failed(err)
+		}
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			if _, known := d.known[p]; known || !e.IsDir() {
+				continue
+			}
+			if st, err := e.Info(); err == nil && old(st.ModTime()) {
+				continue
+			}
+			if _, prefix := d.match(p); prefix {
+				d.appeared(p, now)
+			}
+		}
+	}
+}
+
 // poll stats a folder; when its mtime moved since it was last listed, it is listed again and the transcripts in it
-// are returned. A folder seen the first time is only stat'ed.
+// are returned.
 func (d *dirs) poll(dir string, now time.Time) []string {
 	st, err := os.Stat(dir)
 	if err != nil {
@@ -303,7 +334,7 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 	if d.isRoot(dir) {
 		d.watch(dir) // a root that was gone is back
 	}
-	if ok && was.Equal(st.ModTime()) || ok && was.IsZero() {
+	if ok && was.Equal(st.ModTime()) {
 		return nil
 	}
 	if now.Sub(st.ModTime()) < time.Hour {
