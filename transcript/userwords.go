@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // UserSession gives the id of the Claude Code session a user talks to in the transcript path, or says what the file
@@ -50,4 +51,53 @@ func whoseWords(ev *Event) string {
 		return "the output of " + ev.Who
 	}
 	return fmt.Sprintf("a record of the program (%s %s)", ev.Role, ev.Who)
+}
+
+// TextPart is a run of a user's message: typed, or pasted from somewhere and so of an unknown author.
+type TextPart struct {
+	Text   string // without the tags of the paste
+	Pasted bool
+}
+
+const pasteTag = `pasted_content`
+
+// SplitPasted divides a message of the user into the typed and the pasted text: Claude Code puts a long paste between
+// <pasted_content id="X"> and </pasted_content id="X">. Without the closing tag the paste goes to the end. The words in
+// a paste may be anyone's: an agent's, a colleague's or the user's own.
+func SplitPasted(text string) []TextPart {
+	const open, quote = "<" + pasteTag + ` id="`, `">`
+	var parts []TextPart
+	rest := text
+	for from := 0; ; {
+		i := strings.Index(rest[from:], open)
+		if i < 0 {
+			break
+		}
+		i += from
+		id, after, ok := strings.Cut(rest[i+len(open):], quote)
+		if !ok || strings.ContainsAny(id, "\"<>\n") {
+			from = i + len(open)
+			continue
+		}
+		if i > 0 {
+			parts = append(parts, TextPart{Text: rest[:i]})
+		}
+		pasted, tail := cutPasteEnd(after, id)
+		parts = append(parts, TextPart{Text: pasted, Pasted: true})
+		rest, from = tail, 0
+	}
+	if rest != "" || len(parts) == 0 {
+		parts = append(parts, TextPart{Text: rest})
+	}
+	return parts
+}
+
+// cutPasteEnd cuts the text after an opening tag at the closing one: with the same id, else without any.
+func cutPasteEnd(text, id string) (pasted, rest string) {
+	for _, end := range []string{fmt.Sprintf("</%s id=%q>", pasteTag, id), "</" + pasteTag + ">"} {
+		if pasted, rest, ok := strings.Cut(text, end); ok {
+			return pasted, rest
+		}
+	}
+	return text, ""
 }

@@ -405,7 +405,8 @@ checker session when it differs from `--by` (`checker_session` in JSON): a fresh
 parent's session, so the session alone does not tell a self-check apart. `tk done --by` names the checker (a fresh sub-agent or worker); use `--doer` for the executor of an older ticket. `tk done` warns when the check runs in the executor's session and counts only as a check by a fresh sub-agent or a worker. Empty `Приёмка`/`Чем проверить` and a missing `--check` each produce a warning but do not block closing; `tk lint` reports empty acceptance and a completed ticket without a journal check. `--check` is optional. `tk release` returns an in-progress or waiting ticket to the open queue and clears its executor and its wait; it warns when used from another status, and refuses to change a closed ticket.
 `tk model ID MODEL --word SESSION:LINE [--id MODEL_ID]` lets the work on one open ticket run on a model outside the approved list, by the word of the user.
 The line of the transcript must be the user's own (typed, queued or an answer in a question window) in a Claude Code session; the words of an agent, a letter
-of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1. `tk` does not judge whether the words allow the model: it prints them
+of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1, and so is a line with nothing but text the user pasted.
+Beside typed words the pasted lines go into the journal with `[вставка]` before each. `tk` does not judge whether the words allow the model: it prints them
 with the end of the agent's message before them and puts both into the journal, secrets hidden. The grant is a header line `Модель: …`, one per model, always in the ticket of the main tree, so it outlives the worktree.
 `tk show ID` prints the ticket path and full text with lines over 150 characters wrapped at spaces (the file keeps them whole), or
 structured details with `--json`. Use `--section NAME` (repeatable) for selected sections, `--head` for the ticket header and status, or `--tail N` for the header, sections and last N journal entries, each with its continuation lines (`--tail 0` prints the whole journal). Tickets over 20 KiB default to the header, sections and last 30 journal entries, followed by the count of entries left out and a command to print the full journal. `tk note ID TEXT` appends a journal entry without changing status.
@@ -539,6 +540,17 @@ blocks.
 
 A marker without a quote, an impossible date, an empty quote, or a
 `user-word …jsonl` reference in another form is reported as not found, not skipped.
+
+A long text the user pasted into a message stands there between `<pasted_content>` tags, and
+its author may be anyone: an agent, a colleague or the user. A fragment that is only
+in such text, or runs over its edge, is marked in every form of the command, `--search` too:
+
+    pasted: only in text the user pasted; its author is unknown
+
+It does not confirm the user's words, and it is no error of the brief: the last line of
+`--brief` counts it neither as found nor as not found, stderr says how many such quotes there
+are, and the exit code is that of a found one. A line where the user typed the fragment goes
+before a line where it was pasted, even a later one; `--search` lists both and marks the second.
 
     user-word ~/.claude/projects/-home-x/1a2b3c4d-….jsonl 'да, делай' [MINUTES]
     user-word --search 'да, делай' [--since 2026-10-24] [--project akit]

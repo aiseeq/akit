@@ -124,6 +124,7 @@ Flags:
   --word REF     model: the line of a session's transcript, SESSION:LINE as tl prints it, where the user allows the model.
                  The line must be the user's own: typed, queued or an answer in a question window. The words of an
                  agent, a letter of another session, tool output, a sub-agent and a Codex transcript are refused.
+                 So is a line with nothing but text the user pasted; beside typed words the journal marks it «[вставка]».
                  Whether the words allow this model tk does not judge: it prints them and the end of the agent's
                  message before them and journals both, secrets hidden. The grant is the header line «Модель: …» of an open
                  ticket in the main tree; a second grant of the same model replaces it. Then the text of the call names

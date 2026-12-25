@@ -522,7 +522,7 @@ func searchCandidates(rows [][]string, opts options, e env, keep func([]byte) bo
 			return nil, nil, err
 		}
 		if !ok || !l.user || opts.since != "" && l.t.In(e.loc).Format(time.DateOnly) < opts.since ||
-			!l.ask && !hasFragment(l.text, opts.frag) {
+			!l.ask && fragmentPlace(l.text, opts.frag) == nowhere {
 			continue
 		}
 		c := searchCandidate{hit: hit{path: path, line: l}, key: key, raw: l.ask || !keep(jsonEscaped(l.text))}
@@ -541,7 +541,7 @@ func (c *searchCandidate) keptRaw(raw []byte, keep func([]byte) bool, frag strin
 	}
 	if c.ask {
 		c.match = askAnswer(raw)
-		return hasFragment(c.match, frag)
+		return fragmentPlace(c.match, frag) != nowhere
 	}
 	return true
 }

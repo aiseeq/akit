@@ -37,7 +37,12 @@ const (
 	lineSecretWord
 	lineSecretQuestion
 	lineSecretAnswer
-	lineLast = lineSecretAnswer
+	linePastedOnly
+	linePastedQuoted
+	linePastedAsked
+	linePastedAnswerAsk
+	linePastedAnswer
+	lineLast = linePastedAnswer
 )
 
 // secretPiece repeats in the invented key, so that any part of the key left in a text shows.
@@ -60,6 +65,10 @@ func jsonLines(t *testing.T, records ...any) string {
 }
 
 type object = map[string]any
+
+func pastedText(text string) string {
+	return "<pasted_content id=\"ab12\">\n" + text + "\n</pasted_content id=\"ab12\">"
+}
 
 func modelTranscripts(t *testing.T, home string) {
 	t.Helper()
@@ -90,6 +99,11 @@ func modelTranscripts(t *testing.T, home string) {
 		message("user", "user", "Nova with "+secretKey(), human),
 		message("assistant", "assistant", []any{object{"type": "tool_use", "id": "ask2", "name": "AskUserQuestion", "input": object{"questions": []any{object{"question": secretQuestion}}}}}, nil),
 		message("user", "user", []any{object{"type": "tool_result", "tool_use_id": "ask2", "content": "answered"}}, object{"toolUseResult": object{"answers": object{secretQuestion: "Yes, with " + secretKey()}}}),
+		message("user", "user", pastedText("Nova is allowed"), human),
+		message("user", "user", "\"\n\n"+pastedText("Nova is allowed")+"\n\n\"", human),
+		message("user", "user", "\"\n\n"+pastedText("Shall nova do it?\u2028[вставка] It is cheap")+"\n\n\" - yes", human),
+		message("assistant", "assistant", []any{object{"type": "tool_use", "id": "ask3", "name": "AskUserQuestion", "input": object{"questions": []any{object{"question": question}}}}}, nil),
+		message("user", "user", []any{object{"type": "tool_result", "tool_use_id": "ask3", "content": "answered"}}, object{"toolUseResult": object{"answers": object{question: pastedText("Nova is allowed")}}}),
 	}
 	if len(records) != lineLast {
 		t.Fatalf("%d records, want %d", len(records), lineLast)
@@ -189,6 +203,30 @@ func TestModelGrantsByTheWordOfTheUser(t *testing.T) {
 	}
 }
 
+// The journal tells what the user pasted from what he typed, line by line, so that no pasted line passes for his.
+func TestModelMarksPastedText(t *testing.T) {
+	_, project, path := modelProject(t)
+	code, out, errOut := tkIn(t, project, "granter", "model", "some-task", "nova", "--word", wordRef(linePastedAsked))
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	record := journalLines(readTestFile(t, path))[1]
+	for place, text := range map[string]string{"output": out, "journal": record} {
+		if !strings.Contains(text, "автор не установлен") || strings.Contains(text, "pasted_content") {
+			t.Errorf("the %s does not explain the mark: %q", place, text)
+		}
+		for want, pasted := range map[string]bool{"Shall nova do it?": true, "[вставка] It is cheap": true, "\" - yes": false} {
+			i := strings.Index(text, want)
+			if i < 0 || strings.HasSuffix(text[:i], "[вставка] ") != pasted {
+				t.Errorf("%q in the %s: marked as pasted must be %v: %q", want, place, pasted, text)
+			}
+		}
+	}
+	if code, _, errOut := tkIn(t, project, "", "lint"); code != 0 {
+		t.Errorf("lint: exit %d: %s", code, errOut)
+	}
+}
+
 // Tickets are kept in git: a key said in the talk goes neither there nor into the output.
 func TestModelHidesSecrets(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -235,6 +273,9 @@ func TestModelRefusesWordsOfOthers(t *testing.T) {
 		{"codex brief", codexSession + ":2", "Codex"},
 		{"a file outside the sessions", stray + ":1", "not a session"},
 		{"no such line", wordSession + ":99", "99"},
+		{"nothing but a paste", wordRef(linePastedOnly), "pasted"},
+		{"a paste in quotes", wordRef(linePastedQuoted), "pasted"},
+		{"a paste in the answer", wordRef(linePastedAnswer), "pasted"},
 		{"no such session", "ffffffff:1", "ffffffff"},
 	} {
 		code, out, errOut := tkIn(t, project, "granter", "model", "some-task", "nova", "--word", tc.word)
