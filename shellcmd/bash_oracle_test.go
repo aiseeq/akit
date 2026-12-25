@@ -305,11 +305,14 @@ func oracleForms(t *testing.T) ([]string, []string) {
 
 // oracleKnown matches the forms that start a program Calls does not see.
 var oracleKnown = regexp.MustCompile(strings.Join([]string{
-	`NV=/dev/stdin`,                      // a startup file is not read
-	`command (-p )?-["$]`,                // the program is named "-"
-	`^setsid sudo( |$)`,                  // a wrapper under another one has nothing to run
-	`local -r D=yy; }; f; read D <<< zk`, // the name may be readonly, so it keeps its value
-	`\(eval 'D=zk'\); \$D x`,             // a name with no value outside the subshell
+	`NV=/dev/stdin`,                       // a startup file is not read
+	`command (-p )?-["$]`,                 // the program is named "-"
+	`^setsid sudo( |$)`,                   // a wrapper under another one has nothing to run
+	`local -r D=yy; }; f; read D <<< zk`,  // the name may be readonly, so it keeps its value
+	`\(eval 'D=zk'\); \$D x`,              // a name with no value outside the subshell
+	`\{ local [DG]=zk; .*\{ \$[DG] x; \}`, // a function sees the locals of the one that calls it
+	`coproc \{ D=zk; \}; \$D x`,           // the assignment of a coprocess in a new shell ends with it
+	`-C callback`,                         // mapfile runs its callback
 }, "|"))
 
 // oracleBranches matches the forms where the status of a stub chooses what runs.

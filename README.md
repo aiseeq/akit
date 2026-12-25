@@ -56,9 +56,9 @@ calls, err := shellcmd.Calls(`timeout 5 bash -c 'rg pattern file'`)
 byte offset of the program word in the command, nested scripts included (`-1` for a program taken
 from a variable or a substitution); `Call.Redirs` lists redirections with heredoc bodies and their byte bounds; `Call.Loop`
 marks calls inside a `while`, `until` or `for` body; `Call.Background` marks calls in a background job.
-A program or a script taken from a variable gives a call for every literal value the script may have given
-it by then, as after `[ -t 0 ] && D=echo`; the calls with the value read last in the text come last. Alias
-definitions are read as scripts. Text a program reads from a file, `PS4`, `BASH_ENV` and `${x@P}` is not.
+A program or a script taken from a variable also gives calls for the other literal values the script may
+have left in it by then, as after `[ -t 0 ] && D=echo`; the calls with the value assigned last come last. An
+argument keeps its text, `$D` included, and a name with too many values gives a call of `$D` itself.
 Scripts are expanded from `bash -c` (also under an unknown program), a shell heredoc read as stdin, and
 the remote command of `ssh` (`Via` names the way in). A shell heredoc is not treated as a script when
 the shell has `-c` or a script file. `Calls` and `Find` return calls found outside a malformed nested
