@@ -2295,7 +2295,8 @@ func quoteEnd(row string, start int) int {
 	return -1
 }
 
-var markerClock = regexp.MustCompile(`([~≈])?(\d{1,2}:\d{2}(?::\d{2})?)`)
+// \b: 4:39 из ссылки 1a2b3c4:39 — не время.
+var markerClock = regexp.MustCompile(`([~≈])?\b(\d{1,2}:\d{2}(?::\d{2})?)`)
 
 // markerZoneName — поддерживаемые пояса в любом регистре, с необязательными скобками.
 var markerZoneName = regexp.MustCompile(`(?i)^\(?(?:(cest|cet|z)|(?:utc|gmt)(?:([+-])(\d{1,2})(?::(\d{2}))?)?)\)?$`)
