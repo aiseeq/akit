@@ -152,7 +152,7 @@ func (r *runner) queueGroups(o opts, graftPath string, edits []edit.Edit) error 
 		if err != nil {
 			return err
 		}
-		argv := slices.Concat(o.groupArgs(), []string{"--", inner}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
+		argv := slices.Concat(o.groupArgs(g.Edits), []string{"--", inner}, o.innerArgs(), []string{groupFlag, text, "--"}, o.testArgs)
 		cmd := exec.Command(graftPath, argv...)
 		cmd.Env = withoutAdmitted(os.Environ())
 		done, wrote := r.runGroup(cmd)
