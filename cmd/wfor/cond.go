@@ -271,12 +271,12 @@ type change int
 
 const (
 	intact  change = iota // на месте
-	edited                // переписано на месте
-	another               // другой файл: другой inode, короче прочитанного или переписанный журнал
+	edited                // переписано на месте, первая строка прежняя
+	another               // другой файл: другой inode, короче прочитанного, другая первая строка или переписанный журнал
 )
 
 func (c *lineCond) compare(f *os.File, st os.FileInfo) (change, error) {
-	if c.file != nil && !os.SameFile(c.file, st) || st.Size() < c.off {
+	if c.file != nil && !os.SameFile(c.file, st) {
 		return another, nil
 	}
 	for _, m := range []struct {
@@ -291,13 +291,20 @@ func (c *lineCond) compare(f *os.File, st os.FileInfo) (change, error) {
 		}
 		switch {
 		case bytes.Equal(got, m.want):
-		case c.off <= verifyLen:
+		case c.off <= verifyLen && sameStart(got, m.want):
 			return edited, nil
 		default:
 			return another, nil
 		}
 	}
 	return intact, nil
+}
+
+// sameStart — первая строка прежняя: файл правили. Другая — в тот же файл пишет новый запуск, и прежних строк в нём нет,
+// даже когда такая же стоит на том же месте.
+func sameStart(got, want []byte) bool {
+	n := min(bytes.IndexByte(want, '\n')+1, markLen)
+	return bytes.Equal(got[:n], want[:n])
 }
 
 func (c *lineCond) check(context.Context) (bool, error) {
