@@ -1,14 +1,17 @@
 package edit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,18 +19,21 @@ import (
 var beforeRename = func() {} // место чужой записи в тестах
 
 // Write записывает изменённые файлы: сначала все во временные рядом с целью, затем переименованием поверх. Если файл
-// изменился на диске после чтения, или временный не записался — не меняется ни один файл. Возвращает имена
-// записанных файлов.
+// изменился на диске после чтения, временный не записался или один из файлов не заменился — не меняется ни один.
+// Возвращает имена записанных файлов. От других правок план бережёт Lock, взятый до Build.
 func (p *Plan) Write() ([]string, error) {
 	changed, names, err := p.check()
 	if err != nil {
 		return nil, err
 	}
-	temps := make([]string, 0, len(changed))
+	swaps := make([]*swap, 0, len(changed))
 	// cleanup убирает временные файлы; не удалившийся называется в ошибке, чтобы агент убрал его сам.
 	cleanup := func(err error) error {
-		for _, t := range temps {
-			if rerr := os.Remove(t); rerr != nil {
+		for _, s := range swaps {
+			if !s.held {
+				continue
+			}
+			if rerr := os.Remove(s.tmp); rerr != nil {
 				err = errors.Join(err, fmt.Errorf("temp file left: %w", rerr))
 			}
 		}
@@ -38,7 +44,7 @@ func (p *Plan) Write() ([]string, error) {
 		if err != nil {
 			return nil, cleanup(fmt.Errorf("write %s: %w, nothing written", names[i], err))
 		}
-		temps = append(temps, tmp)
+		swaps = append(swaps, &swap{file: f, tmp: tmp, held: true})
 	}
 	beforeRename()
 	// Временные файлы пишутся долго: чужая запись за это время не должна пропасть под переименованием.
@@ -50,19 +56,164 @@ func (p *Plan) Write() ([]string, error) {
 			return nil, cleanup(err)
 		}
 	}
-	for i, f := range changed {
-		var err error
-		if f.exists {
-			err = os.Rename(temps[i], f.path)
-		} else {
-			err = unix.Renameat2(unix.AT_FDCWD, temps[i], unix.AT_FDCWD, f.path, unix.RENAME_NOREPLACE)
-		}
-		if err != nil {
-			temps = temps[i:]
-			return names[:i], cleanup(fmt.Errorf("replace %s: %w; already written: %s", names[i], err, strings.Join(names[:i], ", ")))
+	for i, s := range swaps {
+		if err := s.put(i == len(swaps)-1); err != nil {
+			return failed(swaps[:i], names, fmt.Errorf("replace %s: %w", names[i], err), cleanup)
 		}
 	}
+	if err := cleanup(nil); err != nil {
+		return names, fmt.Errorf("written: %s, but %w", strings.Join(names, ", "), err)
+	}
 	return names, nil
+}
+
+// failed возвращает уже заменённые файлы к прежним; невозвращённые называет.
+func failed(done []*swap, names []string, err error, cleanup func(error) error) ([]string, error) {
+	var left []string
+	for i, s := range slices.Backward(done) {
+		if berr := s.takeBack(); berr != nil {
+			left = append(left, names[i])
+			err = errors.Join(err, fmt.Errorf("take back %s: %w", names[i], berr))
+		}
+	}
+	if len(left) == 0 {
+		return nil, cleanup(fmt.Errorf("%w, nothing written", err))
+	}
+	return left, cleanup(fmt.Errorf("%w; already written: %s", err, strings.Join(left, ", ")))
+}
+
+// swap — замена файла его временным. Пока не заменены остальные файлы, прежний лежит под временным именем.
+type swap struct {
+	*file
+	tmp    string
+	held   bool        // под именем tmp есть файл: ещё не поставленный новый или прежний
+	placed unix.Stat_t // отпечаток нового файла сразу после замены
+	unseen error       // почему отпечатка нет
+}
+
+// stamp — отпечаток файла, который сейчас на месте. Чтение файла и запись его блоков на диск отпечатка не меняют.
+func (s *swap) stamp() (unix.Stat_t, error) {
+	var st unix.Stat_t
+	if err := unix.Lstat(s.path, &st); err != nil {
+		return st, fmt.Errorf("stat the new file: %w", err)
+	}
+	st.Atim, st.Blocks = unix.Timespec{}, 0
+	return st, nil
+}
+
+// put ставит временный файл на место; после last возвращать уже нечего, и прежний файл не хранится.
+func (s *swap) put(last bool) error {
+	switch {
+	case !s.exists:
+		if err := unix.Renameat2(unix.AT_FDCWD, s.tmp, unix.AT_FDCWD, s.path, unix.RENAME_NOREPLACE); err != nil {
+			return fmt.Errorf("put the new file: %w", err)
+		}
+	case !last:
+		err := unix.Renameat2(unix.AT_FDCWD, s.tmp, unix.AT_FDCWD, s.path, unix.RENAME_EXCHANGE)
+		if err == nil {
+			s.placed, s.unseen = s.stamp()
+			return nil
+		}
+		if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
+			return fmt.Errorf("exchange with the new file: %w", err)
+		}
+		fallthrough // файловая система не умеет менять файлы местами: вернуть прежний не выйдет
+	default:
+		if err := os.Rename(s.tmp, s.path); err != nil {
+			return fmt.Errorf("put the new file: %w", err)
+		}
+	}
+	s.held = false
+	s.placed, s.unseen = s.stamp()
+	return nil
+}
+
+// takeBack отменяет put, если на месте всё ещё поставленный файл: чужую запись поверх него возврат бы стёр.
+func (s *swap) takeBack() error {
+	flags := uint(unix.RENAME_EXCHANGE)
+	if !s.exists {
+		flags = unix.RENAME_NOREPLACE
+	} else if !s.held {
+		return errors.New("the file system keeps no old copy")
+	}
+	now, err := s.stamp()
+	if err := cmp.Or(s.unseen, err); err != nil {
+		return fmt.Errorf("is it still ours: %w", err)
+	}
+	if now != s.placed {
+		return errors.New("another program changed it after the replacement, left as it is")
+	}
+	if err := unix.Renameat2(unix.AT_FDCWD, s.path, unix.AT_FDCWD, s.tmp, flags); err != nil {
+		return fmt.Errorf("rename back: %w", err)
+	}
+	s.held = true
+	return nil
+}
+
+// lockWait — сколько всего ждать замков. Правка держит свой миллисекунды, а чужая программа может держать папку часами.
+var lockWait = 5 * time.Second
+
+// Lock не пускает другие правки в папки файлов до вызова unlock. Его берут до Build и отпускают после Write: тогда
+// вторая правка читает файл уже после первой, а не затирает её и не получает отказа. Замок на папке, а не на файле:
+// файл при замене становится другим. Где замка нет (сетевая файловая система, папка без права чтения) или его за
+// lockWait не отдали, остаётся сверка в Write; путь, которого нет, назовёт Build.
+func Lock(edits []Edit) (unlock func(), err error) {
+	dirs := map[place]string{}
+	for _, e := range edits {
+		for _, name := range e.Files {
+			path, err := filepath.EvalSymlinks(name)
+			if errors.Is(err, os.ErrNotExist) {
+				path, err = name, nil // файл ещё не создан
+			}
+			if err != nil {
+				return nil, fmt.Errorf("resolve %s: %w", name, err)
+			}
+			at, err := placeOf(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue // нет и папки
+			}
+			if err != nil {
+				return nil, err
+			}
+			at.name = ""
+			dirs[at] = filepath.Dir(path)
+		}
+	}
+	// Один порядок у всех: две правки с общими папками не ждут друг друга по кругу.
+	order := slices.SortedFunc(maps.Keys(dirs), func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.dev, b.dev), cmp.Compare(a.ino, b.ino))
+	})
+	var fds []int
+	unlock = func() {
+		for _, fd := range fds {
+			_ = unix.Close(fd) // замок уходит вместе с дескриптором
+		}
+	}
+	deadline := time.Now().Add(lockWait)
+	for _, at := range order {
+		fd, err := unix.Open(dirs[at], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT) {
+			continue // читать папку нельзя или её уже нет
+		}
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("open the directory %s: %w", dirs[at], err)
+		}
+		fds = append(fds, fd)
+		flock(fd, deadline)
+	}
+	return unlock, nil
+}
+
+// flock ждёт замка до deadline.
+func flock(fd int, deadline time.Time) {
+	for {
+		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // Check — отказы Write, которые видны до записи: расхождение числа совпадений, файл изменился на диске, жёсткие
@@ -87,6 +238,9 @@ func (p *Plan) check() ([]*file, []string, error) {
 		}
 	}
 	for i, f := range changed {
+		if err := unix.Access(filepath.Dir(f.path), unix.W_OK|unix.X_OK); err != nil {
+			return nil, nil, fmt.Errorf("the directory of %s: %w, nothing written", names[i], err)
+		}
 		if f.exists {
 			err := f.unchanged(names[i])
 			if err != nil {
@@ -112,12 +266,13 @@ func (f *file) unchanged(name string) error {
 	if !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is no longer a regular file, nothing written", name)
 	}
-	if st.Size() != f.size || !st.ModTime().Equal(f.modTime) {
-		return fmt.Errorf("%s changed on disk while editing, nothing written", name)
-	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("stat %s: unexpected file metadata", name)
+	}
+	// Размер и время бывают прежними и после записи: правка той же длины в тот же такт часов или cp -p.
+	if st.Size() != f.size || !st.ModTime().Equal(f.modTime) || sys.Ino != f.ino || sys.Ctim != f.ctime {
+		return fmt.Errorf("%s changed on disk while editing, nothing written", name)
 	}
 	if sys.Nlink > 1 {
 		return fmt.Errorf("%s has %d hard links; sub replaces the file and would break them, nothing written", name, sys.Nlink)
@@ -143,10 +298,10 @@ func writeTemp(f *file) (string, error) {
 		}
 	}
 	if werr == nil && f.exists {
-		werr = t.Chmod(f.mode)
-	}
-	if werr == nil && f.exists {
 		werr = copyXattrs(f.path, name)
+	}
+	if werr == nil && f.exists { // после атрибутов: файлу без права записи атрибут user.* не поставить
+		werr = t.Chmod(f.mode)
 	}
 	if werr == nil {
 		werr = t.Sync()

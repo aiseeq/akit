@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,40 +58,21 @@ func (f *fixture) spec(t *testing.T, body string) string {
 	return path
 }
 
-func TestGroupQueuesOnceWithTheVerdictsOfSingleRuns(t *testing.T) {
+func TestGroupQueuesOnce(t *testing.T) {
 	red := "func TestRed(t *testing.T){t.Fatal(\"red without a mutant too\")}\n"
 	f := newFixture(t, goodTest+red)
 	spec := f.spec(t, fiveMutants)
 	queue := filepath.Join(f.dir, "queue")
-	count := "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '" + queue + "'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n"
-	run := func(script string) (string, string, int, int) {
-		t.Helper()
-		if err := os.WriteFile(queue, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		f.graftScript(t, count+script)
-		out, stderr, code := f.runWithEnv(t, nil, "--local", "-F", spec, "--", "./...")
-		admissions, err := os.ReadFile(queue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.unchanged(t)
-		return out, stderr, code, bytes.Count(admissions, []byte("\n"))
+	f.graftScript(t, "[ -n \"${GRAFT_ADMITTED-}\" ] || echo admitted >> '"+queue+"'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexport GRAFT_ADMITTED=1\nexec \"$@\"\n")
+	out, stderr, code := f.runWithEnv(t, nil, "-F", spec, "--", "./...")
+	if admissions, err := os.ReadFile(queue); err != nil || string(admissions) != "admitted\n" || stderr != "" {
+		t.Errorf("admissions %q, %v, stderr %q", admissions, err, stderr)
 	}
-	out, stderr, code, admissions := run("export GRAFT_ADMITTED=1\nexec \"$@\"\n")
-	if admissions != 1 || stderr != "" {
-		t.Errorf("a group took %d admissions, stderr %q", admissions, stderr)
+	f.unchanged(t)
+	if code != 2 || strings.Count(out, "\n") != 5 {
+		t.Errorf("group: %d\n%s", code, out)
 	}
-	// The mut found by its name knows no groups.
-	oldMut := "if [ \"$1\" = '" + mutBinary + "' ]; then echo 'mut: unknown flag --group' >&2; exit 2; fi\nexec \"$@\"\n"
-	single, stderr, singleCode, admissions := run(oldMut)
-	if admissions != 6 || !strings.Contains(stderr, "no group run (exit 2: mut: unknown flag --group)") {
-		t.Errorf("one by one: %d admissions, stderr %q", admissions, stderr)
-	}
-	if out != single || code != singleCode || code != 2 {
-		t.Errorf("group: %d\n%s\none by one: %d\n%s", code, out, singleCode, single)
-	}
-	for _, want := range []string{"killed: FAIL TestAdd", "fail without the mutant too: TestRed", "error: build failed"} {
+	for _, want := range []string{"killed: FAIL TestAdd", "fail without the mutant too: TestRed", "error: build failed", "calc.go:2 error: fails without the mutant: ", "calc.go:1 error: "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -102,9 +85,8 @@ func TestGroupThatDidNotStartIsExplained(t *testing.T) {
 	f.fakeGo(t, sumsRight)
 	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\n"+
 		"if [ \"$1\" = '"+mutBinary+"' ]; then echo 'graft: exec: heavy' >&2; echo 'error: graft not found in PATH'; exit 2; fi\nexec \"$@\"\n")
-	_, stderr, _ := f.runWithEnv(t, nil, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
-	if !strings.Contains(stderr, "no group run (exit 2: error: graft not found in PATH)") {
-		t.Errorf("stderr %q", stderr)
+	if out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./..."); code != 2 || out != "error: the group run did not start, exit 2: error: graft not found in PATH" {
+		t.Errorf("got %d %q", code, out)
 	}
 	f.unchanged(t)
 }
@@ -165,7 +147,7 @@ func TestRestOfAGroupQueuesAgain(t *testing.T) {
 	f := newFixture(t, goodTest)
 	log := filepath.Join(f.dir, "groups")
 	f.graftScript(t, "while [ \"$1\" != --group ]; do shift; done\necho \"$2\" >> '"+log+"'\n"+
-		"echo '"+groupStarted+"'\necho verdict\necho '"+groupDone+"{\"Done\":2,\"Code\":1,\"Baseline\":{\"Text\":\"base\",\"Failures\":[{\"PackageName\":\"p\",\"TestName\":\"TestRed\"}]},\"RedNamed\":true}'\n")
+		"echo '"+groupStarted+"'\necho verdict\necho '"+groupDone+"{\"Done\":2,\"Code\":1,\"Baselines\":{\"calc.go\":{\"Text\":\"base\",\"Failures\":[{\"PackageName\":\"p\",\"TestName\":\"TestRed\"}]}},\"RedNamed\":true}'\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
 	if code != 1 || out != "verdict\nverdict\nverdict" {
 		t.Errorf("got %d %q", code, out)
@@ -181,11 +163,11 @@ func TestRestOfAGroupQueuesAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		left = append(left, len(g.Edits))
-		if !g.Many || g.RedNamed != (i > 0) || (g.Baseline != nil) != (i > 0) {
+		if !g.Many || g.RedNamed != (i > 0) || (len(g.Baselines) == 1) != (i > 0) {
 			t.Errorf("group %d: %+v", i, g)
 		}
-		if i > 0 && (g.Baseline.Text != "base" || failureNames(g.Baseline.Failures) != "TestRed (p)") {
-			t.Errorf("group %d: baseline %+v", i, g.Baseline)
+		if b := g.Baselines["calc.go"]; i > 0 && (b.Text != "base" || failureNames(b.Failures) != "TestRed (p)") {
+			t.Errorf("group %d: baseline %+v", i, b)
 		}
 	}
 	if !slices.Equal(left, []int{5, 3, 1}) {
@@ -203,11 +185,10 @@ func TestJudgeStopsWhenItsTimeIsOver(t *testing.T) {
 	}
 }
 
-// A graft that kills the inner mut leaves the mutant in the file.
-func TestKilledGroupRestoresTheFile(t *testing.T) {
+// A graft that kills the inner mut leaves the other mutants without a verdict.
+func TestKilledGroupIsAnError(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\necho '"+groupMutant+"0'\necho 'calc.go:2 killed: FAIL TestAdd'\necho '"+groupMutant+"4'\n"+
-		"sed -i 's/a + b/a * b/' calc.go\necho 'out of memory' >&2\nexit 137\n")
+	f.graftScript(t, "echo '"+groupStarted+"'\necho 'calc.go:2 killed: FAIL TestAdd'\necho 'out of memory' >&2\nexit 137\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
 	if code != 2 || out != "calc.go:2 killed: FAIL TestAdd\nerror: the group run broke off, exit 137: out of memory" {
 		t.Errorf("got %d %q", code, out)
@@ -215,43 +196,74 @@ func TestKilledGroupRestoresTheFile(t *testing.T) {
 	f.unchanged(t)
 }
 
-// Someone changed the file besides the mutant: mut leaves it, says so, and gives a copy of the original. The text of
-// another mutant is someone's edit too.
-func TestKilledGroupTellsOfAForeignEdit(t *testing.T) {
-	for name, script := range map[string]string{
-		"besides the mutant": "echo '" + groupMutant + "4'\nsed -i 's/a + b/a * b/' calc.go\necho '// theirs' >> calc.go\n",
-		"as another mutant":  "echo '" + groupMutant + "0'\nsed -i 's/a + b/a * b/' calc.go\n",
-	} {
-		t.Run(name, func(t *testing.T) { killedAfterForeignEdit(t, script) })
-	}
-}
-
-func killedAfterForeignEdit(t *testing.T, script string) {
+// graft repeats a group: here if its tests wrote into the tree on the other machine, there if they used Git. Killed halfway, the second run is
+// an error whatever the first one said of its end.
+func TestRepeatedGroup(t *testing.T) {
 	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\n"+script+"exit 137\n")
-	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
-	_, rest, told := strings.Cut(out, "calc.go changed during the run, not restored: ")
-	if code != 2 || !told {
-		t.Fatalf("got %d %q", code, out)
-	}
-	copyPath, _, _ := strings.Cut(rest, ";")
-	if saved, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(saved, f.original) {
-		t.Errorf("copy %s: %q, %v", copyPath, saved, err)
-	}
-	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "a * b") {
-		t.Errorf("the file holds %q, %v", now, err)
-	}
-}
-
-// The inner mut came to its end and restored the file; what is there now is the caller's, a mutant's text or not.
-func TestEndedGroupLeavesTheFileAlone(t *testing.T) {
-	f := newFixture(t, goodTest)
-	f.graftScript(t, "echo '"+groupStarted+"'\necho '"+groupMutant+"4'\nsed -i 's/a + b/a * b/' calc.go\necho '"+groupDone+"{\"Done\":5}'\n")
-	if out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./..."); code != 0 || out != "" {
+	first := "echo '" + groupStarted + "'\necho first\necho '" + groupDone + "{\"Done\":5}'\necho '" + groupStarted + "'\n"
+	f.graftScript(t, first+"echo 'out of memory' >&2\nexit 137\n")
+	out, code := f.run(t, "-F", f.spec(t, fiveMutants), "--", "./...")
+	const repeats = "first\ngraft repeats the group, only the verdicts below count\n"
+	if code != 2 || out != repeats+"error: the group run broke off, exit 137: out of memory" {
 		t.Errorf("got %d %q", code, out)
 	}
-	if now, err := os.ReadFile(f.path); err != nil || !strings.Contains(string(now), "a * b") {
-		t.Errorf("the file holds %q, %v", now, err)
+	f.unchanged(t)
+
+	absolute := strings.ReplaceAll(fiveMutants, "calc.go", f.path)
+	var groups []string
+	for i, test := range []struct{ graftSays, second string }{
+		{"graft: exec: repeating step via run_git because it used Git on the host: mut", "exec --heavy -- "},
+		{"graft: exec: pc exited 0 and wrote files there: out.txt, running here", "exec --heavy --local -- "},
+	} {
+		calls := filepath.Join(f.dir, fmt.Sprint("calls", i))
+		f.graftScript(t, "echo \"$*\" >> '"+calls+"'\necho '"+test.graftSays+"' >&2\n"+first+"echo '"+groupDone+"{\"Done\":3}'\n")
+		if out, code := f.run(t, "-F", f.spec(t, absolute), "--", "./..."); code != 0 || out != repeats+strings.TrimSuffix(repeats, "\n") {
+			t.Errorf("got %d %q", code, out)
+		}
+		data, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups = strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(groups) != 2 || !strings.HasPrefix(groups[0], "exec --heavy -- ") || !strings.HasPrefix(groups[1], test.second) {
+			t.Fatalf("after %q: %q", test.graftSays, groups)
+		}
+	}
+	_, text, _ := strings.Cut(groups[0], groupFlag+" ")
+	text, _, _ = strings.Cut(text, " ")
+	g, err := decodeGroup(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Edits[0].Files; !slices.Equal(got, []string{"calc.go"}) { // the tree lies elsewhere on the other machine
+		t.Errorf("the group names the file %q", got)
+	}
+}
+
+// The mutants of a call may take more than one command holds.
+func TestLongGroupIsSplit(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	long := func(n int) string {
+		text := make([]byte, n)
+		for i := range text {
+			text[i] = byte('a' + random.IntN(26))
+		}
+		return "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b // " + string(text) + "\n>>>>>>> REPLACE\n"
+	}
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, sumsRight)
+	log := filepath.Join(f.dir, "groups")
+	f.plainGraft(t, "[ \"$1\" = go ] || echo group >> '"+log+"'")
+	out, code := f.run(t, "-F", f.spec(t, long(80_000)+long(80_000)+long(10)), "--", "./...")
+	groups, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || strings.Count(out, "killed: ") != 3 || string(groups) != "group\ngroup\n" {
+		t.Errorf("got %d %q in %q", code, out, groups)
+	}
+	if out, code := f.run(t, "-F", f.spec(t, long(200_000)), "--", "./..."); code != 2 || out != "error: calc.go: the mutant is too long for one command" {
+		t.Errorf("got %d %q", code, out)
 	}
 }
 

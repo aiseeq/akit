@@ -556,7 +556,7 @@ func TestWorktimeClipsActivityAtUntil(t *testing.T) {
 func TestWorktimeDayRowsAreRoundedAndSummed(t *testing.T) {
 	t.Parallel()
 	e, dir := workHome(t)
-	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.FixedZone("synthetic", 3600))
+	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.Local)
 	rows := []string{workRecord(t, "user", start, "KEY-123", "human"),
 		workRecord(t, "user", start.Add(2*time.Hour), "KEY-123", "human"),
 		workRecord(t, "user", start.Add(4*time.Hour), "KEY-123", "human"),
@@ -683,7 +683,7 @@ func TestKeyMatchesAtExactKeyGapStayInOneChunk(t *testing.T) {
 func TestWorktimeKeyGapSplitsContinuousSession(t *testing.T) {
 	t.Parallel()
 	e, dir := workHome(t)
-	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.FixedZone("synthetic", 3600))
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.Local)
 	rows := workRows(t, start, start.Add(8*time.Hour+30*time.Minute), 5*time.Minute, func(at time.Time) string {
 		if at.Equal(start) || at.Equal(start.Add(8*time.Hour)) {
 			return workRecord(t, "user", at, "KEY-123", "human")

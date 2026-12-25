@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/modelgrant"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/proc"
@@ -124,6 +125,7 @@ Flags:
   --word REF     model: the line of a session's transcript, SESSION:LINE as tl prints it, where the user allows the model.
                  The line must be the user's own: typed, queued or an answer in a question window. The words of an
                  agent, a letter of another session, tool output, a sub-agent and a Codex transcript are refused.
+                 So is a line with nothing but text the user pasted; beside typed words the journal marks it «[вставка]».
                  Whether the words allow this model tk does not judge: it prints them and the end of the agent's
                  message before them and journals both, secrets hidden. The grant is the header line «Модель: …» of an open
                  ticket in the main tree; a second grant of the same model replaces it. Then the text of the call names
@@ -282,7 +284,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "tk: enable child subreaper: %v\n", err)
 		os.Exit(exitUsage)
 	}
-	os.Exit(runMain(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
+	cliout.Run("tk", exitUsage, func(stdout io.Writer) int { return runMain(os.Args[1:], time.Now(), stdout, os.Stderr) })
 }
 
 func runMain(args []string, now time.Time, out, errout io.Writer) int {
@@ -1519,10 +1521,10 @@ func runLockedCommand(root, dir string, o options, out, errout io.Writer) int {
 		taskDir, t, err := findReferenceLocked(root, o.id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(errout, "tk: task %q not found in %s\n", o.id, taskDir)
+				fmt.Fprintf(errout, "tk: task %q not found in %s%s\n", o.id, taskDir, elsewhereHint(ownProject(o), o.id))
 				return exitNone
 			}
-			return reportFindError(err, o.id, errout)
+			return reportFindError(err, o, errout)
 		}
 		return showTask(root, t, o, out, errout)
 	}
@@ -1536,7 +1538,7 @@ func runLockedCommand(root, dir string, o options, out, errout io.Writer) int {
 	t, err := find(dir, o.id)
 	if err != nil {
 		release()
-		return reportFindError(err, o.id, errout)
+		return reportFindError(err, o, errout)
 	}
 	if o.cmd == "set" || o.cmd == "start" {
 		var code int
@@ -1578,7 +1580,7 @@ func prepareSetOrStart(dir string, t task, o options, errout io.Writer, release 
 	t, err = find(dir, o.id)
 	if err != nil {
 		locked()
-		return task{}, nil, reportFindError(err, o.id, errout)
+		return task{}, nil, reportFindError(err, o, errout)
 	}
 	// A priority raise writes the blocked ticket before waiting here, so one lock at a time is enough.
 	if code := validatePriorityFloor(t, blockOptions, errout); code != 0 {
@@ -1608,7 +1610,7 @@ func runTransferCommand(root, dir string, o options, out, errout io.Writer, rele
 	before, findErr := find(dir, o.id)
 	if findErr != nil && !errors.Is(findErr, os.ErrNotExist) {
 		release()
-		return reportFindError(findErr, o.id, errout)
+		return reportFindError(findErr, o, errout)
 	}
 	if errors.Is(findErr, os.ErrNotExist) {
 		release()
@@ -1685,9 +1687,9 @@ func finishSetOrStart(dir string, t task, o options, out, errout, relationOut io
 	return code
 }
 
-func reportFindError(err error, id string, errout io.Writer) int {
+func reportFindError(err error, o options, errout io.Writer) int {
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(errout, "tk: task %q not found\n", id)
+		fmt.Fprintf(errout, "tk: task %q not found%s\n", o.id, elsewhereHint(ownProject(o), o.id))
 		return exitNone
 	}
 	fmt.Fprintln(errout, "tk:", err)
@@ -1929,7 +1931,6 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 	if len(replacements) == 0 {
 		return "", errors.New("--text has no ticket sections")
 	}
-	delete(replacements, "## Журнал")
 	if acceptance, ok := replacements["## Приёмка"]; ok && len(trimBlankEdges(acceptance)) == 0 {
 		return "", errors.New("--text cannot clear the Приёмка section")
 	}
@@ -1948,25 +1949,16 @@ func replaceExistingTicketSections(body, text string) (string, error) {
 		}
 		doc.sections = append(doc.sections, section)
 	}
-	var missing []string
+	var names []string
 	for _, section := range input.sections {
-		name := normalizeSectionName(section.heading)
-		if _, ok := replacements[name]; ok && !seen[name] {
-			missing = append(missing, name)
+		names = append(names, normalizeSectionName(section.heading))
+	}
+	// The text above the first heading is of the work, and a deep fence there can hide a heading from input.
+	for _, name := range append(names, slices.Sorted(maps.Keys(replacements))...) {
+		if replacement, ok := replacements[name]; ok && !seen[name] {
+			insertTicketSection(&doc, ticketSection{heading: name, lines: append(trimBlankEdges(replacement), "")})
 			seen[name] = true
 		}
-	}
-	var remaining []string
-	for name := range replacements {
-		if !seen[name] {
-			remaining = append(remaining, name)
-		}
-	}
-	sort.Strings(remaining)
-	missing = append(missing, remaining...)
-	for _, name := range missing {
-		lines := append(trimBlankEdges(replacements[name]), "")
-		insertTicketSection(&doc, ticketSection{heading: name, lines: lines})
 	}
 	updated := renderTicketDocument(doc)
 	if err := checkSectionsRead(updated, text, sectionTexts(doc.sections)); err != nil {
@@ -1994,8 +1986,8 @@ func checkSectionsRead(body, text string, written map[string][]string) error {
 			continue
 		}
 		where := "a code block of the ticket"
-		if fence, _ := taskstate.OpenBlock(text); fence > 0 {
-			where = fmt.Sprintf("the code block of line %d, or one above it,", fence)
+		if fence, _, open := taskstate.OpenBlock(text); open {
+			where = fmt.Sprintf("the code block of line %d, or another one,", fence)
 		}
 		return fmt.Errorf("--text: %s is not closed and changes the section %q: close the block", where, strings.TrimPrefix(name, "## "))
 	}
@@ -2146,9 +2138,12 @@ func readTicketText(o *options, errout io.Writer) int {
 		return fail(errout, errors.New("--text has no ticket sections"))
 	}
 	if o.cmd != "note" {
-		if fence, heading := taskstate.OpenBlock(o.text); heading > 0 {
+		if fence, heading, open := taskstate.OpenBlock(o.text); heading > 0 {
 			name := strings.TrimPrefix(strings.Split(o.text, "\n")[heading-1], "## ")
-			return fail(errout, fmt.Errorf("--text: the code block of line %d, or one above it, is not closed and takes in the heading %q of line %d: close the block; one that quotes a block needs a longer fence", fence, name, heading))
+			if open {
+				return fail(errout, fmt.Errorf("--text: the code block of line %d, or another one, is not closed and takes in the heading %q of line %d: close the block; one that quotes a block needs a longer fence", fence, name, heading))
+			}
+			fmt.Fprintf(errout, "tk: раздел %q стоит внутри блока кода, строка %d\n", name, heading)
 		}
 	} else {
 		for i, line := range strings.Split(o.text, "\n") {
@@ -2469,13 +2464,6 @@ func loadCachedTasks(dir string) ([]task, error) {
 			return loadTasks(dir, true)
 		}
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read task directory %s: %w", dir, err)
-	}
 	cachePath, _, err := parseCachePathFor(dir, dir)
 	if err != nil { //nolint:silent-error-handling // An unavailable optional cache path leaves ordinary ticket parsing available.
 		return loadTasks(dir, true)
@@ -2486,26 +2474,27 @@ func loadCachedTasks(dir string) ([]task, error) {
 	}
 	cache, previous := readParseCacheEntries(cachePath, binary)
 	_ = maintainParseCache(cachePath, parseCacheNow()) //nolint:ignored-error // Cache upkeep is optional: its failure does not change the answer of the command.
-	var tasks []task
 	seen := make(map[string]bool)
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+	tasks, err := readFolder(dir, func(entries []os.DirEntry) ([]task, error) {
+		clear(seen)
+		var tasks []task
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			cached, err := loadCachedTaskFromEntries(path, true, cache)
+			if err != nil {
+				return nil, err
+			}
+			key, err := filepath.Abs(path)
+			if err != nil {
+				return nil, fmt.Errorf("resolve ticket cache key: %w", err)
+			}
+			seen[key] = true
+			tasks = append(tasks, cached)
 		}
-		if _, ok := parseTaskName(entry.Name()); !ok {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		cached, err := loadCachedTaskFromEntries(path, true, cache)
-		if err != nil {
-			return nil, err
-		}
-		key, err := filepath.Abs(path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve ticket cache key: %w", err)
-		}
-		seen[key] = true
-		tasks = append(tasks, cached)
+		return tasks, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil { //nolint:silent-error-handling // Ticket data is complete; only stale-entry pruning needs an absolute directory.
@@ -2528,22 +2517,49 @@ func load(dir string) ([]task, error) {
 }
 
 func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
-	es, e := os.ReadDir(dir)
-	if errors.Is(e, os.ErrNotExist) {
-		return nil, nil
+	return readFolder(dir, func(entries []os.DirEntry) ([]task, error) {
+		return parseTasks(dir, entries, tolerateUnknownStatus)
+	})
+}
+
+const folderReads = 20
+
+// readFolder gives read the tickets of a folder. Readers do not take its lock, so another tk may rename or archive a
+// ticket after the listing: it would be missing or fail to open. While the names change, the folder is read again.
+func readFolder(dir string, read func([]os.DirEntry) ([]task, error)) ([]task, error) {
+	entries, err := ticketEntries(dir)
+	for left := folderReads; ; left-- {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		tasks, readErr := read(entries)
+		before := entries
+		entries, err = ticketEntries(dir)
+		same := err == nil && slices.EqualFunc(before, entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
+		if !same && left > 1 {
+			continue
+		}
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, errors.New(readErr.Error()) // a link to nothing: callers take ErrNotExist for "no such ticket"
+		}
+		return tasks, readErr
 	}
-	if e != nil {
-		return nil, e
-	}
+}
+
+func ticketEntries(dir string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(dir)
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		_, ok := parseTaskName(entry.Name())
+		return !ok || entry.IsDir()
+	}), err
+}
+
+func parseTasks(dir string, entries []os.DirEntry, tolerateUnknownStatus bool) ([]task, error) {
 	var ts []task
-	for _, en := range es {
-		if en.IsDir() {
-			continue
-		}
-		name, ok := parseTaskName(en.Name())
-		if !ok {
-			continue
-		}
+	for _, en := range entries {
 		p := filepath.Join(dir, en.Name())
 		b, e := os.ReadFile(p)
 		if e != nil {
@@ -2553,19 +2569,11 @@ func loadTasks(dir string, tolerateUnknownStatus bool) ([]task, error) {
 		if e != nil {
 			return nil, e
 		}
-		created, err := time.ParseInLocation("20060102-1504", name.date+"-"+name.clock, time.Local)
-		if err != nil {
-			return nil, fmt.Errorf("invalid task filename %s: %w", en.Name(), err)
+		t, e := parseTaskFile(p, string(b), info, tolerateUnknownStatus)
+		if e != nil {
+			return nil, e
 		}
-		s := string(b)
-		st, err := taskstate.Status(s)
-		if err != nil {
-			if !tolerateUnknownStatus {
-				return nil, fmt.Errorf("%s: %w", p, err)
-			}
-			_, st, _ = taskstate.StatusLine(s)
-		}
-		ts = append(ts, task{path: p, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(s), body: s, created: created, changed: lastChange(s, info.ModTime()), statusErr: err != nil})
+		ts = append(ts, t)
 	}
 	return ts, nil
 }
@@ -2629,6 +2637,13 @@ func parseTaskName(name string) (taskName, bool) {
 		return taskName{}, false
 	}
 	return taskName{date: m[1], clock: m[2], prio: m[3], diff: m[4], slug: m[5]}, true
+}
+
+// sameCreation tells whether two file names are of one ticket: tk renames it only to a new priority or difficulty.
+func sameCreation(a, b string) bool {
+	x, okX := parseTaskName(filepath.Base(a))
+	y, okY := parseTaskName(filepath.Base(b))
+	return okX && okY && x.date == y.date && x.clock == y.clock && x.slug == y.slug
 }
 
 func list(root string, o options, out, errout io.Writer) int {
@@ -2959,21 +2974,42 @@ func warnUnwrittenFields(text string, errout io.Writer, bodies ...string) {
 	if name, ok := strings.CutPrefix(header[0], "# "); ok && !in(func(body string) bool { return strings.TrimSpace(title(body)) == strings.TrimSpace(name) }) {
 		differ = append(differ, "заголовок")
 	}
-	copied := strings.Join(header, "\n")
 	for _, prefix := range prefixes {
-		values := headerFieldValues(copied, prefix)
+		values := headerFieldValues(strings.Join(header, "\n"), prefix)
 		if !in(func(body string) bool { return slices.Equal(headerFieldValues(body, prefix), values) }) {
 			differ = append(differ, strings.TrimSuffix(prefix, ": "))
 		}
 	}
-	if len(differ) == 0 {
-		return
+	if len(differ) > 0 {
+		fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
+		var known []string
+		for _, body := range bodies {
+			known = append(known, headerParts(body)...)
+		}
+		printUnwritten(header, known, errout)
 	}
-	fmt.Fprintf(errout, "tk: --text пишет только разделы, поля шапки из файла не записаны, а в тикете они другие: %s; меняй их ключами --title, --why, --back и командами tk\n", strings.Join(differ, ", "))
-	for _, line := range header {
-		if !in(func(body string) bool { return slices.Contains(headerParts(body), line) }) {
+}
+
+func printUnwritten(lines, known []string, errout io.Writer) {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" && !slices.Contains(known, line) {
 			fmt.Fprintf(errout, "tk: не записана строка: %s\n", line)
 		}
+	}
+}
+
+// warnRepeatedSections prints what the ticket had under a heading that stood twice and has no more: the text for the
+// heading takes the place of both sections, and its author can have seen only the first.
+func warnRepeatedSections(before, after string, errout io.Writer) {
+	seen := map[string]bool{}
+	left := strings.Split(after, "\n")
+	for _, section := range parseTicketBody(before).sections {
+		name := normalizeSectionName(section.heading)
+		if seen[name] && slices.ContainsFunc(section.lines, func(line string) bool { return strings.TrimSpace(line) != "" && !slices.Contains(left, line) }) {
+			fmt.Fprintf(errout, "tk: раздел %q был в тикете дважды, второй заменён\n", strings.TrimPrefix(name, "## "))
+			printUnwritten(section.lines, left, errout)
+		}
+		seen[name] = true
 	}
 }
 
@@ -4815,14 +4851,8 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		if err != nil {
 			return fail(errout, err)
 		}
-		names := make([]string, 0, len(sections))
-		for name := range sections {
-			if name != "## Журнал" {
-				names = append(names, strings.TrimPrefix(name, "## "))
-			}
-		}
-		sort.Strings(names)
-		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+strings.Join(names, ", "))
+		names := strings.ReplaceAll(strings.Join(slices.Sorted(maps.Keys(sections)), ", "), "## ", "")
+		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" tk set — "+o.by+": разделы: "+names)
 	}
 	if o.journal {
 		body = setHeaderValue(body, kindPrefix, "журнал")
@@ -4851,6 +4881,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 	}
 	fmt.Fprintln(out, newName)
 	warnUnwrittenFields(o.text, errout, t.body, body)
+	warnRepeatedSections(t.body, body, errout)
 	if missingWhy {
 		recordAdvice(o, "tk: приоритет "+prio+" установлен без причины; добавь причину через tk set "+t.slug+" --why TEXT")
 	}
@@ -5522,7 +5553,7 @@ func waitTriggersErr(t task) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", ref, err)
 		}
-		if !exists {
+		if !exists || isItself(linked, &t) { // its own name holds no wait
 			continue
 		}
 		if !taskstate.ClosedStatus(linked.status) {
@@ -5537,6 +5568,10 @@ func waitTriggersErr(t task) ([]string, error) {
 		return gone, nil
 	}
 	return found, nil
+}
+
+func isItself(linked, waiting *task) bool {
+	return sameTicket(taskProject(linked.path), linked.slug, taskProject(waiting.path), waiting.slug) && sameCreation(linked.path, waiting.path)
 }
 
 var waitRangeCandidateRE = regexp.MustCompile(`(?i)\b[a-z0-9]+-[a-z0-9]+(?:…|\.\.\.)\d+\b`)
@@ -5594,21 +5629,28 @@ func waitAndCloseStamps(body string) (waited, closed string) {
 	return waited, closed
 }
 
+// journalSection is the text of the journal. A ticket may have more than one, as when the text it was given has its
+// own: tk writes to the last, so the readers take them all.
 func journalSection(body string) string {
+	var sections []string
 	start, offset := -1, 0
 	for line, code := range taskstate.Lines(body) {
 		next := min(offset+len(line)+1, len(body))
-		if line == "## Журнал" && !code {
-			start = next
-		} else if start >= 0 && taskstate.IsHeading(line) {
-			return body[start:offset]
+		if !code && taskstate.IsHeading(line) {
+			if start >= 0 {
+				sections = append(sections, body[start:offset])
+			}
+			start = -1
+			if line == "## Журнал" {
+				start = next
+			}
 		}
 		offset = next
 	}
-	if start < 0 {
-		return ""
+	if start >= 0 {
+		sections = append(sections, body[start:])
 	}
-	return body[start:]
+	return strings.Join(sections, "")
 }
 
 func closedAfterWait(linked, waiting *task) bool {
@@ -5875,7 +5917,13 @@ func addWaitIndexTask(index *map[string]map[string]*task, t *task) {
 }
 
 func findWaitIndexTask(index map[string]map[string]*task, id string) (*task, bool, bool) {
-	matches := index[strings.ToLower(strings.TrimSuffix(id, ".md"))]
+	id = strings.ToLower(strings.TrimSuffix(id, ".md"))
+	matches := index[id]
+	for path, found := range matches { // the ticket of that very name before those that had it
+		if strings.EqualFold(filepath.Base(path), id+".md") {
+			return found, true, false
+		}
+	}
 	if len(matches) > 1 {
 		return nil, false, true
 	}
@@ -5976,6 +6024,9 @@ func readWaitEntries(dir string) ([]os.DirEntry, error) {
 
 func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, error) {
 	var matches []*task
+	id = strings.TrimSuffix(id, ".md")
+	_, full := parseTaskName(id + ".md")
+	exact := full && slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return strings.EqualFold(entry.Name(), id+".md") })
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -5983,7 +6034,7 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 		name := entry.Name()
 		parsed, validName := parseTaskName(name)
 		base := strings.TrimSuffix(name, ".md")
-		wanted := strings.EqualFold(base, id) || validName && strings.EqualFold(parsed.slug, strings.TrimSuffix(id, ".md"))
+		wanted := strings.EqualFold(base, id) || validName && !exact && (sameCreation(name, id+".md") || strings.EqualFold(parsed.slug, id))
 		if !wanted {
 			continue
 		}
@@ -6000,21 +6051,16 @@ func lookupWaitEntry(entries []os.DirEntry, dir, id string) (*task, bool, bool, 
 			return nil, false, false, fmt.Errorf("read wait reference %s: %w", path, err)
 		}
 		if !validName {
-			if strings.Contains(name, "-"+strings.TrimSuffix(id, ".md")+".") {
+			if strings.Contains(name, "-"+id+".") {
 				return nil, false, false, fmt.Errorf("invalid task filename %s", name)
 			}
 			continue
 		}
-		created, err := time.ParseInLocation("20060102-1504", parsed.date+"-"+parsed.clock, time.Local)
+		t, err := parseTaskFile(path, string(data), info, false)
 		if err != nil {
-			return nil, false, false, fmt.Errorf("invalid task filename %s: %w", name, err)
+			return nil, false, false, fmt.Errorf("wait reference: %w", err)
 		}
-		st, statusErr := taskstate.Status(string(data))
-		if statusErr != nil {
-			return nil, false, false, fmt.Errorf("read status in wait reference %s: %w", path, statusErr)
-		}
-		t := &task{path: path, slug: parsed.slug, status: st, prio: parsed.prio, diff: parsed.diff, title: title(string(data)), body: string(data), created: created, changed: lastChange(string(data), info.ModTime()), statusErr: statusErr != nil}
-		matches = append(matches, t)
+		matches = append(matches, &t)
 	}
 	if len(matches) > 1 {
 		return nil, false, true, nil
@@ -6322,13 +6368,7 @@ func writeListJSON(root string, ts []task, labels map[string]string, loadedByPro
 		if _, ok := projects[project]; ok {
 			continue
 		}
-		projectKey := filepath.Clean(project)
-		if o.root != "" {
-			projectKey = filepath.Clean(taskProject(t.path))
-		} else if o.mainRoot != "" {
-			projectKey = filepath.Clean(o.mainRoot)
-		}
-		projects[project] = loadedByProject[projectKey]
+		projects[project] = loadedByProject[filepath.Clean(taskProject(t.path))] // in a worktree, its own tickets
 	}
 	for project, loaded := range projects {
 		state := takes.project(project, errout)
@@ -6475,7 +6515,7 @@ func lintTicket(path, shown string) ([]string, error) {
 		if e != nil {
 			continue
 		}
-		other, parseErr := parseTask(neighbor, string(b))
+		other, parseErr := parseTask(neighbor, string(b), false)
 		if parseErr != nil {
 			return nil, parseErr
 		}

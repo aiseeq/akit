@@ -2,21 +2,20 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// lineScanner finds lines that may pass a run filter without case-folding the text. For every needle it
-// searches one component: each variant is located through an anchor byte (the last byte of every case
-// variant of one of its runes) and verified rune by rune around the anchor. A line that the filter can accept
-// contains such a verified variant, so lines without one are skipped; the caller still checks every
-// candidate line in full.
+// lineScanner finds lines that hold one of the required texts without case-folding the line. Each text is located
+// through an anchor byte (the last byte of every case variant of one of its runes) and verified rune by rune around
+// the anchor. Lines without one are skipped; the caller still checks every candidate line in full.
 type lineScanner struct {
 	literals []scanLiteral
 }
 
 type scanLiteral struct {
-	runes   []rune // folded runes of the variant
+	runes   []rune // folded runes of the text
 	anchor  int    // index of the rune whose encodings are searched
 	anchors []byte // last bytes of every encoding that folds to runes[anchor]
 	// span is the most bytes an occurrence can take. The anchor search runs span bytes past limit, so the state
@@ -54,50 +53,19 @@ func (s *lineScanner) clone() *lineScanner {
 	return c
 }
 
-// newLineScanner returns a template scanner for filter, to be cloned per text, or false when some needle cannot
-// be searched this way (no filter, an empty variant, or a variant with U+FFFD, which also stands for invalid
-// bytes).
-func newLineScanner(filter []runNeedle) (*lineScanner, bool) {
-	if len(filter) == 0 {
-		return nil, false
-	}
+// newLineScanner returns a template scanner for a group of required texts, to be cloned per text.
+func newLineScanner(group []string) *lineScanner {
 	s := &lineScanner{}
-	for _, needle := range filter {
-		best, bestCost := -1, 0.0
-		var bestLiterals []scanLiteral
-		for c, variants := range needle {
-			var literals []scanLiteral
-			cost := 0.0
-			usable := true
-			for _, variant := range variants {
-				if variant == "" || !utf8.ValidString(variant) || bytes.ContainsRune([]byte(variant), utf8.RuneError) {
-					usable = false
-					break
-				}
-				if bytes.IndexByte([]byte(variant), '\n') >= 0 {
-					continue // never inside one line
-				}
-				literal := newScanLiteral(variant)
-				literals = append(literals, literal)
-				cost += anchorCost(literal.anchors)
-			}
-			if !usable {
-				continue
-			}
-			if best < 0 || cost < bestCost {
-				best, bestCost, bestLiterals = c, cost, literals
-			}
+	for _, text := range group {
+		if !strings.Contains(text, "\n") { // never inside one line
+			s.literals = append(s.literals, newScanLiteral(text))
 		}
-		if best < 0 {
-			return nil, false
-		}
-		s.literals = append(s.literals, bestLiterals...)
 	}
-	return s, true
+	return s
 }
 
-func newScanLiteral(variant string) scanLiteral {
-	literal := scanLiteral{runes: []rune(variant), match: -2}
+func newScanLiteral(text string) scanLiteral {
+	literal := scanLiteral{runes: []rune(text), match: -2}
 	literal.span = len(literal.runes) * utf8.UTFMax
 	bestCost := -1.0
 	for i, r := range literal.runes {

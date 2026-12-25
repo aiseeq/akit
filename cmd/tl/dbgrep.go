@@ -6,30 +6,34 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/internal/needles"
 )
 
 // grepCondition is --grep over the events table: match (RE2, the syntax and case folding of Go's regexp) over
 // who + ' ' + text as written decides, (?-s) turns off the server's default of a
 // dot matching a newline, which Go's regexp does not. Before it, a prefilter over hay — lowerUTF8 of the same
-// string — keeps the rows that hold the literals every match has (hayPrefilter): where every choice of a group has
+// string — keeps the rows that hold the texts every match has (hayPrefilter): where every choice of a group has
 // a piece of three or more characters, its trigrams in the ngram index of hay, which the server answers from the
-// index alone; otherwise LIKE, which reads hay.
+// index alone; LIKE, which reads hay, only where the index answers no group.
 func grepCondition(pattern string) (string, map[string]string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	parsed, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 	if err != nil {
 		return "", nil, fmt.Errorf("--grep: %w", err)
 	}
-	cond, params := hayCondition(pattern, requiredLiterals(parsed))
-	return cond, params, nil
-}
-
-// hayCondition is match of pattern after the prefilter over hay of the literals every match has.
-func hayCondition(pattern string, literals [][]string) (string, map[string]string) {
 	params := map[string]string{"grep": chString("(?-s)(?i)" + pattern)}
+	groups := hayPrefilter(needles.Required(parsed, hayLength))
+	unindexed := func(group []hayChoice) bool {
+		return slices.ContainsFunc(group, func(c hayChoice) bool { return len(c.trigrams) == 0 })
+	}
+	indexed := slices.ContainsFunc(groups, func(group []hayChoice) bool { return !unindexed(group) })
+	if indexed {
+		groups = slices.DeleteFunc(groups, unindexed)
+	}
 	var conds []string
-	for i, group := range hayPrefilter(literals) {
+	for i, group := range groups {
 		var choices []string
-		indexed := !slices.ContainsFunc(group, func(c hayChoice) bool { return len(c.trigrams) == 0 })
 		for j, choice := range group {
 			name := fmt.Sprintf("hay%d_%d", i, j)
 			if indexed {
@@ -43,44 +47,62 @@ func hayCondition(pattern string, literals [][]string) (string, map[string]strin
 		conds = append(conds, "("+strings.Join(choices, " OR ")+")")
 	}
 	conds = append(conds, "match(concat(who, ' ', text), {grep:String})")
-	return strings.Join(conds, " AND "), params
+	return strings.Join(conds, " AND "), params, nil
 }
 
-// hayChoice is one literal over hay: its LIKE pattern and the trigrams of its pieces of three or more characters.
+// hayChoice is one text over hay: its LIKE pattern and the trigrams of its pieces of three or more characters.
 type hayChoice struct {
 	like     string
 	trigrams []string
 }
 
-// hayPrefilter is the literals over hay that every match passes: groups that all hold, each of choices one of
-// which holds. A literal goes in lowered rune by rune; a rune whose case folding lowerUTF8 may not bring to one
+// hayPrefilter is the texts over hay that every match passes: groups that all hold, each of choices one of
+// which holds. A text goes in lowered rune by rune; a rune whose case folding lowerUTF8 may not bring to one
 // rune — ſ and s, the Kelvin sign and k, σ and ς, İ — splits it, so a match with any of its forms passes. A group
 // with a choice of no kept rune is left out.
-func hayPrefilter(literals [][]string) [][]hayChoice {
+func hayPrefilter(texts [][]string) [][]hayChoice {
 	var out [][]hayChoice
-	for _, group := range literals {
-		var choices []hayChoice
-		for _, choice := range group {
-			pieces := hayPieces(choice)
-			if len(pieces) == 0 {
-				choices = nil
-				break
-			}
-			choices = append(choices, hayChoice{like: hayLike(pieces), trigrams: trigrams(pieces)})
+	for _, group := range texts {
+		pieces := make([][]string, len(group))
+		for i, text := range group {
+			pieces[i] = hayPieces(text)
 		}
-		if len(choices) > 0 {
+		var choices []hayChoice
+		for _, p := range pieces {
+			choice := hayChoice{like: hayLike(p), trigrams: trigrams(p)}
+			wider := func(other []string) bool { return piecesWithin(other, p) && !piecesWithin(p, other) }
+			// a choice that holds only where another one does adds nothing
+			if !slices.ContainsFunc(pieces, wider) && !slices.ContainsFunc(choices, func(c hayChoice) bool { return c.like == choice.like }) {
+				choices = append(choices, choice)
+			}
+		}
+		if !slices.ContainsFunc(pieces, func(p []string) bool { return len(p) == 0 }) {
 			out = append(out, choices)
 		}
 	}
 	return out
 }
 
-// hayPieces is a literal lowered as hay has it, split at the runes lowerUTF8 may not fold to one: the runs of
+// piecesWithin tells whether a string that holds all of whole, in order, holds pieces so too.
+func piecesWithin(pieces, whole []string) bool {
+	for _, w := range whole {
+		for len(pieces) > 0 {
+			_, rest, ok := strings.Cut(w, pieces[0])
+			if !ok {
+				break
+			}
+			w, pieces = rest, pieces[1:]
+		}
+	}
+	return len(pieces) == 0
+}
+
+// hayPieces is a text lowered as hay has it, split at the runes lowerUTF8 may not fold to one: the runs of
 // the rest, in order.
-func hayPieces(literal string) []string {
+func hayPieces(text string) []string {
 	var pieces []string
 	var b strings.Builder
-	for _, r := range literal {
+	for _, r := range text {
 		lower, ok := foldsToOneLower(r)
 		if !ok {
 			if b.Len() > 0 {
@@ -97,7 +119,16 @@ func hayPieces(literal string) []string {
 	return pieces
 }
 
-// hayLike is the LIKE pattern over hay of the pieces of one literal.
+// hayLength compares texts by what the index and LIKE reject by: the longest piece, then the number of trigrams.
+func hayLength(text string) int {
+	longest, pieces := 0, hayPieces(text)
+	for _, piece := range pieces {
+		longest = max(longest, utf8.RuneCountInString(piece))
+	}
+	return longest<<16 + len(trigrams(pieces))
+}
+
+// hayLike is the LIKE pattern over hay of the pieces of one text.
 func hayLike(pieces []string) string {
 	escaped := make([]string, len(pieces))
 	for i, p := range pieces {

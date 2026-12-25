@@ -3,7 +3,7 @@
 // пользователя в той же сессии за N минут: уточнения вроде «но один сегодняшний деплой» часто идут отдельным
 // сообщением. Реплика — набранная человеком, поставленная в очередь или ответ в окне вопроса.
 //
-// Коды выхода: 0 — реплика нашлась, 1 — нет, 2 — ошибка вызова или чтения.
+// Коды выхода: 0 — реплика нашлась, 1 — нет, 2 — ошибка вызова, чтения или записи ответа.
 package main
 
 import (
@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `user-word — the user's own words from another session's transcript, around a fragment.
@@ -31,13 +33,28 @@ The line itself and the user's next lines
 within MINUTES (default 30). Several lines with FRAGMENT: the last one, since
 the sender refers to the fresh decision; for an earlier one, a longer fragment.
 
+A long text the user pasted into a message (<pasted_content>) may be anyone's.
+A fragment found there, or running over its edge, is marked "pasted: whole or in
+part in text the user pasted; its author is unknown" in every form: it does not confirm the user's words, but the
+exit code is that of a found one. In a brief it is counted neither as found nor
+as not found; stderr says how many. A line where the user typed the fragment goes
+before one where it was pasted; --search lists both.
+
 --search looks through all session transcripts in ~/.claude/projects: up to 5
 hits in full, more — a list by time. --project keeps project folders whose path
 contains S (a project path like ~/git/akit works too).
 
 --brief finds user words cited in a brief and prints their transcript context.
 Without --until, the brief file's modification time is used.
---count prints only the number of words cited in the brief, without reading transcripts.
+A quote with a tl reference to its transcript line, «quote» (tl SESSION:LINE),
+needs no date: it is checked against that line. If the line is not the user's, a
+quote the brief calls the user's words is not found; any other is not counted.
+The agent's question beside the user's answer is not checked. Quotes with a tl
+reference that were not checked are named on stderr by their lines in the brief;
+the exit code does not depend on them.
+--count prints only the number of words cited in the brief, without reading
+transcripts. It counts every quote with a tl reference the check would open, so it
+may be greater than the number of "== N." blocks.
 
 FRAGMENT matches ignoring case, ё/е and line breaks or runs of spaces.
 User lines: typed or queued by the human, and answers in a question dialog.
@@ -52,7 +69,7 @@ Two-digit marker years use the usual 00–68 and 69–99 year ranges.
 Transcripts are read from the loader database, as by tl: a failing database reads the
 files with a warning on stderr; a machine without the database (no loader state, no
 server answering) reads them quietly; TL_BACKEND=files reads the files only.
-Exit: 0 found, 1 not found, 2 usage/IO error.
+Exit: 0 found (or pasted), 1 not found, 2 usage/IO error.
 `
 
 const (
@@ -74,22 +91,24 @@ type options struct {
 
 var errHelp = errors.New("help")
 
-func main() {
+func main() { cliout.Run("user-word", exitUsage, program) }
+
+func program(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "user-word: %v\n(user-word -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "user-word: %v\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(opts, env{home: home, loc: time.Local}, os.Stdout, os.Stderr))
+	return run(opts, env{home: home, loc: time.Local}, stdout, os.Stderr)
 }
 
 // env — то, что user-word берёт из окружения; в тестах подменяется.
@@ -216,11 +235,14 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "user-word: %v\n", err)
 		return exitUsage
 	}
-	at := lastWith(lines, opts.frag)
+	at, found, _ := lastWith(lines, opts.frag)
 	if at < 0 {
 		writeWarnings(stderr, lines)
 		fmt.Fprintf(stderr, "user-word: no user line with %q in %s\nin other sessions: user-word --search %q\n", opts.frag, opts.path, opts.frag)
 		return exitNone
+	}
+	if found == inPaste {
+		fmt.Fprintln(stdout, pastedNote)
 	}
 	show(stdout, lines, at, opts.mins, e.loc)
 	return 0

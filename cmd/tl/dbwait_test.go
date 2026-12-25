@@ -985,13 +985,15 @@ func TestWaitLoopExclusionsReported(t *testing.T) {
 		plain := waitRowsOf(i+1, 2, fmt.Sprintf("plain%d", i), "glint rules")
 		mixed := waitRowsOf(i+4, 2, fmt.Sprintf("mixed%d", i), "glint rules; for x in a b; do glint rules; done")
 		rows = append(rows, plain[:2]...)
-		rows = append(rows, mixed[:2]...)
+		if i == 0 {
+			rows = append(rows, mixed[:2]...)
+		}
 	}
 	path := writeReviewClaude(t, e, "-home-x-proj", "00000011-0000-4000-8000-000000000001", rows...)
 	files := map[string]string{"mixed": path}
 	ch := waitServer(t, &e, files)
 	ch.storeWaits(t)
-	wantNotice := "tl: skipped 3 wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n"
+	wantNotice := "tl: skipped 1 wait call(s): the same program ran inside and outside a loop, so its wait is ambiguous\n"
 	forms := [][]string{
 		{"--all", "--since", "2026-10-25T00:00:00Z", "--wait", "glint rules", "--q", "50"},
 		{"--all", "--since", "2026-10-25T00:00:00Z", "--wait-all"},
@@ -1052,10 +1054,10 @@ func TestDBWaitCompletionFailureReadsUnselectedRollout(t *testing.T) {
 }
 
 func TestDBWaitAnswers(t *testing.T) {
-	e, files, _ := waitCorpus(t)
 	local := time.Local
-	time.Local = time.FixedZone("CET", 3600) // before the server starts: its goroutines read the zone with the clock
+	time.Local = time.FixedZone("CET", 3600) // of the names of the rollouts; set before the server starts: its goroutines read the zone with the clock
 	t.Cleanup(func() { time.Local = local })
+	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, &e, files)
 	answers := map[string]bool{}
 	data, err := os.ReadFile("testdata/waits.json")
@@ -1615,6 +1617,9 @@ func TestDBWaitAdmission(t *testing.T) {
 
 // The call run under the queue searches only what its caller could not.
 func TestDBWaitTakesTheSelectionOfItsCaller(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("CET", 3600) // of the names of the rollouts; set before the server starts: its goroutines read the zone with the clock
+	t.Cleanup(func() { time.Local = local })
 	e, files, keep := waitCorpus(t)
 	ch := newWaitCH(t, files)
 	srv := e.serve(t, ch)

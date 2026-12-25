@@ -131,7 +131,7 @@ func (c *Client) UsageTotals(ctx context.Context, from, until time.Time, loc *ti
 			if err != nil {
 				return err
 			}
-			fast := r[10] == "1" || r[10] == "true"
+			fast := r[10] == "true"
 			k := key{day: time.Unix(sec, 0).In(loc).Format(time.DateOnly), model: r[1], project: r[2], fast: fast, geo: r[11]}
 			t := sums[k]
 			if t == nil {
@@ -179,7 +179,7 @@ func parseUsageTokens(fields []string) (Tokens, error) {
 		}
 		*dst = n
 	}
-	t.Fast = fields[6] == "1" || fields[6] == "true"
+	t.Fast = fields[6] == "true"
 	t.Geo = fields[7]
 	return t, nil
 }

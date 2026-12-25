@@ -5,6 +5,11 @@ Console tools for coding agents, one toolkit in the unix way: each tool does one
 Built for Claude Code and codex agents on Linux; some tools read files of the author's own agent
 setup under `~/.claude` (noted per tool). MIT license.
 
+An answer that was not written (a full disk under `> file`) is never exit 0, except in `tlfeed`: the tool exits
+with its code of an error, and stderr says that the output is lost and with which code the work itself ended, so
+a command that has changed something is not to be repeated. A reader that has gone (`| head -1`) ends the tool by
+SIGPIPE, silently. An output closed by the caller (`>&-`) cannot be told from `/dev/null` and gives no error.
+
 Layout: library packages at the root (`edit`, `transcript`, `frozen`, …), one command per tool in `cmd/<tool>`. The `frozen` package reads and parses the frozen-project list for `tk` and other callers.
 Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/bin` from committed code only, prints each tool's revision.
 
@@ -56,6 +61,9 @@ calls, err := shellcmd.Calls(`timeout 5 bash -c 'rg pattern file'`)
 byte offset of the program word in the command, nested scripts included (`-1` for a program taken
 from a variable or a substitution); `Call.Redirs` lists redirections with heredoc bodies and their byte bounds; `Call.Loop`
 marks calls inside a `while`, `until` or `for` body; `Call.Background` marks calls in a background job.
+A program or a script taken from a variable also gives calls for the other literal values the script may
+have left in it by then, as after `[ -t 0 ] && D=echo`; the calls with the value assigned last come last. An
+argument keeps its text, `$D` included, and a name with too many values gives a call of `$D` itself.
 Scripts are expanded from `bash -c` (also under an unknown program), a shell heredoc read as stdin, and
 the remote command of `ssh` (`Via` names the way in). A shell heredoc is not treated as a script when
 the shell has `-c` or a script file. `Calls` and `Find` return calls found outside a malformed nested
@@ -107,7 +115,7 @@ not told apart and the line names the missing judgement. Use `--io-full` to chan
 finite positive number (or a positive duration) is an error. Use busy instead of reading `/proc/loadavg`
 by hand to decide whether to start heavy work now: it applies both CPU numbers and the rest of the rule
 in one call. Exit 0 free, 1 busy,
-2 usage or reading error. `pressure.ReadLoadAvg` reads the system load average for watching long
+2 usage, reading or write error. `pressure.ReadLoadAvg` reads the system load average for watching long
 overload. `busy --quiet 2h --why "call"` keeps the machine busy until then, whatever it measures; the
 busy line and graft's wait name the session that set it and why. `--ignore-quiet` judges a
 measurement taken inside quiet mode by the readings alone; `--quiet-off` ends it.
@@ -235,8 +243,15 @@ to refresh stale cards, `daydigest` to append replies) are called by path in `~/
 
 Exact-text replace with an expected match count, all or nothing: if any edit finds a different
 number of matches, no file changes and the answer names the mismatch (counts, line numbers, or a
-near-miss that differs only in indentation). Replacements preserve extended attributes (including ACLs)
-and ownership; files with hard links are refused because replacing them would break those links. Exit 0
+near-miss that differs only in indentation). Literal `\n` and `\t` in OLD are taken as typed; when the text is in
+the file with real line breaks and tabs, the answer says so and names the line. Replacements preserve extended attributes (including ACLs)
+and ownership; files with hard links are refused because replacing them would break those links. Several `sub`
+at once in one folder go one after another, each reading what the one before it wrote: they take a lock (`flock`)
+on the folder, and if another program holds it, write without it after 5 seconds. A file changed
+after it was read is refused, not overwritten. If one of
+several files cannot be replaced, the others get their old text back, except one that another program has changed
+since: it is left and named; only `kill -9` or a power cut in
+the middle can leave some files replaced and a temp file `.NAME.sub-*`. Exit 0
 written, 1 mismatch, 2 usage/IO error.
 
     sub OLD NEW FILE... [-n N]         # exactly N matches across all FILEs (default 1)
@@ -253,12 +268,16 @@ written, 1 mismatch, 2 usage/IO error.
     sub path/to/file.go <<'EOF'        # every block edits this file, no path line needed
 
 `<<<<<<< SEARCH 3` expects 3 matches. Blocks apply in order; a path line sets the file for the
-blocks after it. With a FILE argument a path line may only repeat that file (`./a.go` for
+blocks after it, and any other text outside a block is an error. With a FILE argument a path line may only repeat that file (`./a.go` for
 `a.go` is fine), another path is an error. `sub -h` prints the full format.
 
 ## mut
 
-Runs Go tests against each exact-text mutation in isolation, restores the source file, and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it.
+Runs Go tests against each exact-text mutation in isolation and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; tests that fail with the mutant and without it, a build error, no test run or every test skipped are an error, and a survivor names the tests skipped beside it. A survivor is not run without the mutant: its tests may have been red and the mutant repaired them. A run that was stopped from outside (a signal, memory taken by other work) is an error too: its failed tests say nothing of the mutant.
+
+mut never writes the file it mutates. The tests get a copy with the mutant, mounted over the file in a mount namespace of their own, so `go build`, a test that reads the file as data and any process they start see the mutant, while a commit, another build or a second mut in the same tree see the file as it is. This needs Linux with unprivileged user namespaces, `unshare` and `mount`. If an editor or git replaces the file during the run, the mount is gone and that mutant is an error.
+
+In the namespace the mounted file can be written but not deleted, renamed or replaced, and files of root belong to nobody, so `sudo`, `ssh` and rootless `podman` fail. The run without the mutant has the same mount, so a test that needs any of these is an error, not a killed mutant. What a service outside runs for a test (a container, `systemd-run` without `--scope`) reads the file without the mutant, and so does a test that opens another hard link of the file.
 
     mut OLD NEW FILE -- <go test arguments>
     mut [-F SPEC] -- <go test arguments>
@@ -266,13 +285,13 @@ Runs Go tests against each exact-text mutation in isolation, restores the source
     SAMPLE_VAR=1 mut --env SAMPLE_VAR OLD NEW FILE -- ./...   # tests read SAMPLE_VAR
     mut --local OLD NEW FILE -- ./...   # tests need this machine
 
-With `--local` or `--test-db` all mutants of one call run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. Without these flags each run queues by itself: graft may choose the other machine, and it repeats here a run that wrote files there.
+All mutants of one call, also a single one, run under one admission of the heavy queue: mut starts itself through `graft exec --heavy`, and that inner mut runs the mutants one after another. Mutants it has not started within 10 minutes queue again. The group goes to the other machine if graft (from its v2.176.0) names `mut` in `remote_heavy.programs` and both machines have the same mut; otherwise it stays here. A group that does not start is an error. graft repeats a group here if its tests write into the tree, so run such tests with `--local`. A group that changes the schema of the test database (an SQL file or any other that is not Go, a path with `migrat`) stays on this machine, where graft brings the database to the schema of each mutant. A mutant in other Go code that the migration calls needs `--local`: on the other machine the database is ready before the mutant, which then survives.
 
-Tests that need the project test database run with `--test-db`: each run then goes through `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
+Tests that need the project test database run with `--test-db`: the runs then go through `graft exec --heavy --test-db`, which raises that database and passes its DSN to `go test`.
 
 A heavy run can move to another machine, which gets only the variables named with graft's `--env`; `mut --env NAME` (repeatable) passes each name on, so a test that reads the variable runs there as it does here.
 
-Tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy`, for the baseline and every mutant; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
+Only tests that need this machine (its files, sockets, services) run with `--local`: the runs are `graft exec --heavy --local` and stay here. `--past-load REASON` passes the authorization to go past the CPU load limits of the heavy queue on to `graft exec --heavy` for the whole group; it has no effect on a run that moved to another machine, so add `--local`. A reason that is blank or starts with `-` is a usage error.
 
 ## secrets
 
@@ -383,10 +402,12 @@ Each check runs in
 `BASHOPTS`, `LD_*`, `MALLOC_*` and the other variables glibc drops for setuid programs (`GCONV_PATH`, `LOCPATH`, …; `TMPDIR`
 stays) from the caller's environment (what changes bash itself; the
 programs a check calls are found by the caller's `PATH`), within the limit above (8 minutes, or `--timeout`); processes it leaves in its process group are killed. A `## План` section
-can also be supplied with `--text` to `tk new` or `tk set`; set replaces only supplied sections and keeps other sections and the journal. The file can be a copy of a ticket: its header is not written, stderr names the fields that differ from the ticket and repeats their lines, and other header lines go to `Что сделать` unless the ticket has them in its header. A `## ` line inside a closed ``` or ~~~ block is text, not a section; a block left open that would hide a heading is refused with the number of its line. `tk start` requires a nonempty `Приёмка` or `Чем проверить` section; a missing section also blocks start, except for journal tickets. A `## Вход` section (context: request source and facts) goes
+can also be supplied with `--text` to `tk new` or `tk set`; set replaces only supplied sections and keeps other sections and the journal. The file can be a copy of a ticket: its header is not written, stderr names the fields that differ from the ticket and repeats their lines, and other header lines go to `Что сделать` unless the ticket has them in its header. A `## ` line inside a closed ``` or ~~~ block is text, not a section; a block left open that would hide a heading is refused with the number of its line. A heading inside a closed block is named on stderr, and so is the text that `set` erases when the ticket has the section twice. `tk start` requires a nonempty `Приёмка` or `Чем проверить` section; a missing section also blocks start, except for journal tickets. A `## Вход` section (context: request source and facts) goes
 before `Что сделать` and is omitted when absent.
 
-Ticket IDs accept the slug, the full file name, or the file name without `.md`. Outside a Git
+Ticket IDs accept the slug, the full file name, or the file name without `.md`. When a ticket is not
+found, the refusal names the tickets with that name in other projects and in the archives, with the file and the
+reference to use. Outside a Git
 repository, `tk` uses the nearest `docs/tasks/` up to `$HOME`; `new` creates it in the current
 directory when none exists. `tk ls --all` includes closed tickets; `--status STATUS` filters by
 status, `--by NAME` filters by executor (or opening actor on older tickets), and `--due` lists
@@ -405,7 +426,8 @@ checker session when it differs from `--by` (`checker_session` in JSON): a fresh
 parent's session, so the session alone does not tell a self-check apart. `tk done --by` names the checker (a fresh sub-agent or worker); use `--doer` for the executor of an older ticket. `tk done` warns when the check runs in the executor's session and counts only as a check by a fresh sub-agent or a worker. Empty `Приёмка`/`Чем проверить` and a missing `--check` each produce a warning but do not block closing; `tk lint` reports empty acceptance and a completed ticket without a journal check. `--check` is optional. `tk release` returns an in-progress or waiting ticket to the open queue and clears its executor and its wait; it warns when used from another status, and refuses to change a closed ticket.
 `tk model ID MODEL --word SESSION:LINE [--id MODEL_ID]` lets the work on one open ticket run on a model outside the approved list, by the word of the user.
 The line of the transcript must be the user's own (typed, queued or an answer in a question window) in a Claude Code session; the words of an agent, a letter
-of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1. `tk` does not judge whether the words allow the model: it prints them
+of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1, and so is a line with nothing but text the user pasted.
+Beside typed words the pasted lines go into the journal with `[вставка]` before each. `tk` does not judge whether the words allow the model: it prints them
 with the end of the agent's message before them and puts both into the journal, secrets hidden. The grant is a header line `Модель: …`, one per model, always in the ticket of the main tree, so it outlives the worktree.
 `tk show ID` prints the ticket path and full text with lines over 150 characters wrapped at spaces (the file keeps them whole), or
 structured details with `--json`. Use `--section NAME` (repeatable) for selected sections, `--head` for the ticket header and status, or `--tail N` for the header, sections and last N journal entries, each with its continuation lines (`--tail 0` prints the whole journal). Tickets over 20 KiB default to the header, sections and last 30 journal entries, followed by the count of entries left out and a command to print the full journal. `tk note ID TEXT` appends a journal entry without changing status.
@@ -432,7 +454,8 @@ Live names select the newest available indexed copy, even when a newer unindexed
     tl backend --since 12:00               # the conversation of a live session since noon
     tl --all --role user,ask --grep wfor   # what the human said about wfor, last 7 days
     tl backend --role all --grep wfor --around 300  # 300 characters on each side of every match, not the event's start
-    tl --all --raw '"isSidechain":true'    # records marked as subagent events
+    tl --all --since 75d --role cmd --grep '^Agent ' --json  # calls of one tool: --grep sees the name of the tool before the text; --json prints whole lines
+    tl --all --raw '"isSidechain":true'    # records marked as subagent events: for JSON fields --grep does not see; slow over weeks
     tl backend --subagents                 # this session and its subagents
     tl 1a2b3c4d:7759                       # one event in full
     tl --all --since 1d --usage            # tokens and API cost per session, TSV
@@ -518,8 +541,38 @@ is shown as ambiguous. Without a clock, the whole marked day is searched.
 A transcript reference is written as a `user-word` call: it counts only when its
 path starts with `/` or `~/`, ends in `.jsonl`, and is followed by a fragment in single or double quotes; several lines
 with the fragment give the last one and a note. `~` expands only at the start of
-`~/`. A marker without a quote, an impossible date, an empty quote, or a
+`~/`.
+
+A quote that the date rules do not recognize is checked by its `tl` reference:
+`«quote» (tl SESSION:LINE)`, also with a date or other words in the parentheses, or
+with the reference first: `(tl SESSION:LINE): «quote»`. Next to a reference „…“, “…” and
+"…" are quotes too. The quote must be in that line, in the user's typed words or in the
+answer of a question dialog. A reference may name several lines: `SESSION:2, 4`,
+`SESSION:2-4`, `SESSION:2..4`, `SESSION:2, SESSION:4`. The quote is then in one of them, or
+its parts between `…` are, in order: words that run from one line into the next without
+`…` are not found. If the line belongs to
+someone else (an agent, another session, a command, a sub-agent or Codex transcript), a
+quote the brief calls the user's words is not found, with whose words they are, and any
+other quote is not counted. The agent's question beside the user's answer
+(`на вопрос «Q» ответил «A» (tl …)`) is not checked. Quotes with a reference that were
+not checked, these and any whose reference stands elsewhere in the sentence, are named on
+stderr by their lines in the brief; the exit code does not depend on them. `--count` reads no transcripts and
+counts every quote with a reference, so it may be greater than the number of `== N.`
+blocks.
+
+A marker without a quote, an impossible date, an empty quote, or a
 `user-word …jsonl` reference in another form is reported as not found, not skipped.
+
+A long text the user pasted into a message stands there between `<pasted_content>` tags, and
+its author may be anyone: an agent, a colleague or the user. A fragment that is only
+in such text, or runs over its edge, is marked in every form of the command, `--search` too:
+
+    pasted: whole or in part in text the user pasted; its author is unknown
+
+It does not confirm the user's words, and it is no error of the brief: the last line of
+`--brief` counts it neither as found nor as not found, stderr says how many such quotes there
+are, and the exit code is that of a found one. A line where the user typed the fragment goes
+before a line where it was pasted, even a later one; `--search` lists both and marks the second.
 
     user-word ~/.claude/projects/-home-x/1a2b3c4d-….jsonl 'да, делай' [MINUTES]
     user-word --search 'да, делай' [--since 2026-10-24] [--project akit]
@@ -551,12 +604,15 @@ SIGHUP also exits with 128 plus the signal number. Usage, launch and write error
 Wait for conditions in one call, with a timeout, instead of a `while … sleep` loop. The answer
 says what was met and when; on timeout, what is still missing and what it looks like now (file
 absent, last line of the log, last exit and output of the command). Exit 0 done, 1 not yet,
-2 usage error or a failed check.
+2 usage error, a failed check or an answer not written.
 
 The default timeout is 30m: an agent whose client wakes it when a background task ends runs `wfor`
 as one (not with `&`) and ends its turn. After a timeout the answer says how to go on; with `--new`
 it gives `--after N`, so lines written between the calls still count. A line begun before the start
-does not count under `--new`, even when it is finished later, and `--after N` counts it among the N.
+does not count under `--new`, even when it is finished later, and `--after N` counts it among the N. When a
+file of up to 256 KB is changed in place, the lines that stay where and what they were do not count
+either; a file that was cut or replaced counts whole. So does a log with fewer lines than N: it is a new
+one, put there between the calls.
 
     wfor line '^(ok|FAIL)' test.log                # a line in a log (FILE may not exist yet)
     wfor exit 31337 31338                          # processes ended (zombies count as ended)
@@ -565,7 +621,9 @@ does not count under `--new`, even when it is finished later, and `--after N` co
 
 Conditions: `file PATH`, `gone PATH`, `line RE FILE`, `exit PID...`, `time T`, `ok CMD`, `idle`. The `ok`
 command runs in a process group of its own, killed when it exits and on timeout; a process that leaves the
-group (`setsid`, a daemon) is left running, and the timeout still holds.
+group (`setsid`, a daemon) is left running, and the timeout still holds. The other conditions are checked
+while the command runs. Conditions are checked once per `--every`, 1s by default, and at the deadline: what has
+come by then counts, however long `--every` is. `line RE /dev/null` never comes: a pause.
 A heavy command after the wait goes as `graft exec --heavy -- CMD`, not `wfor idle && CMD`: graft
 waits the same way and keeps the command in its queue. `wfor -h` prints all flags.
 

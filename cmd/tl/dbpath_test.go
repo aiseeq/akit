@@ -56,6 +56,7 @@ type fakeCH struct {
 	eventStarted chan struct{}
 	fail         map[string]bool
 	legacyUsage  bool
+	gone         bool // the rows the listing saw are gone by the query of whole texts or raw lines
 	noFlatLen    bool // the events table has rows loaded before flat_len, with 0 there
 	// rows loaded before start_ts: noStarts — with 0 there, noStartColumn — the table has no such column yet
 	noStarts, noStartColumn bool
@@ -379,7 +380,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "raw-lines":
 		s.rawLines(q, sql, row)
 	case "raw-json":
-		s.rawJSON(q, sql, row)
+		if !s.gone {
+			s.rawJSON(q, sql, row)
+		}
 	case "raw-hidden":
 		s.rawHidden(q, sql, row)
 	case "link_names":
@@ -530,7 +533,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, f := range s.files {
 			for _, e := range f.events {
-				if pairs[[2]uint64{f.id, uint64(e.ev.Line)}] {
+				if !s.gone && pairs[[2]uint64{f.id, uint64(e.ev.Line)}] {
 					row(f.id, e.ev.Line, e.ev.Role, e.seq, e.ev.Shown())
 				}
 			}
@@ -1349,7 +1352,7 @@ func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 		`{"timestamp":"2026-10-25T10:10:03Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":73,"window_minutes":10080}}}}`,
 	)
 	probeServe(t, &e, []string{path}, nil)
-	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
+	code, out, errOut := runTL(t, e, "--all", "--since", "2d", "--role", "all", "--raw", "attachment|rate_limits", "--json", "--max", "0")
 	if code != 0 || errOut != "" {
 		t.Fatalf("raw JSON: exit %d, stderr %q", code, errOut)
 	}
@@ -1388,7 +1391,7 @@ func TestRawJSONPrintsCompleteMatchingLines(t *testing.T) {
 	if _, err := parseArgs([]string{"--json"}, e.now); err == nil || !strings.Contains(err.Error(), "--raw") {
 		t.Fatalf("--json without --raw error = %v", err)
 	}
-	for _, args := range [][]string{{"--raw", "x", "--json", "--usage"}, {"--raw", "x", "--json", "--grep", "x"}, {"--raw", "x", "--json", "--worktime"}, {"--raw", "x", "--json", "--open-questions"}, {"--raw", "x", "--json", "--wait", "go"}} {
+	for _, args := range [][]string{{"--raw", "x", "--json", "--usage"}, {"--raw", "x", "--json", "--grep", "x", "-C", "1"}, {"--raw", "x", "--json", "--worktime"}, {"--raw", "x", "--json", "--open-questions"}, {"--raw", "x", "--json", "--wait", "go"}} {
 		if _, err := parseArgs(args, e.now); err == nil {
 			t.Errorf("parseArgs(%q) succeeded", args)
 		}
@@ -1406,6 +1409,18 @@ func TestRawMatchesFollowEventOrderOnce(t *testing.T) {
 	want := []rawRef{{fileID: 7, line: 2}, {fileID: 7, line: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("raw match order = %#v, want %#v", got, want)
+	}
+}
+
+// The events are there, their raw lines are not: nothing printed is not success.
+func TestRawJSONLinesGone(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	ch.gone = true
+	e.serve(t, ch)
+	if code, out, errOut := runTL(t, e, "--all", "--role", "all", "--raw", "type", "--json"); code != exitNone || out != "" {
+		t.Errorf("exit %d: %s%s", code, shortOutput(out), errOut)
 	}
 }
 
@@ -2029,6 +2044,39 @@ func TestDBUntilUsesEarliestStoredEvent(t *testing.T) {
 	after := &dbFile{mtime: cutoff, start: cutoff.Add(time.Second)}
 	if !d.selectedAll(before, cutoff.Add(-time.Hour)) || d.selectedAll(after, cutoff.Add(-time.Hour)) {
 		t.Fatal("--until did not select sessions by their start")
+	}
+}
+
+// A path written again after its file was deleted has a row under the old id too, in any order: the later one answers.
+func TestDBTwoIDsOfOnePath(t *testing.T) {
+	t.Parallel()
+	for _, oldFirst := range []bool{true, false} {
+		e, paths, _ := dbCorpus(t)
+		ch := newFakeCH(t, append(paths, writeReviewClaude(t, e, "-home-x-proj", aroundSession, userRecord("2026-10-25T09:00:00.000Z", "of the new file"))), nil)
+		last := len(ch.files) - 1
+		old := *ch.files[last]
+		old.id, old.loaded = 77, old.loaded.Add(-time.Hour)
+		old.events = slices.Clone(old.events)
+		old.events[0].ev.Text = "of the old file"
+		if ch.files = append(ch.files, &old); oldFirst {
+			ch.files[last], ch.files[last+1] = ch.files[last+1], ch.files[last]
+		}
+		e.serve(t, ch)
+		if code, out, errOut := runTL(t, e, aroundSession); code != 0 || !strings.Contains(out, "of the new file") || strings.Contains(out, "of the old file") {
+			t.Errorf("the old row first %t: exit %d: %s%s", oldFirst, code, out, errOut)
+		}
+	}
+}
+
+// Events are stored to the millisecond: one of the millisecond of --since may be before it, so it is left out.
+func TestDBSinceFinerThanAMillisecond(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	e.serve(t, newFakeCH(t, append(paths, writeReviewClaude(t, e, "-home-x-proj", aroundSession,
+		userRecord("2026-10-25T09:00:00.0002Z", "before"), userRecord("2026-10-25T09:00:00.001Z", "after"))), nil))
+	code, out, errOut := runTL(t, e, aroundSession, "--since", "2026-10-25T09:00:00.0005Z")
+	if code != 0 || !strings.Contains(out, "user after") || strings.Contains(out, "user before") {
+		t.Errorf("exit %d: %s%s", code, out, errOut)
 	}
 }
 

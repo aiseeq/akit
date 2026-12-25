@@ -2,7 +2,7 @@
 // Программы разбора (inventory, daydigest) зовутся внешними по путям в ~/.claude/improve/bin: их код живёт в своём
 // репозитории.
 //
-// Коды выхода: 0 — поиск прошёл (найдено или нет — в выводе), 2 — ошибка вызова.
+// Коды выхода: 0 — поиск прошёл (найдено или нет — в выводе), 2 — ошибка вызова или записи ответа.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -25,6 +26,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
+	"github.com/aiseeq/akit/v2/internal/needles"
 )
 
 const usage = `prior — поиск по инструкциям, механизмам, артефактам, памяти, пробам и репликам.
@@ -54,7 +57,7 @@ usage: prior [--full] <слово> [слово…] - слова темы, люб
 
 Транскрипты prior ищет в базе загрузчика (как tl): база сбоит — файлы, с предупреждением в stderr; на машине без
 базы (нет состояния загрузчика и сервер не отвечает) — файлы молча; TL_BACKEND=files — только файлы.
-Exit: 0 поиск выполнен или справка напечатана; 2 ошибка аргументов, подготовки поиска или записи справки JSON.
+Exit: 0 поиск выполнен или справка напечатана; 2 ошибка аргументов, подготовки поиска или записи ответа.
 Для профиля CPU: PRIOR_CPUPROFILE=<файл> prior <слова…>.
 `
 
@@ -69,14 +72,9 @@ var machineHelp = func() clihelp.Help {
 	return help
 }()
 
-func main() {
-	code := runMain()
-	if code != 0 {
-		os.Exit(code)
-	}
-}
+func main() { cliout.Run("prior", exitUsage, program) }
 
-func runMain() (code int) {
+func program(stdout io.Writer) int {
 	if profile := os.Getenv("PRIOR_CPUPROFILE"); profile != "" {
 		f, err := os.Create(profile)
 		if err != nil {
@@ -97,11 +95,11 @@ func runMain() (code int) {
 	}
 	words, full, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "prior: write help: %v\n", err)
 			return exitUsage
 		}
@@ -125,7 +123,7 @@ func runMain() (code int) {
 		q.show = fullLimits
 	}
 	activePriorDB = priorBackend(home, os.Stderr)
-	run(q, home, os.Stdout)
+	run(q, home, stdout)
 	return 0
 }
 
@@ -158,9 +156,9 @@ type query struct {
 	literals    []string // folded literal words; empty for words that contain regexp syntax
 	literalOnly bool
 	any         *regexp.Regexp
-	wordRuns    [][]runNeedle
-	// required — literals required for q.any to match, used to skip lines that cannot match.
-	required     []runNeedle
+	wordTexts   [][][]string // тексты, которые есть в любом совпадении слова (needles.Required)
+	// required — такие же тексты для q.any: не больше одной группы, строки без них регулярка не проверяет.
+	required     [][]string
 	requiredScan *lineScanner
 	args         []string      // слова поиска, как они заданы
 	found        []atomic.Bool // какие из них нашлись хотя бы в одном разделе; отмечает wordCounts.add
@@ -245,6 +243,7 @@ func isRegexp(word string) bool {
 
 func newQuery(words []string) (query, error) {
 	q := query{args: words, found: make([]atomic.Bool, len(words)), literalOnly: true, show: briefLimits, cropped: new(atomic.Bool)}
+	var branches []*syntax.Regexp
 	for _, w := range words {
 		re, err := regexp.Compile("(?i)" + w)
 		if err != nil {
@@ -257,20 +256,26 @@ func newQuery(words []string) (query, error) {
 			q.literalOnly = false
 			q.literals = append(q.literals, "")
 		}
-		literals, err := newRunFilter(re)
+		parsed, err := syntax.Parse(re.String(), syntax.Perl)
 		if err != nil {
-			return q, err
+			return q, fmt.Errorf("слово %q: %w", w, err)
 		}
-		q.wordRuns = append(q.wordRuns, literals)
+		q.wordTexts = append(q.wordTexts, needles.Required(parsed, byteLen))
+		branches = append(branches, parsed)
 	}
 	q.any = regexp.MustCompile("(?i)(?:" + strings.Join(words, ")|(?:") + ")") // каждое слово уже скомпилировалось
-	q.required = queryRunFilter(words, q.wordRuns)
-	q.requiredScan, _ = newLineScanner(q.required)
+	// Дерево собрано из слов, а не разобрано из q.any: парсер вынес бы общее начало слов, и тексты стали бы короче.
+	q.required = needles.Required(&syntax.Regexp{Op: syntax.OpAlternate, Sub: branches}, byteLen)
+	if len(q.required) > 0 {
+		q.requiredScan = newLineScanner(q.required[0])
+	}
 	return q, nil
 }
 
+func byteLen(text string) int { return len(text) }
+
 func (q query) matchWord(i int, text string) bool {
-	return matchFiltered(q.words[i], q.wordRuns[i], text)
+	return matchFiltered(q.words[i], q.wordTexts[i], text)
 }
 
 // matchWordFolded reports whether word i matches text; folded must be foldText(text). A word without regexp
@@ -279,7 +284,7 @@ func (q query) matchWordFolded(i int, text, folded string) bool {
 	if q.literalOnly {
 		return strings.Contains(folded, q.literals[i])
 	}
-	return matchFilteredFolded(q.words[i], q.wordRuns[i], text, folded)
+	return matchFilteredFolded(q.words[i], q.wordTexts[i], text, folded)
 }
 
 // matchAnyFolded reports whether q.any matches text; folded must be foldText(text).
@@ -393,12 +398,7 @@ func run(q query, home string, w io.Writer) {
 			answer = reply(q, home, s)
 		}
 	}
-	if _, err := hints.WriteTo(w); err != nil {
-		fmt.Fprintf(os.Stderr, "prior: write hints: %v\n", err)
-	}
-	if _, err := io.WriteString(w, answer); err != nil {
-		fmt.Fprintf(os.Stderr, "prior: write answer: %v\n", err)
-	}
+	fmt.Fprint(w, hints.String(), answer) // a failed write is told by cliout
 }
 
 // reply — разделы ответа и строка о том, где взять остаток. В кратком ответе реплики стоят вторыми: вывод часто режут
@@ -557,7 +557,7 @@ func matchingLines(q query, data []byte) []queryLine {
 		pass := true
 		if len(q.required) > 0 {
 			folded = appendFold(folded[:0], line)
-			pass = runMayMatchBytes(folded, q.required)
+			pass = mayMatch(q.required, func(text string) bool { return bytes.Contains(folded, []byte(text)) })
 		}
 		if pass && q.any.Match(line) {
 			matches = append(matches, queryLine{number: newlines + 1, text: string(line)})

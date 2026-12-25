@@ -2,10 +2,17 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 func runSub(t *testing.T, stdin string, args ...string) (code int, out, errOut string) {
@@ -138,19 +145,65 @@ func TestUsageErrors(t *testing.T) {
 	if _, err := parseArgs([]string{"-n"}); err == nil {
 		t.Error("-n without value accepted")
 	}
-	opts, err := parseArgs([]string{"- list item", "-1", "f"})
-	if err != nil || len(opts.args) != 3 {
-		t.Errorf("text starting with - taken as a flag: %+v %v", opts, err)
+	if _, err := parseArgs([]string{"-N", "2"}); err == nil {
+		t.Error("a flag in the wrong case accepted as text")
 	}
-	opts, err = parseArgs([]string{"--", "-x", "y", "f"})
-	if err != nil || len(opts.args) != 3 || opts.args[0] != "-x" {
-		t.Errorf("-- not honoured: %+v %v", opts, err)
+	if _, err := parseArgs([]string{"-n", "all"}); err == nil {
+		t.Error("a count that is no number accepted")
+	}
+	for _, args := range [][]string{{"- list item", "-1", "f"}, {"-", "---rule", "f"}} {
+		opts, err := parseArgs(args)
+		if err != nil || !slices.Equal(opts.args, args) {
+			t.Errorf("text starting with - taken as a flag: %+v %v", opts, err)
+		}
+	}
+	for _, args := range [][]string{{"--", "-x", "y", "f"}, {"-x1", "--", "-y", "f"}} {
+		opts, err := parseArgs(args)
+		if want := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--" }); err != nil || !slices.Equal(opts.args, want) {
+			t.Errorf("-- in %q: args %q, error %v", args, opts.args, err)
+		}
 	}
 	if code, _, _ := runSub(t, "", "a", "b"); code != exitUsage {
 		t.Errorf("two args: code %d", code)
 	}
 	if code, _, _ := runSub(t, "f\n<<<<<<< SEARCH\na\n", "-n", "2"); code != exitUsage {
 		t.Errorf("-n with spec: code %d", code)
+	}
+}
+
+// Without the refusal each of these calls edits something other than what was asked for.
+func TestArgsThatContradictRefused(t *testing.T) {
+	f := tempFile(t, "old\n")
+	spec := f + "\n<<<<<<< SEARCH\nold\n=======\nspec\n>>>>>>> REPLACE\n"
+	specFile := tempFile(t, spec)
+	for name, args := range map[string][]string{
+		"-F with OLD NEW FILE": {"-F", specFile, "old", "args", f},
+		"empty FILE with spec": {""},
+		"empty FILE to create": {"", "new", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, _, errOut := runSub(t, spec, args...)
+			if code != exitUsage || content(t, f) != "old\n" {
+				t.Errorf("code %d, file %q, err %q", code, content(t, f), errOut)
+			}
+		})
+	}
+}
+
+// -F reads the spec from the file and leaves stdin alone; -F - is stdin.
+func TestSpecFromFile(t *testing.T) {
+	for name, args := range map[string]func(spec string) (stdin string, args []string){
+		"-F FILE": func(spec string) (string, []string) { return "not a spec", []string{"-F", tempFile(t, spec)} },
+		"-F=FILE": func(spec string) (string, []string) { return "not a spec", []string{"-F=" + tempFile(t, spec)} },
+		"-F -":    func(spec string) (string, []string) { return spec, []string{"-F", "-"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := tempFile(t, "hello\n")
+			stdin, argv := args(f + "\n<<<<<<< SEARCH\nhello\n=======\nbye\n>>>>>>> REPLACE\n")
+			if code, _, errOut := runSub(t, stdin, argv...); code != 0 || content(t, f) != "bye\n" {
+				t.Errorf("code %d, file %q, err %q", code, content(t, f), errOut)
+			}
+		})
 	}
 }
 
@@ -177,9 +230,11 @@ func TestDryRunRefusesHardLink(t *testing.T) {
 	if err := os.Link(f, f+".link"); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runSub(t, "", "--dry-run", "hello", "bye", f)
-	if code != exitUsage || out != "" || !strings.Contains(errOut, "hard link") {
-		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	for _, args := range [][]string{{"--dry-run", "hello", "bye", f}, {"hello", "bye", f}} {
+		code, out, errOut := runSub(t, "", args...)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, "hard link") {
+			t.Errorf("%q: code %d, out %q, err %q", args, code, out, errOut)
+		}
 	}
 }
 
@@ -189,5 +244,67 @@ func TestDashBeforeFileNamesTheRightCall(t *testing.T) {
 	code, _, errOut := runSub(t, "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n", "-", path)
 	if want := `blocks on stdin need no "-": sub ` + path; code != exitUsage || !strings.Contains(errOut, want) || content(t, path) != "a\n" {
 		t.Errorf("code %d, stderr %q, want %q", code, errOut, want)
+	}
+}
+
+// A signal in the middle of writing must not leave temporary files or half of the files replaced.
+func TestWritingIsNotInterrupted(t *testing.T) {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+	notIgnored := func() { // Reset alone leaves Ignored true
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, sigs...)
+		signal.Stop(c)
+	}
+	notIgnored() // the tests before have written too
+	t.Cleanup(notIgnored)
+	path := tempFile(t, "a\n")
+	if code, _, errOut := runSub(t, "", "--dry-run", "a", "b", path); code != 0 || signal.Ignored(syscall.SIGTERM) {
+		t.Errorf("a dry run: code %d, stderr %q, SIGTERM ignored: %v", code, errOut, signal.Ignored(syscall.SIGTERM))
+	}
+	if code, _, errOut := runSub(t, "", "a", "b", path); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			t.Errorf("%v would stop the writing", sig)
+		}
+	}
+}
+
+// Edits of one file made at once are all accepted, and none is lost.
+func TestEditsAtOnce(t *testing.T) {
+	const many = 8
+	var text strings.Builder
+	for i := range many {
+		fmt.Fprintf(&text, "slot%d=old\n", i)
+	}
+	path := tempFile(t, text.String())
+	refusals := make([]string, many)
+	var wg sync.WaitGroup
+	for i := range many {
+		wg.Go(func() {
+			var out bytes.Buffer
+			slot := fmt.Sprintf("slot%d=", i)
+			if code := run(options{args: []string{slot + "old", slot + "new", path}}, strings.NewReader(""), &out, &out); code != 0 {
+				refusals[i] = out.String()
+			}
+		})
+	}
+	wg.Wait()
+	if got, want := content(t, path), strings.ReplaceAll(text.String(), "old", "new"); got != want {
+		t.Errorf("the file holds %q; refusals %q", got, refusals)
+	}
+}
+
+// A dry run waits for nobody.
+func TestDryRunTakesNoLock(t *testing.T) {
+	path := tempFile(t, "a\n")
+	unlock, err := edit.Lock([]edit.Edit{{Files: []string{path}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if code, _, errOut := runSub(t, "", "--dry-run", "a", "b", path); code != 0 {
+		t.Errorf("code %d, stderr %q", code, errOut)
 	}
 }

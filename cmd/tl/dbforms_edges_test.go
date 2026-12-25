@@ -126,7 +126,7 @@ func TestDBOpenQuestionsWithoutTime(t *testing.T) {
 		workRecord(t, "user", time.Time{}, "Yes.", "human"),
 	})
 	out, _ := formAnswer(t, e, []string{path}, path, "--open-questions")
-	if strings.Count(out, " открыт ") != 2 || strings.Contains(out, "1970-") || !strings.HasPrefix(out, "0001-") {
+	if strings.Count(out, " открыт ") != 2 || strings.Contains(out, "1970-") || !strings.HasPrefix(out, time.Time{}.Local().Format("2006-")) {
 		t.Fatalf("got %q", out)
 	}
 }

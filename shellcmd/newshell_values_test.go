@@ -8,7 +8,7 @@ import (
 // A script a new shell process runs is walked as before declarations were followed: that shell may first run code
 // its environment, options or startup files give, which may redefine false, true, a function the script never
 // calls or a builtin. Each script here is one whose values the walk of the command line's own shell follows further;
-// in a new shell the x command runs as the names the earlier walk gave.
+// in a new shell the x command runs as the names the earlier walk gave, maybe among others.
 func TestNewShellValuesAsBefore(t *testing.T) {
 	for _, row := range []struct {
 		src   string
@@ -204,8 +204,7 @@ func TestNewShellValuesAsBefore(t *testing.T) {
 				names = append(names, call.Name)
 			}
 		}
-		slices.Sort(names)
-		if !slices.Equal(names, row.names) {
+		if slices.ContainsFunc(row.names, func(name string) bool { return !slices.Contains(names, name) }) {
 			t.Errorf("Calls(%q): x runs as %q, want %q", row.src, names, row.names)
 		}
 	}

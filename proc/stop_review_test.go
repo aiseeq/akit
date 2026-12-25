@@ -118,10 +118,12 @@ func TestValidateStopShellByProgram(t *testing.T) {
 	} {
 		fakeStat(t, root, p.pid, p.parent, p.name, "S")
 	}
-	fakeExe(t, root, 30, "/usr/bin/bash")
-	for _, pid := range []int{50, 60} {
-		if _, err := validateStop(root, 40, pid, true); err != nil {
-			t.Errorf("refused %d under the script's shell chain: %v", pid, err)
+	for _, exe := range []string{"/usr/bin/bash", "/usr/bin/bash (deleted)"} { // the second: updated while it runs
+		fakeExe(t, root, 30, exe)
+		for _, pid := range []int{50, 60} {
+			if _, err := validateStop(root, 40, pid, true); err != nil {
+				t.Errorf("%s: refused %d under the script's shell chain: %v", exe, pid, err)
+			}
 		}
 	}
 	fakeStat(t, root, 70, 10, "bash", "S")

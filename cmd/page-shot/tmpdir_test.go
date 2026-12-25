@@ -15,11 +15,12 @@ import (
 )
 
 // runInTmpdir runs page-shot on a small page with TMPDIR set to a fresh folder whose path is n bytes long and
-// returns what is left in that folder after the run. The page has a dark theme: the run opens a tab for it too.
+// returns what is left in that folder after the run. The page has a dark theme: the run opens a tab for it too. Its
+// element comes after 100 ms, so it is there at the last moment of the shot only.
 func runInTmpdir(t *testing.T, n int, flags ...string) []string {
 	t.Helper()
 	page := filepath.Join(t.TempDir(), "p.html")
-	if err := os.WriteFile(page, []byte("<!doctype html><style>@media(prefers-color-scheme:dark){p{color:red}}</style><p>x</p>\n"), 0o644); err != nil {
+	if err := os.WriteFile(page, []byte("<!doctype html><style>@media(prefers-color-scheme:dark){p{color:red}}</style><script>setTimeout(()=>{document.body.innerHTML=\"<p>x</p>\"},100)</script>\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
@@ -73,11 +74,23 @@ func TestRunWithLongTmpdir(t *testing.T) {
 	old := shortTmpRoot
 	shortTmpRoot = short
 	t.Cleanup(func() { shortTmpRoot = old })
-	if left := runInTmpdir(t, 60, "--at", "0s"); len(left) != 0 {
+	if left := runInTmpdir(t, 60, "--at", "0s,300ms"); len(left) != 0 {
 		t.Fatalf("left in TMPDIR: %v", left)
 	}
 	if left, err := os.ReadDir(short); err != nil || len(left) != 0 {
 		t.Fatalf("left in the short temp root: %v %v", left, err)
+	}
+}
+
+func TestRunTakesOnePage(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	for _, pages := range [][]string{nil, {"a.html", "b.html"}} {
+		os.Args = append([]string{"page-shot"}, pages...)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "ровно один") {
+			t.Errorf("pages %q: %v", pages, err)
+		}
 	}
 }
 
@@ -93,7 +106,9 @@ func TestRunRemovesStaleChromeTmpDirs(t *testing.T) {
 		filepath.Join(tmpRoot, "pshot-old"),
 		filepath.Join(shortRoot, "pshot-old"),
 	}
+	foreign := filepath.Join(tmpRoot, "other-old") // a folder of another program is never touched
 	freshDirs := []string{
+		foreign,
 		filepath.Join(tmpRoot, "pshot-fresh"),
 		filepath.Join(shortRoot, "pshot-fresh"),
 	}
@@ -103,7 +118,7 @@ func TestRunRemovesStaleChromeTmpDirs(t *testing.T) {
 		}
 	}
 	oldTime := time.Now().Add(-2 * 24 * time.Hour)
-	for _, dir := range oldDirs {
+	for _, dir := range append(oldDirs, foreign) {
 		if err := os.Chtimes(dir, oldTime, oldTime); err != nil {
 			t.Fatal(err)
 		}

@@ -1555,3 +1555,32 @@ func TestAddHelpDescribesStatusAndUnknownSection(t *testing.T) {
 		t.Fatalf("help: code=%d out=%q", code, out)
 	}
 }
+
+// The help names every call that ends with code 2; a wrong argument of add stays an error of code 1.
+func TestCodesOfWrongCalls(t *testing.T) {
+	_, codes, _ := strings.Cut(usage, "2 — ошибка вызова: ")
+	for _, test := range []struct {
+		args []string
+		code int
+		help string
+	}{
+		{nil, 2, "нет подкоманды"},
+		{[]string{"unknown"}, 2, "неизвестна"},
+		{[]string{"find"}, 2, "у find не одно слово"},
+		{[]string{"find", "two", "words"}, 2, "у find не одно слово"},
+		{[]string{"check", "extra"}, 2, "у check лишний аргумент"},
+		{[]string{"find", "word", "--root"}, 2, "--root без каталога"},
+		{[]string{"find", "word", "--root="}, 2, "--root без каталога"},
+		{[]string{"find", "word", "--root", "a", "--root", "b"}, 2, "указан дважды"},
+		{[]string{"add"}, 1, ""},
+		{[]string{"add", "file", "--unknown", "x"}, 1, ""},
+	} {
+		var out, stderr bytes.Buffer
+		if code := execute(test.args, &out, &stderr, time.Now()); code != test.code || out.Len() > 0 || stderr.Len() == 0 {
+			t.Errorf("%q: code %d, stdout %q, stderr %q; want code %d and the reason", test.args, code, out.String(), stderr.String(), test.code)
+		}
+		if !strings.Contains(codes, test.help) {
+			t.Errorf("the help does not name %q among the calls with code 2", test.help)
+		}
+	}
+}

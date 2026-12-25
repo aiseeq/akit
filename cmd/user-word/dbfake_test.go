@@ -149,8 +149,11 @@ const (
 		"AND ((events.role IN {roles:Array(String)} AND events.ts >= {from:DateTime64(3, 'UTC')}) OR " +
 		"(events.role = 'agent' AND events.ts >= {agent_from:DateTime64(3, 'UTC')})) " +
 		"AND events.ts <= {until:DateTime64(3, 'UTC')} AND events.line <= files.ev_lines ORDER BY files.path, events.line"
-	fakeCountSQL = "SELECT toString(count()) FROM tr.raw WHERE file_id = {file_id:UInt64} AND line BETWEEN {first:UInt32} AND {end:UInt32}"
-	fakeRawSQL   = "SELECT toString(file_id), toString(line), raw FROM raw WHERE (file_id, line) IN {keys:Array(Tuple(UInt64, UInt32))}"
+	// the transcripts of one tl reference and its raw line
+	fakeRefSQL     = fakeFilesSQL + "(kind != 'codex-ext' AND (startsWith(session, {find_id_0:String}) OR position(path, {find_id_0:String}) > 0))" + fakeFilesEnd
+	fakeRefLineSQL = "SELECT line, raw FROM raw WHERE file_id = {file:UInt64} AND line IN {lines:Array(UInt32)} ORDER BY line"
+	fakeCountSQL   = "SELECT toString(count()) FROM tr.raw WHERE file_id = {file_id:UInt64} AND line BETWEEN {first:UInt32} AND {end:UInt32}"
+	fakeRawSQL     = "SELECT toString(file_id), toString(line), raw FROM raw WHERE (file_id, line) IN {keys:Array(Tuple(UInt64, UInt32))}"
 	// the conditions of a day in the candidates query and of a window in the record days query
 	fakeDaySQL    = "events.ts >= {s%d:DateTime64(3, 'UTC')} AND events.ts < {e%d:DateTime64(3, 'UTC')}"
 	fakeWindowSQL = "toString(countIf(ts >= {s%d:DateTime64(3, 'UTC')} AND ts < {e%d:DateTime64(3, 'UTC')}))"
@@ -162,14 +165,17 @@ var fakeStreamSQL = regexp.MustCompile(`^SELECT line, (raw|off) FROM tr\.raw WHE
 func (c fakeCorpus) stream(sql string, params map[string]string) (string, bool) {
 	var b bytes.Buffer
 	switch sql {
-	case fakeFilesSQL + "kind = 'claude'" + fakeFilesEnd, fakeFilesSQL + "path IN {paths:Array(String)}" + fakeFilesEnd:
+	case fakeFilesSQL + "kind = 'claude'" + fakeFilesEnd, fakeFilesSQL + "path IN {paths:Array(String)}" + fakeFilesEnd, fakeRefSQL:
 		paths, err := arrayParam(params["paths"])
 		for path, id := range c.ids {
 			if c.codex[path] && params["paths"] == "" {
 				continue
 			}
+			if ref := params["find_id_0"]; ref != "" && !strings.Contains(path, transcriptdb.TSVUnescape(ref)) {
+				continue
+			}
 			if err == nil && (params["paths"] == "" || slices.Contains(paths, path)) {
-				f := transcriptdb.File{ID: id, Path: path, Kind: "claude", Size: uint64(c.sizes[path]), Ingested: uint64(c.ingested[path]),
+				f := transcriptdb.File{ID: id, Path: path, Kind: "claude", Session: strings.TrimSuffix(filepath.Base(path), ".jsonl"), Size: uint64(c.sizes[path]), Ingested: uint64(c.ingested[path]),
 					Lines: uint32(c.lines[path]), EvLines: uint32(c.evLines[path]), Bad: uint32(c.bad[path]), Tail: c.tails[path]}
 				if c.codex[path] {
 					f.Kind = "codex"
@@ -217,6 +223,22 @@ func (c fakeCorpus) stream(sql string, params map[string]string) (string, bool) 
 	return b.String(), true
 }
 
+func (c fakeCorpus) refLine(params map[string]string) ([][]string, error) {
+	id, err := strconv.ParseUint(params["file"], 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("file: %w", err)
+	}
+	n, err := strconv.ParseUint(strings.Trim(params["lines"], "[]"), 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("lines: %w", err)
+	}
+	raw, ok := c.raw[[2]uint64{id, n}]
+	if !ok {
+		return nil, nil
+	}
+	return [][]string{{strconv.FormatUint(n, 10), raw}}, nil
+}
+
 func (c fakeCorpus) rawCount(params map[string]string) ([][]string, error) {
 	id, err1 := strconv.ParseUint(params["file_id"], 10, 64)
 	first, err2 := strconv.ParseUint(params["first"], 10, 32)
@@ -244,6 +266,8 @@ func (c fakeCorpus) answer(sql string, params map[string]string) ([][]string, er
 	switch {
 	case sql == fakeRawSQL:
 		return c.rawRows(params)
+	case sql == fakeRefLineSQL:
+		return c.refLine(params)
 	case sql == fakeCountSQL:
 		return c.rawCount(params)
 	case strings.HasPrefix(sql, "SELECT DISTINCT files.path"):

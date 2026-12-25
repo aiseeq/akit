@@ -29,6 +29,7 @@ func TestTextAround(t *testing.T) {
 		{"a pattern over two lines", "", "aaa foo\nbar bbb", `foo\nbar`, 2, "(+2)…a foo ⏎ bar b…(+2)"},
 		{"from who into the text", "Bash", "git status --short", `^bash git`, 4, "git sta…(+11)"},
 		{"in who only", "Bash", "0123456789012345", "bash", 4, "0123456789…(+6)"},
+		{"in who and the space after it", "Bash", "0123456789012345", "bash ", 4, "0123456789…(+6)"},
 		{"in who and in the text", "Bash", "0123456789 bash 0", "bash", 2, "(+9)…9 bash 0"},
 	} {
 		if got := textAround(c.who, c.text, regexp.MustCompile("(?i)"+c.grep), c.n, 10); got != c.want {
@@ -95,9 +96,10 @@ func TestDBAround(t *testing.T) {
 		{[]string{"--all", "--role", "all"}, []string{one, two, three, four}, nil},
 		{[]string{"7a7a7a7a", "--raw", "tool_use"}, []string{two}, []string{one}},
 		{[]string{"7a7a7a7a", "-C", "1", "--width", "10"}, []string{neighbour, one, two}, nil},
+		{[]string{"7a7a7a7a", "--role", "all", "--max", "3"}, []string{two, three, four, "1 earlier not shown"}, []string{one}},
 		{[]string{"7a7a7a7a", "--role", "all", "--max", "1"}, []string{four, "3 earlier not shown"}, []string{one, two, three}},
 	} {
-		args := append(slices.Clone(c.args), "--grep", "игла (раз|два|три|четыре)", "--around", "5")
+		args := append(slices.Clone(c.args), "--grep", "Игла (раз|два|три|четыре)", "--around", "5")
 		code, out, errOut := runTL(t, e, args...)
 		if code != 0 {
 			t.Errorf("%q: exit %d: %s", args, code, errOut)
@@ -136,6 +138,19 @@ func TestDBAroundRecordLoadedTwice(t *testing.T) {
 	code, out, errOut := runTL(t, e, "7a7a7a7a", "--grep", "needle", "--around", "3")
 	if want := "7a7a7a7a:1 user (+8)…rt needle"; code != 0 || strings.Count(out, want) != 2 {
 		t.Errorf("exit %d, want %q twice in\n%s%s", code, want, out, errOut)
+	}
+}
+
+// An event whose row the second read does not give is an error, not an event without a text.
+func TestDBAroundTextGone(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	ch := newFakeCH(t, paths, nil)
+	ch.gone = true
+	e.serve(t, ch)
+	code, out, errOut := runTL(t, e, "--all", "--role", "all", "--grep", ".", "--around", "3")
+	if code == 0 || out != "" || !strings.Contains(errOut, "is gone between two reads") {
+		t.Errorf("exit %d: %s%s", code, shortOutput(out), errOut)
 	}
 }
 

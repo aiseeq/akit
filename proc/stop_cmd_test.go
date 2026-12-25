@@ -214,15 +214,17 @@ func TestSignalCmdAndStopCmdRejectUnsafeAndForeignPIDs(t *testing.T) {
 func TestValidateLinuxCmdChildRequiresCurrentProcessAsParent(t *testing.T) {
 	root := t.TempDir()
 	fakeStat(t, root, 1, 0, "init", "S")
-	fakeStat(t, root, 20, os.Getpid(), "owned-child", "S")
-	fakeStat(t, root, 21, 19, "foreign-process", "S")
+	// Beyond the largest pid_max: in a PID namespace of its own the test or its parent may well have number 20.
+	const child, foreign = 1<<22 + 20, 1<<22 + 21
+	fakeStat(t, root, child, os.Getpid(), "owned-child", "S")
+	fakeStat(t, root, foreign, 19, "foreign-process", "S")
 	oldRoot := cmdProcRoot
 	cmdProcRoot = root
 	t.Cleanup(func() { cmdProcRoot = oldRoot })
-	if err := validateLinuxCmdChild(20); err != nil {
+	if err := validateLinuxCmdChild(child); err != nil {
 		t.Fatalf("direct child validation = %v", err)
 	}
-	if err := validateLinuxCmdChild(21); err == nil {
+	if err := validateLinuxCmdChild(foreign); err == nil {
 		t.Fatal("accepted positive PID whose PPID is not this process")
 	}
 }

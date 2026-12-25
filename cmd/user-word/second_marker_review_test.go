@@ -83,3 +83,15 @@ func TestBriefSecondAnswerOfAnotherSpeaker(t *testing.T) {
 		mustHave(t, tc.brief, out, tc.want)
 	}
 }
+
+// The digits around the colon of a tl reference are not the time of the marker.
+func TestBriefReferenceIsNotTheMarkerTime(t *testing.T) {
+	e := testEnv(t)
+	writeTranscript(t, e.home, "-home-rt", "2a2b3c44-0000",
+		human("2026-10-31T10:00:00Z", "первое"), human("2026-10-31T15:00:00Z", "оставь общий кэш"))
+	code, out := briefRun(t, e, writeBrief(t, t.TempDir(), "Слова пользователя 31.10 (tl 1a2b3c4:39): «оставь общий кэш»; пользователя 31.10 (tl 2a2b3c44:2): «оставь общий кэш».\n"), "--until", "2026-11-01 10:00")
+	mustHave(t, "ссылка", out, " 0 not found")
+	if code != 0 {
+		t.Errorf("код %d:\n%s", code, out)
+	}
+}

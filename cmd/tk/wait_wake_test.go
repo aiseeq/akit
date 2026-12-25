@@ -607,6 +607,102 @@ func TestWaitReferenceMustCloseAfterWaitJournalEntry(t *testing.T) {
 	}
 }
 
+// set --prio renames a ticket, and a wait goes on naming its earlier file.
+func TestAWaitFindsARenamedTicketByItsEarlierID(t *testing.T) {
+	const closed = "# named\n\nСтатус: готово\n\n## Журнал\n- 2026-11-10 10:00 переименован — tester: 20261101-1000-MED-DO-named.md → 20261101-1000-HIGH-DO-named.md\n- 2026-11-18 10:00 готово — checker: закрыт\n"
+	for _, place := range []string{"git/p1/docs/tasks-archive", "git/p2/docs/tasks", "git/p2/docs/tasks-archive"} {
+		q := newUnblockQueue(t)
+		dir := filepath.Join(q.home, place)
+		docsFolderDirs(t, dir)
+		writeRunMainTask(t, dir, "20261101-1000-HIGH-DO-named.md", closed)
+		project := strings.Split(place, "/docs")[0]
+		until := "2099-01-01 10:00: " + project + "/20261101-1000-MED-DO-named"
+		q.waiting("waiter", until)
+		if !q.wakes("waiter") {
+			t.Errorf("%s: the closed ticket was not found", place)
+		}
+	}
+}
+
+// The text given to a ticket may have a journal of its own. tk writes to the last one, and reads what it wrote.
+func TestRecordsOfASecondJournalAreRead(t *testing.T) {
+	const first = "\n\n## Журнал\n- 2026-11-01 10:00 открыт — tester\n"
+	q := newUnblockQueue(t)
+	q.ticket(q.dir, "named-one", "в работе")
+	q.waiting("waiter", "2099-01-01 10:00: named-one")
+	for _, slug := range []string{"named-one", "waiter"} {
+		found, err := find(q.dir, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := strings.Replace(found.body, "\n\n## Приёмка", first+"\n## Приёмка", 1)
+		if strings.Count(body, "## Журнал") != 2 {
+			t.Fatalf("no second journal in %q", body)
+		}
+		if err := os.WriteFile(found.path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q.done("named-one")
+	if !q.wakes("waiter") {
+		t.Error("the closed ticket does not wake the wait")
+	}
+	found, err := find(q.dir, "waiter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp := lastChangeStamp(found.body); stamp == "2026-11-01 10:00" || stamp == "" {
+		t.Errorf("the last change is %q, of the first journal", stamp)
+	}
+	if _, closed := waitAndCloseStamps("## Журнал\n- 2026-11-01 10:00 готово — tester: done\n\n## Журнал\n- 2026-11-02 10:00 note — tester: later\n"); closed != "2026-11-01 10:00" {
+		t.Errorf("the close is %q, not that of the first journal", closed)
+	}
+}
+
+// Another ticket with the slug of the waiting one is not that ticket.
+func TestAnEarlierTicketWithTheSameSlugIsNotTheWaitingOne(t *testing.T) {
+	for _, tc := range []struct {
+		place, status, also string
+		wakes               bool
+	}{
+		{"docs/tasks", "в работе", " and blk-x", false},
+		{"docs/tasks-archive", "готово", "", true},
+	} {
+		q := newUnblockQueue(t)
+		dir := filepath.Join(q.home, "git", "p1", tc.place)
+		docsFolderDirs(t, dir)
+		body := "# me too\n\nСтатус: " + tc.status + "\n\n## Журнал\n- 2026-01-01 10:00 открыт — tester\n"
+		if tc.wakes {
+			body += "- 2026-01-02 10:00 готово — tester: done\n"
+		}
+		writeRunMainTask(t, dir, "20250901-1000-MED-me-too.md", body)
+		q.ticket(q.dir, "blk-x", "в работе")
+		q.waiting("me-too", "2099-01-01 10:00: after 20250901-1000-MED-me-too"+tc.also)
+		q.done("blk-x")
+		if woke := q.wakes("me-too"); woke != tc.wakes {
+			t.Errorf("the earlier ticket is %s: woke %v", tc.status, woke)
+		}
+	}
+}
+
+// A merge may leave a ticket under two priorities: a full id is of the file it names.
+func TestAFullIDFindsItsFileBesideARenamedOne(t *testing.T) {
+	for _, project := range []string{"git/p1", "git/p2"} {
+		for _, renamed := range []string{"", "- 2026-01-01 10:01 переименован — tester: 20260101-1000-MED-twin-one.md → 20260101-1000-HIGH-twin-one.md\n"} {
+			q := newUnblockQueue(t)
+			dir := filepath.Join(q.home, project, "docs", "tasks")
+			writeRunMainTask(t, dir, "20260101-1000-MED-twin-one.md", "# twin\n\nСтатус: готово\n\n## Журнал\n- 2026-01-02 10:00 готово — tester: done\n")
+			writeRunMainTask(t, dir, "20260101-1000-HIGH-twin-one.md", "# twin\n\nСтатус: в работе\n\n## Журнал\n- 2026-01-01 10:00 открыт — tester\n"+renamed)
+			for prio, wakes := range map[string]bool{"MED": true, "HIGH": false} {
+				q.waiting("waiter", "2099-01-01 10:00: "+project+"/20260101-1000-"+prio+"-twin-one")
+				if woke := q.wakes("waiter"); woke != wakes {
+					t.Errorf("%s, %s, renamed %q: woke %v", project, prio, renamed, woke)
+				}
+			}
+		}
+	}
+}
+
 func TestWaitReferenceLookupErrorsAreReturned(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

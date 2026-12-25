@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/taskstate"
@@ -94,7 +95,7 @@ Mode order: quiet overrides rush; half has no effect on the work trees in rush; 
 checks apply to all projects. Half changes the CPU threshold only; quiet makes the machine busy regardless
 of its measurements.
 
-Exit: 0 free, 1 busy, 2 usage error or a failed reading. Setting either mode exits 0.
+Exit: 0 free, 1 busy, 2 usage error, a failed reading or an answer not written. Setting either mode exits 0.
 `
 
 const (
@@ -133,24 +134,26 @@ var machineHelp = func() clihelp.Help {
 // errUnknownFlag — флаг, которого нет в set.
 var errUnknownFlag = errors.New("unknown flag")
 
-func main() {
+func main() { cliout.Run("busy", exitUsage, program) }
+
+func program(stdout io.Writer) int {
 	opts, err := parseArgsWithCleanup(os.Args[1:], time.Now(), os.Stderr)
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "busy: write help: %v\n", err)
-			os.Exit(exitUsage)
+			return exitUsage
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "busy: %v\n(busy -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(context.Background(), opts, os.Stdout, os.Stderr))
+	return run(context.Background(), opts, stdout, os.Stderr)
 }
 
 func parseArgsWithCleanup(args []string, now time.Time, stderr io.Writer) (options, error) {

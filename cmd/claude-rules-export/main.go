@@ -13,6 +13,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `claude-rules-export — Claude Code rules and skills exported for colleagues, checked for private data.
@@ -64,22 +66,24 @@ var errHelp = errors.New("help")
 // errDirty — в собранной выгрузке личные данные, в OUT_DIR она не попала: подробности уже напечатаны.
 var errDirty = errors.New("export is not clean")
 
-func main() {
+func main() { cliout.Run("claude-rules-export", exitUsage, program) }
+
+func program(stdout io.Writer) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "claude-rules-export: %v\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	opts, err := parseArgs(os.Args[1:], home)
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "claude-rules-export: %v\n(claude-rules-export -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(opts, os.Stdout, os.Stderr))
+	return run(opts, stdout, os.Stderr)
 }
 
 func parseArgs(args []string, home string) (options, error) {

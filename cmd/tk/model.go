@@ -97,7 +97,7 @@ func writeModelGrant(root string, o options) (record, ref string, err error) {
 		return journal(setModelGrant(t.body, grant), record), nil
 	})
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", declinedError(fmt.Sprintf("task %q not found in %s", o.id, dir))
+		return "", "", declinedError(fmt.Sprintf("task %q not found in %s%s", o.id, dir, elsewhereHint(root, o.id)))
 	}
 	return record, ref, err
 }
@@ -122,6 +122,9 @@ func modelRecord(grant modelgrant.Grant, word userWord) string {
 	source := "реплика пользователя"
 	if word.ask {
 		source = "ответ пользователя в окне вопроса (ответ ← вопрос)"
+	}
+	if word.pasted {
+		source += "; строки с " + strings.TrimSpace(pastedLine) + " вставлены, их автор не установлен,"
 	}
 	text := fmt.Sprintf("%s — tl %s\n%s %s:\n%s", name, word.ref, source, word.at.Local().Format(journalStampLayout), word.text)
 	if word.before != "" {
@@ -155,6 +158,7 @@ type userWord struct {
 	ref       string // the full session id and the line
 	at        time.Time
 	ask       bool     // an answer in a question window; text has the questions too
+	pasted    bool     // a part of text was pasted; its lines begin with pastedLine
 	text      string   // this and the words of the agent are ready for the journal, the secrets hidden
 	questions []string // of the agent's message, above before
 	before    string   // the end of the agent's message the line answered
@@ -173,59 +177,67 @@ func findUserWord(home, ref string) (userWord, error) {
 	refuse := func(whose string) (userWord, error) {
 		return userWord{}, declinedError(fmt.Sprintf("--word %s: %s; a grant needs the user's own line", ref, whose))
 	}
-	id, alien := sessionTranscript(source.Path, roots.Claude)
+	id, alien := transcript.UserSession(source.Path, roots.Claude)
 	if alien != "" {
 		return refuse(alien)
 	}
 	if len(events) == 0 {
 		return refuse(fmt.Sprintf("no words at line %d", line))
 	}
-	var ev *transcript.Event
-	for i := range events {
-		if slices.Contains(transcript.UserWordRoles, events[i].Role) && !events[i].Sidechain {
-			ev = &events[i]
-			break
-		}
-	}
+	ev, whose := transcript.UserEvent(events)
 	if ev == nil {
-		return refuse(whoseWords(&events[0]))
+		return refuse(whose)
 	}
-	word := userWord{ref: fmt.Sprintf("%s:%d", id, line), at: ev.Time, ask: ev.Role == transcript.Ask, text: journalText(ev.Shown())}
+	word := userWord{ref: fmt.Sprintf("%s:%d", id, line), at: ev.Time, ask: ev.Role == transcript.Ask}
+	word.text, word.pasted = markPasted(journalText(ev.Shown()))
+	said := ev.Text
+	if word.ask {
+		said = ev.Answer
+	}
+	if nothingTyped(said) {
+		return refuse("nothing but text the user pasted, its author is unknown")
+	}
 	if !word.ask {
 		word.questions, word.before, err = agentBefore(source.Path, line)
 	}
 	return word, err
 }
 
-// sessionTranscript gives the id of a Claude Code session with a user at it, or says what the file is instead.
-func sessionTranscript(path, projects string) (id, alien string) {
-	if transcript.IsRollout(path) {
-		return "", "a Codex transcript, where the session that started it speaks as the user"
+// pastedLine begins every line of pasted text in the journal: no words in the paste can pass for typed ones.
+const pastedLine = "[вставка] "
+
+// markPasted puts pastedLine in place of the tags of the pastes in text, if it has any.
+func markPasted(text string) (marked string, pasted bool) {
+	var blocks []string
+	for _, part := range transcript.SplitPasted(text) {
+		block := part.Text
+		if part.Pasted {
+			pasted = true
+			block = pastedLine + strings.ReplaceAll(strings.Trim(block, "\n"), "\n", "\n"+pastedLine)
+		}
+		blocks = append(blocks, block)
 	}
-	if transcript.SubAgentID(path) != "" {
-		return "", "a transcript of a sub-agent, where its parent speaks as the user"
+	if !pasted {
+		return text, false
 	}
-	id = transcript.FindSessionID(filepath.Base(path))
-	if id == "" || filepath.Clean(path) != filepath.Join(projects, filepath.Base(filepath.Dir(path)), id+".jsonl") {
-		return "", "the file is not a session transcript of " + projects
+	blocks = slices.DeleteFunc(blocks, func(block string) bool { return strings.TrimSpace(block) == "" })
+	for i := range blocks {
+		blocks[i] = strings.Trim(blocks[i], "\n")
 	}
-	return id, ""
+	return strings.Join(blocks, "\n"), true
 }
 
-func whoseWords(ev *transcript.Event) string {
-	switch {
-	case ev.Sidechain:
-		return "a line of a sub-agent"
-	case ev.Role == transcript.Agent, ev.Role == transcript.Think:
-		return "the words of the agent"
-	case ev.Role == transcript.Peer:
-		return fmt.Sprintf("a letter of the session %q", ev.Who)
-	case ev.Role == transcript.Cmd:
-		return "a call of " + ev.Who
-	case ev.Role == transcript.Out:
-		return "the output of " + ev.Who
+// nothingTyped tells whether the message is a paste alone, the quotes the user put around it aside.
+func nothingTyped(text string) bool {
+	pasted := false
+	for _, part := range transcript.SplitPasted(text) {
+		if part.Pasted {
+			pasted = true
+		} else if strings.TrimFunc(part.Text, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Quotation_Mark, r) || r == '`' }) != "" {
+			return false
+		}
 	}
-	return fmt.Sprintf("a record of the program (%s %s)", ev.Role, ev.Who)
+	return pasted
 }
 
 // agentBefore gives the end of the agent's last message above the line, unless the user has spoken in between.

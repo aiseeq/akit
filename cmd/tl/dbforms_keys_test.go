@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/needles"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -134,8 +135,8 @@ func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
 					t.Errorf("%U: piece %q, lowerUTF8 of its form %U is %q", r, p, f, form)
 				}
 			}
-			if !hasFolded([]byte(string(f)), string(r)) {
-				t.Errorf("%U: the bad-line prefilter loses its form %U", r, f)
+			if needles.Fold(f) != needles.Fold(r) {
+				t.Errorf("%U: its form %U has another key", r, f)
 			}
 			if f = unicode.SimpleFold(f); f == r {
 				break
@@ -376,7 +377,7 @@ func worktimeKeyFile(t *testing.T, dir string, n int) (matches int32) {
 		if err != nil {
 			t.Fatalf("key %q: %v", key, err)
 		}
-		cond, params, err := worktimeCondition(key)
+		cond, params, err := grepCondition(worktimePattern(key))
 		if err != nil {
 			t.Fatal(err)
 		}

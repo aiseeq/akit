@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -59,14 +60,47 @@ func maskJSONLine(line string) (string, error) {
 
 func decodeJSONString(token string) (string, error) {
 	content := token[1 : len(token)-1]
-	if !strings.Contains(content, `\`) && utf8.ValidString(content) {
-		return content, nil
+	if utf8.ValidString(content) {
+		if !strings.Contains(content, `\`) {
+			return content, nil
+		}
+		// The codes of surrogates start with D: encoding/json joins them.
+		if !strings.Contains(content, `\ud`) && !strings.Contains(content, `\uD`) {
+			return unescapeJSON(content)
+		}
 	}
 	var decoded string
 	if err := json.Unmarshal([]byte(token), &decoded); err != nil {
 		return "", fmt.Errorf("decode JSON string: %w", err)
 	}
 	return decoded, nil
+}
+
+// unescapeJSON decodes the content of a string of a valid line, without surrogates.
+func unescapeJSON(content string) (string, error) {
+	out := make([]byte, 0, len(content))
+	for {
+		at := strings.IndexByte(content, '\\')
+		if at < 0 {
+			return string(append(out, content...)), nil
+		}
+		out = append(out, content[:at]...)
+		c := content[at+1]
+		content = content[at+2:]
+		if c == 'u' {
+			r, err := strconv.ParseUint(content[:4], 16, 16)
+			if err != nil {
+				return "", fmt.Errorf("decode JSON string: %w", err)
+			}
+			out = utf8.AppendRune(out, rune(r))
+			content = content[4:]
+			continue
+		}
+		if i := strings.IndexByte("bfnrt", c); i >= 0 {
+			c = "\b\f\n\r\t"[i]
+		}
+		out = append(out, c)
+	}
 }
 
 func maskJSONValue(line string, value jsonScalarSpan) (string, bool, error) {
@@ -88,6 +122,13 @@ func maskJSONValue(line string, value jsonScalarSpan) (string, bool, error) {
 		masked, _ = hide(decoded)
 	}
 	if value.keyStart >= 0 {
+		if masked == decoded && value.keyEnd+1 == value.start && canonicalJSON(line[value.keyStart:value.keyEnd]) && canonicalJSON(token) {
+			// The line itself holds the pair maskJSONContext would encode.
+			pair := line[value.keyStart:value.end]
+			if hidden, _ := hide(pair); hidden == pair {
+				return masked, false, nil
+			}
+		}
 		key, err := decodeJSONString(line[value.keyStart:value.keyEnd])
 		if err != nil {
 			return "", false, err
@@ -98,6 +139,23 @@ func maskJSONValue(line string, value jsonScalarSpan) (string, bool, error) {
 		}
 	}
 	return masked, masked != decoded, nil
+}
+
+// canonicalJSON tells that json.Marshal writes the decoded token as it stands; for an unusual escape it may say no.
+// The token comes from a valid line.
+func canonicalJSON(token string) bool {
+	for i := 0; i < len(token); i++ {
+		switch token[i] {
+		case '<', '>', '&', 0xE2: // Marshal escapes them; 0xE2 starts U+2028 and U+2029
+			return false
+		case '\\':
+			i++
+			if strings.IndexByte(`"\bfnrt`, token[i]) < 0 {
+				return false
+			}
+		}
+	}
+	return utf8.ValidString(token)
 }
 
 // maskJSONContext masks a value by its key the way the ordinary output sees a JSON pair: the key and the value
@@ -166,24 +224,21 @@ func (p *jsonScalarParser) space() {
 
 func (p *jsonScalarParser) stringToken() (int, int, error) {
 	start := p.i
-	p.i++
-	escaped := false
-	for p.i < len(p.s) {
-		c := p.s[p.i]
-		p.i++
-		if escaped {
-			escaped = false
-			continue
+	for p.i++; ; {
+		quote := strings.IndexByte(p.s[p.i:], '"')
+		if quote < 0 {
+			return 0, 0, errors.New("unterminated JSON string")
 		}
-		if c == '\\' {
-			escaped = true
-			continue
+		quote += p.i
+		p.i = quote + 1
+		slashes := 0
+		for p.s[quote-1-slashes] == '\\' { // the opening quote stops it
+			slashes++
 		}
-		if c == '"' {
+		if slashes%2 == 0 {
 			return start, p.i, nil
 		}
 	}
-	return 0, 0, errors.New("unterminated JSON string")
 }
 
 func (p *jsonScalarParser) value(keyStart, keyEnd int) error {

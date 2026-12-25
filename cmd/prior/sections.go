@@ -116,15 +116,12 @@ func mechanisms(w io.Writer, q query, s paths) {
 }
 
 func readMechanismCards(w io.Writer, files []string, q query) []*card {
-	lock, err := lockMechanismCache()
+	unlock, err := lockCache("mechanisms.lock")
 	if err != nil {
 		logCacheError(err)
 		return readMechanismCardsFromFiles(w, files, q)
 	}
-	defer func() {
-		logCacheError(syscall.Flock(int(lock.Fd()), syscall.LOCK_UN))
-		logCacheError(lock.Close())
-	}()
+	defer unlock()
 
 	cache := loadMechanismCache()
 	updated := false
@@ -141,11 +138,11 @@ func readMechanismCards(w io.Writer, files []string, q query) []*card {
 		}
 		cached := cache.Files[f]
 		data := cached.Data
-		if !mechanismFingerprintMatches(info, cached.Fingerprint) {
+		if stamp, ok := stampOf(info); !ok || stamp != cached.Fingerprint {
 			data, err = readFileRaw(f)
 			updated = true
-			if err == nil && info.Mode().IsRegular() {
-				active[f] = mechanismCached{Fingerprint: instructionFingerprint(info), Data: bytes.Clone(data)}
+			if err == nil && ok {
+				active[f] = mechanismCached{Fingerprint: stamp, Data: bytes.Clone(data)}
 			}
 		} else {
 			active[f] = cached
@@ -181,50 +178,8 @@ type mechanismCache struct {
 }
 
 type mechanismCached struct {
-	Fingerprint instructionCached `json:"fingerprint"`
-	Data        []byte            `json:"data"`
-}
-
-func mechanismFingerprintMatches(info os.FileInfo, cached instructionCached) bool {
-	if info == nil || !info.Mode().IsRegular() {
-		return false
-	}
-	device, inode, identityOK := fileIdentity(info)
-	stat, statOK := info.Sys().(*syscall.Stat_t)
-	if !identityOK || !statOK {
-		return false
-	}
-	changeTime := stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
-	return cached.Size == info.Size() && cached.ModTime == info.ModTime().UnixNano() &&
-		cached.ChangeTime == changeTime && cached.Device == device && cached.Inode == inode
-}
-
-func instructionFingerprint(info os.FileInfo) instructionCached {
-	device, inode, _ := fileIdentity(info)
-	stat, _ := info.Sys().(*syscall.Stat_t)
-	changeTime := int64(0)
-	if stat != nil {
-		changeTime = stat.Ctim.Sec*1e9 + stat.Ctim.Nsec
-	}
-	return instructionCached{Size: info.Size(), ModTime: info.ModTime().UnixNano(), ChangeTime: changeTime, Device: device, Inode: inode}
-}
-
-func lockMechanismCache() (*os.File, error) {
-	path := cachePath("mechanisms.lock")
-	if path == "" {
-		return nil, errors.New("mechanism cache path is empty")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
-		return nil, fmt.Errorf("create mechanism cache directory: %w", err)
-	}
-	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open mechanism cache lock: %w", err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock mechanism cache: %w", err), lock.Close())
-	}
-	return lock, nil
+	Fingerprint fileStamp `json:"fingerprint"`
+	Data        []byte    `json:"data"`
 }
 
 func loadMechanismCache() mechanismCache {

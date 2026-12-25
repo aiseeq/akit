@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/needles"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -45,9 +45,9 @@ type result struct {
 
 // filter — отбор событий одного файла: роль, время, поиск и окрестность найденного.
 type filter struct {
-	opts    options
-	rawRE   *regexp.Regexp
-	needles [][]string // обязательные условия: внутри условие — варианты, условия выполняются все
+	opts  options
+	rawRE *regexp.Regexp
+	texts [][]string // --grep: what every match has (needles.Required)
 }
 
 func newFilter(opts options) (*filter, error) {
@@ -62,329 +62,34 @@ func newFilter(opts options) (*filter, error) {
 	if opts.grep == "" {
 		return f, nil
 	}
-	_, err := regexp.Compile("(?i)" + opts.grep)
+	parsed, err := syntax.Parse("(?i)"+opts.grep, syntax.Perl)
 	if err != nil {
 		return nil, fmt.Errorf("--grep: %w", err)
 	}
-	// Отсев возможен только по фрагменту, который после сборки события остаётся в исходном JSON подряд.
-	if parsed, err := syntax.Parse(opts.grep, syntax.Perl); err == nil && opts.context == 0 {
-		for _, group := range requiredLiterals(parsed) {
-			if !syntheticCondition(group) {
-				f.needles = append(f.needles, group)
-			}
-		}
+	if opts.context == 0 {
+		f.texts = needles.Required(parsed, utf8.RuneCountInString)
 	}
 	return f, nil
 }
 
-// Такие слова могут появиться в событии без соответствующего фрагмента исходной строки.
-func syntheticCondition(group []string) bool {
-	return syntheticWords(group) || slices.ContainsFunc(group, hasNumber)
-}
-
-// syntheticWords — вариант условия входит в текст, который составляет разбор.
-func syntheticWords(group []string) bool {
-	synthetic := []byte(transcript.SyntheticText())
-	return slices.ContainsFunc(group, func(needle string) bool { return hasFolded(synthetic, needle) })
-}
-
-func hasNumber(needle string) bool { return strings.IndexFunc(needle, unicode.IsNumber) >= 0 }
-
-// keepsBad tells whether a read with this filter parses a line that is not JSON: the prefilter of --grep and
-// --raw passes it.
+// keepsBad tells whether a line that is not JSON may hold what --grep and --raw look for. It has no event to match
+// --grep with, so the words of the texts of a match are searched in it one by one: the punctuation between them may be
+// escaped there or come from the event.
 func (f *filter) keepsBad(raw []byte) bool {
 	if f.rawRE != nil && !f.rawRE.Match(raw) {
 		return false
 	}
-	for _, alternatives := range f.needles {
-		if !slices.ContainsFunc(alternatives, func(needle string) bool { return hasFolded(raw, needle) }) {
-			return false
-		}
-	}
-	return true
-}
-
-// requiredLiterals — обязательные условия совпадения: выполняются все, внутри условия — варианты.
-func requiredLiterals(re *syntax.Regexp) [][]string {
-	switch re.Op {
-	case syntax.OpLiteral:
-		return literalConditions(re.Rune)
-	case syntax.OpCharClass:
-		return classConditions(re.Rune)
-	case syntax.OpCapture, syntax.OpPlus:
-		return requiredLiterals(re.Sub[0])
-	case syntax.OpRepeat:
-		if re.Min > 0 {
-			return requiredLiterals(re.Sub[0])
-		}
-		return nil
-	case syntax.OpConcat:
-		var out [][]string
-		for _, sub := range re.Sub {
-			out = append(out, requiredLiterals(sub)...)
-		}
-		return out
-	case syntax.OpAlternate:
-		return alternateConditions(re.Sub)
-	}
-	return nil
-}
-
-func literalConditions(runes []rune) [][]string {
-	var out [][]string
-	var run []rune
-	flush := func() {
-		if len(run) > 0 {
-			out = append(out, []string{string(run)})
-			run = nil
-		}
-	}
-	for _, r := range runes {
-		if !safeLiteralRune(r) {
-			flush()
-		} else {
-			run = append(run, r)
-		}
-	}
-	flush()
-	return out
-}
-
-// Буквы и цифры не пересекают границы полей и вставленной обвязки; JSON с Unicode-экранированием
-// и строки с вырезанными напоминаниями проверяются отдельно до отсева.
-func safeLiteralRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
-}
-
-func classConditions(runes []rune) [][]string {
-	var choices []string
-	for i := 0; i+1 < len(runes); i += 2 {
-		lo, hi := runes[i], runes[i+1]
-		// Большие классы оставляем без отсева: проверка каждого варианта
-		// дороже, чем разбор небольшого числа лишних строк.
-		if hi-lo >= 4 || len(choices)+int(hi-lo)+1 > 4 {
-			return nil
-		}
-		for r := lo; r <= hi; r++ {
-			if !safeLiteralRune(r) {
-				return nil
-			}
-			choices = append(choices, string(r))
-		}
-	}
-	if len(choices) == 0 {
-		return nil
-	}
-	return [][]string{choices}
-}
-
-func alternateConditions(subs []*syntax.Regexp) [][]string {
-	var choices []string
-	for _, sub := range subs {
-		groups := requiredLiterals(sub)
-		if len(groups) == 0 {
-			return nil
-		}
-		best := groups[0]
-		for _, group := range groups[1:] {
-			if len(group[0]) > len(best[0]) {
-				best = group
+	line, synthetic := strings.Map(needles.Fold, string(raw)), strings.Map(needles.Fold, transcript.SyntheticText())
+	holds := func(text string) bool {
+		for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
+			// a number may be rounded in the event, and the words of an event itself are not in the line
+			if !strings.Contains(line, word) && !strings.Contains(synthetic, word) && strings.IndexFunc(word, unicode.IsNumber) < 0 {
+				return false
 			}
 		}
-		choices = append(choices, best...)
-	}
-	return [][]string{choices}
-}
-
-// hasFolded ищет pattern в raw с простой свёрткой Unicode, как (?i) в regexp, без свёрнутой копии строки.
-func hasFolded(raw []byte, pattern string) bool {
-	want := []rune(pattern)
-	if len(want) == 0 {
 		return true
 	}
-	if isASCII(want) {
-		if hasFoldedASCII(raw, want) {
-			return true
-		}
-		// ASCII-шаблон совпадает и с не-ASCII вариантами свёртки (ſ для s, знак Кельвина для k) — только они
-		// требуют общего пути.
-		if !hasNonASCIIFoldVariant(raw, want) {
-			return false
-		}
-	}
-	starts := newFoldStarts(want[0])
-	for offset := 0; offset < len(raw); {
-		pos, size := starts.next(raw, offset)
-		if pos == len(raw) {
-			return false
-		}
-		if matchFoldedAt(raw[pos:], want) {
-			return true
-		}
-		offset = pos + size
-	}
-	return false
-}
-
-func isASCII(runes []rune) bool {
-	for _, r := range runes {
-		if r > unicode.MaxASCII {
-			return false
-		}
-	}
-	return true
-}
-
-// foldStart — один вариант свёртки первой руны шаблона и его ближайшая позиция в строке.
-type foldStart struct {
-	bytes [utf8.UTFMax]byte
-	size  int
-	pos   int
-}
-
-// foldStarts — варианты свёртки первой руны; позиция варианта пересчитывается, только когда поиск ушёл за неё,
-// поэтому редкий вариант не пробегает строку на каждом кандидате.
-type foldStarts struct {
-	list [8]foldStart
-	n    int
-}
-
-func newFoldStarts(first rune) *foldStarts {
-	s := &foldStarts{}
-	s.add(first)
-	for r := unicode.SimpleFold(first); r != first; r = unicode.SimpleFold(r) {
-		s.add(r)
-	}
-	return s
-}
-
-func (s *foldStarts) add(r rune) {
-	var buf [utf8.UTFMax]byte
-	n := utf8.EncodeRune(buf[:], r)
-	for i := 0; i < s.n; i++ {
-		if s.list[i].size == n && bytes.Equal(s.list[i].bytes[:n], buf[:n]) {
-			return
-		}
-	}
-	if s.n < len(s.list) {
-		s.list[s.n] = foldStart{bytes: buf, size: n, pos: -1}
-		s.n++
-	}
-}
-
-// next — ближайшая с offset позиция любого варианта и его длина в байтах; len(raw), если вариантов дальше нет.
-func (s *foldStarts) next(raw []byte, offset int) (int, int) {
-	pos, size := len(raw), 0
-	for i := 0; i < s.n; i++ {
-		c := &s.list[i]
-		if c.pos < offset {
-			c.pos = indexFrom(raw, offset, c.bytes[:c.size])
-		}
-		if c.pos < pos {
-			pos, size = c.pos, c.size
-		}
-	}
-	return pos, size
-}
-
-func indexFrom(raw []byte, offset int, needle []byte) int {
-	var at int
-	if len(needle) == 1 {
-		at = bytes.IndexByte(raw[offset:], needle[0])
-	} else {
-		at = bytes.Index(raw[offset:], needle)
-	}
-	if at < 0 {
-		return len(raw)
-	}
-	return offset + at
-}
-
-func matchFoldedAt(raw []byte, want []rune) bool {
-	j := 0
-	for _, w := range want {
-		if j >= len(raw) {
-			return false
-		}
-		got, n := utf8.DecodeRune(raw[j:])
-		if !simpleFoldEqual(got, w) {
-			return false
-		}
-		j += n
-	}
-	return true
-}
-
-func hasFoldedASCII(raw []byte, pattern []rune) bool {
-	if len(pattern) == 1 {
-		b := foldASCII(byte(pattern[0]))
-		return bytes.IndexByte(raw, b) >= 0 || b >= 'a' && b <= 'z' && bytes.IndexByte(raw, b-('a'-'A')) >= 0
-	}
-	first := foldASCII(byte(pattern[0]))
-	starts := [2]byte{first, first}
-	if first >= 'a' && first <= 'z' {
-		starts[1] = first - ('a' - 'A')
-	}
-	for _, b := range starts {
-		for offset := 0; offset+len(pattern) <= len(raw); {
-			at := bytes.IndexByte(raw[offset:], b)
-			if at < 0 {
-				break
-			}
-			at += offset
-			if at+len(pattern) > len(raw) {
-				break
-			}
-			i := 1
-			for i < len(pattern) && foldASCII(raw[at+i]) == foldASCII(byte(pattern[i])) {
-				i++
-			}
-			if i == len(pattern) {
-				return true
-			}
-			offset = at + 1
-		}
-	}
-
-	return false
-}
-
-func foldASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
-
-func hasNonASCIIFoldVariant(raw []byte, pattern []rune) bool {
-	for _, r := range pattern {
-		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
-			if folded <= unicode.MaxASCII {
-				continue
-			}
-			var encoded [utf8.UTFMax]byte
-			n := utf8.EncodeRune(encoded[:], folded)
-			if bytes.Contains(raw, encoded[:n]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func simpleFoldEqual(a, b rune) bool {
-	if a == b {
-		return true
-	}
-	if unicode.ToLower(a) == unicode.ToLower(b) {
-		return true
-	}
-	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
-		if r == b {
-			return true
-		}
-	}
-	return false
+	return !slices.ContainsFunc(f.texts, func(group []string) bool { return !slices.ContainsFunc(group, holds) })
 }
 
 func (f *filter) inWindow(ev transcript.Event) bool {
@@ -416,6 +121,18 @@ func (s rawSummary) notes() string {
 		roles[i] = string(role)
 	}
 	return fmt.Sprintf("; %d line(s) matched --raw only in hidden roles (%s): --role all", s.hidden, strings.Join(roles, ", "))
+}
+
+// problem is the part of the summary line about a count that failed.
+func (s rawSummary) problem() string {
+	if s.err == nil {
+		return ""
+	}
+	problem := s.err.Error()
+	if len(problem) > 120 {
+		problem = problem[:117] + "..."
+	}
+	return "; raw summary unavailable: " + problem
 }
 
 // contextWindow marks events within n positions of any match in the already-filtered file order.
@@ -489,14 +206,7 @@ func (f *filter) waitRowsInWindow(rows []waitSample) []waitSample {
 
 // problems — что не прочиталось, для итоговой строки: события оттуда в ответ не вошли.
 func (res result) problems() string {
-	var s string
-	if res.raw.err != nil {
-		problem := res.raw.err.Error()
-		if len(problem) > 120 {
-			problem = problem[:117] + "..."
-		}
-		s += fmt.Sprintf("; raw summary unavailable: %s", problem)
-	}
+	s := res.raw.problem()
 	if res.bad > 0 {
 		s += fmt.Sprintf("; %d unparsable line(s) skipped, first: %v", res.bad, res.firstBad)
 	}

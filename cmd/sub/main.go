@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/aiseeq/akit/v2/clihelp"
 	"github.com/aiseeq/akit/v2/edit"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `sub — exact-text replace with an expected match count; all or nothing.
@@ -29,9 +32,15 @@ Some unambiguous foreign edit forms are accepted; SEARCH/REPLACE is preferred.
 
 An empty OLD creates one missing or empty regular file; it refuses a nonempty
 file, a link or a non-file target. --dry-run only checks and never creates it.
+A file is replaced whole. Several sub at once in one folder go one after another
+by a lock (flock) on the folder; if another program holds it, sub writes without
+it after 5 seconds. A file changed after it was read is refused: run sub again.
+kill -9 or a power cut in the middle of writing may leave a temp file .NAME.sub-*
+and only some of several files replaced.
 If any edit finds a different number of matches, no file is changed and the
 answer says where: expected/found counts and line numbers, or near-misses
-that differ only in indentation. File ownership and extended attributes (including ACLs) are kept;
+that differ only in indentation. Literal \n and \t in OLD are taken as typed;
+if the text is there with real line breaks and tabs, the answer names the line. File ownership and extended attributes (including ACLs) are kept;
 files with hard links are refused because replacement would break those links. Exit: 0 written, 1 mismatch, 2 usage/IO error.
 
   -n N        expected matches (args mode)
@@ -61,24 +70,26 @@ type options struct {
 	args   []string
 }
 
-func main() {
+func main() { cliout.Run("sub", exitUsage, program) }
+
+func program(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage + edit.SpecHelp + "\n" + subSpecHelp)
-		return
+		fmt.Fprint(stdout, usage+edit.SpecHelp+"\n"+subSpecHelp)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "sub: write help: %v\n", err)
-			os.Exit(exitUsage)
+			return exitUsage
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sub: %v\n(sub -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(run(opts, os.Stdin, os.Stdout, os.Stderr))
+	return run(opts, os.Stdin, stdout, os.Stderr)
 }
 
 var errHelp = errors.New("help")
@@ -163,6 +174,14 @@ func run(opts options, stdin io.Reader, stdout, stderr io.Writer) int {
 	if notice, ok := edit.ForeignNotice(edits); ok {
 		fmt.Fprintln(stderr, notice)
 	}
+	if !opts.dryRun {
+		unlock, err := edit.Lock(edits)
+		if err != nil {
+			fmt.Fprintf(stderr, "sub: %v; nothing changed\n", err)
+			return exitUsage
+		}
+		defer unlock()
+	}
 	plan, err := edit.Build(edits)
 	if err != nil {
 		fmt.Fprintf(stderr, "sub: %v; nothing changed\n", err)
@@ -184,6 +203,8 @@ func run(opts options, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "sub: dry run, would make %s\n", plan.Summary())
 		return 0
 	}
+	// Сигнал посреди записи оставил бы временные файлы или часть файлов заменёнными; запись коротка, и её ждут.
+	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	if _, err := plan.Write(); err != nil {
 		fmt.Fprintf(stderr, "sub: %v\n", err)
 		return exitUsage

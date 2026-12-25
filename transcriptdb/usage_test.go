@@ -18,12 +18,12 @@ func TestUsageRepliesFromFinalTable(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		q := r.URL.Query()
-		if !strings.Contains(string(body), "FROM tr.usage FINAL") || q.Get("param_from") != "2026-03-01 00:00:00.000" ||
+		if !strings.Contains(string(body), "FROM tr.usage FINAL WHERE ts >= {from:DateTime64(3, 'UTC')} AND ts < {until:DateTime64(3, 'UTC')}") || q.Get("param_from") != "2026-03-01 00:00:00.000" ||
 			q.Get("param_until") != "2026-03-02 00:00:00.000" || q.Get("log_comment") != "stub:usage" {
 			t.Errorf("usage query %s %s", body, r.URL.RawQuery)
 		}
-		io.WriteString(w, "1772326800123\t7\tsess-1\t-p\tmodel-a\tmsg_1\treq_1\t10\t20\t30\t40\t5\t6\t1\tus\n"+
-			"1772330400000\t8\tsess-2\tworker:t\tmodel-b\tmsg_2\t\t1\t2\t3\t4\t0\t0\t0\t\n")
+		io.WriteString(w, "1772326800123\t7\tsess-1\t-p\tmodel-a\tmsg_1\treq_1\t10\t20\t30\t40\t5\t6\ttrue\tus\n"+
+			"1772330400000\t8\tsess-2\tworker:t\tmodel-b\tmsg_2\t\t1\t2\t3\t4\t0\t0\tfalse\t\n")
 	})
 	var got []UsageReply
 	if err := c.Usage(t.Context(), from, until, func(u UsageReply) error { got = append(got, u); return nil }); err != nil {
@@ -74,13 +74,13 @@ func TestUsageTotalsByLocalDay(t *testing.T) {
 			t.Errorf("totals query %s", body)
 		}
 		// 03:15 UTC on 8 March is 23:45 of 7 March local; 03:30 UTC is 00:00 of 8 March
-		io.WriteString(w, q("2026-03-08 03:15:00")+"\tm1\tp1\t2\t1\t2\t3\t4\t2\t3\t1\tus\n"+
-			q("2026-03-08 03:30:00")+"\tm1\tp1\t1\t10\t20\t30\t40\t0\t0\t0\t\n"+
-			q("2026-03-08 20:00:00")+"\tm1\tp1\t1\t100\t200\t300\t400\t0\t0\t0\t\n"+
-			q("2026-03-08 21:00:00")+"\tm2\tp1\t1\t5\t5\t5\t5\t0\t0\t0\t\n"+
+		io.WriteString(w, q("2026-03-08 03:15:00")+"\tm1\tp1\t2\t1\t2\t3\t4\t2\t3\ttrue\tus\n"+
+			q("2026-03-08 03:30:00")+"\tm1\tp1\t1\t10\t20\t30\t40\t0\t0\tfalse\t\n"+
+			q("2026-03-08 20:00:00")+"\tm1\tp1\t1\t100\t200\t300\t400\t0\t0\tfalse\t\n"+
+			q("2026-03-08 21:00:00")+"\tm2\tp1\t1\t5\t5\t5\t5\t0\t0\tfalse\t\n"+
 			// after the change to summer time (05:30 UTC on 8 March): 02:30 UTC on 9 March is 00:00 of 9 March local
-			q("2026-03-09 02:15:00")+"\tm1\tp1\t1\t7\t7\t7\t7\t0\t0\t0\t\n"+
-			q("2026-03-09 02:30:00")+"\tm1\tp1\t1\t9\t9\t9\t9\t0\t0\t0\t\n")
+			q("2026-03-09 02:15:00")+"\tm1\tp1\t1\t7\t7\t7\t7\t0\t0\tfalse\t\n"+
+			q("2026-03-09 02:30:00")+"\tm1\tp1\t1\t9\t9\t9\t9\t0\t0\tfalse\t\n")
 	})
 	got, err := c.UsageTotals(t.Context(), time.Time{}, time.Now(), loc)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/proc"
 )
 
@@ -89,32 +90,34 @@ var machineHelp = func() clihelp.Help {
 	return help
 }()
 
-func main() {
+func main() { cliout.Run("timeit", exitError, program) }
+
+func program(stdout io.Writer) int {
 	if err := proc.BecomeChildSubreaper(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		fmt.Fprintf(os.Stderr, "timeit: enable child subreaper: %v\n", err)
-		os.Exit(exitError)
+		return exitError
 	}
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "timeit: write help: %v\n", err)
-			os.Exit(exitError)
+			return exitError
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "timeit: %v\n", err)
-		os.Exit(exitError)
+		return exitError
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan int, 1)
 	go func() {
-		done <- run(opts, os.Stdout, os.Stderr, time.Now, func(opts options) (result, time.Duration, error) {
+		done <- run(opts, stdout, os.Stderr, time.Now, func(opts options) (result, time.Duration, error) {
 			return runCommand(opts, nil)
 		})
 	}()
@@ -122,13 +125,13 @@ func main() {
 	case code := <-done:
 		select {
 		case sig := <-signals:
-			stopForSignal(sig)
+			return signalExitCode(sig)
 		default:
 		}
 		signal.Stop(signals)
-		os.Exit(code)
+		return code
 	case sig := <-signals:
-		stopForSignal(sig)
+		return signalExitCode(sig)
 	}
 }
 

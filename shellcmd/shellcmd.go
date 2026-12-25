@@ -153,6 +153,7 @@ type Call struct {
 	tildeArgs    []Tilde
 	staticDirect bool
 	staticName   bool
+	again        bool // from a further read of a command with other values of variables
 	staticState  *walkInfo
 	// Loop — вызов в теле цикла while, until, for или select (и во вложенном скрипте такого тела).
 	Loop bool
@@ -344,6 +345,12 @@ type parseSpent struct {
 
 type nestedParseBudget struct {
 	parseSpent
+	// possible is what variables may hold beside the value the walk gives them, otherBytes the text read with such
+	// values, otherLeftOut that some was not read, and printed the values that are the text of a substitution.
+	possible            possibleValues
+	otherBytes          int
+	otherLeftOut        bool
+	printed             map[string]bool
 	depth               int
 	expansionLimit      int
 	limit               int
@@ -528,13 +535,7 @@ func staticScriptSafe(file *syntax.File, src string, callsSafe bool) bool {
 	if staticArgManipulationText(src) && staticUnsafeArgManipulation(file, src) {
 		return false
 	}
-	unsafe := false
-	checkFunctions := strings.Contains(src, "(") || strings.Contains(src, "function")
-	checkAssignments := false
-	if (checkFunctions || checkAssignments) && staticUnsafeDeclaration(file, checkFunctions, checkAssignments) {
-		unsafe = true
-	}
-	if unsafe {
+	if (strings.Contains(src, "(") || strings.Contains(src, "function")) && definesFunction(file) {
 		return false
 	}
 	return callsSafe
@@ -789,16 +790,7 @@ func unsafeDeclarationWords(command string, args []*syntax.Word, src string) boo
 			}
 			continue
 		}
-		if lhs, _, hasEqual := strings.Cut(raw, "="); hasEqual {
-			if !literalPrefix(lhs) {
-				return true
-			}
-			if staticUnsafeVariable(lhs) {
-				return true
-			}
-			continue
-		}
-		if !literalWord(word, src) {
+		if strings.Contains(raw, "=") || !literalWord(word, src) {
 			return true
 		}
 	}
@@ -905,36 +897,15 @@ func sourceWord(word *syntax.Word, src string) string {
 	return src[start:end]
 }
 
-func literalPrefix(source string) bool {
-	name, _, ok := strings.Cut(source, "=")
-	if !ok || name == "" {
-		return false
-	}
-	name = strings.ReplaceAll(strings.ReplaceAll(name, "'", ""), `"`, "")
-	for i, r := range name {
-		if !(r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9' || r == '[' || r == ']' || r == '+') {
-			return false
-		}
-	}
-	return true
-}
-
-func staticUnsafeDeclaration(file *syntax.File, checkFunctions, checkAssignments bool) bool {
-	unsafe := false
+func definesFunction(file *syntax.File) bool {
+	found := false
 	syntax.Walk(file, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.FuncDecl:
-			if checkFunctions {
-				unsafe = true
-			}
-		case *syntax.Assign:
-			if checkAssignments && n.Name != nil && staticUnsafeVariable(n.Name.Value) {
-				unsafe = true
-			}
+		if _, ok := node.(*syntax.FuncDecl); ok {
+			found = true
 		}
-		return !unsafe
+		return !found
 	})
-	return unsafe
+	return found
 }
 
 func staticUnsafeCommandName(name string) bool {
@@ -1170,8 +1141,8 @@ func nestedBacktickOffset(offset int, spans [][2]int) bool {
 	return depth > 1
 }
 
-func continuedCommentLine(src string, start, end int) (slash, continuedAt, commentEnd int) {
-	slash, continuedAt = -1, -1
+func continuedCommentLine(src string, start, end int) (continuedAt, commentEnd int) {
+	continuedAt = -1
 	end = min(end, len(src))
 	commentEnd = end
 	for newline := start + 1; newline < end; newline++ {
@@ -1187,63 +1158,15 @@ func continuedCommentLine(src string, start, end int) (slash, continuedAt, comme
 			last--
 		}
 		if (slashEnd-last)%2 == 1 {
-			if slash < 0 {
-				slash, continuedAt = slashEnd, newline+1
+			if continuedAt < 0 {
+				continuedAt = newline + 1
 			}
 			continue
 		}
 		commentEnd = newline + 1
 		break
 	}
-	return slash, continuedAt, commentEnd
-}
-
-func commentContinuations(file *syntax.File, src string) []int {
-	nodes := collectCommentNodes(file)
-	var offsets []int
-	for _, comment := range nodes.comments {
-		start, end := int(comment.Pos().Offset()), int(comment.End().Offset())
-		if end < len(src) && end > 0 && src[end] == '\n' && src[end-1] == '\r' {
-			end++
-		}
-		if start < 0 || start >= len(src) {
-			continue
-		}
-		inBackquote := false
-		for _, span := range nodes.backquotes {
-			if start >= span[0] && start < span[1] {
-				inBackquote = true
-				break
-			}
-		}
-		if offsetInSpans(start, nodes.heredocs) {
-			continue
-		}
-		if inBackquote {
-			// End positions in backquotes omit removed escapes. Find the
-			// newline from the original comment start instead.
-			if !strings.HasSuffix(comment.Text, "\\\n") {
-				continue
-			}
-			newline := strings.IndexByte(src[start:], '\n')
-			if newline <= 0 {
-				continue
-			}
-			last := start + newline - 1
-			first := last
-			for first > start && src[first-1] == '\\' {
-				first--
-			}
-			if (last-first+1)%2 == 0 {
-				offsets = append(offsets, last)
-			}
-			continue
-		}
-		if slash, _, _ := continuedCommentLine(src, start, end); slash >= 0 {
-			offsets = append(offsets, slash)
-		}
-	}
-	return offsets
+	return continuedAt, commentEnd
 }
 
 func offsetInSpans(offset int, spans [][2]int) bool {
@@ -1270,7 +1193,7 @@ func preprocessedCommentCommands(file *syntax.File, src string) [][2]int {
 			if start < container[0] || start >= container[1] {
 				continue
 			}
-			_, continuedAt, end := continuedCommentLine(src, start, container[1])
+			continuedAt, end := continuedCommentLine(src, start, container[1])
 			if continuedAt >= 0 && continuedAt < end {
 				ignored = append(ignored, [2]int{continuedAt, end})
 			}
@@ -1435,120 +1358,31 @@ func restoreCarriageReturnParseError(pe syntax.ParseError, marker byte) syntax.P
 }
 
 func parseShellEncoded(src string) (*syntax.File, string, [][2]int, error) {
-	if !strings.Contains(src, "#") || !hasBackslashLineEnding(src) {
-		file, full, err := parseShellVariant(src, false)
-		return file, full, nil, err
+	originalFile, originalFull, err := parseShellVariant(src, false)
+	if err != nil || !strings.Contains(src, "#") || !hasBackslashLineEnding(src) {
+		return originalFile, originalFull, nil, err
 	}
-	originalFile, originalFull, originalErr := parseShellVariant(src, false)
 	working := src
-	retries := commentRetryLimit
 	for range strings.Count(src, "\\\n") + strings.Count(src, "\\\r\n") + 1 {
-		file, parsedFull, err := parseShellVariant(working, true)
+		file, full, err := parseShellVariant(working, true)
 		if err != nil {
-			recovered, ok := retryCommentContinuation(working, &retries)
-			if !ok {
-				return originalFile, originalFull, nil, originalErr
-			}
-			working = recovered
-			continue
+			return file, full, nil, err
 		}
-		offsets := commentContinuations(file, working)
-		if len(offsets) == 0 {
-			ignored := preprocessedCommentCommands(file, working)
-			if joined := commentOutLines(working, ignored); joined != working {
-				// A here-document opened on a joined line takes the lines below it.
-				_, _, err := parseShellVariant(joined, true)
-				if err == nil {
-					working = joined
-					continue
-				}
-				if heredocInSpans(file, ignored) {
-					return nil, src, nil, err
-				}
+		ignored := preprocessedCommentCommands(file, working)
+		if joined := commentOutLines(working, ignored); joined != working {
+			// A here-document opened on a joined line takes the lines below it.
+			_, _, err := parseShellVariant(joined, true)
+			if err == nil {
+				working = joined
+				continue
 			}
-			return file, parsedFull, ignored, nil
-		}
-		data := []byte(working)
-		for _, offset := range offsets {
-			if offset >= 0 && offset < len(data) {
-				data[offset] = ' '
+			if heredocInSpans(file, ignored) {
+				return nil, src, nil, err
 			}
 		}
-		working = string(data)
+		return file, full, ignored, nil
 	}
-	return originalFile, originalFull, nil, originalErr
-}
-
-// commentRetryLimit bounds the reparses spent on a script that fails to
-// parse: each one blanks a single backslash, so a large script with a real
-// syntax error and many line continuations costs a few parses, not one per
-// continuation.
-const commentRetryLimit = 16
-
-// retryCommentContinuation blanks one backslash that ends a line after a #
-// on the same line, when the reparse succeeds and puts the backslash inside a
-// comment: bash ends a comment at the newline, the parser continues it.
-func retryCommentContinuation(src string, budget *int) (string, bool) {
-	for _, pos := range commentBackslashCandidates(src) {
-		if *budget <= 0 {
-			break
-		}
-		*budget--
-		data := []byte(src)
-		data[pos] = ' '
-		candidate := string(data)
-		// A failed reparse only means this backslash is not the cause.
-		if file, _, err := parseShellVariant(candidate, true); err == nil && insideComment(file, pos) {
-			return candidate, true
-		}
-	}
-	return "", false
-}
-
-// commentBackslashCandidates lists the backslashes of runs that end a line
-// after a # on the same line, each leaving an odd number of backslashes from
-// it to the newline: one continues the line at the top level, and inside
-// backquotes \\ becomes \, so an even run continues it there.
-func commentBackslashCandidates(src string) []int {
-	var candidates []int
-	for start := 0; start < len(src); {
-		slash := strings.IndexByte(src[start:], '\\')
-		if slash < 0 {
-			break
-		}
-		slash += start
-		end := slash
-		for end < len(src) && src[end] == '\\' {
-			end++
-		}
-		start = end
-		newline := end
-		if newline < len(src) && src[newline] == '\r' {
-			newline++
-		}
-		if newline >= len(src) || src[newline] != '\n' {
-			continue
-		}
-		lineStart := strings.LastIndexByte(src[:slash], '\n') + 1
-		if !strings.Contains(src[lineStart:slash], "#") {
-			continue
-		}
-		for pos := slash; pos < end; pos++ {
-			if (end-pos)%2 == 1 {
-				candidates = append(candidates, pos)
-			}
-		}
-	}
-	return candidates
-}
-
-func insideComment(file *syntax.File, offset int) bool {
-	for _, comment := range collectCommentNodes(file).comments {
-		if int(comment.Pos().Offset()) <= offset && offset < int(comment.End().Offset()) {
-			return true
-		}
-	}
-	return false
+	return originalFile, originalFull, nil, nil
 }
 
 func parseShellVariant(src string, keepComments bool) (file *syntax.File, full string, err error) {
@@ -1599,7 +1433,7 @@ func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited
 	baseCalls := len(*calls)
 	info := collectWalkInfo(file, src, vars, budget)
 
-	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly}
+	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly, assigns: strings.Contains(src, "=")}
 	walker.visitFn = walker.visit
 	walker.script = walkedScript{file: file, src: src, runBy: budget.script, newShell: budget.newShell, shell: budget.shells}
 	budget.script = &walker.script
@@ -4601,9 +4435,14 @@ type callWalker struct {
 	// operands are the parameter expansions whose operand may hold process substitutions bash runs, on first
 	// need.
 	operands map[*syntax.ParamExp]operandContext
+	// assigns is set for a script with a = that may assign, again while a call is read again with other values;
+	// andList is the left part of the && being walked, another &&.
+	assigns, again bool
+	andList        *syntax.BinaryCmd
 }
 
-// savedValue is what restore puts back: a value, the absence of one, or the readonly mark before a declaration.
+// savedValue is what restore puts back: a value, the absence of one, or the readonly mark before a declaration. The
+// other values the name had come back at the end of the region.
 type savedValue struct {
 	name, value string
 	kind        savedKind
@@ -4713,24 +4552,28 @@ func (w *callWalker) visitScope(node syntax.Node) bool {
 		if uncalled {
 			w.scopes++
 		}
+		w.enterRegion()
 		w.forgetCallerLocals(fn)
 		w.walkChildren(node)
 		if uncalled {
 			w.scopes--
 		}
 		w.restore(mark)
+		w.leaveRegion()
 		return false
 	}
-	return !w.skipsPart(node)
+	return !w.skipsPart(node) && !(w.assigns && w.walkRegions(node))
 }
 
 // inScope runs walk as the walk of a part whose writes leave the values of this shell as they were.
 func (w *callWalker) inScope(walk func()) {
 	mark := len(w.saved)
 	w.scopes++
+	w.enterRegion()
 	walk()
 	w.scopes--
 	w.restore(mark)
+	w.leaveRegion()
 }
 
 // skipsPart walks a clause one of whose parts the shell never runs, by its literal true, false or : condition, and
@@ -5186,8 +5029,10 @@ func (w *callWalker) restore(mark int) {
 		switch saved := w.saved[i]; saved.kind {
 		case savedSet:
 			w.vars[saved.name] = saved.value
+			w.budget.possible.setOthers(saved.name, nil)
 		case savedAbsent:
 			delete(w.vars, saved.name)
+			w.budget.possible.setOthers(saved.name, nil)
 		case savedReadonly:
 			delete(w.budget.readonlyNames, saved.name)
 		case savedReadonlyAll:
@@ -5199,11 +5044,12 @@ func (w *callWalker) restore(mark int) {
 
 // save records the value of name, or its absence, for restore.
 func (w *callWalker) save(name string) {
-	if value, ok := w.vars[name]; ok {
-		w.saved = append(w.saved, savedValue{name: name, value: value})
-	} else {
-		w.saved = append(w.saved, savedValue{name: name, kind: savedAbsent})
+	value, ok := w.vars[name]
+	saved := savedValue{name: name, value: value}
+	if !ok {
+		saved.kind = savedAbsent
 	}
+	w.saved = append(w.saved, saved)
 }
 
 // declare forgets the names a declaration writes, after its words are expanded, and records the literal values it
@@ -5223,7 +5069,13 @@ func (w *callWalker) declare(decl *syntax.DeclClause) {
 	if nodeWrites(decl, w.src, inFunction, forget) {
 		w.forgetAll()
 	} else if !w.assignedOnly && !w.budget.readonlyAll && w.topLevel(decl) {
-		setDeclaredValues(decl, w.vars, w.budget.readonlyNames)
+		setDeclaredValues(decl, func(name, value string) {
+			if w.budget.readonlyNames[name] {
+				w.addOther(name, value) // it may be readonly
+			} else {
+				w.setValue(name, value)
+			}
+		})
 	}
 	if inFunction && localDeclarationName(args[0]) && globalDeclaration(args) && w.budget.inNewShell() {
 		// As before -g was followed, a bare name a declaration in a function body names is taken as written.
@@ -5442,9 +5294,9 @@ func knownWord(parts []syntax.WordPart, vars map[string]string) bool {
 // declaredValueOptions are the options with which a declaration sets a plain value, by declaration builtin.
 var declaredValueOptions = map[string]string{"export": "n", "readonly": "", "declare": "xrg", "typeset": "xrg"}
 
-// setDeclaredValues records the literal values a declaration sets as an assignment would, but for a name that may
-// be readonly; the names it writes otherwise are already forgotten.
-func setDeclaredValues(decl *syntax.DeclClause, vars map[string]string, readonly map[string]bool) {
+// setDeclaredValues gives set the literal values a declaration sets as an assignment would; the names it writes
+// otherwise are already forgotten.
+func setDeclaredValues(decl *syntax.DeclClause, set func(name, value string)) {
 	allowed, ok := declaredValueOptions[decl.Variant.Value]
 	if !ok {
 		return
@@ -5464,7 +5316,7 @@ func setDeclaredValues(decl *syntax.DeclClause, vars map[string]string, readonly
 		}
 	}
 	for _, assign := range decl.Args {
-		if assign.Naked || assign.Name == nil || assign.Append || assign.Index != nil || assign.Array != nil || readonly[assign.Name.Value] {
+		if assign.Naked || assign.Name == nil || assign.Append || assign.Index != nil || assign.Array != nil {
 			continue
 		}
 		value := ""
@@ -5474,7 +5326,7 @@ func setDeclaredValues(decl *syntax.DeclClause, vars map[string]string, readonly
 				continue
 			}
 		}
-		vars[assign.Name.Value] = value
+		set(assign.Name.Value, value)
 	}
 }
 
@@ -5546,7 +5398,9 @@ func (w *callWalker) drop(name string, save bool) {
 	if save {
 		w.save(name)
 	}
+	w.noteReplaced(name)
 	delete(w.vars, name)
+	w.budget.possible.setOthers(name, []string{unknownValue})
 }
 
 // forgetAll drops every value that may change.
@@ -5683,19 +5537,6 @@ func (w *callWalker) emitCall(c cmd, call *syntax.CallExpr, args []string) error
 	return err
 }
 
-// visitAssignments records a command made only of assignments; in a subshell of the same shell the names are
-// saved first, since its assignments end with it.
-func (w *callWalker) visitAssignments(call *syntax.CallExpr) {
-	if w.scopes > 0 && !w.budget.inNewShell() {
-		for _, assign := range call.Assigns {
-			if assign.Name != nil && assign.Value != nil {
-				w.save(assign.Name.Value)
-			}
-		}
-	}
-	collectAssignments(call, w.src, w.vars)
-}
-
 // visitAssignmentsInOrder expands each assignment value before making that assignment visible
 // to later values, as Bash does for a command made only of assignments.
 func (w *callWalker) visitAssignmentsInOrder(call *syntax.CallExpr) {
@@ -5712,39 +5553,19 @@ func (w *callWalker) visitAssignmentsInOrder(call *syntax.CallExpr) {
 			w.forgetAll()
 		}
 		w.walkChildren(assign)
-		if assign.Name == nil || assign.Value == nil {
+		if assign.Name == nil {
 			continue
 		}
 		if w.scopes > 0 && !w.budget.inNewShell() {
 			w.save(assign.Name.Value)
 		}
-		w.vars[assign.Name.Value] = assignValue(assign, w.src)
+		w.assign(assign)
 	}
-}
-
-// expandEvalArgs gives each non-literal argument of eval the script its expanded text makes.
-func (w *callWalker) expandEvalArgs(call *syntax.CallExpr, words []word, literals []bool) error {
-	for i := 1; i < len(call.Args); i++ {
-		if literals[i] {
-			continue
-		}
-		var text mapped
-		if err := text.expandParts(call.Args[i].Parts, w.src, w.vars, partUnquoted); err != nil {
-			return err
-		}
-		words[i].script, words[i].pos, words[i].subst = text.String(), text.pos, text.subst
-	}
-	return nil
 }
 
 // visitCall records the calls of a simple command and gives the names it may write, for visit to forget once its
 // words are expanded.
 func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, writesAll bool) {
-	if len(call.Args) == 0 {
-		w.visitAssignments(call)
-		return
-	}
-
 	args, split, literals := wordValues(call.Args, w.src, w.vars, true)
 	resolveZshDashTarget(call, args, w.src, w.vars)
 	written, writesAll = w.callWrites(call, args, literals)
@@ -5770,8 +5591,12 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 		w.parseErr = fmt.Errorf("shellcmd: expand command word: %w", err)
 		return
 	}
-	if commandName(args[0]) == "eval" {
-		if err := w.expandEvalArgs(call, words, literals); err != nil {
+	eval, values := commandName(args[0]) == "eval", w.vars
+	if !eval {
+		values = w.scriptValues(call, needsScripts)
+	}
+	if eval || w.again && len(values) > 0 {
+		if err := w.expandScriptWords(call, words, literals, values, eval); err != nil {
 			w.parseErr = err
 			return
 		}
@@ -5789,6 +5614,14 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 		}
 	}
 	setLiteralArgs(&c, call, w.src, w.info, w.budget)
+	if eval {
+		values = nil
+	}
+	if w.again {
+		c.splitValues(values)
+	} else if others := w.otherValues(call, needsScripts); len(values)+len(others) > 0 {
+		defer w.visitOthers(call, values, others, len(*w.calls))
+	}
 	if err = w.emitCall(c, call, args); err != nil {
 		var nested *NestedError
 		if errors.As(err, &nested) {
@@ -6188,15 +6021,6 @@ func quotedHeredoc(word *syntax.Word) bool {
 		})
 	}
 	return quoted
-}
-
-func collectAssignments(call *syntax.CallExpr, src string, vars map[string]string) {
-	for _, assign := range call.Assigns {
-		if assign.Name == nil || assign.Value == nil {
-			continue
-		}
-		vars[assign.Name.Value] = assignValue(assign, src)
-	}
 }
 
 // assignValue is the literal value of an assignment, or its source text without quotes
@@ -7200,7 +7024,9 @@ func preserveMappedRaw(calls []Call, first int, body mapped, src string) {
 		}
 		start += searchFrom
 		end := start + len(calls[i].Raw)
-		searchFrom = end
+		if !calls[i].again { // the first read of the same command comes later
+			searchFrom = end
+		}
 		if start >= end || end > len(body.rawEnd) {
 			continue
 		}
@@ -8280,7 +8106,10 @@ func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, l
 // enterNested takes what the nested script about to be walked does to the values of its shell, and sets how it is
 // walked until restore. Restore also takes back the readonly marks of a script run in another process.
 func (b *nestedParseBudget) enterNested() (writeBack, func()) {
-	writeBack, inFunction := b.writeBack, b.evalInFunction
+	writeBack, inFunction, possible := b.writeBack, b.evalInFunction, b.possible
+	if writeBack == writeBackNone {
+		b.possible = possibleValues{}
+	}
 	b.writeBack, b.evalInFunction = writeBackNone, false
 	previousInFunction, previousAssigned := b.walkInFunction, b.assignedOnly
 	b.walkInFunction = inFunction
@@ -8290,6 +8119,7 @@ func (b *nestedParseBudget) enterNested() (writeBack, func()) {
 		b.walkInFunction, b.assignedOnly = previousInFunction, previousAssigned
 		if writeBack == writeBackNone {
 			keep()
+			b.possible = possible
 		}
 	}
 }
@@ -9125,6 +8955,11 @@ func emit(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *call
 	}
 	if c.call.Name == "setsid" && setsidDynamicTarget(c.call.Args) {
 		return &NestedError{Script: c.call.Raw, Err: fmt.Errorf("shellcmd: dynamic setsid command is not modeled")}
+	}
+	if isShell(c.call.Name) && (slices.Contains(c.call.Via, "xargs") || slices.Contains(c.call.Via, "parallel")) {
+		if script, command, _ := shellArgs(c.call.Name, c.call.Args); command && script >= len(c.call.Args) {
+			c.call.ScriptInput = true // the script is among the arguments read from the input
+		}
 	}
 	appendCall(seen, calls, c.call)
 

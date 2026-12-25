@@ -106,23 +106,34 @@ var (
 	contextMarkdownLabelAtRE   = newLazyRegexp(`(?i)\A((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\[|«|")?)([a-z0-9]+(?:[_.-][a-z0-9]+)*)((?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?)[ \t]*(?:\r?\n[ \t]*)?(:=|=>|=|:)(?:\*\*\*|\*\*|\*|__|_|~~|\x60|\]|»|")?[ \t]*`)
 
 	headerRE = newLazyRegexp(`(?im)(?:proxy-)?authorization(?:\\*["'])?[ \t]*[:=][ \t]*((?:\\*["'])?(?:bearer|basic|token|digest|negotiate)(?:[ \t]+|\r?$))?`)
-	flagRE   = newLazyRegexp("(?i)(?:^|[ \\t\\r\\n'\"`])--?([a-z0-9_.-]+)")
 )
 
 // Anchor groups say which context rules can find anything in a text. A text
 // without anchors skips the context rules; one with anchors runs only the rules
 // of the groups it has.
-type anchorGroup uint8
+type anchorGroup uint32
 
 const (
-	anchorName        anchorGroup = 1 << iota // secret names: assignments, flags, JSON keys and arrays
-	anchorHeader                              // Authorization headers
-	anchorURL                                 // credentials in a URL
-	anchorCurl                                // curl options, also in a JSON argv
-	anchorTool                                // passwords in tool options and pipelines
-	anchorRuName      anchorGroup = 1 << 5    // Russian password, token and key labels
-	anchorRuCandidate anchorGroup = 1 << 6
-	anchorEnCandidate anchorGroup = 1 << 7
+	anchorName   anchorGroup = 1 << iota // secret names: assignments, flags, JSON keys and arrays
+	anchorHeader                         // Authorization headers
+	anchorURL                            // credentials in a URL
+	anchorCurl                           // curl options, also in a JSON argv
+	anchorRuName                         // Russian password, token and key labels
+	anchorRuCandidate
+	anchorEnCandidate
+	// Passwords in the options and pipelines of a tool: its rule reads the whole
+	// text, so each tool has a group.
+	anchorSshpass
+	anchorMysql
+	anchorMariadb
+	anchorRedis
+	anchorMongo
+	anchorDocker
+	anchorHtpasswd
+	anchorGh
+	anchorSudo
+
+	anchorTool = anchorSshpass | anchorMysql | anchorMariadb | anchorRedis | anchorMongo | anchorDocker | anchorHtpasswd | anchorGh | anchorSudo
 )
 
 // anchorEdge is what must surround an anchor for it to count.
@@ -173,20 +184,27 @@ var contextAnchors = [...]contextAnchor{
 	{"secret", anchorName, edgeNone},
 	{"://", anchorURL, edgeNone},
 	{"curl", anchorCurl, edgeCommand},
-	{"sshpass", anchorTool, edgeCommand}, {"mysql", anchorTool, edgeCommandPrefix},
-	{"mariadb", anchorTool, edgeCommandPrefix}, {"redis-cli", anchorTool, edgeCommand},
-	{"mongo", anchorTool, edgeCommand}, {"docker", anchorTool, edgeCommand},
-	{"htpasswd", anchorTool, edgeCommand}, {"gh", anchorTool, edgeCommand},
-	{"sudo", anchorTool, edgeCommand},
+	{"sshpass", anchorSshpass, edgeCommand}, {"mysql", anchorMysql, edgeCommandPrefix},
+	{"mariadb", anchorMariadb, edgeCommandPrefix}, {"redis-cli", anchorRedis, edgeCommand},
+	{"mongo", anchorMongo, edgeCommand}, {"docker", anchorDocker, edgeCommand},
+	{"htpasswd", anchorHtpasswd, edgeCommand}, {"gh", anchorGh, edgeCommand},
+	{"sudo", anchorSudo, edgeCommand},
 }
 
-// anchorAutomaton is the Aho-Corasick automaton over contextAnchors with the
-// failure links folded in: next is defined for every byte after anchorFold.
-// A target state where anchors end carries anchorHit in its number.
+// anchorAutomaton is the Aho-Corasick automaton over contextAnchors and the
+// needles of patterns with the failure links folded in: next is defined for
+// every byte after anchorFold. A target state where words end carries anchorHit
+// in its number.
 type anchorAutomaton struct {
 	next    [][128]uint16
-	anchors [][]uint8 // indices into contextAnchors ending in each state
+	anchors [][]uint8 // indices into contextAnchors ending in each state; those past its end are of tokens
+	tokens  []tokenSet
 }
+
+// tokenSet is a set of indices into patterns.
+type tokenSet uint16
+
+const everyToken = ^tokenSet(0)
 
 const anchorHit = 1 << 15
 
@@ -220,10 +238,10 @@ var contextAnchorAutomaton = sync.OnceValue(buildAnchorAutomaton)
 func buildAnchorAutomaton() anchorAutomaton {
 	children := [][128]uint16{{}}
 	anchors := [][]uint8{nil}
-	for index, anchor := range contextAnchors {
+	add := func(word string, index int) {
 		state := 0
-		for i := 0; i < len(anchor.word); i++ {
-			c := anchorFold[anchor.word[i]]
+		for i := 0; i < len(word); i++ {
+			c := anchorFold[word[i]]
 			if children[state][c] == 0 {
 				children = append(children, [128]uint16{})
 				anchors = append(anchors, nil)
@@ -232,6 +250,16 @@ func buildAnchorAutomaton() anchorAutomaton {
 			state = int(children[state][c])
 		}
 		anchors[state] = append(anchors[state], uint8(index))
+	}
+	for index, anchor := range contextAnchors {
+		add(anchor.word, index)
+	}
+	var tokens []tokenSet
+	for i, p := range patterns() {
+		for _, needle := range p.needles() {
+			add(needle, len(contextAnchors)+len(tokens))
+			tokens = append(tokens, 1<<i)
+		}
 	}
 	next := make([][128]uint16, len(children))
 	fail := make([]int, len(children))
@@ -263,17 +291,26 @@ func buildAnchorAutomaton() anchorAutomaton {
 			}
 		}
 	}
-	return anchorAutomaton{next: next, anchors: anchors}
+	return anchorAutomaton{next: next, anchors: anchors, tokens: tokens}
 }
 
 // contextAnchorGroups returns the groups of the anchors found in text, in one
 // pass over it.
 func contextAnchorGroups(text string) anchorGroup {
-	groups, _, _ := contextAnchorScan(text)
-	return groups
+	return scanText(text).groups
 }
 
-func contextAnchorScan(text string) (anchorGroup, []int, []englishAnchorStart) {
+// textScan is what one pass over a text finds: the kinds of tokens that can be
+// in it, the groups of its context anchors and the labels among them.
+type textScan struct {
+	tokens        tokenSet
+	groups        anchorGroup
+	russianStarts []int
+	englishStarts []englishAnchorStart
+}
+
+func scanText(text string) textScan {
+	var tokens tokenSet
 	var groups anchorGroup
 	var russianStarts []int
 	var englishCandidates []englishAnchorStart
@@ -287,6 +324,10 @@ func contextAnchorScan(text string) (anchorGroup, []int, []englishAnchorStart) {
 			continue
 		}
 		for _, index := range automaton.anchors[state&^anchorHit] {
+			if int(index) >= len(contextAnchors) {
+				tokens |= automaton.tokens[int(index)-len(contextAnchors)]
+				continue
+			}
 			anchor := contextAnchors[index]
 			labelAt, end := i+1-len(anchor.word), i+1
 			groups = contextAnchorGroupHit(text, anchor, index, labelAt, end, groups, &russianStarts, &englishCandidates, &searchThrough, &nextDelimiter)
@@ -295,11 +336,10 @@ func contextAnchorScan(text string) (anchorGroup, []int, []englishAnchorStart) {
 	if len(russianStarts) != 0 {
 		groups |= anchorRuCandidate
 	}
-	if len(englishCandidates) == 0 {
-		return groups, russianStarts, nil
+	if len(englishCandidates) != 0 {
+		groups |= anchorEnCandidate
 	}
-	groups |= anchorEnCandidate
-	return groups, russianStarts, englishCandidates
+	return textScan{tokens, groups, russianStarts, englishCandidates}
 }
 
 func contextAnchorGroupHit(text string, anchor contextAnchor, index uint8, labelAt, end int, groups anchorGroup, russianStarts *[]int, englishCandidates *[]englishAnchorStart, searchThrough, nextDelimiter *int) anchorGroup {
@@ -506,6 +546,19 @@ type pattern struct {
 	variants   []tokenVariant
 	acceptance acceptance
 	re         *regexp.Regexp
+	needle     string // a text every match of re has
+}
+
+// needles are texts one of which stands in every token of the pattern.
+func (p pattern) needles() []string {
+	if p.re != nil {
+		return []string{p.needle}
+	}
+	needles := make([]string, len(p.variants))
+	for i, v := range p.variants {
+		needles[i] = v.prefix
+	}
+	return needles
 }
 
 type tokenVariant struct {
@@ -518,13 +571,13 @@ type tokenVariant struct {
 // last so it sees the text after more specific tokens have been replaced.
 var patterns = sync.OnceValue(func() [9]pattern {
 	return [...]pattern{
-		{kind: "private-key", re: privateKeyRE.Get()},
+		{kind: "private-key", re: privateKeyRE.Get(), needle: "-----BEGIN "},
 		{kind: liveKeyKind, variants: []tokenVariant{{"sk_live_", alphaNum, 24}, {"sk_test_", alphaNum, 24}, {"rk_live_", alphaNum, 24}, {"rk_test_", alphaNum, 24}, {"pk_live_", alphaNum, 24}, {"pk_test_", alphaNum, 24}}, acceptance: acceptAlsoStandingAlone},
 		{kind: "sk", variants: []tokenVariant{{"sk-proj-", tokenChars, 28}, {"sk-ant-", tokenChars, skAntMinimumLength}}, acceptance: acceptDigitAndRun},
 		{kind: "github", variants: []tokenVariant{{"github_pat_", alphaUnderscore, githubPatMinimumLength}}, acceptance: acceptDigitAndRun},
 		{kind: "github", variants: []tokenVariant{{"ghp_", alphaNum, githubTokenMinimumLength}, {"gho_", alphaNum, githubTokenMinimumLength}, {"ghu_", alphaNum, githubTokenMinimumLength}, {"ghs_", alphaNum, githubTokenMinimumLength}, {"ghr_", alphaNum, githubTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
 		{kind: "slack", variants: []tokenVariant{{"xoxa-", alphaDash, 15}, {"xoxb-", alphaDash, 15}, {"xoxe-", alphaDash, 15}, {"xoxo-", alphaDash, 15}, {"xoxp-", alphaDash, 15}, {"xoxr-", alphaDash, 15}, {"xoxs-", alphaDash, 15}}, acceptance: acceptDigitAndRun},
-		{kind: "aws", re: awsRE.Get()},
+		{kind: "aws", re: awsRE.Get(), needle: "AKIA"},
 		{kind: "google", variants: []tokenVariant{{"AIza", tokenChars, googleTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
 		{kind: "sk", variants: []tokenVariant{{"sk-", tokenChars, 23}, {"sk_", tokenChars, 23}}, acceptance: acceptGenericSk},
 	}
@@ -548,8 +601,13 @@ type masking struct {
 }
 
 func (m *masking) mask(text string) string {
+	seen := scanText(text)
 	var scan *scanIndex
-	for _, p := range patterns() {
+	replaced := false
+	for i, p := range patterns() {
+		if seen.tokens&(1<<i) == 0 {
+			continue
+		}
 		var indices [][]int
 		if p.re != nil {
 			indices = p.re.FindAllStringIndex(text, -1)
@@ -562,17 +620,21 @@ func (m *masking) mask(text string) string {
 		}
 		if len(indices) != 0 {
 			text = replaceMatches(text, indices, p.kind, m)
-			scan = nil // replacements invalidate byte offsets and run metadata
+			// Replacements invalidate byte offsets, run metadata and what the scan has seen.
+			scan, replaced = nil, true
+			seen.tokens = everyToken
 		}
 	}
-	groups, russianStarts, englishStarts := contextAnchorScan(text)
-	if groups != 0 {
+	if replaced {
+		seen = scanText(text)
+	}
+	if seen.groups != 0 {
 		var jsonChanged bool
-		text, jsonChanged = maskJSONContext(text, m, groups)
+		text, jsonChanged = maskJSONContext(text, m, seen.groups)
 		if jsonChanged {
-			groups, russianStarts, englishStarts = contextAnchorScan(text)
+			seen = scanText(text)
 		}
-		text = maskContext(text, m, groups, russianStarts, englishStarts)
+		text = maskContext(text, m, seen.groups, seen.russianStarts, seen.englishStarts)
 	}
 	if m.found[liveKeyKind] != 0 {
 		text = m.dropLiveKeyTails(text)
@@ -677,7 +739,7 @@ func maskContext(text string, m *masking, groups anchorGroup, russianStarts []in
 			matches = append(matches, curlExtraMatches(text, segments)...)
 		}
 		if groups&anchorTool != 0 {
-			matches = append(matches, toolPasswordMatches(text, segments)...)
+			matches = append(matches, toolPasswordMatches(text, segments, groups)...)
 		}
 	}
 	for i := 1; i < len(matches); i++ {
@@ -2776,19 +2838,63 @@ func contextSecretName(text string, start, end int) (string, string, bool) {
 	return name, kind, ok
 }
 
+// nextFlag finds an option at or after from: one or two dashes at the start of
+// text or after a space or a quote, and a name.
+func nextFlag(text string, from int) (start, end int, ok bool) {
+	for {
+		dash := strings.IndexByte(text[from:], '-')
+		if dash < 0 {
+			return 0, 0, false
+		}
+		start = from + dash
+		from = start + 1
+		if start > 0 && strings.IndexByte(" \t\r\n'\"`", text[start-1]) < 0 {
+			continue
+		}
+		for end = start + 1; end < len(text); {
+			size := nameRuneSize(text[end:])
+			if size == 0 {
+				break
+			}
+			end += size
+		}
+		if end > start+1 {
+			return start, end, true
+		}
+	}
+}
+
+// nameRuneSize is the length of the letter, digit, _, . or - text starts with,
+// or 0; ſ and the Kelvin sign are letters too, as in (?i)[a-z].
+func nameRuneSize(text string) int {
+	switch {
+	case isNameByte(text[0]):
+		return 1
+	case strings.HasPrefix(text, "\u017f"):
+		return len("\u017f")
+	case strings.HasPrefix(text, "\u212a"):
+		return len("\u212a")
+	}
+	return 0
+}
+
 func flagMatches(text string) []contextMatch {
 	var matches []contextMatch
 	coveredUntil := 0
-	for _, ix := range flagRE.FindAllStringSubmatchIndex(text, -1) {
-		if ix[0] < coveredUntil {
+	for next := 0; ; {
+		start, at, ok := nextFlag(text, next)
+		if !ok {
+			return matches
+		}
+		next = at
+		if max(start-1, 0) < coveredUntil { // the space or quote before the option counts
 			continue
 		}
-		name := text[ix[2]:ix[3]]
+		name := strings.TrimPrefix(text[start+1:at], "-")
 		kind, ok := optionSecretName(name)
 		if !ok {
 			continue
 		}
-		at := ix[1]
 		assigned := at < len(text) && text[at] == '='
 		if assigned {
 			at++
@@ -2810,7 +2916,6 @@ func flagMatches(text string) []contextMatch {
 			matches = append(matches, contextMatch{value.start, value.end, kind})
 		}
 	}
-	return matches
 }
 
 // urlMatches finds credentials in scheme://user:password@ and a token standing
@@ -2915,7 +3020,7 @@ func addToolPassword(text string, offset, at int, matches *[]contextMatch) {
 
 func findCommandWord(text, name string, prefix bool) (contextValue, bool) {
 	for start := 0; start+len(name) <= len(text); start++ {
-		if !asciiEqualFoldAt(text, start, name) || !commandLeftBoundary(text, start) {
+		if text[start]|0x20 != name[0] || !asciiEqualFoldAt(text, start, name) || !commandLeftBoundary(text, start) {
 			continue
 		}
 		end := start + len(name)
@@ -2976,6 +3081,10 @@ func commandRightBoundary(text string, at int) bool {
 	return at == len(text) || strings.ContainsRune(" \t'\"`)", rune(text[at])) || strings.HasPrefix(text[at:], "\\\n") || literalSpaceAt(text, at) > 0
 }
 
+func separatesCommands(c byte) bool {
+	return c == ';' || c == '|' || c == '&' || c == '\n'
+}
+
 func commandSegments(text string) [][2]int {
 	quoted := quoteSpans(text)
 	var segments [][2]int
@@ -2991,7 +3100,7 @@ func commandSegments(text string) [][2]int {
 		if text[i] == '\n' && i > 0 && text[i-1] == '\\' {
 			continue
 		}
-		if strings.ContainsRune(";|&\n", rune(text[i])) {
+		if separatesCommands(text[i]) {
 			segments = append(segments, [2]int{start, i})
 			start = i + 1
 		}
@@ -3004,7 +3113,7 @@ func commandSegments(text string) [][2]int {
 		for i := piece; i < span[1]-1; i++ {
 			n := 0
 			switch {
-			case strings.ContainsRune("\n\r;|&", rune(text[i])):
+			case separatesCommands(text[i]) || text[i] == '\r':
 				n = 1
 			case text[i] == '\\':
 				if n = literalSpaceAt(text, i); n > 0 && text[i+n-1] == 't' {
@@ -3856,19 +3965,37 @@ func curlPassword(text string, at int) (contextValue, bool) {
 	return password, ok && valueIsValue(text, password, "", "password", false)
 }
 
-func toolPasswordMatches(text string, segments [][2]int) []contextMatch {
+func toolPasswordMatches(text string, segments [][2]int, groups anchorGroup) []contextMatch {
 	var matches []contextMatch
 	for _, segment := range segments {
 		part := text[segment[0]:segment[1]]
-		sshpassMatches(part, segment[0], &matches)
-		mysqlMatches(part, "mysql", segment[0], &matches)
-		mysqlMatches(part, "mariadb", segment[0], &matches)
-		ghTokenMatches(part, segment[0], &matches)
-		optionPasswordMatches(part, segment[0], "redis-cli", "-a", &matches)
-		optionPasswordMatches(part, segment[0], "mongo", "-p", &matches)
-		dockerPasswordMatches(part, segment[0], &matches)
-		htpasswdMatches(part, segment[0], &matches)
-		sudoStdinMatches(text, segment, &matches)
+		if groups&anchorSshpass != 0 {
+			sshpassMatches(part, segment[0], &matches)
+		}
+		if groups&anchorMysql != 0 {
+			mysqlMatches(part, "mysql", segment[0], &matches)
+		}
+		if groups&anchorMariadb != 0 {
+			mysqlMatches(part, "mariadb", segment[0], &matches)
+		}
+		if groups&anchorGh != 0 {
+			ghTokenMatches(part, segment[0], &matches)
+		}
+		if groups&anchorRedis != 0 {
+			optionPasswordMatches(part, segment[0], "redis-cli", "-a", &matches)
+		}
+		if groups&anchorMongo != 0 {
+			optionPasswordMatches(part, segment[0], "mongo", "-p", &matches)
+		}
+		if groups&anchorDocker != 0 {
+			dockerPasswordMatches(part, segment[0], &matches)
+		}
+		if groups&anchorHtpasswd != 0 {
+			htpasswdMatches(part, segment[0], &matches)
+		}
+		if groups&anchorSudo != 0 {
+			sudoStdinMatches(text, segment, &matches)
+		}
 	}
 	return matches
 }

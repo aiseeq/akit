@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -16,10 +17,16 @@ import (
 // maxLines — сколько номеров строк показывать в ответе на одно место, остальное — «…».
 const maxLines = 8
 
-// Hit — совпадения правки в одном файле: номера строк в содержимом после этой правки.
+// maxQuote — сколько знаков искомой строки показывать в отказе.
+const maxQuote = 200
+
+// Hit — совпадения правки в одном файле: номера строк файла, каким он остался на диске.
 type Hit struct {
 	File  string
 	Lines []int
+
+	offs []int // смещения мест в тексте после step первых правок файла
+	step int
 }
 
 // Result — итог одной правки по всем её файлам.
@@ -28,6 +35,8 @@ type Result struct {
 	Found int
 	Hits  []Hit
 	Hints []Hit // нашлось меньше ожидаемого: строки, где текст сходится без учёта пробелов и отступов
+
+	escaped escapedText // не нашлось нигде, и без учёта пробелов тоже
 }
 
 // OK — совпало ли число с ожидаемым.
@@ -40,9 +49,12 @@ type file struct {
 	exists  bool // был на диске при чтении; иначе Write создаёт его
 	orig    string
 	cur     string
+	steps   []splices // правки, которые привели orig к cur
 	mode    fs.FileMode
 	size    int64
 	modTime time.Time
+	ino     uint64
+	ctime   syscall.Timespec
 	uid     int
 	gid     int
 }
@@ -83,10 +95,12 @@ func (p *Plan) OK() bool {
 func Build(edits []Edit) (*Plan, error) {
 	p := &Plan{files: map[string]*file{}}
 	for _, e := range edits {
+		before := map[*file]string{} // тексты файлов до этой правки
 		res := Result{Edit: e}
 		if e.Create && (e.Old != "" || len(e.Files) != 1 || e.Want != 1) {
 			return nil, fmt.Errorf("create edit needs empty OLD, one FILE, and one match")
 		}
+		var names []string // без повторов: второе имя того же файла искало бы в уже заменённом
 		for _, name := range e.Files {
 			var f *file
 			var err error
@@ -98,25 +112,50 @@ func Build(edits []Edit) (*Plan, error) {
 			if err != nil {
 				return nil, err
 			}
-			if e.Create {
-				f.cur = e.New
-				res.Found = 1
-				res.Hits = append(res.Hits, Hit{File: name, Lines: []int{1}})
+			if slices.ContainsFunc(names, func(other string) bool { return p.files[other] == f }) {
 				continue
 			}
-			out, lines := replaceAll(f.cur, e.Old, e.New)
-			if len(lines) > 0 {
-				res.Found += len(lines)
-				res.Hits = append(res.Hits, Hit{File: name, Lines: lines})
-				f.cur = out
+			names = append(names, name)
+			old, repl := e.textsFor(f.cur)
+			found := splices{at: []int{0}, oldLen: len(old), newLen: len(repl)}
+			if !e.Create {
+				found.at = indexAll(f.cur, old)
 			}
+			if len(found.at) > 0 {
+				res.Found += len(found.at)
+				res.Hits = append(res.Hits, Hit{File: name, offs: slices.Clone(found.at), step: len(f.steps)})
+			}
+			before[f] = f.cur
+			f.apply(found, repl)
 		}
+		res.Edit.Files = names
 		if res.Found < e.Want {
-			res.Hints = p.nearMisses(e, res.Hits)
+			res.Hints = p.nearMisses(res, before)
+		}
+		if res.Found == 0 && len(res.Hints) == 0 {
+			res.escaped = p.escaped(res.Edit)
 		}
 		p.Results = append(p.Results, res)
 	}
+	p.number()
 	return p, nil
+}
+
+// apply заменяет найденные места; без них файл остаётся прежним.
+func (f *file) apply(found splices, repl string) {
+	if len(found.at) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.Grow(len(f.cur) + len(found.at)*(found.newLen-found.oldLen))
+	last := 0
+	for _, i := range found.at {
+		b.WriteString(f.cur[last:i])
+		b.WriteString(repl)
+		last = i + found.oldLen
+	}
+	b.WriteString(f.cur[last:])
+	f.cur, f.steps = b.String(), append(f.steps, found)
 }
 
 func (p *Plan) load(name string) (*file, error) {
@@ -199,7 +238,7 @@ func existing(name, path string, st fs.FileInfo) (*file, error) {
 	}
 	return &file{
 		path: path, exists: true, mode: st.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
-		size: st.Size(), modTime: st.ModTime(), uid: int(sys.Uid), gid: int(sys.Gid),
+		size: st.Size(), modTime: st.ModTime(), ino: sys.Ino, ctime: sys.Ctim, uid: int(sys.Uid), gid: int(sys.Gid),
 	}, nil
 }
 
@@ -217,78 +256,64 @@ func (p *Plan) add(name string, f *file) {
 	p.order = append(p.order, name)
 }
 
-// nearMisses — места, где Old сходится без учёта пробелов и отступов, кроме уже найденных точно: поиск идёт по
-// тексту после замены, а найденная точно строка может сойтись снова, если New похож на Old.
-func (p *Plan) nearMisses(e Edit, hits []Hit) []Hit {
-	exact := map[string]map[int]bool{}
-	for _, h := range hits {
-		exact[h.File] = map[int]bool{}
-		for _, l := range h.Lines {
-			exact[h.File][l] = true
-		}
-	}
+// nearMisses — места, где Old сходится без учёта пробелов и отступов, кроме уже найденных точно; before — тексты
+// файлов, в которых правка искала.
+func (p *Plan) nearMisses(r Result, before map[*file]string) []Hit {
 	var out []Hit
-	for _, name := range e.Files {
-		var lines []int
-		for _, l := range looseLines(p.files[name].cur, e.Old) {
-			if !exact[name][l] {
-				lines = append(lines, l)
+	for _, name := range r.Edit.Files {
+		f := p.files[name]
+		text, step := before[f], len(f.steps)
+		var exact []int
+		for _, h := range r.Hits {
+			if h.File == name {
+				exact, step = lineNumbers(text, h.offs), h.step
 			}
 		}
-		if len(lines) > 0 {
-			out = append(out, Hit{File: name, Lines: lines})
+		old, _ := r.Edit.textsFor(text)
+		loose, blank := looseLines(text, old)
+		loose = slices.DeleteFunc(loose, func(line int) bool {
+			_, found := slices.BinarySearch(exact, line-blank)
+			return found
+		})
+		if len(loose) > 0 {
+			out = append(out, Hit{File: name, offs: lineStarts(text, loose), step: step})
 		}
 	}
 	return out
 }
 
-// replaceAll заменяет все непересекающиеся вхождения old и возвращает номера строк, с которых начинается каждая
-// вставка в новом тексте.
-func replaceAll(s, old, repl string) (string, []int) {
-	if !strings.Contains(s, old) {
-		return s, nil
-	}
-	var (
-		b     strings.Builder
-		lines []int
-		line  = 1
-	)
-	b.Grow(len(s))
-	for {
-		i := strings.Index(s, old)
+// indexAll — смещения непересекающихся вхождений old слева направо.
+func indexAll(s, old string) []int {
+	var at []int
+	for from := 0; ; {
+		i := strings.Index(s[from:], old)
 		if i < 0 {
-			b.WriteString(s)
-			break
+			return at
 		}
-		line += strings.Count(s[:i], "\n")
-		lines = append(lines, line)
-		b.WriteString(s[:i])
-		b.WriteString(repl)
-		line += strings.Count(repl, "\n")
-		s = s[i+len(old):]
+		at = append(at, from+i)
+		from += i + len(old)
 	}
-	return b.String(), lines
 }
 
 // looseLines ищет old построчно без учёта пробелов: отступы и пробельные промежутки внутри строки сжимаются в один
 // пробел. Самые частые промахи агента — отступ, табы против пробелов и выравнивание gofmt. Возвращает номера строк
-// начала таких мест.
-func looseLines(s, old string) []int {
+// начала таких мест и сколько пустых строк в начале old пропущено.
+func looseLines(s, old string) (lines []int, blank int) {
 	want := trimLines(old)
 	for len(want) > 0 && want[0] == "" {
 		want = want[1:]
+		blank++
 	}
 	if len(want) == 0 {
-		return nil
+		return nil, blank
 	}
 	have := trimLines(s)
-	var lines []int
 	for i := 0; i+len(want) <= len(have); i++ {
 		if linesMatch(have[i:i+len(want)], want) {
 			lines = append(lines, i+1)
 		}
 	}
-	return lines
+	return lines, blank
 }
 
 func trimLines(s string) []string {
