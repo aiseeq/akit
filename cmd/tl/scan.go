@@ -418,6 +418,18 @@ func (s rawSummary) notes() string {
 	return fmt.Sprintf("; %d line(s) matched --raw only in hidden roles (%s): --role all", s.hidden, strings.Join(roles, ", "))
 }
 
+// problem is the part of the summary line about a count that failed.
+func (s rawSummary) problem() string {
+	if s.err == nil {
+		return ""
+	}
+	problem := s.err.Error()
+	if len(problem) > 120 {
+		problem = problem[:117] + "..."
+	}
+	return "; raw summary unavailable: " + problem
+}
+
 // contextWindow marks events within n positions of any match in the already-filtered file order.
 func contextWindow(matches []bool, n int) []bool {
 	keep := make([]bool, len(matches))
@@ -489,14 +501,7 @@ func (f *filter) waitRowsInWindow(rows []waitSample) []waitSample {
 
 // problems — что не прочиталось, для итоговой строки: события оттуда в ответ не вошли.
 func (res result) problems() string {
-	var s string
-	if res.raw.err != nil {
-		problem := res.raw.err.Error()
-		if len(problem) > 120 {
-			problem = problem[:117] + "..."
-		}
-		s += fmt.Sprintf("; raw summary unavailable: %s", problem)
-	}
+	s := res.raw.problem()
 	if res.bad > 0 {
 		s += fmt.Sprintf("; %d unparsable line(s) skipped, first: %v", res.bad, res.firstBad)
 	}

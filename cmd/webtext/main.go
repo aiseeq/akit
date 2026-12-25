@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 const usage = `usage: webtext [--json] [--no-direct] [--out FILE] [--timeout 60s] URL
@@ -60,7 +62,7 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	cliout.Run("webtext", exitUsage, func(stdout io.Writer) int { return run(os.Args[1:], stdout, os.Stderr) })
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

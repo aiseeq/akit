@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/modelgrant"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/proc"
@@ -282,7 +283,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "tk: enable child subreaper: %v\n", err)
 		os.Exit(exitUsage)
 	}
-	os.Exit(runMain(os.Args[1:], time.Now(), os.Stdout, os.Stderr))
+	cliout.Run("tk", exitUsage, func(stdout io.Writer) int { return runMain(os.Args[1:], time.Now(), stdout, os.Stderr) })
 }
 
 func runMain(args []string, now time.Time, out, errout io.Writer) int {

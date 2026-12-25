@@ -13,14 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/v2/clihelp"
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/timearg"
 	"golang.org/x/sys/unix"
@@ -53,12 +52,14 @@ Flags:
                   in the foreground keep D below the limit of your call
   --every D       check interval (default 1s; ok commands 10s)
   --any           done when one condition is met
-  --new           line: only lines appended after the start count (not one begun before it)
+  --new           line: only lines appended after the start count (not one begun before it;
+                  of a file changed in place, only the changed lines)
   --after N       line: only lines after line N count (to continue a wait); a file
                   with fewer lines is a new one and counts whole
   --help-json     print machine-readable help
 
-Exit: 0 done, 1 not yet (timeout), 2 usage error or a check failed (no access, bad file).
+Exit: 0 done, 1 not yet (timeout), 2 usage error, a check failed (no access, bad file)
+or the answer not written.
 `
 
 const (
@@ -85,28 +86,30 @@ var machineHelp = clihelp.NewRoot("wfor", []string{"-h", "--help", "--help-json"
 
 func init() { machineHelp.Commands[0].NoEquals = true; machineHelp.Commands[0].NoDashdash = true }
 
-func main() {
+func main() { cliout.Run("wfor", exitUsage, runMain) }
+
+func runMain(stdout io.Writer) int {
 	if err := proc.BecomeChildSubreaper(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 		fmt.Fprintf(os.Stderr, "wfor: enable child subreaper: %v\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	opts, err := parseArgs(os.Args[1:], time.Now)
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if errors.Is(err, errHelpJSON) {
-		if err := clihelp.Print(os.Stdout, machineHelp); err != nil {
+		if err := clihelp.Print(stdout, machineHelp); err != nil {
 			fmt.Fprintf(os.Stderr, "wfor: write help: %v\n", err)
-			os.Exit(exitUsage)
+			return exitUsage
 		}
-		return
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "wfor: %v\n(wfor -h for usage)\n", err)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
-	os.Exit(runUntilSignal(opts, os.Stdout, os.Stderr))
+	return runUntilSignal(opts, stdout, os.Stderr)
 }
 
 // runUntilSignal is run that a signal ends as it would end any program, after the commands of the conditions: they have
@@ -291,205 +294,71 @@ func (p *parsed) build(s []string, now func() time.Time) (cond, error) {
 	return &idleCond{graft: graft}, nil
 }
 
+// run waits until the conditions are met or ctx ends. The commands of the conditions end before the answer: a reader of
+// the answer that has gone ends this process on the first write.
 func run(ctx context.Context, opts options, stdout, stderr io.Writer) int {
 	start := time.Now()
 	stopped := ctx
 	ctx, cancel := context.WithTimeout(ctx, opts.timeout)
-	commandWake := make(chan struct{}, 1)
+	defer cancel()
+	commands, endCommands := context.WithCancel(context.WithoutCancel(ctx))
+	defer endCommands()
+	wake := make(chan struct{}, 1)
+	var withCommands []background
 	for _, c := range opts.conds {
 		if b, ok := c.(background); ok {
-			b.wakes(commandWake)
+			b.attach(commands, wake)
+			withCommands = append(withCommands, b)
 		}
 	}
-	endCommands := func() {
-		cancel()
-		for _, c := range opts.conds {
-			if b, ok := c.(background); ok {
-				b.settle()
-			}
-		}
-	}
-	defer endCommands()
 	met := make([]bool, len(opts.conds))
 	tick := time.NewTicker(opts.every)
 	defer tick.Stop()
-	wakeCtx, stopWatches := context.WithCancel(ctx)
-	wake := make(chan fileEvent, 1)
-	var wakeReaders sync.WaitGroup
-	cleanupWatches := setupWakeWatchers(wakeCtx, opts.conds, wake, &wakeReaders, stderr)
-	var cleanupOnce sync.Once
-	watchersDisabled := false
-	cleanupAll := func() {
-		cleanupOnce.Do(func() {
-			watchersDisabled = true
-			stopWatches()
-			wakeReaders.Wait()
-			for _, cleanup := range cleanupWatches {
-				cleanup()
-			}
-		})
-	}
-	defer cleanupAll()
-	over, eventCheck := false, false
-	var changedPaths map[string]struct{}
 	for {
-		retryWithoutWatchers, checkErr := checkConditions(ctx, opts.conds, met, eventCheck, changedPaths, watchersDisabled)
-		if done(met, opts.any) {
+		over := ctx.Err() != nil // what has come since the last check counts too
+		err := checkConditions(ctx, opts.conds, met, false)
+		if !over && err == nil && !done(met, opts.any) {
+			select {
+			case <-ctx.Done():
+			case <-tick.C:
+			case <-wake:
+			}
+			continue
+		}
+		endCommands()
+		for _, b := range withCommands {
+			b.settle()
+		}
+		if err == nil && !done(met, opts.any) { // a command may have ended by the deadline with its result still on the way
+			err = checkConditions(ctx, opts.conds, met, true)
+		}
+		switch {
+		case done(met, opts.any):
 			fmt.Fprintf(stdout, "wfor: done in %s: %s\n", since(start), describe(opts.conds, met, true))
 			return 0
-		}
-		if checkErr != nil {
-			if retryWithoutWatchers {
-				cleanupAll()
-				eventCheck = false
-				continue
-			}
-			fmt.Fprintf(stderr, "wfor: %v\n", checkErr)
+		case err != nil:
+			fmt.Fprintf(stderr, "wfor: %v\n", err)
 			return exitUsage
+		case stopped.Err() == nil:
+			fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
 		}
-		if over {
-			if stopped.Err() == nil {
-				fmt.Fprintln(stdout, timeoutReport(opts.conds, met, start))
-			}
-			return exitTimeout
-		}
-		select {
-		case <-ctx.Done():
-		case <-tick.C:
-			eventCheck = false
-		case <-commandWake:
-			eventCheck = false
-		case event := <-wake:
-			waitEventDebounce(ctx)
-			eventCheck = true
-			changedPaths = event.paths
-		}
-		if ctx.Err() != nil { // what has come since the last check counts too
-			over, eventCheck = true, false
-			endCommands()
-		}
-	}
-}
-
-func setupWakeWatchers(ctx context.Context, conds []cond, wake chan<- fileEvent, readers *sync.WaitGroup, stderr io.Writer) []func() {
-	fileEvents, cleanupFiles, watchErr := watchFiles(ctx, conds)
-	if watchErr != nil {
-		fmt.Fprintf(stderr, "wfor: file event watcher unavailable; using periodic checks: %v\n", watchErr)
-	}
-	cleanups := []func(){cleanupFiles}
-	reservedFDs := 0
-	if fileEvents != nil {
-		reservedFDs = 2
-	}
-	exitEvents, cleanupExits, watchErr := watchExits(ctx, conds, reservedFDs)
-	if watchErr != nil {
-		fmt.Fprintf(stderr, "wfor: process event watcher unavailable; using periodic checks: %v\n", watchErr)
-	}
-	cleanups = append(cleanups, cleanupExits)
-	if fileEvents != nil {
-		readers.Add(1)
-		go forwardWakeEvents(ctx, fileEvents, wake, readers)
-	}
-	if exitEvents != nil {
-		readers.Add(1)
-		go forwardExitWakeEvents(ctx, exitEvents, wake, readers)
-	}
-	return cleanups
-}
-
-func forwardWakeEvents(ctx context.Context, events <-chan fileEvent, wake chan<- fileEvent, readers *sync.WaitGroup) {
-	defer readers.Done()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case event, open := <-events:
-			if !open {
-				return
-			}
-			select {
-			case wake <- event:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}
-}
-
-func forwardExitWakeEvents(ctx context.Context, events <-chan struct{}, wake chan<- fileEvent, readers *sync.WaitGroup) {
-	defer readers.Done()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case _, open := <-events:
-			if !open {
-				return
-			}
-			select {
-			case wake <- fileEvent{}:
-			case <-ctx.Done():
-				return
-			}
-		}
+		return exitTimeout
 	}
 }
 
 // checkConditions checks what is not met yet. An error of one condition does not hide that another is met.
-func checkConditions(ctx context.Context, conds []cond, met []bool, eventCheck bool, changedPaths map[string]struct{}, watchersDisabled bool) (retry bool, failed error) {
+func checkConditions(ctx context.Context, conds []cond, met []bool, commandsOnly bool) (failed error) {
 	for i, c := range conds {
-		if met[i] {
+		if _, command := c.(background); met[i] || commandsOnly && !command {
 			continue
 		}
-		if eventCheck {
-			if changedPaths == nil {
-				if _, isExit := c.(*exitCond); !isExit {
-					continue
-				}
-			} else {
-				if _, changed := changedPaths[conditionFilePath(c)]; !changed {
-					continue
-				}
-			}
+		ok, err := c.check(ctx)
+		if err != nil && failed == nil {
+			failed = err
 		}
-		ok, err := checkCondition(ctx, c, eventCheck)
-		if err != nil {
-			lacksFDs := !watchersDisabled && (errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE))
-			if oc, ok := c.(*okCond); ok && lacksFDs {
-				oc.next = time.Time{}
-			}
-			if failed == nil {
-				retry, failed = lacksFDs, err
-			}
-			continue
-		}
-		met[i] = ok
+		met[i] = ok && err == nil
 	}
-	return retry, failed
-}
-
-func conditionFilePath(c cond) string {
-	switch fc := c.(type) {
-	case *fileCond:
-		return filepath.Clean(fc.path)
-	case *lineCond:
-		return filepath.Clean(fc.path)
-	default:
-		return ""
-	}
-}
-
-func checkCondition(ctx context.Context, c cond, eventCheck bool) (bool, error) {
-	if eventCheck {
-		if eventCond, ok := c.(interface{ checkEvent() (bool, error) }); ok {
-			return eventCond.checkEvent()
-		}
-	}
-	return c.check(ctx)
-}
-
-func waitEventDebounce(ctx context.Context) {
-	waitContext(ctx, inotifyCheckInterval)
+	return failed
 }
 
 // timeoutReport — чего ещё ждём и что видно сейчас; выполненное — следом; как ждать дальше:

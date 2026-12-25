@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/cliout"
 	"github.com/aiseeq/akit/v2/rates"
 )
 
@@ -56,22 +57,24 @@ type options struct {
 
 type env struct{ home, configHome string }
 
-func main() {
+func main() { cliout.Run(commandName, exitData, runMain) }
+
+func runMain(stdout io.Writer) int {
 	opts, err := parseArgs(os.Args[1:])
 	if errors.Is(err, errHelp) {
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n(%s -h for usage)\n", commandName, err, commandName)
-		os.Exit(exitUsage)
+		return exitUsage
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", commandName, err)
-		os.Exit(exitData)
+		return exitData
 	}
-	os.Exit(run(opts, env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME")}, time.Now(), os.Stdout, os.Stderr))
+	return run(opts, env{home: home, configHome: os.Getenv("XDG_CONFIG_HOME")}, time.Now(), stdout, os.Stderr)
 }
 
 func parseArgs(args []string) (options, error) {

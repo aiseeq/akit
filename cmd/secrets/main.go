@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
 // Keep the working command name in one place until the final name is chosen.
@@ -41,7 +43,9 @@ sha256[:12] открытого ключа; проверяет пару серт�
 таблицы, затем add.
 check находит расхождения файлов и строк, широкие права и истекающие
 в ближайшие 30 дней сертификаты.
-Выход: 0 — сделано (find и без совпадений), 1 — находки или ошибка, в том числе в аргументах add; 2 — нет подкоманды или лишний аргумент.
+Выход: 0 — сделано (find и без совпадений); 1 — находки check или ошибка, в том числе в файлах и флагах add и при
+записи ответа; 2 — ошибка вызова: нет подкоманды или она неизвестна, у find не одно слово, у check лишний аргумент,
+--root без каталога или указан дважды.
 `, commandName, commandName, commandName, commandName)
 
 // defaultStatus is the status column value of a row in working use.
@@ -71,8 +75,7 @@ type secretInfo struct {
 }
 
 func main() {
-	code := execute(os.Args[1:], os.Stdout, os.Stderr, time.Now())
-	os.Exit(code)
+	cliout.Run(commandName, 1, func(stdout io.Writer) int { return execute(os.Args[1:], stdout, os.Stderr, time.Now()) })
 }
 
 func execute(args []string, out, errOut io.Writer, now time.Time) int {

@@ -5,6 +5,11 @@ Console tools for coding agents, one toolkit in the unix way: each tool does one
 Built for Claude Code and codex agents on Linux; some tools read files of the author's own agent
 setup under `~/.claude` (noted per tool). MIT license.
 
+An answer that was not written (a full disk under `> file`) is never exit 0, except in `tlfeed`: the tool exits
+with its code of an error, and stderr says that the output is lost and with which code the work itself ended, so
+a command that has changed something is not to be repeated. A reader that has gone (`| head -1`) ends the tool by
+SIGPIPE, silently. An output closed by the caller (`>&-`) cannot be told from `/dev/null` and gives no error.
+
 Layout: library packages at the root (`edit`, `transcript`, `frozen`, …), one command per tool in `cmd/<tool>`. The `frozen` package reads and parses the frozen-project list for `tk` and other callers.
 Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/bin` from committed code only, prints each tool's revision.
 
@@ -107,7 +112,7 @@ not told apart and the line names the missing judgement. Use `--io-full` to chan
 finite positive number (or a positive duration) is an error. Use busy instead of reading `/proc/loadavg`
 by hand to decide whether to start heavy work now: it applies both CPU numbers and the rest of the rule
 in one call. Exit 0 free, 1 busy,
-2 usage or reading error. `pressure.ReadLoadAvg` reads the system load average for watching long
+2 usage, reading or write error. `pressure.ReadLoadAvg` reads the system load average for watching long
 overload. `busy --quiet 2h --why "call"` keeps the machine busy until then, whatever it measures; the
 busy line and graft's wait name the session that set it and why. `--ignore-quiet` judges a
 measurement taken inside quiet mode by the readings alone; `--quiet-off` ends it.
@@ -573,13 +578,15 @@ SIGHUP also exits with 128 plus the signal number. Usage, launch and write error
 Wait for conditions in one call, with a timeout, instead of a `while … sleep` loop. The answer
 says what was met and when; on timeout, what is still missing and what it looks like now (file
 absent, last line of the log, last exit and output of the command). Exit 0 done, 1 not yet,
-2 usage error or a failed check.
+2 usage error, a failed check or an answer not written.
 
 The default timeout is 30m: an agent whose client wakes it when a background task ends runs `wfor`
 as one (not with `&`) and ends its turn. After a timeout the answer says how to go on; with `--new`
 it gives `--after N`, so lines written between the calls still count. A line begun before the start
-does not count under `--new`, even when it is finished later, and `--after N` counts it among the N. A
-log with fewer lines than N is a new one, put there between the calls, and counts whole.
+does not count under `--new`, even when it is finished later, and `--after N` counts it among the N. When a
+file of up to 256 KB is changed in place, the lines that stay where and what they were do not count
+either; a file that was cut or replaced counts whole. So does a log with fewer lines than N: it is a new
+one, put there between the calls.
 
     wfor line '^(ok|FAIL)' test.log                # a line in a log (FILE may not exist yet)
     wfor exit 31337 31338                          # processes ended (zombies count as ended)
@@ -589,7 +596,8 @@ log with fewer lines than N is a new one, put there between the calls, and count
 Conditions: `file PATH`, `gone PATH`, `line RE FILE`, `exit PID...`, `time T`, `ok CMD`, `idle`. The `ok`
 command runs in a process group of its own, killed when it exits and on timeout; a process that leaves the
 group (`setsid`, a daemon) is left running, and the timeout still holds. The other conditions are checked
-while the command runs. What has come by the deadline counts, however long `--every` is.
+while the command runs. Conditions are checked once per `--every`, 1s by default, and at the deadline: what has
+come by then counts, however long `--every` is. `line RE /dev/null` never comes: a pause.
 A heavy command after the wait goes as `graft exec --heavy -- CMD`, not `wfor idle && CMD`: graft
 waits the same way and keeps the command in its queue. `wfor -h` prints all flags.
 
