@@ -270,11 +270,11 @@ blocks after it, and any other text outside a block is an error. With a FILE arg
 
 ## mut
 
-Runs Go tests against each exact-text mutation in isolation and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; a test red without the mutant, a build error, no test run or every test skipped is an error, and a survivor names the tests skipped beside it. A run that was stopped from outside (a signal, memory taken by other work) is an error too: its failed tests say nothing of the mutant.
+Runs Go tests against each exact-text mutation in isolation and reports whether the mutant was killed or survived. A mutant that hits the memory ceiling of `graft exec --heavy` counts as killed; tests that fail with the mutant and without it, a build error, no test run or every test skipped are an error, and a survivor names the tests skipped beside it. A survivor is not run without the mutant: its tests may have been red and the mutant repaired them. A run that was stopped from outside (a signal, memory taken by other work) is an error too: its failed tests say nothing of the mutant.
 
 mut never writes the file it mutates. The tests get a copy with the mutant, mounted over the file in a mount namespace of their own, so `go build`, a test that reads the file as data and any process they start see the mutant, while a commit, another build or a second mut in the same tree see the file as it is. This needs Linux with unprivileged user namespaces, `unshare` and `mount`. If an editor or git replaces the file during the run, the mount is gone and that mutant is an error.
 
-In the namespace the mounted file can be written but not deleted, renamed or replaced, and files of root belong to nobody, so `sudo`, `ssh` and rootless `podman` fail. The run without the mutant has the same mount, so a test that needs any of these is an error, not a killed mutant. What a service outside runs for a test (a container, `systemd-run` without `--scope`) reads the file without the mutant.
+In the namespace the mounted file can be written but not deleted, renamed or replaced, and files of root belong to nobody, so `sudo`, `ssh` and rootless `podman` fail. The run without the mutant has the same mount, so a test that needs any of these is an error, not a killed mutant. What a service outside runs for a test (a container, `systemd-run` without `--scope`) reads the file without the mutant, and so does a test that opens another hard link of the file.
 
     mut OLD NEW FILE -- <go test arguments>
     mut [-F SPEC] -- <go test arguments>
