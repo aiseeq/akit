@@ -51,6 +51,27 @@ func TestEscapedOldIsNamedInTheRefusal(t *testing.T) {
 	}
 }
 
+// Backslashes before n read in every way: the last one may belong to the line break and the others stand for themselves.
+func TestEscapedOldWithSeveralBackslashes(t *testing.T) {
+	for _, tc := range []struct{ old, file, want string }{
+		{`run a \\n  b`, "run a \\\n  b\n", "real line breaks in their place there is 1 match at"},
+		{`run a \\\n  b`, "run a \\\n  b\n", "real line breaks in their place there is 1 match at"},
+		{`run a \\n  b`, "run a\n  b\n", "is not there with real ones either"},
+		{`a \\\\n b`, `a \\n b`, "one backslash less there is 1 match at"},
+		{`a\nb\`, "a\nb\\", "real line breaks in their place there is 1 match at"},
+		{`a\n\\d+`, "a\n\\d+", "real line breaks in their place there is 1 match at"},
+	} {
+		path := filepath.Join(writeFiles(t, map[string]string{"a.sh": tc.file}), "a.sh")
+		plan, err := Build([]Edit{{Files: []string{path}, Old: tc.old, New: "x", Want: 1, Origin: "OLD"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := plan.Mismatches(); len(m) != 1 || !strings.Contains(m[0], tc.want) {
+			t.Errorf("OLD %q in %q: no %q in %q", tc.old, tc.file, tc.want, m)
+		}
+	}
+}
+
 func TestLiteralEscapesFoundAsTypedAreReplaced(t *testing.T) {
 	path := filepath.Join(writeFiles(t, map[string]string{"a.go": "a\\nb\na\nb\n"}), "a.go")
 	plan, err := Build([]Edit{{Files: []string{path}, Old: `a\nb`, New: "x", Want: 1, Origin: "OLD"}})

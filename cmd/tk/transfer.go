@@ -46,7 +46,7 @@ func transferTask(root, dir string, o options, out, errout io.Writer) int {
 				return 0
 			}
 		}
-		return reportFindError(err, o.id, errout)
+		return reportFindError(err, o, errout)
 	}
 	return transferFoundTask(root, t, o, out, errout)
 }

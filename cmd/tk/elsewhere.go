@@ -20,19 +20,24 @@ const maxNamedFiles = 3
 
 // elsewhereHint ends the refusal of a ticket that is not where the command looked: every ticket with that name, the
 // archives too, with its file and the reference that reaches it, or where it has looked. Only names of files are read.
-func elsewhereHint(ref string) string {
+// project is the one the command works in.
+func elsewhereHint(project, ref string) string { return ticketHint(project, ref, false) }
+
+// linkHint is elsewhereHint for --blocks and --unblocks, which name a ticket by its slug alone.
+func linkHint(project, ref string) string { return ticketHint(project, ref, true) }
+
+func ticketHint(own, ref string, bySlug bool) string {
 	id := filepath.Base(ref)
-	projects, problems := ticketProjects()
+	projects, problems := ticketProjects(own)
 	var open, archived []namedTicket
 	for _, project := range projects {
 		found, err := ticketFiles(project, id)
 		if err != nil {
 			problems = append(problems, err)
 		}
-		for _, path := range found {
-			t := namedTicket{path: path}
-			t.ref, t.noRef = ticketAddress(project, path, len(found) > 1)
-			if isArchivedTask(path) {
+		for _, t := range found {
+			t.ref, t.noRef = t.address(project, bySlug)
+			if t.archived {
 				archived = append(archived, t)
 			} else {
 				open = append(open, t)
@@ -64,10 +69,12 @@ func elsewhereHint(ref string) string {
 	return hint.String()
 }
 
-// namedTicket is a ticket with the name asked for. noRef tells why no reference names it: ref is empty then.
+// namedTicket is a ticket with the name asked for. shared: the project finds another ticket under the same slug. noRef
+// tells why no reference names it: ref is empty then.
 type namedTicket struct {
-	path, ref string
-	noRef     error
+	path, slug, ref  string
+	archived, shared bool
+	noRef            error
 }
 
 func (t namedTicket) named() string {
@@ -94,8 +101,8 @@ func references(tickets []namedTicket) []string {
 	return refs
 }
 
-// ticketProjects are the folders a ticket reference can name, and the project of the current folder.
-func ticketProjects() ([]string, []error) {
+// ticketProjects are the folders a ticket reference can name, and own, the project of the command.
+func ticketProjects(own string) ([]string, []error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, []error{err}
@@ -107,58 +114,71 @@ func ticketProjects() ([]string, []error) {
 		if base == home {
 			continue
 		}
-		found, err := taskroots.Find(base, os.ReadDir, os.Lstat, func(string) (bool, error) { return true, nil })
+		found, err := taskroots.Find(base, os.ReadDir, lstatMarker, func(string) (bool, error) { return true, nil })
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			problems = append(problems, err)
 		}
 		projects = append(projects, found...)
 	}
-	root, _, main, found, err := resolveTaskBase()
-	if err != nil {
-		return projects, append(problems, err)
-	}
-	if main != "" {
-		root = main
-	}
-	if found && !slices.Contains(projects, root) {
-		projects = append(projects, root)
+	if own != "" && !slices.Contains(projects, own) {
+		projects = append(projects, own)
 	}
 	return projects, problems
 }
 
+// lstatMarker keeps a folder that cannot be read among the projects: ticketFiles names it, and the others are not lost
+// with it, as taskroots.Find gives none after an error.
+func lstatMarker(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, os.ErrNotExist
+	}
+	return info, nil
+}
+
 // ticketFiles are the tickets of a project, archived ones last, that id names now or named before a change of priority.
-func ticketFiles(project, id string) ([]string, error) {
+func ticketFiles(project, id string) ([]namedTicket, error) {
 	archive, err := ticketref.ArchiveDir(project)
 	if err != nil {
 		return nil, err
 	}
 	asked := taskstate.FilenameParts(strings.TrimSuffix(id, ".md") + ".md")
-	var files []string
+	var tickets []namedTicket
+	slugs := map[string]int{}
 	for _, dir := range []string{filepath.Join(project, "docs/tasks"), archive} {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return files, err
+			return tickets, err
 		}
 		for _, entry := range entries {
 			name, ok := parseTaskName(entry.Name())
 			if !ok || entry.IsDir() {
 				continue
 			}
+			slugs[name.slug]++
 			renamed := asked != nil && asked[1] == name.date && asked[2] == name.clock && asked[5] == name.slug
 			if renamed || taskstate.MatchesID(entry.Name(), name.slug, id, nil) {
-				files = append(files, filepath.Join(dir, entry.Name()))
+				tickets = append(tickets, namedTicket{path: filepath.Join(dir, entry.Name()), slug: name.slug, archived: dir == archive})
+			}
+		}
+		for i := range tickets { // an open ticket is found before the archived ones, so those do not count for it
+			if t := &tickets[i]; t.archived == (dir == archive) {
+				t.shared = slugs[t.slug] > 1
 			}
 		}
 	}
-	return files, nil
+	return tickets, nil
 }
 
-// ticketAddress is the reference every command takes for a ticket of another project: by the slug, or by the name of
-// the file when the project has several tickets with that slug.
-func ticketAddress(project, path string, several bool) (string, error) {
-	id := strings.TrimSuffix(filepath.Base(path), ".md")
-	if name, ok := parseTaskName(filepath.Base(path)); ok && !several {
-		id = name.slug
+// address is the reference to a ticket of another project: by the slug, or by the name of the file when the slug would
+// find another ticket too. A link holds a slug, so for bySlug such a ticket has no reference.
+func (t namedTicket) address(project string, bySlug bool) (string, error) {
+	id := t.slug
+	if t.shared {
+		if bySlug {
+			return "", fmt.Errorf("a link names a ticket by its slug, and %s has several %s", project, t.slug)
+		}
+		id = strings.TrimSuffix(filepath.Base(t.path), ".md")
 	}
 	resolved, err := normalizedRoot(project)
 	if err != nil {

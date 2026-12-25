@@ -1519,10 +1519,10 @@ func runLockedCommand(root, dir string, o options, out, errout io.Writer) int {
 		taskDir, t, err := findReferenceLocked(root, o.id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(errout, "tk: task %q not found in %s%s\n", o.id, taskDir, elsewhereHint(o.id))
+				fmt.Fprintf(errout, "tk: task %q not found in %s%s\n", o.id, taskDir, elsewhereHint(ownProject(o), o.id))
 				return exitNone
 			}
-			return reportFindError(err, o.id, errout)
+			return reportFindError(err, o, errout)
 		}
 		return showTask(root, t, o, out, errout)
 	}
@@ -1536,7 +1536,7 @@ func runLockedCommand(root, dir string, o options, out, errout io.Writer) int {
 	t, err := find(dir, o.id)
 	if err != nil {
 		release()
-		return reportFindError(err, o.id, errout)
+		return reportFindError(err, o, errout)
 	}
 	if o.cmd == "set" || o.cmd == "start" {
 		var code int
@@ -1578,7 +1578,7 @@ func prepareSetOrStart(dir string, t task, o options, errout io.Writer, release 
 	t, err = find(dir, o.id)
 	if err != nil {
 		locked()
-		return task{}, nil, reportFindError(err, o.id, errout)
+		return task{}, nil, reportFindError(err, o, errout)
 	}
 	// A priority raise writes the blocked ticket before waiting here, so one lock at a time is enough.
 	if code := validatePriorityFloor(t, blockOptions, errout); code != 0 {
@@ -1608,7 +1608,7 @@ func runTransferCommand(root, dir string, o options, out, errout io.Writer, rele
 	before, findErr := find(dir, o.id)
 	if findErr != nil && !errors.Is(findErr, os.ErrNotExist) {
 		release()
-		return reportFindError(findErr, o.id, errout)
+		return reportFindError(findErr, o, errout)
 	}
 	if errors.Is(findErr, os.ErrNotExist) {
 		release()
@@ -1685,9 +1685,9 @@ func finishSetOrStart(dir string, t task, o options, out, errout, relationOut io
 	return code
 }
 
-func reportFindError(err error, id string, errout io.Writer) int {
+func reportFindError(err error, o options, errout io.Writer) int {
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(errout, "tk: task %q not found%s\n", id, elsewhereHint(id))
+		fmt.Fprintf(errout, "tk: task %q not found%s\n", o.id, elsewhereHint(ownProject(o), o.id))
 		return exitNone
 	}
 	fmt.Fprintln(errout, "tk:", err)

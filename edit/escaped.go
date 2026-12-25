@@ -8,7 +8,7 @@ import (
 
 // escapeMeans — что значит знак после обратной черты в строке, взятой в кавычки. Агент, который собирает команду
 // внутри такой строки, экранирует лишний раз, и в OLD вместо перевода строки приходят два знака: черта и n.
-var escapeMeans = map[byte]string{'n': "\n", 't': "\t", '\\': `\`, '"': `"`, '\'': "'", '`': "`", '$': "$"}
+var escapeMeans = map[byte]string{'n': "\n", 't': "\t", '"': `"`, '\'': "'", '`': "`", '$': "$"}
 
 // escapedText — буквальные \n и \t в ненайденном OLD: где лежит тот же текст, если прочесть его знаки с чертой как в
 // строке в кавычках. Часть их может быть в файле буквально, как "\n" в коде, поэтому каждый сверяется в обоих видах.
@@ -26,13 +26,17 @@ func (p *Plan) escaped(e Edit) escapedText {
 	if res.literal == "" {
 		return res
 	}
-	pattern, err := regexp.Compile(escapedPattern(e.Old))
+	expr, plain := escapedPattern(e.Old)
+	pattern, err := regexp.Compile(expr)
 	if err != nil {
 		res.err = err
 		return res
 	}
 	for _, name := range e.Files {
 		text := p.files[name].cur
+		if !strings.Contains(text, plain) {
+			continue
+		}
 		var lines []int
 		line, at := 1, 0
 		for _, m := range pattern.FindAllStringIndex(text, -1) {
@@ -51,23 +55,34 @@ func (p *Plan) escaped(e Edit) escapedText {
 	return res
 }
 
-// escapedPattern находит OLD, в котором каждый знак с чертой стоит либо как есть, либо тем, что он значит.
-func escapedPattern(old string) string {
+// escapedPattern находит OLD, в котором каждый знак с чертой стоит либо как есть, либо тем, что он значит. plain —
+// самый длинный кусок OLD без таких знаков: без него в файле нет и всего текста.
+func escapedPattern(old string) (pattern, plain string) {
 	var b strings.Builder
-	plain := 0
-	for i := 0; i+1 < len(old); i++ {
-		means, ok := escapeMeans[old[i+1]]
-		if old[i] != '\\' || !ok {
+	for {
+		piece, _, _ := strings.Cut(old, `\`)
+		b.WriteString(regexp.QuoteMeta(piece))
+		if len(piece) > len(plain) {
+			plain = piece
+		}
+		old = old[len(piece):]
+		if old == "" {
+			return b.String(), plain
+		}
+		next := strings.TrimLeft(old, `\`)
+		run := len(old) - len(next) // черт подряд: каждая стоит сама за себя или экранирует соседнюю
+		old = next
+		if next == "" || escapeMeans[next[0]] == "" {
+			b.WriteString(backslashes(run))
 			continue
 		}
-		b.WriteString(regexp.QuoteMeta(old[plain:i]))
-		fmt.Fprintf(&b, "(?:%s|%s)", regexp.QuoteMeta(old[i:i+2]), regexp.QuoteMeta(means))
-		i++
-		plain = i + 1
+		fmt.Fprintf(&b, "(?:%s%s|%s%s)", backslashes(run), regexp.QuoteMeta(next[:1]), backslashes(run-1), regexp.QuoteMeta(escapeMeans[next[0]]))
+		old = next[1:]
 	}
-	b.WriteString(regexp.QuoteMeta(old[plain:]))
-	return b.String()
 }
+
+// backslashes находит столько черт, сколько остаётся от n, если часть их парами означает одну.
+func backslashes(n int) string { return fmt.Sprintf(`\\{%d,%d}`, (n+1)/2, n) }
 
 func escapedMeaning(old, found string) string {
 	more := func(s string) bool { return strings.Count(found, s) > strings.Count(old, s) }

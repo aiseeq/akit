@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,9 @@ func currentProject(o options) string {
 	}
 	return ""
 }
+
+// ownProject is the main tree of the project the command works in.
+func ownProject(o options) string { return cmp.Or(o.mainRoot, o.baseRoot) }
 
 func ticketRef(from, to, slug string) (string, error) {
 	fromRoot, err := normalizedRoot(from)
@@ -132,10 +136,10 @@ func resolveBlockTarget(o options, raw string) (blockTarget, error) {
 	if err != nil {
 		parts := strings.Split(raw, "/")
 		if errors.Is(err, os.ErrNotExist) && len(parts) == 2 && slices.Contains(ticketref.RootNames, parts[0]) {
-			return blockTarget{}, fmt.Errorf("ticket %q not found in %s%s", raw, dir, elsewhereHint(raw))
+			return blockTarget{}, fmt.Errorf("ticket %q not found in %s%s", raw, dir, linkHint(ownProject(o), raw))
 		}
 		if errors.Is(err, os.ErrNotExist) {
-			return blockTarget{}, fmt.Errorf("%w%s", err, elsewhereHint(raw))
+			return blockTarget{}, fmt.Errorf("%w%s", err, linkHint(ownProject(o), raw))
 		}
 		return blockTarget{}, err
 	}
@@ -668,7 +672,7 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 			return fail(errout, err)
 		}
 		if missing {
-			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference%s\n", raw, elsewhereHint(raw))
+			fmt.Fprintf(errout, "tk: warning: blocking ticket %s not found; removing reverse reference%s\n", raw, linkHint(ownProject(o), raw))
 		}
 		_, err = mutateTask(filepath.Dir(t.path), t.slug, func(current task) (string, error) {
 			if !slices.Contains(headerLinks(current.body, blocksPrefix), canonical) {
@@ -737,7 +741,11 @@ func unblockTransferredKey(o options, key string, out, errout io.Writer) int {
 		}
 		t, err := readTaskLocked(dir, id)
 		if err != nil {
-			return reportFindError(err, raw, errout)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(errout, "tk: task %q not found%s\n", raw, linkHint(ownProject(o), raw))
+				return exitNone
+			}
+			return fail(errout, err)
 		}
 		matches, ledgerDirs, err := transferredUnblockRefs(t, key)
 		if err != nil {
