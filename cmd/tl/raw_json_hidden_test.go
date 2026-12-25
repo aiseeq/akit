@@ -25,7 +25,7 @@ func TestRawJSONTellsHiddenRolesOnStderr(t *testing.T) {
 		{"all-roles", []string{"--raw", "hidden-model", "--role", "all"}, 0, 1, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			code, out, errOut := runTL(t, e, append(test.args, "--all", "--json", "--max", "0")...)
+			code, out, errOut := runTL(t, e, append(test.args, "--all", "--since", "2d", "--json", "--max", "0")...)
 			if code != test.code || strings.Count(out, "\n") != test.lines || strings.Contains(out, "hidden roles") || errOut != test.want {
 				t.Errorf("code %d, stdout %q, stderr %q; want %d, %d line(s) and %q", code, out, errOut, test.code, test.lines, test.want)
 			}
