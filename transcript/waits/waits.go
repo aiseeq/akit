@@ -819,25 +819,16 @@ func isEditCall(call *shellcmd.Call) bool {
 	switch call.Name {
 	case "sub":
 		return true
-	case "sed":
-		return hasOption(call.Args, "-i")
-	case "perl":
-		return hasOption(call.Args, "-p") && hasOption(call.Args, "-i") || slices.Contains(call.Args, "-pi") || slices.Contains(call.Args, "-ip")
+	case "sed", "perl", "ruby":
+		_, inPlace := shellcmd.InPlaceFiles(call.Name, call.Args)
+		return inPlace
 	case "gofmt":
-		return hasOption(call.Args, "-w")
+		return slices.ContainsFunc(call.Args, func(arg string) bool { return strings.HasPrefix(arg, "-w") })
 	case "git":
-		return len(call.Args) > 0 && slices.Contains([]string{"commit", "apply", "checkout", "restore"}, call.Args[0])
+		at := shellcmd.GitSubcommand(call.Args)
+		return at < len(call.Args) && slices.Contains([]string{"commit", "apply", "checkout", "restore"}, call.Args[at])
 	case "graft":
 		return len(call.Args) > 0 && call.Args[0] == "commit"
-	}
-	return false
-}
-
-func hasOption(args []string, option string) bool {
-	for _, arg := range args {
-		if arg == option || strings.HasPrefix(arg, option) && len(arg) > len(option) && arg[0:len(option)] == option {
-			return true
-		}
 	}
 	return false
 }

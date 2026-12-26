@@ -10,8 +10,12 @@
 //
 // Parse reads one line, for a caller with its own rules of what a block is.
 //
-// Two simplifications: the text of a quote (">") is prose, its fences too, and a block that nothing closes runs to the
-// end of the text, also when the list item it stands in ends before.
+// The simplifications:
+//   - the text of a quote (">") is prose, its fences too;
+//   - a block that nothing closes runs to the end of the text, also when the list item it stands in ends before, and a
+//     fence closes the block of an item from a lesser indent too;
+//   - a list marker with nothing after it opens no item;
+//   - prose at a lesser indent ends the item, also when it goes on with the paragraph of the item.
 package mdfence
 
 import (

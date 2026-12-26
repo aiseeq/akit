@@ -336,7 +336,6 @@ func TestRewind(t *testing.T) {
 	}
 }
 
-// A renamed file that grows keeps its id: the files row gets the new path, no line is loaded twice.
 // A file replaced by its longer copy has another inode and the loaded bytes in place: it goes on, nothing is loaded again.
 func TestAtomicReplaceKeepsTheLoadedPart(t *testing.T) {
 	h := newHarness(t)
@@ -360,6 +359,7 @@ func TestAtomicReplaceKeepsTheLoadedPart(t *testing.T) {
 	}
 }
 
+// A renamed file that grows keeps its id: the files row gets the new path, no line is loaded twice.
 func TestRename(t *testing.T) {
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
