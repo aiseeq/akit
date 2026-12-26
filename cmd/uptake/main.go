@@ -463,7 +463,8 @@ func (u *run) utilityHabitsForCall(c shellcmd.Call, cmd string) []string {
 	if u.isPriorSearch(c, joined) {
 		out = append(out, "prior")
 	}
-	if strings.Contains(joined, "docs/tasks/") && ((c.Name == "cat" && (strings.Contains(low, ">") || strings.Contains(low, "<<"))) || c.Name == "sed" && strings.Contains(low, "-i")) {
+	_, inPlace := shellcmd.InPlaceFiles(c.Name, c.Args)
+	if strings.Contains(joined, "docs/tasks/") && (c.Name == "cat" && (strings.Contains(low, ">") || strings.Contains(low, "<<")) || inPlace) {
 		out = append(out, "tk")
 	}
 	if u.isTranscriptHabit(c, args, cmd) {
