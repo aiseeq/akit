@@ -367,6 +367,28 @@ func TestReplyIndexAppendDetectsEditNearPreviousEnd(t *testing.T) {
 	}
 }
 
+// A journal written anew and moved into place is another file: the end of its indexed part is the same, the beginning is not.
+func TestReplyIndexAppendRebuildsForAnotherFile(t *testing.T) {
+	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
+	path := filepath.Join(t.TempDir(), "user-replies.md")
+	initial := "### first\nmarmot at the beginning\n" + strings.Repeat("padding line\n", 7000) + "\n### tail\nunchanged tail\n"
+	write(t, path, initial)
+	if _, _, err := indexedReplyBlocks(path, mustQuery(t, "marmot")); err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(initial, "marmot", "badger", 1) + "\n### appended\nnew note\n"
+	write(t, path+".new", updated)
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	q := mustQuery(t, "badger")
+	want := replyBlocks(updated, q)
+	got, _, err := indexedReplyBlocks(path, q)
+	if err != nil || len(want) != 1 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("another file at the path = %v, want %v, err=%v", got, want, err)
+	}
+}
+
 func TestReplyIndexAppendRebuildsAfterFullIndexExpires(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
 	path := filepath.Join(t.TempDir(), "user-replies.md")
