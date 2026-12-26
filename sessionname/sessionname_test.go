@@ -77,6 +77,32 @@ func TestLinkedSpace(t *testing.T) {
 	}
 }
 
+// The table may list a link, and a link elsewhere may lead to a project.
+func TestLinkedProject(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := func(name string) string { return filepath.Join(home, name) }
+	for _, dir := range []string{"git/app", "data"} {
+		if err := os.MkdirAll(path(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"shortcut": "git/app", "listed": "data"} {
+		if err := os.Symlink(path(to), path(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	table := map[string]string{path("listed"): "keeper"}
+	if got := For(path("data"), home, table); got != "keeper" {
+		t.Errorf("a folder listed by its link: %q", got)
+	}
+	if got := For(path("shortcut"), home, table); got != "app-master" {
+		t.Errorf("a link to a project: %q", got)
+	}
+}
+
 func TestAdmin(t *testing.T) {
 	for path, want := range map[string]string{
 		"/h/git": "git-admin", "/h/git/app/deep": "git-admin", "/h/work/app": "work-admin", "/h": "", "/h/workshop": "", "/h/.cache/app": "", "/": "",

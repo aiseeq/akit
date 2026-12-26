@@ -48,6 +48,11 @@ func TestExecutorProjectOfSeveralFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The folder of the convention comes first, and its docs/tasks is not a folder.
+	if err := os.Mkdir(path("river/docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path("river/docs/tasks"), "moved\n")
 	writeNames(t, home, "~/work/bay\triver-master\n~/work/cove\triver-master\n~/work/bare\tlone-master\n")
 	files, err := readFrozenFiles()
 	if err != nil {
