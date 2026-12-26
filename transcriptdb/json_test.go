@@ -20,10 +20,13 @@ func TestEachJSONCarriesStatsOnSuccessAndErrors(t *testing.T) {
 		if !strings.HasSuffix(string(query), "FORMAT JSONEachRow") {
 			t.Error("expected JSONEachRow query")
 		}
+		if s := r.URL.Query(); s.Get("wait_end_of_query") != "1" || s.Get("max_bytes_to_read") != "100" {
+			t.Errorf("settings %v: the volume is whole only at the end of the query", s)
+		}
 		w.Header().Set("X-ClickHouse-Query-Id", "qid")
 		w.Header().Set("X-ClickHouse-Summary", `{"read_rows":"7","read_bytes":"91"}`)
 		if mode == "server" {
-			w.Header().Set("X-ClickHouse-Exception-Code", "TOO_MANY_BYTES")
+			w.Header().Set("X-ClickHouse-Exception-Code", "307")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, "too many bytes\n")
 			return
@@ -41,7 +44,7 @@ func TestEachJSONCarriesStatsOnSuccessAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := Query{Name: "json", SQL: "SELECT 1"}
+	q := Query{Name: "json", SQL: "SELECT 1", Settings: url.Values{"max_bytes_to_read": {"100"}}}
 	var rows []json.RawMessage
 	stats, err := c.EachJSON(context.Background(), q, func(row json.RawMessage) error { rows = append(rows, row); return nil })
 	if err != nil || stats.ID != "qid" || stats.ReadRows != 7 || stats.ReadBytes != 91 || len(rows) != 2 {
@@ -62,7 +65,7 @@ func TestEachJSONCarriesStatsOnSuccessAndErrors(t *testing.T) {
 	mode = "server"
 	stats, err = c.EachJSON(context.Background(), q, func(json.RawMessage) error { return nil })
 	var serverErr *ServerError
-	if stats.ReadBytes != 91 || !errors.As(err, &serverErr) || serverErr.Code() != "TOO_MANY_BYTES" {
+	if stats.ReadBytes != 91 || !errors.As(err, &serverErr) || serverErr.Code() != "307" {
 		t.Fatalf("server stats=%+v err=%v", stats, err)
 	}
 }

@@ -229,7 +229,7 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("clickhouse: HTTP %d, code %s: %s", e.status, e.code, e.msg)
 }
 
-// Code is the ClickHouse exception code, when the server returned one.
+// Code is the number of the ClickHouse error, as "307" for TOO_MANY_BYTES; empty when the server gave none.
 func (e *ServerError) Code() string { return e.code }
 
 // Busy reports whether the server refused the query because too many ran at once.
@@ -307,18 +307,25 @@ type QueryStats struct {
 
 // EachJSON executes q as JSONEachRow, calling fn once per raw JSON row. Stats accompany every outcome, including
 // server errors and errors returned by fn. Missing or malformed summary headers are reported as errors.
+//
+// The volume comes in a header, so the server is told to finish the query before it answers: a header sent with the
+// first rows would hold what was read by then. A query longer than the wait for headers needs WithHeaderTimeout.
 func (c *Client) EachJSON(ctx context.Context, q Query, fn func(json.RawMessage) error) (QueryStats, error) {
 	q.SQL += " FORMAT JSONEachRow"
+	settings := url.Values{}
+	maps.Copy(settings, q.Settings)
+	settings.Set("wait_end_of_query", "1")
+	settings.Set("send_progress_in_http_headers", "0")
+	q.Settings = settings
 	resp, err := c.postResponse(ctx, q)
 	if err != nil {
 		return QueryStats{}, err
 	}
 	stats, statsErr := parseQueryStats(resp.Header)
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
 		return stats, errors.Join(readServerError(resp), statsErr)
 	}
-	defer resp.Body.Close()
 	walkErr := walkResponse(ctx, resp, q.Compress, func(line []byte) error {
 		return fn(json.RawMessage(bytes.Clone(line)))
 	})
@@ -337,6 +344,8 @@ func walkResponse(ctx context.Context, resp *http.Response, compress bool, fn fu
 		answer = compressed
 	}
 	br := bufio.NewReaderSize(answer, 1<<20)
+	// An error after the first rows comes inside the answer, the status 200 already sent: a block between lines
+	// "__exception__\r" with the tag of the header. A row cannot hold a bare \r: TabSeparated and JSON escape it.
 	tag := resp.Header.Get("X-ClickHouse-Exception-Tag")
 	for {
 		line, readErr := br.ReadBytes('\n')
@@ -423,6 +432,7 @@ func readServerError(resp *http.Response) error {
 	return &ServerError{status: resp.StatusCode, code: resp.Header.Get("X-ClickHouse-Exception-Code"), msg: first}
 }
 
+// postResponse sends the statement of q and returns the answer whatever its status is; no answer is ErrUnavailable.
 func (c *Client) postResponse(ctx context.Context, q Query) (*http.Response, error) {
 	params := url.Values{}
 	maps.Copy(params, q.Settings)

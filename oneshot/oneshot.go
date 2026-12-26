@@ -411,7 +411,8 @@ func (e codexEvents) answer(parseErr error) (string, price.Usage, error) {
 	return e.msg, e.usage, nil
 }
 
-// CleanEnv removes parent Claude Code session markers so a nested Claude does not adopt its parent's session name or CLAUDE_PID.
+// CleanEnv is source without the marks of a parent Claude Code session: a nested claude would take its session name and
+// CLAUDE_PID for its own.
 func CleanEnv(source []string) []string {
 	out := make([]string, 0, len(source)+1)
 	for _, kv := range source {
