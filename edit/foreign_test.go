@@ -120,3 +120,17 @@ func TestFileOldNewTrailingEndRefused(t *testing.T) {
 		t.Fatalf("END inside the text: %v %+v", err, edits)
 	}
 }
+
+func TestForeignNoticeNamesTheFormAlone(t *testing.T) {
+	edits, err := ParseSpec(strings.NewReader("=== x.go\na\n---\nA\n=== x.go\nb\n---\nB\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, ok := ForeignNotice(edits)
+	if first, _, _ := strings.Cut(notice, "\n"); !ok || first != "read === path / old / --- / new form; translated to SEARCH/REPLACE:" {
+		t.Errorf("notice %q, %t", notice, ok)
+	}
+	if notice, ok := ForeignNotice([]Edit{{Files: []string{"x.go"}, Old: "a", New: "b", Want: 1, Origin: "OLD"}}); ok {
+		t.Errorf("an edit in no foreign form has the notice %q", notice)
+	}
+}

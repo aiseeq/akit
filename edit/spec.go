@@ -26,6 +26,8 @@ type Edit struct {
 	// anyEOL — все строки задания кончались на CRLF: это перевод строк самого задания, и файл может быть с любым.
 	// Old и New держат LF, для файла с CRLF TextsFor вернёт CRLF.
 	anyEOL bool
+
+	foreign string // the form the edit was written in when it is not SEARCH/REPLACE
 }
 
 // Apply — содержимое файла после правки: первые Want вхождений Old заменены на New.

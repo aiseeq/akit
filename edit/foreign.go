@@ -39,7 +39,8 @@ func parseForeignSpec(raw []byte, fixed string) ([]Edit, error) {
 		return nil, ambiguousForeign(raw, fixed, err.Error())
 	}
 	for i := range edits {
-		edits[i].Origin = "foreign:" + form
+		edits[i].foreign = form
+		edits[i].Origin = fmt.Sprintf("foreign:%s, edit %d", form, i+1)
 	}
 	return edits, nil
 }
@@ -427,12 +428,11 @@ func canonical(path, old, replacement string) string {
 	return path + "\n" + markSearch + "\n" + old + "\n" + markDivider + "\n" + replacement + "\n" + markReplace
 }
 
-// ForeignNotice returns the canonical translation for an accepted foreign form.
+// ForeignNotice returns the canonical translation for an accepted foreign form; the caller puts its name before it.
 func ForeignNotice(edits []Edit) (string, bool) {
-	if len(edits) == 0 || !strings.HasPrefix(edits[0].Origin, "foreign:") {
+	if len(edits) == 0 || edits[0].foreign == "" {
 		return "", false
 	}
-	form := strings.TrimPrefix(edits[0].Origin, "foreign:")
 	var lines []string
 	for _, e := range edits {
 		lines = append(lines, canonical(e.Files[0], e.Old, e.New))
@@ -442,7 +442,7 @@ func ForeignNotice(edits []Edit) (string, bool) {
 	if len(rows) > 20 {
 		translated = strings.Join(rows[:20], "\n") + fmt.Sprintf("\n… (+%d lines)", len(rows)-20)
 	}
-	return fmt.Sprintf("sub: read %s form; translated to SEARCH/REPLACE:\n%s", form, translated), true
+	return fmt.Sprintf("read %s form; translated to SEARCH/REPLACE:\n%s", edits[0].foreign, translated), true
 }
 
 func gitDiffHeader(line string) bool {

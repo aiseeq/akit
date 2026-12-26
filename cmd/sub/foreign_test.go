@@ -51,6 +51,23 @@ func TestForeignFormCountCheck(t *testing.T) {
 	}
 }
 
+// The refusal says which of the edits did not match, and the translation is as it was.
+func TestForeignFormRefusalNumbersTheEdit(t *testing.T) {
+	for form, spec := range map[string]string{
+		"FILE OLD/NEW":               "FILE %s\nOLD\nalpha\nNEW\nA\nOLD\nbeta\nNEW\nB\nOLD\ndelta\nNEW\nD\n",
+		"=== path / old / --- / new": "=== %s\nalpha\n---\nA\n=== %s\nbeta\n---\nB\n=== %s\ndelta\n---\nD\n",
+	} {
+		path := tempFile(t, foreignBody)
+		code, _, errOut := runSub(t, strings.ReplaceAll(spec, "%s", path))
+		if code == 0 || content(t, path) != foreignBody || !strings.Contains(errOut, "foreign:"+form+", edit 3: expected 1, found 0") {
+			t.Errorf("%s: code %d, %s", form, code, errOut)
+		}
+		if first, _, _ := strings.Cut(errOut, "\n"); first != "sub: read "+form+" form; translated to SEARCH/REPLACE:" {
+			t.Errorf("%s: the translation begins %q", form, first)
+		}
+	}
+}
+
 // Forms with two readings (a unified-diff look, a separator that is also
 // content) are refused: the file is untouched and the answer shows the right form.
 func TestForeignFormsAmbiguousRefused(t *testing.T) {

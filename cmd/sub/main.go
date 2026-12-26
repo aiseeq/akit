@@ -172,7 +172,7 @@ func run(opts options, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	if notice, ok := edit.ForeignNotice(edits); ok {
-		fmt.Fprintln(stderr, notice)
+		fmt.Fprintln(stderr, "sub: "+notice)
 	}
 	if !opts.dryRun {
 		unlock, err := edit.Lock(edits)
