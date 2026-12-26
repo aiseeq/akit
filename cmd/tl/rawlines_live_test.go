@@ -92,8 +92,8 @@ func TestLiveEventLines(t *testing.T) {
 	answer("filled", "event-lines")
 	feed("--check")
 	liveQuery(t, base, "ALTER TABLE "+db+".event_lines MODIFY COMMENT ''")
-	liveQuery(t, base, "ALTER TABLE "+db+".event_lines DROP INDEX pair")
-	answer("before the index of pairs", "event-lines")
+	liveQuery(t, base, "ALTER TABLE "+db+".event_lines DROP INDEX piece")
+	answer("before the index of pieces", "event-lines")
 	liveQuery(t, base, "DROP DATABASE "+db+" SYNC")
 	feed("--once")
 	answer("written with the lines", "event-lines")
@@ -103,7 +103,7 @@ func TestLiveEventLines(t *testing.T) {
 	}
 }
 
-// Against a live server: the tokens of the indexes are those that LineWords and LinePairs tell.
+// Against a live server: the tokens of the indexes are those that the searches of tests take.
 func TestLiveLineTokens(t *testing.T) {
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
 		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
@@ -120,9 +120,9 @@ func TestLiveLineTokens(t *testing.T) {
 		lines = append(lines, b.String())
 	}
 	got := liveQuery(t, base, fmt.Sprintf("SELECT toString(tokens(%s, 'splitByNonAlpha')), toString(%s) FROM (SELECT arrayJoin(range(length(%[3]s))) AS i, %[3]s[i + 1] AS raw) ORDER BY i FORMAT TabSeparatedRaw",
-		transcriptdb.LineWordsSQL, transcriptdb.LinePairsSQL, chStrings(lines)))
+		transcriptdb.LineWordsSQL, transcriptdb.LinePiecesSQL, chStrings(lines)))
 	for i, row := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
-		want := chStrings(indexTokens(wordIndex, lines[i])) + "\t" + chStrings(indexTokens(pairIndex, lines[i]))
+		want := chStrings(lineWords(lines[i])) + "\t" + chStrings(linePieces(lines[i]))
 		if row != want {
 			t.Fatalf("%q:\n got %s\nwant %s", lines[i], row, want)
 		}

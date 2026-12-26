@@ -134,7 +134,7 @@ func (l *loader) dropLines(files []*file, from []uint32) error {
 	if err := l.storeFilesKeepSize(files, gensOf(files)); err != nil {
 		return err
 	}
-	l.stopPairs()
+	l.stopPieces()
 	return l.write("delete event_lines rows of an unfinished fill", fmt.Sprintf("DELETE FROM %[1]s.event_lines WHERE (%[2]s) AND "+
 		"file_id IN (SELECT file_id FROM %[1]s.files FINAL WHERE ver = %[3]d)", l.cfg.db, fillLines(files, from), l.ver), nil)
 }

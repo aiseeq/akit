@@ -11,16 +11,26 @@ import (
 // digits and any other characters past ASCII (the tokenizer splitByNonAlpha).
 const LineWordsSQL = `translate(replaceAll(lowerUTF8(raw), '":', 'SQ'), '"-_.', 'SHUD')`
 
-// LinePairsSQL is the array of the tokens of the index pair of event_lines: of each two neighbour words of a line, those
+// linePairsSQL is the array of the first tokens of the index piece of event_lines: of each two neighbour words of a line, those
 // of LineWordsSQL, with one to three characters between them, the last two characters of the first word, what is
 // between, and the first two of the second. Every digit is a 0. "git push" is "it pu": so a search of words finds the
 // token without a look through the dictionary, and few other neighbours have the same one. extractAll gives no
 // matches that overlap, so each word is first written twice, with the byte 01, which JSON escapes, in between.
-const LinePairsSQL = `extractAll(replaceRegexpAll(translate(replaceAll(lowerUTF8(raw), '":', 'SQ'), '"-_.0123456789', 'SHUD0000000000'), ` +
+const linePairsSQL = `extractAll(replaceRegexpAll(translate(replaceAll(lowerUTF8(raw), '":', 'SQ'), '"-_.0123456789', 'SHUD0000000000'), ` +
 	`'(` + wordRune + `+)', '\\1\x01\\1'), '\x01` + wordRune + `*?(` + wordRune + `{1,2}` + gapRune + `{1,3}` + wordRune + `{1,2})')`
 
-// LinePairsBuilt is the comment of the table event_lines when the index pair holds all of its rows.
-const LinePairsBuilt = "the index pair holds every row"
+// lineGramsSQL is the array of the others: of each run of characters past ASCII every two and every three neighbours.
+// So a part of a Russian word needs no look through the dictionary either, and lines have few such letters, unlike
+// Latin ones. A run ends with the byte 01.
+const lineGramsSQL = `arrayFilter(x -> position(x, '\x01') = 0, arrayConcat(ngrams(` + lineLettersSQL + `, 2), ngrams(` + lineLettersSQL + `, 3)))`
+
+const lineLettersSQL = `replaceRegexpAll(lowerUTF8(raw), '[\\x00-\\x7F]+', '\x01')`
+
+// LinePiecesSQL is the array the index piece of event_lines has the tokens of.
+const LinePiecesSQL = `arrayConcat(` + linePairsSQL + `, ` + lineGramsSQL + `)`
+
+// LinePiecesBuilt is the comment of the table event_lines when the index piece holds all of its rows.
+const LinePiecesBuilt = "the index piece holds every row"
 
 // wordRune and gapRune are the characters of a word and those between words, but 00 and 01, in the RE2 of an SQL string.
 const (
@@ -29,7 +39,7 @@ const (
 )
 
 const (
-	pairRunes = 2 // characters of each word in a token of the index pair
+	pairRunes = 2 // characters of each word in a token of a pair
 	gapRunes  = 3 // characters between the words, at most
 )
 
@@ -47,13 +57,13 @@ func LineWords(text string) (words []string, whole bool) {
 	return words, len(words) == 1 && words[0] == signs
 }
 
-// LinePair is what the index pair has of a line with a text.
+// LinePair is what the index piece has of a line with a text.
 type LinePair struct {
 	Token string
 	Part  bool // a token has Token as a part: a word at an end of the text may go on in the line
 }
 
-// LinePairs are the tokens of the index pair, or parts of them, that a line with the lower-case text has. whole says
+// LinePairs are the tokens of pairs of the index piece, or parts of them, that a line with the lower-case text has. whole says
 // that the converse is true too: a line with the token has the text.
 func LinePairs(text string) (pairs []LinePair, whole bool) {
 	signs := []rune(lineWords.Replace(text))
@@ -89,4 +99,21 @@ func LinePairs(text string) (pairs []LinePair, whole bool) {
 		start = next
 	}
 	return pairs, whole
+}
+
+const gramRunes = 3 // characters in the longest token of a run past ASCII
+
+// LineGrams are the tokens of runs past ASCII of the index piece that a line with the lower-case text has, the least of
+// them that tell the most. whole says that the converse is true too.
+func LineGrams(text string) (grams []string, whole bool) {
+	for run := range strings.FieldsFuncSeq(text, func(r rune) bool { return r < utf8.RuneSelf }) {
+		runes := []rune(run)
+		if len(runes) < 2 {
+			continue
+		}
+		for i := range max(1, len(runes)-gramRunes+1) {
+			grams = append(grams, string(runes[i:min(len(runes), i+gramRunes)]))
+		}
+	}
+	return grams, len(grams) == 1 && grams[0] == text
 }

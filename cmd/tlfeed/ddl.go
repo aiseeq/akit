@@ -212,15 +212,15 @@ CREATE TABLE IF NOT EXISTS {db}.event_lines
     line_raw String EPHEMERAL,            -- the line as raw has it
     raw String DEFAULT {line_kept} CODEC(LZ4HC(9)), -- a search of common words reads most of it: ZSTD takes a third more CPU, a seventh less disk
     INDEX tok {line_words} TYPE text(tokenizer = splitByNonAlpha),
-    INDEX pair {line_pairs} TYPE text(tokenizer = array)
+    INDEX piece {line_pieces} TYPE text(tokenizer = array)
 )
 ENGINE = MergeTree
 PARTITION BY toMonday(ts)
 ORDER BY (role, file_id, line)
 TTL {wait_ttl}
 SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1
-COMMENT '{pairs_built}';
-ALTER TABLE {db}.event_lines ADD INDEX IF NOT EXISTS pair {line_pairs} TYPE text(tokenizer = array);
+COMMENT '{pieces_built}';
+ALTER TABLE {db}.event_lines ADD INDEX IF NOT EXISTS piece {line_pieces} TYPE text(tokenizer = array);
 
 CREATE TABLE IF NOT EXISTS {db}.replies
 (
@@ -426,7 +426,7 @@ func statements(db string) []string {
 	var out []string
 	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL(), "{usage_select}", usageSelect,
 		"{line_kept}", lineKept("line_raw"), "{line_words}", transcriptdb.LineWordsSQL,
-		"{line_pairs}", transcriptdb.LinePairsSQL, "{pairs_built}", transcriptdb.LinePairsBuilt).Replace(schema)
+		"{line_pieces}", transcriptdb.LinePiecesSQL, "{pieces_built}", transcriptdb.LinePiecesBuilt).Replace(schema)
 	for s := range strings.SplitSeq(ddl, ";\n") {
 		var kept []string
 		for l := range strings.SplitSeq(s, "\n") {

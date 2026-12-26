@@ -92,3 +92,23 @@ func TestLinePairsOfLines(t *testing.T) {
 		}
 	})
 }
+
+func TestLineGrams(t *testing.T) {
+	for _, test := range []struct {
+		text  string
+		want  string
+		whole bool
+	}{
+		{"не", "[не]", true},
+		{"удал", "[уда дал]", false},
+		{"раб", "[раб]", true},
+		{"в git", "[]", false},
+		{"в на-git", "[на]", false},
+		{"model", "[]", false},
+		{"— é🙂", "[é🙂]", false},
+	} {
+		if grams, whole := LineGrams(test.text); fmt.Sprint(grams) != test.want || whole != test.whole {
+			t.Errorf("%q: %v %t, want %s %t", test.text, grams, whole, test.want, test.whole)
+		}
+	}
+}

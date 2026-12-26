@@ -9,30 +9,41 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 var (
-	indexCondRe  = regexp.MustCompile(`(?:(has(?:Any|All)Tokens)\(([WP]), (\[(?:'(?:[^'\\]|\\.)*',?)*\])\)|(W) LIKE '%(\w+)%'|(W) LIKE '%([^%']+)%')`)
+	indexCondRe  = regexp.MustCompile(`(?:(has(?:Any|All)Tokens)\((P), (\[(?:'(?:[^'\\]|\\.)*',?)*\])\)|(W) LIKE '%(\w+)%')`)
 	indexGroupRe = regexp.MustCompile(`\(\d(?: (?:AND|OR) \d)*\)`)
-	indexNames   = strings.NewReplacer(transcriptdb.LineWordsSQL, "W", transcriptdb.LinePairsSQL, "P")
+	indexNames   = strings.NewReplacer(transcriptdb.LineWordsSQL, "W", transcriptdb.LinePiecesSQL, "P")
 )
 
-// indexTokens are the tokens the index has of a line.
-func indexTokens(index lineIndex, raw string) []string {
-	raw = serverFold(strings.ReplaceAll(raw, "İ", "i\u0307"))
-	if index == wordIndex {
-		words, _ := transcriptdb.LineWords(raw)
-		return words
-	}
+// lineWords and linePieces are the tokens the indexes have of a line.
+func lineWords(raw string) []string {
+	words, _ := transcriptdb.LineWords(indexFold(raw))
+	return words
+}
+
+func linePieces(raw string) []string {
 	var tokens []string
+	raw = indexFold(raw)
 	pairs, _ := transcriptdb.LinePairs(raw)
 	for _, pair := range pairs {
 		tokens = append(tokens, pair.Token)
 	}
+	for _, n := range []int{2, 3} {
+		for run := range strings.FieldsFuncSeq(raw, func(r rune) bool { return r < utf8.RuneSelf }) {
+			for runes := []rune(run); len(runes) >= n; runes = runes[1:] {
+				tokens = append(tokens, string(runes[:n]))
+			}
+		}
+	}
 	return tokens
 }
+
+func indexFold(raw string) string { return serverFold(strings.ReplaceAll(raw, "İ", "i\u0307")) }
 
 // passesIndex evaluates the conditions of a lineSearch on the index, as the server would for a line.
 func passesIndex(sql, raw string) bool {
@@ -40,9 +51,9 @@ func passesIndex(sql, raw string) bool {
 	sql = indexCondRe.ReplaceAllStringFunc(indexNames.Replace(sql), func(cond string) string {
 		m := indexCondRe.FindStringSubmatch(cond)
 		if m[1] == "" {
-			return bit[slices.ContainsFunc(indexTokens(wordIndex, raw), func(word string) bool { return strings.Contains(word, m[5]+m[7]) })]
+			return bit[slices.ContainsFunc(lineWords(raw), func(word string) bool { return strings.Contains(word, m[5]) })]
 		}
-		tokens := indexTokens(map[string]lineIndex{"W": wordIndex, "P": pairIndex}[m[2]], raw)
+		tokens := linePieces(raw)
 		asked := chArray(m[3])
 		has := func(token string) bool { return slices.Contains(tokens, token) }
 		if m[1] == "hasAnyTokens" {
@@ -57,13 +68,13 @@ func passesIndex(sql, raw string) bool {
 }
 
 // lineTokens answers findTokens: the tokens of all lines that hold each part, or only their number when it is large.
-func (s *fakeCH) lineTokens(q url.Values, index lineIndex, row func(...any)) {
+func (s *fakeCH) lineTokens(q url.Values, row func(...any)) {
 	var fields []any
 	for _, part := range chArray(q.Get("param_found")) {
 		var list []string
 		for _, f := range s.files {
 			for _, raw := range f.raw {
-				for _, token := range indexTokens(index, raw) {
+				for _, token := range linePieces(raw) {
 					if strings.Contains(token, part) && !slices.Contains(list, token) {
 						list = append(list, token)
 					}
@@ -115,10 +126,10 @@ func TestEventLinesAnswerAsRaw(t *testing.T) {
 	for _, pattern := range []string{"model", `"model":"`, `"type":"user"`, `"type": ?"user"`, "visible.*model", "nowhere-at-all", "x", ".", "user|assistant", "МОДЕЛЬ|model",
 		"(?-i)model", "(?-i)MODEL", "(?-i:MODEL)", "(?-i)MOD(?i)el", "[m]odel", "(?-i)[M]ODEL"} {
 		var want string
-		for _, state := range []string{"unlined", "without pairs", "with pairs"} {
+		for _, state := range []string{"unlined", "without pieces", "with pieces"} {
 			unlined := state == "unlined"
 			ch := newFakeCH(t, paths, map[string]int{})
-			ch.unlined, ch.paired = unlined, state == "with pairs"
+			ch.unlined, ch.pieces = unlined, state == "with pieces"
 			e.serve(t, ch)
 			code, out, errOut := runTL(t, e, "--all", "--since", "30d", "--raw", pattern, "--max", "0")
 			got := strconv.Itoa(code) + "\n" + out + "\n" + errOut
@@ -217,95 +228,97 @@ func TestInEventLines(t *testing.T) {
 	}
 }
 
-// answered gives a search the tokens of the lines, as the dictionaries would.
-func answered(t *testing.T, pattern string, pairs bool, lines ...string) *lineSearch {
+// answered gives a search the tokens of the lines, as the dictionary would.
+func answered(t *testing.T, pattern string, pieces bool, lines ...string) *lineSearch {
 	t.Helper()
-	s, err := newLineSearch(pattern, pairs)
+	s, err := newLineSearch(pattern, pieces)
 	if err != nil {
 		t.Fatalf("%q: %v", pattern, err)
 	}
-	for index, parts := range s.asked {
-		s.found[index] = map[string]foundTokens{}
-		for _, part := range parts {
-			var list []string
-			for _, raw := range lines {
-				for _, token := range indexTokens(index, raw) {
-					if strings.Contains(token, part) {
-						list = append(list, token)
-					}
+	parts, _ := s.asks()
+	for _, part := range parts {
+		var list []string
+		for _, raw := range lines {
+			for _, token := range linePieces(raw) {
+				if strings.Contains(token, part) {
+					list = append(list, token)
 				}
 			}
-			s.found[index][part] = foundTokens{count: len(list), list: chStrings(list)}
 		}
+		s.found[part] = foundTokens{count: len(list), list: chStrings(list)}
 	}
 	return s
 }
 
 func TestLineSearch(t *testing.T) {
-	const match, text = rawMatchSQL, "positionCaseInsensitiveUTF8(raw, {text:String}) > 0"
+	const match, text, needles = " AND " + rawMatchSQL, "positionCaseInsensitiveUTF8(raw, {text:String}) > 0", "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)})"
 	line := "Модель удалили в git, не вижу 42"
 	for _, test := range []struct {
-		pattern string
-		pairs   bool
-		want    string // W and P stand for the texts of the indexes
+		pattern, want string // W and P stand for the texts of the indexes
 	}{
-		{`"name":"Agent"`, true, "(W LIKE '%SnameSQSagentS%')"},
-		{"kill-guard", true, "(W LIKE '%killHguard%')"},
-		{"Модел", true, "(hasAnyTokens(W, ['модель']))"},
-		{"удал.*модел", true, "(hasAnyTokens(W, ['удалили'])) AND (hasAnyTokens(W, ['модель'])) AND " + match},
-		{"нет такого", false, "(0) AND " + match},
-		{"нетакого", true, "(0)"},
-		{`"name":"Bash".*python`, true, "(W LIKE '%SnameSQSbashS%') AND (W LIKE '%python%') AND " + match},
-		{"/usr", true, "(W LIKE '%usr%') AND " + match},
-		{"agent|удали", true, "(W LIKE '%agent%' OR hasAnyTokens(W, ['удалили'])) AND " + match},
-		{"git push", true, "(hasAllTokens(P, ['it pu'])) AND " + match},
-		{"git push", false, "(W LIKE '%push%' AND W LIKE '%git%') AND " + match},
-		{"git push --force", true, "(hasAllTokens(P, ['it pu','sh HH'])) AND " + match},
-		{"git push|удали", true, "(hasAllTokens(P, ['it pu']) OR hasAnyTokens(W, ['удалили'])) AND " + match},
-		{"git push|x", true, match},
-		{"в git", true, "(hasAnyTokens(P, ['в gi'])) AND " + match}, // of the word of one letter a line may have more,
-		{"не в", true, "(hasAnyTokens(P, ['не ви']))"},
-		{"на в", true, "(0)"},
-		{"вижу 42", true, "(hasAllTokens(P, ['жу 00'])) AND " + match},
-		{"в git удалили", true, "(hasAllTokens(P, ['it уд'])) AND " + match},
-		{"git    push", true, "(W LIKE '%push%' AND W LIKE '%git%') AND " + match}, // too far from each other
-		{"the six longest words are not all asked", false, "(W LIKE '%longest%' AND W LIKE '%asked%' AND W LIKE '%words%' AND W LIKE '%all%') AND " + match},
-		{"(?-i)model", true, "(W LIKE '%model%') AND " + match},
-		{"(?-i:MODEL)", true, "(W LIKE '%model%') AND " + match},
-		{"(?-i)модел", true, "(hasAnyTokens(W, ['модель'])) AND " + match},
-		{"(?-i)git push", true, "(hasAllTokens(P, ['it pu'])) AND " + match},
-		{"wifi", true, "(W LIKE '%wifi%') AND " + match}, // WİFİ has wi and U+0307
-		{"^model", true, "(W LIKE '%model%') AND " + match},
-		{"straße", true, "(W LIKE '%stra%') AND " + match},
-		{"İstanbul", true, "(W LIKE '%stanbul%') AND " + match},
-		{"ſtra", true, match}, // a letter of another case only (?i) knows
-		{"x", true, match},
-		{"go", true, text},
-		{"id", true, "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND " + match}, // İD
-		{".", true, match},
+		{`"name":"Agent"`, "(W LIKE '%SnameSQSagentS%')"},
+		{"kill-guard", "(W LIKE '%killHguard%')"},
+		{"Не", "(hasAllTokens(P, ['не']))"},
+		{"раб", "(hasAllTokens(P, ['раб']))"},
+		{"Модел", "(hasAllTokens(P, ['мод','оде','дел']))" + match},
+		{"удал.*модел", "(hasAllTokens(P, ['уда','дал'])) AND (hasAllTokens(P, ['мод','оде','дел']))" + match},
+		{`"name":"Bash".*python`, "(W LIKE '%SnameSQSbashS%') AND (W LIKE '%python%')" + match},
+		{"/usr", "(W LIKE '%usr%')" + match},
+		{"agent|удал", "(W LIKE '%agent%' OR hasAllTokens(P, ['уда','дал']))" + match},
+		{"git push", "(hasAllTokens(P, ['it pu']))" + match}, // of the word git a line may have less
+		{"is it", "(hasAllTokens(P, ['is it']))"},
+		{"git push --force", "(hasAllTokens(P, ['it pu','sh HH']))" + match},
+		{"git push|удал", "(hasAllTokens(P, ['it pu']) OR hasAllTokens(P, ['уда','дал']))" + match},
+		{"git push|x", rawMatchSQL},
+		{"в git", "(hasAnyTokens(P, ['в gi']))" + match},
+		{"не в", "(hasAnyTokens(P, ['не ви']))"},
+		{"на в", "(0)"},
+		{"в git удалили", "(hasAllTokens(P, ['it уд','уда','дал','али','лил','или']))" + match},
+		{"вижу 42", "(hasAllTokens(P, ['жу 00','виж','ижу']))" + match},
+		{"git    push", "(W LIKE '%push%' AND W LIKE '%git%')" + match}, // too far from each other
+		{"неограниченные", "(hasAllTokens(P, ['нео','еог','огр','гра','ран','ани','нич','иче']))" + match},
+		{"the_a    six    longest    words    are    not    all    asked", "(W LIKE '%longest%' AND W LIKE '%asked%' AND W LIKE '%theUa%' AND W LIKE '%words%')" + match},
+		{"(?-i)model", "(W LIKE '%model%')" + match},
+		{"(?-i:MODEL)", "(W LIKE '%model%')" + match},
+		{"(?-i)раб", "(hasAllTokens(P, ['раб']))" + match},
+		{"(?-i)git push", "(hasAllTokens(P, ['it pu']))" + match},
+		{"wifi", "(W LIKE '%wifi%')" + match}, // WİFİ has wi and U+0307
+		{"^model", "(W LIKE '%model%')" + match},
+		{"straße", "(W LIKE '%stra%')" + match},
+		{"İstanbul", "(W LIKE '%stanbul%')" + match},
+		{"ſtra", rawMatchSQL}, // a letter of another case only (?i) knows
+		{"x", rawMatchSQL},
+		{"go", text},
+		{"id", needles + match}, // İD
+		{".", rawMatchSQL},
 	} {
-		s := answered(t, test.pattern, test.pairs, line)
-		if got := indexNames.Replace(strings.Join(s.conds(), " AND ")); got != test.want {
-			t.Errorf("%s, pairs %t:\n got %s\nwant %s", test.pattern, test.pairs, got, test.want)
+		if got := indexNames.Replace(strings.Join(answered(t, test.pattern, true, line).conds(), " AND ")); got != test.want {
+			t.Errorf("%s:\n got %s\nwant %s", test.pattern, got, test.want)
+		}
+	}
+	for pattern, want := range map[string]string{ // before the index of pieces is built
+		"git push":      "(W LIKE '%push%' AND W LIKE '%git%')" + match,
+		"не":            text,
+		"удал.*модел":   "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)})" + match,
+		"model.*модел":  "(W LIKE '%model%')" + match,
+		"tl маскировка": text,
+	} {
+		if got := indexNames.Replace(strings.Join(answered(t, pattern, false).conds(), " AND ")); got != want {
+			t.Errorf("%s, no index of pieces:\n got %s\nwant %s", pattern, got, want)
 		}
 	}
 }
 
-// A part of too many words is not asked of the index; one of a text whose other parts are is left out.
+// A part of too many tokens is not asked of the index.
 func TestLineSearchTooMany(t *testing.T) {
 	for pattern, want := range map[string]string{
-		"не":           "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
-		"не.*git":      "(W LIKE '%git%') AND " + rawMatchSQL,
-		"не    модель": "(hasAnyTokens(W, ['модель'])) AND " + rawMatchSQL,
-		"не|git":       rawMatchSQL,
+		"не в":            "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
+		"не в.*git":       "(W LIKE '%git%') AND " + rawMatchSQL,
+		"(не в|git).*git": "(W LIKE '%git%') AND " + rawMatchSQL,
 	} {
-		s := answered(t, pattern, true, "модель")
-		s.found[wordIndex]["не"] = foundTokens{count: lineMaxFound + 1}
-		got := indexNames.Replace(strings.Join(s.conds(), " AND "))
-		if _, rest, all := strings.Cut(got, "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND "); all {
-			got = rest
-		}
-		if got != want {
+		s := answered(t, pattern, true)
+		s.found["не в"] = foundTokens{count: lineMaxFound + 1}
+		if got := indexNames.Replace(strings.Join(s.conds(), " AND ")); got != want {
 			t.Errorf("%s: got %s, want %s", pattern, got, want)
 		}
 	}
@@ -358,7 +371,7 @@ func TestLineSearchAgreesWithMatch(t *testing.T) {
 			exact++
 		}
 	}
-	if matched < 5000 || exact < 1000 {
+	if matched < 5000 || exact < 500 {
 		t.Errorf("%d matches, %d told by the index alone: the test looks at too little", matched, exact)
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// fakePairs answers what the build of the index of pairs asks; as it is, the index is built.
-type fakePairs struct {
+// fakePieces answers what the build of the index of pieces asks; as it is, the index is built.
+type fakePieces struct {
 	unbuilt bool
 	lacking []string // weeks with a part without the index, the newest first
 	empty   []string // of them those whose lines have no pairs: they stay
@@ -22,8 +22,8 @@ type fakePairs struct {
 	log     []string
 }
 
-func (p *fakePairs) answer(w io.Writer, q string) bool {
-	const build, comment = "ALTER TABLE tq.event_lines MATERIALIZE INDEX pair IN PARTITION ID '", "ALTER TABLE tq.event_lines MODIFY COMMENT "
+func (p *fakePieces) answer(w io.Writer, q string) bool {
+	const build, comment = "ALTER TABLE tq.event_lines MATERIALIZE INDEX piece IN PARTITION ID '", "ALTER TABLE tq.event_lines MODIFY COMMENT "
 	ours := []string{"SELECT comment = ", "SELECT mutation_id, latest_fail_reason FROM system.mutations ", "KILL MUTATION ", "SELECT DISTINCT partition_id FROM system.parts ", build, comment}
 	i := slices.IndexFunc(ours, func(prefix string) bool { return strings.HasPrefix(q, prefix) })
 	if i < 0 {
@@ -58,92 +58,92 @@ func (p *fakePairs) answer(w io.Writer, q string) bool {
 }
 
 // finish ends the build of the week.
-func (p *fakePairs) finish() {
+func (p *fakePieces) finish() {
 	if !slices.Contains(p.empty, p.running) {
 		p.lacking = slices.DeleteFunc(p.lacking, func(week string) bool { return week == p.running })
 	}
 	p.running = ""
 }
 
-func pairLoader(t *testing.T, p fakePairs) (*fakeCH, *loader, func(d time.Duration)) {
+func pieceLoader(t *testing.T, p fakePieces) (*fakeCH, *loader, func(d time.Duration)) {
 	f, srv := newFake(t)
-	f.pairs = p
+	f.pieces = p
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	l := newLoader(config{db: "tq", home: t.TempDir()}, srv, make(chan struct{}), io.Discard, &status{})
 	l.now = func() time.Time { return now }
-	return f, l, func(d time.Duration) { now = now.Add(d); l.buildPairs() }
+	return f, l, func(d time.Duration) { now = now.Add(d); l.buildPieces() }
 }
 
-func TestBuildPairs(t *testing.T) {
-	f, l, pass := pairLoader(t, fakePairs{unbuilt: true, lacking: []string{"20261221", "20261214", "20261207"}, empty: []string{"20261214"}})
+func TestBuildPieces(t *testing.T) {
+	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221", "20261214", "20261207"}, empty: []string{"20261214"}})
 	for range 3 {
-		pass(pairPoll)
-		if len(f.pairs.log) == 0 || f.pairs.running == "" {
-			t.Fatalf("no build began: %v", f.pairs.log)
+		pass(piecePoll)
+		if len(f.pieces.log) == 0 || f.pieces.running == "" {
+			t.Fatalf("no build began: %v", f.pieces.log)
 		}
-		before := len(f.pairs.log)
-		pass(pairPoll) // it runs
-		if len(f.pairs.log) != before {
-			t.Fatalf("two builds at a time: %v", f.pairs.log)
+		before := len(f.pieces.log)
+		pass(piecePoll) // it runs
+		if len(f.pieces.log) != before {
+			t.Fatalf("two builds at a time: %v", f.pieces.log)
 		}
-		f.pairs.finish()
+		f.pieces.finish()
 	}
-	pass(pairPoll)
-	if want := []string{"build 20261221", "build 20261214", "build 20261207", "built"}; !slices.Equal(f.pairs.log, want) {
-		t.Fatalf("got %v, want %v", f.pairs.log, want)
+	pass(piecePoll)
+	if want := []string{"build 20261221", "build 20261214", "build 20261207", "built"}; !slices.Equal(f.pieces.log, want) {
+		t.Fatalf("got %v, want %v", f.pieces.log, want)
 	}
 	asked := len(f.statements)
 	pass(time.Hour)
-	l.stopPairs()
+	l.stopPieces()
 	if len(f.statements) != asked {
 		t.Errorf("a loader asks of an index that is built: %q", f.statements[asked:])
 	}
 }
 
-func TestBuildPairsStopsForDelete(t *testing.T) {
-	f, l, pass := pairLoader(t, fakePairs{unbuilt: true, lacking: []string{"20261221", "20261214"}})
-	pass(pairPoll)
-	l.stopPairs()
-	l.stopPairs() // nothing runs: nothing to end
-	pass(pairPoll)
-	if want := []string{"build 20261221", "kill 20261221", "build 20261221"}; !slices.Equal(f.pairs.log, want) {
-		t.Fatalf("got %v, want %v", f.pairs.log, want)
+func TestBuildPiecesStopsForDelete(t *testing.T) {
+	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221", "20261214"}})
+	pass(piecePoll)
+	l.stopPieces()
+	l.stopPieces() // nothing runs: nothing to end
+	pass(piecePoll)
+	if want := []string{"build 20261221", "kill 20261221", "build 20261221"}; !slices.Equal(f.pieces.log, want) {
+		t.Fatalf("got %v, want %v", f.pieces.log, want)
 	}
 	// the next loader does not know what the server is at
 	next := newLoader(l.cfg, l.srv, make(chan struct{}), io.Discard, &status{})
-	next.stopPairs()
-	if last := f.pairs.log[len(f.pairs.log)-1]; last != "kill 20261221" {
-		t.Errorf("a build of an earlier run goes on: %v", f.pairs.log)
+	next.stopPieces()
+	if last := f.pieces.log[len(f.pieces.log)-1]; last != "kill 20261221" {
+		t.Errorf("a build of an earlier run goes on: %v", f.pieces.log)
 	}
 }
 
-func TestBuildPairsLeavesErrors(t *testing.T) {
-	f, l, pass := pairLoader(t, fakePairs{unbuilt: true, lacking: []string{"20261221"}, broken: true})
-	pass(pairPoll)
-	f.pairs.broken = false
-	pass(pairPoll)
-	if len(f.pairs.log) != 0 {
-		t.Errorf("the build goes on right after an error: %v", f.pairs.log)
+func TestBuildPiecesLeavesErrors(t *testing.T) {
+	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221"}, broken: true})
+	pass(piecePoll)
+	f.pieces.broken = false
+	pass(piecePoll)
+	if len(f.pieces.log) != 0 {
+		t.Errorf("the build goes on right after an error: %v", f.pieces.log)
 	}
-	pass(pairRest)
-	f.pairs.reason = "no memory"
-	if err := l.pairStep(); err == nil || errors.Is(err, errStopped) || !strings.Contains(err.Error(), "no memory") {
+	pass(pieceRest)
+	f.pieces.reason = "no memory"
+	if err := l.pieceStep(); err == nil || errors.Is(err, errStopped) || !strings.Contains(err.Error(), "no memory") {
 		t.Errorf("the reason of a build that fails: %v", err)
 	}
-	if want := []string{"build 20261221"}; !slices.Equal(f.pairs.log, want) {
-		t.Errorf("got %v, want %v", f.pairs.log, want)
+	if want := []string{"build 20261221"}; !slices.Equal(f.pieces.log, want) {
+		t.Errorf("got %v, want %v", f.pieces.log, want)
 	}
 }
 
 // A file rewritten while the index is built: the delete of its rows does not wait for the build.
-func TestDeletesStopPairs(t *testing.T) {
-	f, l, pass := pairLoader(t, fakePairs{unbuilt: true, lacking: []string{"20261221"}})
+func TestDeletesStopPieces(t *testing.T) {
+	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221"}})
 	for name, remove := range map[string]func(*file) error{
 		"purge":     func(x *file) error { return l.purge(x, "test", true) },
 		"dropLines": func(x *file) error { return l.dropLines([]*file{x}, []uint32{0}) },
 	} {
-		pass(pairPoll)
-		f.statements, f.pairs.log = nil, nil
+		pass(piecePoll)
+		f.statements, f.pieces.log = nil, nil
 		if err := remove(&file{id: 7, gen: 1}); err != nil {
 			t.Fatal(err)
 		}

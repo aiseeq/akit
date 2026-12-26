@@ -69,7 +69,7 @@ type loader struct {
 	fillParts     [][]*file         // of portions that failed, each to go on its own, the last first
 	fillHeld      []*file           // files that failed alone and wait
 	fillAfter     time.Time         // no fill before it: a portion failed
-	pairs         pairBuild         // of the index pair of event_lines (pairs.go)
+	pieces        pieceBuild        // of the index piece of event_lines (pieces.go)
 	adoptHook     func(stmt string) // tests: called before each copy and delete of adopt.go
 	logAt         time.Time         // when usage_log was last reconciled
 	// errText is the last error of a retried call; it is cleared when a call succeeds
@@ -780,7 +780,7 @@ func (l *loader) purge(f *file, why string, clearUsage bool) error {
 	if clearUsage {
 		usageDelete = fmt.Sprintf("DELETE FROM %s.usage WHERE file_id = %d AND %s", db, f.id, gen)
 	}
-	l.stopPairs()
+	l.stopPieces()
 	for _, q := range []string{
 		fmt.Sprintf("DELETE FROM %s.events WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		fmt.Sprintf("DELETE FROM %s.event_lines WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),

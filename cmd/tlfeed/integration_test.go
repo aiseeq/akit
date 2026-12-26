@@ -435,9 +435,9 @@ func TestLiveMigrationsGiveTheFreshLayout(t *testing.T) {
 	}
 }
 
-// Against a live server: a table made before the index of pairs gets it for the rows it had, a week at a time, and new
+// Against a live server: a table made before the index of pieces gets it for the rows it had, a week at a time, and new
 // rows come while it is built.
-func TestLivePairsBuilt(t *testing.T) {
+func TestLivePiecesBuilt(t *testing.T) {
 	srv, db := liveServer(t)
 	exec := func(q string) {
 		t.Helper()
@@ -447,7 +447,7 @@ func TestLivePairsBuilt(t *testing.T) {
 		exec(s)
 	}
 	exec("ALTER TABLE " + db + ".event_lines MODIFY COMMENT ''")
-	exec("ALTER TABLE " + db + ".event_lines DROP INDEX pair")
+	exec("ALTER TABLE " + db + ".event_lines DROP INDEX piece")
 	fill := func(raw string) {
 		exec(fmt.Sprintf("INSERT INTO %s.event_lines (ts, file_id, line, role, raw) SELECT now64(3) - toIntervalDay(number * 5), 1, number + 1, 'user', '%s' FROM numbers(12)", db, raw))
 	}
@@ -459,29 +459,29 @@ func TestLivePairsBuilt(t *testing.T) {
 	fill("new push")
 	l := newLoader(config{db: db, home: t.TempDir()}, srv, make(chan struct{}), io.Discard, newStatus(""))
 	for range 600 {
-		if err := l.pairStep(); err != nil {
+		if err := l.pieceStep(); err != nil {
 			t.Fatal(err)
 		}
-		if l.pairs.done {
+		if l.pieces.done {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !l.pairs.done {
+	if !l.pieces.done {
 		t.Fatal("the index is not built in a minute")
 	}
-	if got := scalar(t, srv, "SELECT sumIf(cardinality, token = 'it pu'), sumIf(cardinality, token = 'ew pu') FROM mergeTreeTextIndex("+db+", event_lines, pair)"); got != "12\t12" {
+	if got := scalar(t, srv, "SELECT sumIf(cardinality, token = 'it pu'), sumIf(cardinality, token = 'ew pu') FROM mergeTreeTextIndex("+db+", event_lines, piece)"); got != "12\t12" {
 		t.Errorf("lines with the tokens of the old and of the new rows: %q, want 12 and 12", got)
 	}
 	next := newLoader(l.cfg, srv, make(chan struct{}), io.Discard, newStatus(""))
-	if err := next.pairStep(); err != nil || !next.pairs.done || len(next.pairs.asked) != 0 {
-		t.Errorf("the next loader builds again: %v %+v", err, next.pairs)
+	if err := next.pieceStep(); err != nil || !next.pieces.done || len(next.pieces.asked) != 0 {
+		t.Errorf("the next loader builds again: %v %+v", err, next.pieces)
 	}
-	exec("ALTER TABLE " + db + ".event_lines MATERIALIZE INDEX pair")
+	exec("ALTER TABLE " + db + ".event_lines MATERIALIZE INDEX piece")
 	next = newLoader(l.cfg, srv, make(chan struct{}), io.Discard, newStatus(""))
 	exec("ALTER TABLE " + db + ".event_lines MODIFY COMMENT ''")
-	next.stopPairs()
-	if got := scalar(t, srv, "SELECT count() FROM system.mutations WHERE NOT is_done AND database = '"+db+"'"); got != "0" || next.pairs.building != "" {
-		t.Errorf("%s mutations go on, building %q", got, next.pairs.building)
+	next.stopPieces()
+	if got := scalar(t, srv, "SELECT count() FROM system.mutations WHERE NOT is_done AND database = '"+db+"'"); got != "0" || next.pieces.building != "" {
+		t.Errorf("%s mutations go on, building %q", got, next.pieces.building)
 	}
 }

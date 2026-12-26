@@ -440,7 +440,7 @@ func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
 	if err := os.Rename(oldPath, newPath); err != nil {
 		t.Fatal(err)
 	}
-	l.buildPairs() // it asks its first question: that one is not to take the refusal
+	l.buildPieces() // it asks its first question: that one is not to take the refusal
 	h.fake.set(func(f *fakeCH) { f.failAfterFiles = true })
 	h.stopOnFailure(t, stop)
 	if err := l.pass(false); err != errStopped {
