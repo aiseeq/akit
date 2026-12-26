@@ -1096,6 +1096,20 @@ func TestDoneGlintBlocksAndDebtAllows(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	options.glintDebt = "debt"
+	panicked := strings.Replace(script, "\"summary\"", "\"stats\":{\"rulesPanicked\":[\"broken-rule\"]},\"summary\"", 1)
+	if err := os.WriteFile(glint, []byte(panicked), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if code := transition(ticket, options, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "broken-rule") {
+		t.Fatalf("a rule that panicked leaves the count short: code=%d err=%q", code, errOut.String())
+	}
+	if unchanged, err := os.ReadFile(path); err != nil || string(unchanged) != body {
+		t.Fatalf("completion with a panicked rule changed the ticket: %v", err)
+	}
+	if err := os.WriteFile(glint, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
 	if code := transition(ticket, options, &out, &errOut); code != 0 {
 		t.Fatalf("debt completion failed: code=%d err=%q", code, errOut.String())
 	}

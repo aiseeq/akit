@@ -4109,6 +4109,9 @@ type glintReport struct {
 	} `json:"summary"`
 	Issues     *[]glintFinding `json:"issues"`
 	Advisories []glintFinding  `json:"advisories"`
+	Stats      struct {
+		RulesPanicked []string `json:"rulesPanicked"`
+	} `json:"stats"`
 }
 
 type glintFinding struct {
@@ -4151,6 +4154,9 @@ func checkGlint(root string, flags ...string) (glintReport, error) {
 	}
 	if report.Summary == nil || report.Summary.Total == nil || report.Issues == nil || *report.Summary.Total < 0 {
 		return glintReport{}, errors.New("parse glint JSON: missing summary.total or issues")
+	}
+	if names := report.Stats.RulesPanicked; len(names) > 0 {
+		return glintReport{}, fmt.Errorf("glint rules panicked, their findings are not counted: %s", strings.Join(names, ", "))
 	}
 	if runErr != nil && len(*report.Issues) == 0 && *report.Summary.Total == 0 {
 		return glintReport{}, fmt.Errorf("glint check failed: %s", strings.TrimSpace(stderr.String()))
