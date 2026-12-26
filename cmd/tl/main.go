@@ -74,7 +74,8 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
   --codex       with --all: also codex rollouts of worker fighters
   --codex-ext   with --all: also indexed codex rollouts outside worker
                 (links use transcript paths)
-  --project S   with --all: project folders containing S; codex checks the
+  --project S   with --all: project folders containing S, a path in full or a
+                part of the name; codex checks the
                 transcript path and working directory (worker task directory if
                 the session has no cwd)
   --max N       last N events (default 100, 0 = all)

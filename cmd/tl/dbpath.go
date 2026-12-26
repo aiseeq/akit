@@ -565,8 +565,8 @@ func (d *dbPath) allFilePredicate() where {
 		conds = append(conds, "kind != 'sub'")
 	}
 	if d.opts.project != "" {
-		w.params["project"] = d.opts.project
-		conds = append(conds, "((kind IN "+codexKindsSQL+" AND (position(path, {project:String}) > 0 OR position(cwd, {project:String}) > 0)) OR (kind NOT IN "+codexKindsSQL+" AND (position(path, {project:String}) > 0 OR position(project, {project:String}) > 0)) )")
+		w.params["project"], w.params["folder"] = d.opts.project, projectFolder(d.opts.project)
+		conds = append(conds, "((kind IN "+codexKindsSQL+" AND (position(path, {project:String}) > 0 OR position(cwd, {project:String}) > 0)) OR (kind NOT IN "+codexKindsSQL+" AND (position(path, {project:String}) > 0 OR position(path, {folder:String}) > 0 OR position(project, {folder:String}) > 0)) )")
 	}
 	w.sql = strings.Join(conds, " AND ")
 	return w
@@ -770,7 +770,16 @@ func (d *dbPath) selectedAll(f *dbFile, since time.Time) bool {
 	if transcriptdb.IsCodexKind(f.kind) {
 		return strings.Contains(f.path, d.opts.project) || strings.Contains(f.cwd, d.opts.project)
 	}
-	return strings.Contains(f.path, d.opts.project) || strings.Contains(f.project, d.opts.project)
+	folder := projectFolder(d.opts.project)
+	return strings.Contains(f.path, d.opts.project) || strings.Contains(f.path, folder) || strings.Contains(f.project, folder)
+}
+
+// projectFolder is the text of --project as the name of a project folder has it: that of a path given in full.
+func projectFolder(project string) string {
+	if !strings.HasPrefix(project, "/") {
+		return project
+	}
+	return session.ProjectFolder(filepath.Clean(project))
 }
 
 func (d *dbPath) find(arg string) (string, error) {

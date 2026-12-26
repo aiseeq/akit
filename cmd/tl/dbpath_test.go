@@ -802,7 +802,8 @@ func fakeFileMatches(q url.Values, sql string, f *chFile) bool {
 			}
 		} else {
 			pathMatch := strings.Contains(sql, "position(path, {project:String})") && strings.Contains(f.path, project)
-			projectMatch := strings.Contains(sql, "position(project, {project:String})") && strings.Contains(f.project, project)
+			pathMatch = pathMatch || strings.Contains(sql, "position(path, {folder:String})") && strings.Contains(f.path, param("folder"))
+			projectMatch := strings.Contains(sql, "position(project, {folder:String})") && strings.Contains(f.project, param("folder"))
 			if !pathMatch && !projectMatch {
 				return false
 			}

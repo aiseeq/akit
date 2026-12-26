@@ -106,6 +106,12 @@ func TestDBResultUsesNamesOutsideFilteredFiles(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "1a2b3c4d-0:") || strings.Contains(out, "outside project") {
 		t.Fatalf("filtered link ids: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
+	for _, path := range []string{"/home/x/proj", "/home/x/proj/"} {
+		args[2] = path
+		if _, byPath, stderr := runTL(t, e, args...); byPath != out {
+			t.Errorf("--project %s: stdout=%q stderr=%q, want %q", path, byPath, stderr, out)
+		}
+	}
 }
 
 func TestDBResultAvoidsLiveSessionLinkNames(t *testing.T) {
