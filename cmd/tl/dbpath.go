@@ -92,7 +92,8 @@ type dbPath struct {
 	namedSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
-	unlisted       int // matched events before those the event query gave (listsLast)
+	unlisted       int       // matched events before those the event query gave (listsLast)
+	countedFrom    time.Time // the events before it are not in unlisted: they were not looked at (recentHits)
 	trace          io.Writer
 	waitQueryTest  func(chQuery) ([][]string, error)
 	waitReadAll    bool // a failed completion comparison requires the lines, including transcripts the event index missed
@@ -1012,7 +1013,7 @@ func manyEvents(opts options, evLines []uint64) bool {
 	if until.IsZero() {
 		until = time.Now()
 	}
-	return lines > 1_000_000 && until.Sub(opts.since) > 5*24*time.Hour
+	return lines > manyLines && until.Sub(opts.since) > 5*24*time.Hour
 }
 
 // eventFilter is the conditions of --since, --until and --grep over the events table; their parameters go to params.
@@ -1100,7 +1101,7 @@ func (d *dbPath) result(sources []source) (result, error) {
 			return result{}, err
 		}
 	}
-	res.hits, res.unlisted = make([]hit, len(all)), d.unlisted
+	res.hits, res.unlisted, res.countedFrom = make([]hit, len(all)), d.unlisted, d.countedFrom
 	for i := range all {
 		res.hits[i] = all[i].hit
 	}
@@ -1128,9 +1129,50 @@ func (d *dbPath) linkIDs(res *result, sources []source, firstBad string) error {
 	return nil
 }
 
-// hitsAndRaw are the events of the sources and, under --raw, what it matched beyond them; both take the lines of
-// one pass over raw.
+const recentWindow = 14 * 24 * time.Hour
+
+// Variables for the tests.
+var (
+	commonFound        = 10_000    // events or lines found in recentWindow: older ones are left out of the count
+	manyLines   uint64 = 1_000_000 // of files, for manyEvents
+)
+
+// hitsAndRaw are the events of the sources and what --raw matched beyond them. The last events of a common word are in
+// the last days, and a search of months for it only counts the rest for ten seconds and more. So the last two weeks are
+// read first, and the rest when they do not fill the listing or the word is not common.
 func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
+	lines := make([]uint64, len(inDB))
+	for i, s := range inDB {
+		lines[i] = uint64(s.file.evLines)
+	}
+	until := d.opts.until
+	if until.IsZero() {
+		until = d.e.now
+	}
+	since, recent := d.opts.since, until.Add(-recentWindow)
+	if !d.listsLast() || d.opts.around > 0 || !manyEvents(d.opts, lines) || !since.Before(recent.Add(-recentWindow/2)) {
+		return d.windowHits(inDB)
+	}
+	d.opts.since = recent
+	hits, raw, err := d.windowHits(slices.DeleteFunc(slices.Clone(inDB), func(s stored) bool { return s.file.mtime.Before(recent) }))
+	d.opts.since = since
+	if err != nil {
+		return nil, rawSummary{}, err
+	}
+	found := len(hits) + d.unlisted
+	if d.rawLines != nil {
+		found = max(found, strings.Count(d.rawLines.TSV, ",")) // lines of one file go with a comma between
+	}
+	if len(hits) >= d.opts.max && found >= commonFound {
+		d.countedFrom = recent
+		return hits, raw, nil
+	}
+	d.rawLines, d.unlisted = nil, 0
+	return d.windowHits(inDB)
+}
+
+// windowHits are hitsAndRaw of the window of the call; the events and the summary take the lines of one pass over raw.
+func (d *dbPath) windowHits(inDB []stored) ([]sortedHit, rawSummary, error) {
 	if d.opts.raw != "" {
 		lines, err := d.readRawLines(inDB)
 		if err != nil {

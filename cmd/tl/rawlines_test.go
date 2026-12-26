@@ -202,6 +202,48 @@ func TestRawListsLast(t *testing.T) {
 	}
 }
 
+// A common word of a long window: the listing is full of the last two weeks, and what is older is not read, only named.
+func TestCommonWordReadsTheLastWeeks(t *testing.T) {
+	found, many := commonFound, manyLines
+	t.Cleanup(func() { commonFound, manyLines = found, many })
+	manyLines = 1
+	e := fakeHome(t)
+	var rows []string
+	for i := range 10 { // four a month ago, six yesterday
+		at := e.now.Add(-24*time.Hour + time.Duration(i)*time.Minute)
+		if i < 4 {
+			at = at.AddDate(0, 0, -30)
+		}
+		rows = append(rows, workRecord(t, "user", at, "same word "+strconv.Itoa(i), "human"))
+	}
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000962", rows...)
+	e.serve(t, newFakeCH(t, []string{path}, map[string]int{}))
+	before := " and those before " + e.now.Add(-recentWindow).Local().Format("02.01 15:04") + ", not counted"
+	for _, tc := range []struct {
+		name          string
+		common, limit int
+		args          []string
+		note          string
+	}{
+		{"common", 5, 3, []string{"--since", "40d"}, "; 3 earlier not shown" + before},
+		{"not common", 11, 3, []string{"--since", "40d"}, "; 7 earlier not shown ("},
+		{"the listing takes older ones", 5, 8, []string{"--since", "40d"}, "; 2 earlier not shown ("},
+		{"a short window", 5, 3, []string{"--since", "20d"}, "; 3 earlier not shown ("},
+		{"until before the last ones", 1, 1, []string{"--since", "60d", "--until", "20d"}, "; 3 earlier not shown and those before "},
+	} {
+		commonFound = tc.common
+		for _, form := range []string{"--raw", "--grep"} {
+			args := append([]string{"--all", form, "same"}, tc.args...)
+			_, whole, _ := runTL(t, e, append(slices.Clone(args), "--max", "0")...)
+			code, out, errOut := runTL(t, e, append(slices.Clone(args), "--max", strconv.Itoa(tc.limit))...)
+			all := listed(whole)
+			if code != 0 || len(all) < tc.limit || !slices.Equal(listed(out), all[len(all)-tc.limit:]) || !strings.Contains(out, tc.note) {
+				t.Errorf("%s, %s: code %d, %s\n%s\nwant the last %d and %q of\n%s", tc.name, form, code, errOut, out, tc.limit, tc.note, whole)
+			}
+		}
+	}
+}
+
 func TestInEventLines(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	days := func(n int) time.Time { return now.AddDate(0, 0, -n) }

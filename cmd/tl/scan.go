@@ -30,16 +30,17 @@ type hit struct {
 }
 
 type result struct {
-	hits     []hit
-	unlisted int             // matched events before hits that the query left out
-	raw      rawSummary      // --raw: what matched beyond the listed events
-	waits    []time.Duration // --wait: ожидания вывода команд
-	waitRows []waitSample
-	names    map[string]string // path → имя сессии
-	linkIDs  map[string]string // path → id of its links, for the transcripts the answer names (linkedSources)
-	liveErr  error             // registry records not read: links may coincide with their names
-	files    int
-	bad      int // строк, которые не разобрать, по всем файлам
+	hits        []hit
+	unlisted    int             // matched events before hits that the query left out
+	countedFrom time.Time       // unlisted has none before it; zero: it has them all
+	raw         rawSummary      // --raw: what matched beyond the listed events
+	waits       []time.Duration // --wait: ожидания вывода команд
+	waitRows    []waitSample
+	names       map[string]string // path → имя сессии
+	linkIDs     map[string]string // path → id of its links, for the transcripts the answer names (linkedSources)
+	liveErr     error             // registry records not read: links may coincide with their names
+	files       int
+	bad         int // строк, которые не разобрать, по всем файлам
 	// firstBad — первая из них с id файла, чтобы было куда смотреть.
 	firstBad error
 }
@@ -318,7 +319,11 @@ func report(res result, opts options, e env, w io.Writer) int {
 	zone, _ := e.now.Zone()
 	summary := fmt.Sprintf("tl: %d event(s), times %s", len(hits), zone)
 	if skipped > 0 {
-		summary += fmt.Sprintf("; %d earlier not shown (--since, --grep or --max 0)", skipped)
+		before := ""
+		if !res.countedFrom.IsZero() {
+			before = " and those before " + res.countedFrom.Local().Format("02.01 15:04") + ", not counted"
+		}
+		summary += fmt.Sprintf("; %d earlier not shown%s (--since, --grep or --max 0)", skipped, before)
 	}
 	fmt.Fprintln(w, summary+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
 	return 0
