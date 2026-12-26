@@ -116,6 +116,17 @@ func TestCaptureGoesDownTheListsOfChildren(t *testing.T) {
 	if reads[10] != 0 || reads[1] != 0 {
 		t.Errorf("read processes outside the tree: %v", reads)
 	}
+
+	tree := processTree{20: ownPidfd(t), 21: ownPidfd(t), 24: ownPidfd(t)}
+	defer tree.close()
+	clear(reads)
+	var failures stopFailures
+	if err := captureDescendants(root, tree, &failures); err != nil || failures.err() != nil {
+		t.Fatal(err, failures.err())
+	}
+	if reads[24] != 0 {
+		t.Errorf("read the stat of a tracked process again: %v", reads)
+	}
 }
 
 func TestCaptureFindsTheChildrenOfEveryThread(t *testing.T) {
@@ -131,21 +142,30 @@ func TestCaptureFindsTheChildrenOfEveryThread(t *testing.T) {
 	}
 }
 
-// 23 is reaped while the list is read: the kernel then skips 24, which follows it.
+// When 23 is reaped while the list is read, the kernel skips 24, which follows it. The lists are what each read gives.
 func TestCaptureFindsASiblingHiddenByAnExit(t *testing.T) {
-	root, _ := scanTree(t)
-	ownPidfds(t)
-	fakeChildren(t, root, 20, 20, 23, 21)
-	for _, pid := range []int{21, 24} {
-		fakeChildren(t, root, pid, pid)
-	}
-	onChildrenRead(t, func(tid int) {
-		if tid == 20 {
-			fakeChildren(t, root, 20, 20, 24, 21)
-		}
-	})
-	if got := capture(t, root); !slices.Equal(got, []int{20, 21, 24}) {
-		t.Errorf("captured %v, want 20, 21 and 24", got)
+	for name, reads := range map[string][][]int{
+		"behind others":        {{23, 21}, {24, 21}},
+		"behind the only one":  {{23}, {24, 21}},
+		"on two reads running": {{26, 21}, {23, 21}, {24, 21}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := scanTree(t)
+			ownPidfds(t)
+			for _, pid := range []int{21, 24} {
+				fakeChildren(t, root, pid, pid)
+			}
+			fakeChildren(t, root, 20, 20, reads[0]...)
+			onChildrenRead(t, func(tid int) {
+				if tid == 20 && len(reads) > 1 {
+					reads = reads[1:]
+					fakeChildren(t, root, 20, 20, reads[0]...)
+				}
+			})
+			if got := capture(t, root); !slices.Equal(got, []int{20, 21, 24}) {
+				t.Errorf("captured %v, want 20, 21 and 24", got)
+			}
+		})
 	}
 }
 
@@ -179,6 +199,7 @@ func TestCaptureFallsBackToTheWholeProc(t *testing.T) {
 		},
 		"a list that never settles": func(t *testing.T, root string) {
 			next := 1000
+			fakeChildren(t, root, 20, 20, next)
 			onChildrenRead(t, func(tid int) {
 				if tid == 20 {
 					next++
@@ -291,7 +312,7 @@ func noScan(t *testing.T) {
 	t.Helper()
 	reads := statReads(t)
 	t.Cleanup(func() {
-		if len(reads) > 50 {
+		if reads[os.Getpid()] != 0 { // it is above the tree, only a scan comes to it
 			t.Errorf("read the stat of %d processes", len(reads))
 		}
 	})
