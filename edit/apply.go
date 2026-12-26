@@ -116,7 +116,7 @@ func Build(edits []Edit) (*Plan, error) {
 				continue
 			}
 			names = append(names, name)
-			old, repl := e.textsFor(f.cur)
+			old, repl := e.TextsFor(f.cur)
 			found := splices{at: []int{0}, oldLen: len(old), newLen: len(repl)}
 			if !e.Create {
 				found.at = indexAll(f.cur, old)
@@ -269,7 +269,7 @@ func (p *Plan) nearMisses(r Result, before map[*file]string) []Hit {
 				exact, step = lineNumbers(text, h.offs), h.step
 			}
 		}
-		old, _ := r.Edit.textsFor(text)
+		old, _ := r.Edit.TextsFor(text)
 		loose, blank := looseLines(text, old)
 		loose = slices.DeleteFunc(loose, func(line int) bool {
 			_, found := slices.BinarySearch(exact, line-blank)

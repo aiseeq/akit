@@ -24,18 +24,19 @@ type Edit struct {
 	Create bool   // New — всё содержимое одного отсутствующего или пустого обычного файла; Old пуст
 
 	// anyEOL — все строки задания кончались на CRLF: это перевод строк самого задания, и файл может быть с любым.
-	// Old и New держат LF, для файла с CRLF textsFor вернёт CRLF.
+	// Old и New держат LF, для файла с CRLF TextsFor вернёт CRLF.
 	anyEOL bool
 }
 
 // Apply — содержимое файла после правки: первые Want вхождений Old заменены на New.
 func (e Edit) Apply(content []byte) []byte {
-	old, repl := e.textsFor(string(content))
+	old, repl := e.TextsFor(string(content))
 	return bytes.Replace(content, []byte(old), []byte(repl), e.Want)
 }
 
-// textsFor — искомый и новый текст правки для файла с содержимым content.
-func (e Edit) textsFor(content string) (old, repl string) {
+// TextsFor — искомый и новый текст правки для файла с содержимым content. Если все строки задания кончались на CRLF, а
+// файл держит CRLF, то и тексты с CRLF; иначе Old и New как есть. Нужен тому, кто ищет место правки сам, без Apply.
+func (e Edit) TextsFor(content string) (old, repl string) {
 	if e.anyEOL && strings.Contains(content, "\r\n") {
 		return strings.ReplaceAll(e.Old, "\n", "\r\n"), strings.ReplaceAll(e.New, "\n", "\r\n")
 	}
