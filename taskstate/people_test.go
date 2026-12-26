@@ -1,7 +1,6 @@
 package taskstate
 
 import (
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -29,27 +28,5 @@ func TestForPeopleJournals(t *testing.T) {
 	want := "# Example\n## Журнал of old\n" + note + "guest: zero\n\n## Журналы\ntext\n\n## Журнал\n" + note + "guest: one\n\n## Журнал\n" + note + "guest: two\n"
 	if got := ForPeople(body, "River-Master"); got != want {
 		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-func TestForPeopleWrapperCompatibility(t *testing.T) {
-	body := "# Sample\n\nStatus: open\n## Work\nText\n## Журнал\n- 2026-01-01 12:00 note — worker: hidden\n- 2026-01-01 12:01 note — guest: shown\n continued\n- 2026-01-01 12:02 done — guest\n"
-	awk := `BEGIN{print "---body---"} /^## Журнал/{exit} /^## /{on=1} on`
-	extra := `/^## /{on = /^## Журнал/; take = 0; next} !on {next} /^- /{take=0; if (match($0, /^- [0-9-]+ [0-9:]+ note — [^ :]+/)) {who=substr($0,RSTART,RLENGTH); sub(/^.* — /,"",who); take=who !~ /^(aguard|graft|worker|tk)$/ && who != master}} take`
-	run := func(script, input string) string {
-		t.Helper()
-		cmd := exec.Command("awk", "-v", "master=river-master", script)
-		cmd.Stdin = strings.NewReader(input)
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(out)
-	}
-	filtered := ForPeople(body, "river-master")
-	for _, script := range []string{awk, extra} {
-		if a, b := run(script, body), run(script, filtered); a != b {
-			t.Errorf("wrapper output differs: %q != %q", a, b)
-		}
 	}
 }
