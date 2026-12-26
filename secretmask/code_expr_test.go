@@ -30,7 +30,7 @@ func TestMaskCodeReferenceNameThatLooksSecret(t *testing.T) {
 		{`password=hunter2long(old)`, `password=hunter2long(old)`},
 		{`API_KEY=Zq9xW8vT7sR6qP5mN4abcd[1]`, `API_KEY=[скрыто:token]`},
 		{`token=d[Zq9xW8vT7sR6qP5mN4abc]`, `token=[скрыто:token]`},
-		{`token=opts[` + glpat + `]`, `token=[скрыто:token]`},
+		{`token=opts[` + glpat + `]`, `token=opts[[скрыто:gitlab]]`}, // a kind of its own
 		{`password=admin[123]`, `password=[скрыто:password]`},
 		{`password=Summer[2024]`, `password=[скрыто:password]`},
 		{`DB_PASSWORD=Welcome[1]!`, `DB_PASSWORD=[скрыто:password]`},

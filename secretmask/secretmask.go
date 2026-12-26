@@ -4,6 +4,7 @@
 // Tagger writes [скрыто:<kind> len=<characters> #<tag>] instead, the tag being
 // a hash of the value under the caller's key.
 //
+// MaskCommand also recognizes bare secret names and values in process command lines.
 // Kinds is the table of the kinds of keys for a caller that refuses a text
 // instead of masking it: its patterns are stricter than the mask.
 //
@@ -569,7 +570,7 @@ type tokenVariant struct {
 // patterns are the kinds the mask looks for, in the order of its passes; their
 // prefixes come from the table in kinds.go. Generic sk is last so it sees the
 // text after more specific tokens have been replaced.
-var patterns = sync.OnceValue(func() [9]pattern {
+var patterns = sync.OnceValue(func() [10]pattern {
 	return [...]pattern{
 		{kind: "private-key", re: privateKeyRE.Get(), needle: privateKey.needles[0]},
 		{kind: liveKeyKind, variants: maskVariants(stripeKey, stripePublishableKey), acceptance: acceptAlsoStandingAlone},
@@ -579,6 +580,7 @@ var patterns = sync.OnceValue(func() [9]pattern {
 		{kind: "slack", variants: maskVariants(slackToken), acceptance: acceptDigitAndRun},
 		{kind: "aws", re: awsRE.Get(), needle: awsKeyID.needles[0]},
 		{kind: "google", variants: maskVariants(googleKey), acceptance: acceptAlsoStandingAlone},
+		{kind: "gitlab", variants: maskVariants(gitlabToken), acceptance: acceptDigitAndRun},
 		{kind: "sk", variants: []tokenVariant{{"sk-", tokenChars, 23}, {"sk_", tokenChars, 23}}, acceptance: acceptGenericSk},
 	}
 })

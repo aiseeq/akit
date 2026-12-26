@@ -163,6 +163,11 @@ var (
 		exact:   `['"]%s[A-Za-z0-9_-]{20,}['"]`,
 		loose:   `\b%s[A-Za-z0-9_-]{20,}\b`,
 	}
+	gitlabToken = keyForm{
+		needles:   []string{"glpat-"},
+		exact:     `\b%s[A-Za-z0-9_-]{20,}`,
+		maskClass: tokenChars, maskBody: 16,
+	}
 	// The header and the claims are JSON objects: eyJ is {" in base64.
 	jwt = keyForm{
 		needles: []string{"eyJ"},
@@ -188,4 +193,5 @@ var kindRows = [...]struct {
 	{"google-oauth", []keyForm{googleOAuthSecret}},
 	{"resend", []keyForm{resendKey}},
 	{"jwt", []keyForm{jwt}},
+	{"gitlab", []keyForm{gitlabToken}},
 }

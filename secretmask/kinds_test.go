@@ -83,6 +83,10 @@ func kindCases() map[string]kindCase {
 			ordinary: []string{"re_used := compute()", `"re_used"`, "re" + "_render_the_whole_page_again(x)", `"re_send the letter to all the people"`},
 			quoted:   true,
 		},
+		"gitlab": {
+			keys:     []string{"glpat-" + r("aB_3-", 4)},
+			ordinary: []string{"glpat-short", "glpat-<token of the project>", "the glpat- prefix"},
+		},
 		"jwt": {
 			keys: []string{"ey" + "J" + r("f7", 12) + ".ey" + "J" + r("g8", 12) + "." + r("h_9", 14)},
 			ordinary: []string{
@@ -96,7 +100,7 @@ func kindCases() map[string]kindCase {
 
 // The names are stored by callers: a new kind is added here, a name never changes.
 func TestKindNamesAreStable(t *testing.T) {
-	want := []string{"private-key", "aws", "stripe", "github", "anthropic", "openai", "slack", "telegram", "google", "google-oauth", "resend", "jwt"}
+	want := []string{"private-key", "aws", "stripe", "github", "anthropic", "openai", "slack", "telegram", "google", "google-oauth", "resend", "jwt", "gitlab"}
 	var got []string
 	for _, kind := range Kinds() {
 		got = append(got, kind.Name)
