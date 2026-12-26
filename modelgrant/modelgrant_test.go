@@ -194,6 +194,9 @@ func TestFindTellsCodeBlocksFromCodeInALine(t *testing.T) {
 		"1. step\n   - part\n\n   " + line,
 		"   ```\n   echo x\n```\n" + line,
 		"# ```\n" + line,
+		"````\n```\nТикет: git/one/other-task\n```\nТикет: git/one/other-task\n````\n" + line,
+		"1. - step\n\n    " + line,
+		"- \t" + line,
 	} {
 		if _, err := Find(text, "nova"); err != nil {
 			t.Errorf("%q: %v", text, err)

@@ -3,6 +3,8 @@ package taskstate
 import (
 	"iter"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 const journalHeading = "## Журнал"
@@ -18,9 +20,9 @@ func Lines(body string) iter.Seq2[string, bool] {
 		for rest, more := body, true; more; {
 			var line string
 			line, rest, more = strings.Cut(rest, "\n")
-			if f := fenceOf(line); block == 0 && !journal && f.mark != "" && !endless[f] {
+			if f := fenceOf(line); block == 0 && !journal && f.Mark != "" && !endless[f.bare()] {
 				block = f.linesTo(rest)
-				endless[f] = block == 0
+				endless[f.bare()] = block == 0
 			}
 			code := block > 0
 			if code {
@@ -65,17 +67,17 @@ func OpenBlock(body string) (fenceLine, headingLine int, open bool) {
 		case !code && IsHeading(line):
 			journal = line == journalHeading
 		case !code:
-			if f.mark != "" && !journal && unpaired == 0 {
+			if f.Mark != "" && !journal && unpaired == 0 {
 				unpaired = n
 			}
-		case block.mark == "":
+		case block.Mark == "":
 			block, start, nested = f, n, false
-			paired = paired || f.words
-		case !f.words && f.fits(block, block.depth()):
+			paired = paired || f.Info != ""
+		case f.ends(block, block.depth()):
 			block = fence{}
 		case IsHeading(line) && paired:
 			fenceLine, headingLine, paired = start, n, false
-		case f.fits(block, block.depth()):
+		case f.bare().ends(block, block.depth()):
 			nested = true
 		}
 		if nested && headingLine > 0 {
@@ -88,30 +90,27 @@ func OpenBlock(body string) (fenceLine, headingLine int, open bool) {
 	return fenceLine, headingLine, unpaired > 0
 }
 
-// fence is a line that can begin a block: a run of three or more ` or ~, and words after it. Without words it can end one.
-type fence struct {
-	mark   string
-	indent int
-	words  bool
-}
+// fence is a line that can begin a block, whatever its indent. Without words it can end one.
+type fence struct{ mdfence.Fence }
 
+// fenceOf reads the line as a fence, with an empty mark for another line.
 func fenceOf(line string) fence {
-	text := strings.TrimSpace(line)
-	for _, char := range []string{"`", "~"} {
-		words := strings.TrimLeft(text, char)
-		if mark := text[:len(text)-len(words)]; len(mark) >= 3 && (char == "~" || !strings.Contains(words, char)) {
-			return fence{mark, len(line) - len(strings.TrimLeft(line, " \t")), words != ""}
-		}
-	}
-	return fence{}
+	f, _ := mdfence.Parse(line)
+	return fence{f}
 }
 
 // depth is the greatest indent of the fence that ends the block of f: a deeper one is text of the block.
-func (f fence) depth() int { return max(f.indent, 3) }
+func (f fence) depth() int { return max(len(f.Indent), 3) }
 
-// fits tells whether f, if it has no words, ends the block.
-func (f fence) fits(block fence, depth int) bool {
-	return strings.HasPrefix(f.mark, block.mark) && f.indent <= depth
+// ends tells whether f ends the block.
+func (f fence) ends(block fence, depth int) bool {
+	return f.Closes(block.Fence) && len(f.Indent) <= depth
+}
+
+// bare is f without its words.
+func (f fence) bare() fence {
+	f.Info = ""
+	return f
 }
 
 // noteIndent is the least indent of the lines of a journal record after its first one.
@@ -125,7 +124,7 @@ func (f fence) linesTo(rest string) int {
 		if line == journalHeading {
 			depth = min(depth, noteIndent-1) // a block in a record of the journal does not close one above it
 		}
-		if end := fenceOf(line); !end.words && end.fits(f, depth) {
+		if fenceOf(line).ends(f, depth) {
 			return n
 		}
 	}

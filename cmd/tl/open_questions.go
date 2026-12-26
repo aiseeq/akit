@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/mdfence"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -102,31 +103,26 @@ func questionTexts(ev transcript.Event) ([]string, error) {
 }
 
 // lastPlainParagraph skips fenced code, including blank lines inside a fence. A trailing fence leaves
-// the prose paragraph before it as the last paragraph.
+// the prose paragraph before it as the last paragraph. Code by its indent alone stays: it can be prose
+// indented too far, and a question lost costs more than a row too many.
 func lastPlainParagraph(text string) string {
 	var paragraphs []string
 	var current []string
-	inFence := false
 	finish := func() {
 		if value := strings.TrimSpace(strings.Join(current, "\n")); value != "" {
 			paragraphs = append(paragraphs, value)
 		}
 		current = nil
 	}
-	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
+	for _, line := range mdfence.Lines(text) {
+		if line.Kind == mdfence.FenceLine || line.Block > 0 {
 			continue
 		}
-		if inFence {
-			continue
-		}
-		if trimmed == "" {
+		if strings.TrimSpace(line.Raw) == "" {
 			finish()
 			continue
 		}
-		current = append(current, line)
+		current = append(current, line.Raw)
 	}
 	finish()
 	if len(paragraphs) == 0 {
