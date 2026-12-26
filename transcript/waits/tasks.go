@@ -3,10 +3,11 @@ package waits
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"os"
 	"regexp"
@@ -359,9 +360,8 @@ func (s *Tasks) repeated(id, notice string, fresh bool) bool {
 	if item, ok := s.Items[id]; ok && !item.Agent {
 		return false
 	}
-	h := fnv.New64a()
-	_, _ = io.WriteString(h, notice)
-	sum := fmt.Sprintf("%016x", h.Sum64())
+	hash := sha256.Sum256([]byte(notice))
+	sum := hex.EncodeToString(hash[:8])
 	seen := s.Noticed[id]
 	if slices.Contains(seen, sum) {
 		return !fresh
