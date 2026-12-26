@@ -1,6 +1,7 @@
 package transcriptdb
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,8 +76,42 @@ func TestEachJSONRequiresSummaryAndQueryID(t *testing.T) {
 	defer s.Close()
 	c, _ := New(s.URL, "tr")
 	stats, err := c.EachJSON(context.Background(), Query{SQL: "SELECT 1"}, func(json.RawMessage) error { return nil })
-	if err == nil || stats.ReadRows != 0 {
+	if !errors.Is(err, ErrNoQueryStats) || stats.ReadRows != 0 {
 		t.Fatalf("stats=%+v err=%v", stats, err)
+	}
+}
+
+// A refusal without the volume says so beside the error of the server: a caller must not take it for nothing read.
+func TestEachJSONRefusedWithoutVolume(t *testing.T) {
+	for _, test := range []struct {
+		summary string
+		unknown bool
+	}{{"", true}, {`{"read_rows":"7"}`, true}, {`{"read_rows":7,"read_bytes":91}`, false}} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-ClickHouse-Query-Id", "qid")
+			w.Header().Set("X-ClickHouse-Exception-Code", "307")
+			w.Header().Set("Content-Encoding", "gzip")
+			if test.summary != "" {
+				w.Header().Set("X-ClickHouse-Summary", test.summary)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			z := gzip.NewWriter(w)
+			_, _ = io.WriteString(z, "too many bytes\n")
+			_ = z.Close()
+		}))
+		defer s.Close()
+		c, err := New(s.URL, "tr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stats, err := c.EachJSON(context.Background(), Query{SQL: "SELECT 1", Compress: true}, func(json.RawMessage) error { return nil })
+		var refused *ServerError
+		if !errors.As(err, &refused) || refused.Code() != "307" || !strings.Contains(err.Error(), "too many bytes") {
+			t.Errorf("%s: %v, want the error of the server", test.summary, err)
+		}
+		if errors.Is(err, ErrNoQueryStats) != test.unknown || !test.unknown && stats.ReadBytes != 91 {
+			t.Errorf("%s: stats=%+v err=%v, want the volume unknown: %v", test.summary, stats, err, test.unknown)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"regexp"
@@ -41,12 +42,13 @@ type Tasks struct {
 	Calls   map[string]taskCall `json:"calls"`
 	Items   map[string]Task     `json:"items"`
 	Closed  map[string]uint64   `json:"closed"`
+	Noticed map[string][]string `json:"noticed,omitempty"` // sums of the notices taken of what may be resumed, the last ones
 	Seq     uint64              `json:"seq"`
 }
 
 // NewTasks initializes a tracker for a process started at since.
 func NewTasks(since time.Time) *Tasks {
-	return &Tasks{Version: 1, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]uint64{}}
+	return &Tasks{Version: 1, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]uint64{}, Noticed: map[string][]string{}}
 }
 
 // UnmarshalJSON rejects invalid or incompatible saved state.
@@ -74,6 +76,9 @@ func (s *Tasks) UnmarshalJSON(data []byte) error {
 			return errors.New("invalid call in snapshot")
 		}
 	}
+	if st.Noticed == nil {
+		st.Noticed = map[string][]string{}
+	}
 	*s = Tasks(st)
 	return nil
 }
@@ -82,7 +87,8 @@ var taskNotice = regexp.MustCompile(`(?s)<task-notification>(.*?)</task-notifica
 var taskID = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
 var taskStatus = regexp.MustCompile(`<status>([^<]+)</status>`)
 var taskSummary = regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
-var monitorStart = regexp.MustCompile(`Monitor started \(task ([A-Za-z0-9_-]+)(?:, expires in (\d+[smh]))?`)
+var monitorEvent = regexp.MustCompile(`(?s)<event>.*</event>`) // what a monitored command printed
+var monitorStart = regexp.MustCompile(`Monitor started \(task ([A-Za-z0-9_-]+)(?:, expires in (\d+[smh](?: \d+[smh])*))?`)
 var taskEndMarker = regexp.MustCompile(`(?m)^\[(?:exited with code -?\d+|killed)[^\]\n]*\]\s*$`)
 
 type taskBlock struct {
@@ -104,6 +110,7 @@ func (s *Tasks) FeedLine(line []byte) error {
 	}
 	var rec struct {
 		Type      string    `json:"type"`
+		Operation string    `json:"operation"`
 		Timestamp time.Time `json:"timestamp"`
 		Message   struct {
 			Content json.RawMessage `json:"content"`
@@ -117,7 +124,7 @@ func (s *Tasks) FeedLine(line []byte) error {
 	}
 	switch rec.Type {
 	case "user":
-		s.noticeMessage(rec.Message.Content)
+		s.noticeMessage(rec.Message.Content, false)
 	case "attachment":
 		var attachment struct {
 			CommandMode string          `json:"commandMode"`
@@ -125,11 +132,11 @@ func (s *Tasks) FeedLine(line []byte) error {
 			Content     json.RawMessage `json:"content"`
 		}
 		if err := json.Unmarshal(rec.Attachment, &attachment); err == nil && attachment.CommandMode == "task-notification" {
-			s.noticeMessage(attachment.Prompt)
-			s.noticeMessage(attachment.Content)
+			s.noticeMessage(attachment.Prompt, false)
+			s.noticeMessage(attachment.Content, false)
 		}
 	case "queue-operation":
-		s.noticeMessage(rec.Content)
+		s.noticeMessage(rec.Content, rec.Operation == "enqueue")
 	}
 	if rec.Timestamp.Before(s.Since) || (rec.Type != "assistant" && rec.Type != "user") {
 		return nil
@@ -215,7 +222,7 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 		}
 	}
 	if call.Name == "Monitor" {
-		return s.monitorTask(call, description, content)
+		return s.monitorTask(call, res, content)
 	}
 	if call.Name == "TaskStop" {
 		s.stopTask(call.TaskID, res, content)
@@ -223,14 +230,16 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 	return nil
 }
 
-func (s *Tasks) monitorTask(call taskCall, description, content string) error {
+func (s *Tasks) monitorTask(call taskCall, res taskObject, content string) error {
 	m := monitorStart.FindStringSubmatch(content)
 	if m == nil {
 		return nil
 	}
-	item := Task{ID: m[1], Tool: call.Name, Description: description}
-	if m[2] != "" {
-		ttl, err := time.ParseDuration(m[2])
+	item := Task{ID: m[1], Tool: call.Name, Description: call.Description}
+	if ms := res.number("timeoutMs"); ms > 0 && !res.flag("persistent") {
+		item.Expires = call.At.Add(time.Duration(ms) * time.Millisecond)
+	} else if m[2] != "" {
+		ttl, err := time.ParseDuration(strings.ReplaceAll(m[2], " ", ""))
 		if err != nil {
 			return fmt.Errorf("decode monitor duration: %w", err)
 		}
@@ -275,6 +284,14 @@ func (o taskObject) text(key string) string {
 	return ""
 }
 
+func (o taskObject) number(key string) int64 {
+	var value int64
+	if json.Unmarshal(o[key], &value) == nil {
+		return value
+	}
+	return 0
+}
+
 func (o taskObject) flag(key string) bool {
 	var value bool
 	return json.Unmarshal(o[key], &value) == nil && value
@@ -291,10 +308,11 @@ func shortTaskDescription(text string) string {
 	return text
 }
 
-func (s *Tasks) noticeMessage(raw json.RawMessage) {
+// noticeMessage takes the notices of a message; fresh ones are put in the queue just now and repeat none.
+func (s *Tasks) noticeMessage(raw json.RawMessage, fresh bool) {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		s.notices(text)
+		s.notices(text, fresh)
 		return
 	}
 	var blocks []struct {
@@ -304,7 +322,7 @@ func (s *Tasks) noticeMessage(raw json.RawMessage) {
 	if json.Unmarshal(raw, &blocks) == nil {
 		for _, block := range blocks {
 			if block.Type == "text" {
-				s.notices(block.Text)
+				s.notices(block.Text, fresh)
 			}
 		}
 	}
@@ -336,11 +354,32 @@ func (s *Tasks) close(id string, closed bool) {
 	}
 }
 
-func (s *Tasks) notices(text string) {
+// noticesKept is how many notices of one task are remembered: a repeat comes soon after the notice itself.
+const noticesKept = 8
+
+// repeated tells whether the notice of the task was taken before, and remembers it. The transcript has a notice when it
+// is queued, when it leaves the queue and when the session reads it: an agent resumed in between runs on. A task that is
+// no agent cannot be resumed, so a repeat changes nothing for it.
+func (s *Tasks) repeated(id, notice string, fresh bool) bool {
+	if item, ok := s.Items[id]; ok && !item.Agent {
+		return false
+	}
+	h := fnv.New64a()
+	_, _ = io.WriteString(h, notice)
+	sum := fmt.Sprintf("%016x", h.Sum64())
+	seen := s.Noticed[id]
+	if slices.Contains(seen, sum) {
+		return !fresh
+	}
+	s.Noticed[id] = append(seen[max(0, len(seen)+1-noticesKept):len(seen):len(seen)], sum)
+	return false
+}
+
+func (s *Tasks) notices(text string, fresh bool) {
 	for _, n := range taskNotice.FindAllStringSubmatch(text, -1) {
 		chunk := n[1]
 		id := taskID.FindStringSubmatch(chunk)
-		if id == nil {
+		if id == nil || s.repeated(id[1], chunk, fresh) {
 			continue
 		}
 		summary := taskSummary.FindStringSubmatch(chunk)
@@ -348,7 +387,7 @@ func (s *Tasks) notices(text string) {
 			s.close(id[1], false)
 			continue
 		}
-		status := taskStatus.FindStringSubmatch(chunk)
+		status := taskStatus.FindStringSubmatch(monitorEvent.ReplaceAllString(chunk, ""))
 		if strings.Contains(chunk, "[Monitor expired after") || (status != nil && status[1] != "running") {
 			s.close(id[1], true)
 		}

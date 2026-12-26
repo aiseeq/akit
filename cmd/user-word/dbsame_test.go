@@ -222,11 +222,11 @@ func TestDatabaseBriefQuestionMissingRawReadsTranscript(t *testing.T) {
 	}
 }
 
-// withoutImages снимает с текста для показа ровно отметки картинок: слова события те же, что до Shown.
+// transcript.WithoutImages снимает с текста для показа ровно отметки картинок: слова события те же, что до Shown.
 func TestWithoutImagesUndoesShown(t *testing.T) {
 	for _, e := range []transcript.Event{{Text: "глянь"}, {Text: "глянь", Images: 1}, {Text: "две\n[image]", Images: 2}, {Images: 3}, {Text: "[image]"}, {Text: "слово\n[image]", Images: 1}} {
 		if got := transcript.WithoutImages(e.Shown(), e.Images); got != e.Text {
-			t.Errorf("withoutImages(%q, %d) = %q, want %q", e.Shown(), e.Images, got, e.Text)
+			t.Errorf("transcript.WithoutImages(%q, %d) = %q, want %q", e.Shown(), e.Images, got, e.Text)
 		}
 	}
 }

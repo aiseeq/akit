@@ -298,6 +298,10 @@ func (c *Client) EachTSV(ctx context.Context, q Query, fn func(fields []string) 
 	})
 }
 
+// ErrNoQueryStats means that how much a query read is unknown: the answer lacks the headers that tell it, or they are
+// malformed. It comes joined with the error of the query, if there is one.
+var ErrNoQueryStats = errors.New("clickhouse: the read volume of the query is unknown")
+
 // QueryStats is the ClickHouse identity and read volume reported for a query.
 type QueryStats struct {
 	ID        string
@@ -306,7 +310,8 @@ type QueryStats struct {
 }
 
 // EachJSON executes q as JSONEachRow, calling fn once per raw JSON row. Stats accompany every outcome, including
-// server errors and errors returned by fn. Missing or malformed summary headers are reported as errors.
+// server errors and errors returned by fn. When the server did not tell the volume, the error is ErrNoQueryStats too, and
+// the zeroes of the stats say nothing.
 //
 // The volume comes in a header, so the server is told to finish the query before it answers: a header sent with the
 // first rows would hold what was read by then. A query longer than the wait for headers needs WithHeaderTimeout.
@@ -374,16 +379,16 @@ func walkResponse(ctx context.Context, resp *http.Response, compress bool, fn fu
 func parseQueryStats(h http.Header) (QueryStats, error) {
 	sum, err := ParseSummary(h)
 	if err != nil {
-		return QueryStats{ID: h.Get("X-ClickHouse-Query-Id")}, err
+		return QueryStats{ID: h.Get("X-ClickHouse-Query-Id")}, fmt.Errorf("%w: %w", ErrNoQueryStats, err)
 	}
 	rows, e1 := strconv.ParseUint(sum["read_rows"], 10, 64)
 	bytesRead, e2 := strconv.ParseUint(sum["read_bytes"], 10, 64)
 	stats := QueryStats{ID: h.Get("X-ClickHouse-Query-Id"), ReadRows: rows, ReadBytes: bytesRead}
 	if stats.ID == "" {
-		return stats, errors.New("clickhouse: missing query id")
+		return stats, fmt.Errorf("%w: no query id", ErrNoQueryStats)
 	}
 	if e1 != nil || e2 != nil {
-		return stats, fmt.Errorf("clickhouse: invalid read summary: read_rows=%q read_bytes=%q", sum["read_rows"], sum["read_bytes"])
+		return stats, fmt.Errorf("%w: read_rows=%q read_bytes=%q", ErrNoQueryStats, sum["read_rows"], sum["read_bytes"])
 	}
 	return stats, nil
 }
@@ -400,9 +405,11 @@ func ParseSummary(h http.Header) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(values))
 	for key, value := range values {
-		var text string
-		if err := json.Unmarshal(value, &text); err != nil {
-			return nil, fmt.Errorf("clickhouse: invalid query summary field %s", key)
+		text := string(value) // the server writes numbers as strings, but not all of its versions must
+		if text[0] == '"' {
+			if err := json.Unmarshal(value, &text); err != nil {
+				return nil, fmt.Errorf("clickhouse: invalid query summary field %s: %w", key, err)
+			}
 		}
 		out[key] = text
 	}
@@ -424,7 +431,14 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 }
 
 func readServerError(resp *http.Response) error {
-	msg, rerr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var body io.Reader = resp.Body
+	if resp.Header.Get("Content-Encoding") == "gzip" {
+		if plain, err := gzip.NewReader(resp.Body); err == nil {
+			defer plain.Close()
+			body = plain
+		}
+	}
+	msg, rerr := io.ReadAll(io.LimitReader(body, 4096))
 	if rerr != nil {
 		msg = append(msg, " (answer cut: "+rerr.Error()+")"...)
 	}
