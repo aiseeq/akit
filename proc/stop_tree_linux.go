@@ -36,8 +36,13 @@ func captureDescendants(root string, tree processTree, failures *stopFailures) e
 }
 
 // captureByChildren returns an error when the lists of children cannot tell all the descendants.
+//
+// It goes down the tree at least twice. The children of a process that exits go to an ancestor whose list may have been
+// read already, and from outside the exit is not always seen: the process is gone before its turn, or has given its
+// children away and does not count as exited yet. The second walk finds them at the ancestor. An exit that was seen
+// starts one more.
 func captureByChildren(root string, tree processTree, failures *stopFailures) error {
-	for range childrenPasses {
+	for pass := range childrenPasses {
 		exited := false
 		queue := slices.Collect(maps.Keys(tree))
 		for len(queue) > 0 {
@@ -67,10 +72,9 @@ func captureByChildren(root string, tree processTree, failures *stopFailures) er
 			}
 			exited = exited || !alive
 		}
-		if !exited {
+		if pass > 0 && !exited {
 			return nil
 		}
-		// The children of a process that exited during the walk may have gone to a tracked one that was already read.
 	}
 	return errChildrenUnsettled
 }
@@ -114,8 +118,7 @@ func childrenOf(root string, pid int) ([]int, error) {
 				found[id] = true
 			}
 		}
-		// The only thread and no child is a whole list at once: nothing could be skipped.
-		if len(listed) == 1 || before != nil && containsAll(listed, before) {
+		if before != nil && containsAll(listed, before) {
 			return slices.Collect(maps.Keys(found)), nil
 		}
 		before = listed

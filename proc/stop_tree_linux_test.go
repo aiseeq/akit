@@ -264,46 +264,84 @@ func TestCaptureLeavesTheChildrenOfAReusedPID(t *testing.T) {
 	})
 }
 
-// A tracked process exits during the walk; its child, seen by nobody yet, goes to a tracked process that may have been
-// read already: the order of the walk is random, hence the repeats.
+// 21 exits during the walk; its child 26, seen by nobody yet, goes to 20, which may have been read already. The order of
+// the walk is random, hence the repeats.
 func TestCaptureFindsAChildAdoptedDuringTheWalk(t *testing.T) {
-	ownPidfds(t)
-	for range 20 {
-		root, _ := scanTree(t)
-		fakeStat(t, root, 26, 21, "orphan", "S")
-		for _, pid := range []int{20, 21, 26} {
-			fakeChildren(t, root, pid, pid)
-		}
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		fd, err := unix.Dup(int(reader.Fd())) // polls as a process: readable once it has exited
-		if err := errors.Join(err, reader.Close()); err != nil {
-			t.Fatal(err)
-		}
-		tree := processTree{20: ownPidfd(t), 21: {fd: fd, start: "42"}}
-		onChildrenRead(t, func(tid int) {
-			if tid != 21 {
-				return
-			}
-			fakeStat(t, root, 26, 20, "orphan", "S")
-			fakeChildren(t, root, 20, 20, 26)
-			if _, err := writer.Write([]byte{1}); err != nil {
-				t.Error(err)
+	for name, c := range map[string]struct {
+		after, reads int // the exit comes after that many reads of the list of this process
+		seen         bool
+	}{
+		"its own list was read":           {21, 1, true},
+		"it exits before its turn":        {20, 2, true},
+		"it does not count as exited yet": {20, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ownPidfds(t)
+			for range 20 {
+				root, _ := scanTree(t)
+				fakeStat(t, root, 26, 21, "orphan", "S")
+				fakeChildren(t, root, 20, 20, 21)
+				fakeChildren(t, root, 21, 21, 26)
+				fakeChildren(t, root, 26, 26)
+				if c.after == 21 {
+					fakeChildren(t, root, 21, 21)
+				}
+				fd, exit := exitingPidfd(t)
+				tree := processTree{20: ownPidfd(t), 21: {fd: fd, start: "42"}}
+				reads := 0
+				onChildrenRead(t, func(tid int) {
+					if tid != c.after {
+						return
+					}
+					if reads++; reads != c.reads {
+						return
+					}
+					fakeStat(t, root, 26, 20, "orphan", "S")
+					fakeChildren(t, root, 20, 20, 21, 26)
+					fakeChildren(t, root, 21, 21)
+					if c.seen {
+						exit()
+					}
+				})
+				var failures stopFailures
+				if err := captureDescendants(root, tree, &failures); err != nil || failures.err() != nil {
+					t.Fatal(err, failures.err())
+				}
+				if tree[26] == nil {
+					t.Fatalf("captured %v, want 26 too", slices.Sorted(maps.Keys(tree)))
+				}
+				tree.close()
 			}
 		})
-		var failures stopFailures
-		if err := captureDescendants(root, tree, &failures); err != nil || failures.err() != nil {
-			t.Fatal(err, failures.err())
+	}
+}
+
+// exitingPidfd polls as the pidfd of a live process until exit is called.
+func exitingPidfd(t *testing.T) (fd int, exit func()) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err = unix.Dup(int(reader.Fd()))
+	if err := errors.Join(err, reader.Close()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	return fd, func() {
+		if _, err := writer.Write([]byte{1}); err != nil {
+			t.Error(err)
 		}
-		if tree[26] == nil {
-			t.Fatalf("captured %v, want 26 too", slices.Sorted(maps.Keys(tree)))
-		}
-		tree.close()
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
+	}
+}
+
+// The only thread 20 gives way to 25 between the reading of the threads and of the list: the list of 20 is empty.
+func TestChildrenOfAThreadThatReplacedTheOnlyOne(t *testing.T) {
+	root, _ := scanTree(t)
+	fakeChildren(t, root, 20, 20)
+	onChildrenRead(t, func(int) { fakeChildren(t, root, 20, 25, 21) })
+	if got, err := childrenOf(root, 20); err != nil || !slices.Equal(got, []int{21}) {
+		t.Errorf("children %v, %v; want 21", got, err)
 	}
 }
 
