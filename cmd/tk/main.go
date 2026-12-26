@@ -2260,7 +2260,12 @@ func refuseTakenName(dir, id string, errout io.Writer) int {
 }
 
 func nameTaken(tasks []task, id string) bool {
-	return slices.ContainsFunc(tasks, func(t task) bool { return matchesID(t, id) })
+	for i := range tasks {
+		if matchesID(tasks[i], id) {
+			return true
+		}
+	}
+	return false
 }
 
 // newTicketBody is the text of a ticket tk new writes; missingWhy tells that its priority needs a reason.
