@@ -100,32 +100,48 @@ func ReadScratchpads(projects string) (Scratchpads, error) {
 		for _, entry := range entries {
 			name, transcript := strings.CutSuffix(strings.ToLower(entry.Name()), ".jsonl")
 			if isID(name) && (entry.IsDir() && !transcript || entry.Type().IsRegular() && transcript) {
-				pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder.Name()})
+				if err := pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder.Name()}); err != nil {
+					return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
+				}
 			}
 		}
 	}
 	return pads, nil
 }
 
-func (s Scratchpads) add(projects string, pad Scratchpad) {
+func (s Scratchpads) add(projects string, pad Scratchpad) error {
 	known := s[pad.Number]
 	if slices.Contains(known, pad) { // the transcript and the folder of one session
-		return
+		return nil
 	}
 	at := len(known)
-	if at > 0 && changed(projects, pad).After(changed(projects, known[0])) {
-		at = 0
+	if at > 0 {
+		first, err := changed(projects, known[0])
+		if err != nil {
+			return err
+		}
+		own, err := changed(projects, pad)
+		if err != nil {
+			return err
+		}
+		if own.After(first) {
+			at = 0
+		}
 	}
 	s[pad.Number] = slices.Insert(known, at, pad)
+	return nil
 }
 
 // changed is the time of the last change of the transcript, zero without one.
-func changed(projects string, pad Scratchpad) time.Time {
+func changed(projects string, pad Scratchpad) (time.Time, error) {
 	info, err := os.Stat(filepath.Join(projects, pad.Project, pad.ID+".jsonl"))
-	if err != nil {
-		return time.Time{}
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
 	}
-	return info.ModTime()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }
 
 // Of tells the session and the project of a path as ParseScratchpad does, and finds them by the number. When no
