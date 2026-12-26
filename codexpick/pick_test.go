@@ -101,3 +101,85 @@ func TestPickKeepsCompatibleRiskWithinBand(t *testing.T) {
 		t.Fatalf("index %d, risk %v", i, risk)
 	}
 }
+
+// The percent of the larger account weighs five times that of the smaller one, in the pace and in what remains.
+func TestPickByResetCapacityRegression1412(t *testing.T) {
+	now := time.Date(2026, 12, 14, 17, 14, 0, 0, time.UTC)
+	resetSmall := time.Date(2026, 12, 19, 5, 36, 0, 0, time.UTC)
+	resetLarge := time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC)
+	points := []PacePoint{
+		{At: now.Add(-19 * time.Hour), Account: "small", Used: 1, Reset: resetSmall, Plan: "prolite"},
+		{At: now, Account: "small", Used: 4, Reset: resetSmall, Plan: "prolite"},
+		{At: now.Add(-19 * time.Hour), Account: "large", Used: 48, Reset: resetLarge, Plan: "promax"},
+		{At: now, Account: "large", Used: 61, Reset: resetLarge, Plan: "promax"},
+	}
+	pace, _ := PaceFromHistory(points, now, 19, 19)
+	if want := 68.0 / 19; pace != want {
+		t.Fatalf("pace %.6f, want %.6f", pace, want)
+	}
+	views := []View{
+		{Name: "small", Used: 4, Capacity: 100, ResetsAt: resetSmall},
+		{Name: "large", Used: 61, Capacity: 500, ResetsAt: resetLarge},
+	}
+	if i, _ := Pick(views, pace, now, nil); i != 1 {
+		t.Fatalf("picked %d at pace %.3f, want the larger account", i, pace)
+	}
+}
+
+// The caller counts in View.Resets only the early resets that are good at the moment of the pick.
+func TestPickWithEarlyResetsGoodAtTheMoment(t *testing.T) {
+	midnight := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	expiries := []time.Time{midnight.Add(-30 * time.Minute), midnight.Add(time.Hour)} // 23:30 and 01:00
+	pick := func(now time.Time) (string, int) {
+		early := View{Name: "early", Capacity: 100, ResetsAt: midnight.Add(100 * time.Hour)}
+		for _, at := range expiries {
+			if at.After(now) {
+				if early.Resets++; early.Resets == 1 {
+					early.ResetsExpire = at
+				}
+			}
+		}
+		views := []View{early, {Name: "near", Capacity: 100, ResetsAt: midnight.Add(50 * time.Hour)}}
+		i, _ := Pick(views, 0, now, nil)
+		return views[i].Name, early.Resets
+	}
+	for _, tc := range []struct {
+		now    time.Time
+		resets int
+		want   string
+	}{
+		{midnight.Add(-time.Hour), 2, "early"},
+		{midnight, 1, "early"},
+		{midnight.Add(time.Hour), 0, "near"},
+		{midnight.Add(2 * time.Hour), 0, "near"},
+	} {
+		if got, resets := pick(tc.now); got != tc.want || resets != tc.resets {
+			t.Errorf("%s: picked %s with %d early resets, want %s with %d", tc.now.Format("15:04"), got, resets, tc.want, tc.resets)
+		}
+	}
+}
+
+// An event put at the instant must see the rule already in force, whatever way the hours are rounded.
+func TestRuleOneAtIsNotBeforeTheRule(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	for used := range 100 {
+		views := []View{{Name: "a", Used: float64(used), Capacity: 100, ResetsAt: now.Add(167*time.Hour + 13*time.Minute + time.Nanosecond)}}
+		for tenths := 1; tenths <= 60; tenths++ {
+			pace := float64(tenths) / 10
+			for _, previous := range []*Decision{nil, {Views: views, Risk: map[string]bool{"a": false}}, {Views: views, Risk: map[string]bool{"a": true}}} {
+				at := RuleOneAt(views, pace, now, previous)
+				if at.IsZero() {
+					continue
+				}
+				if _, risk := Pick(views, pace, at, previous); !risk["a"] {
+					t.Fatalf("used %d, pace %.1f, previous %v: the rule is not in force at %s", used, pace, previous, at)
+				}
+				if before := at.Add(-3 * time.Nanosecond); before.After(now) {
+					if _, risk := Pick(views, pace, before, previous); risk["a"] {
+						t.Fatalf("used %d, pace %.1f, previous %v: the rule is in force before %s", used, pace, previous, at)
+					}
+				}
+			}
+		}
+	}
+}

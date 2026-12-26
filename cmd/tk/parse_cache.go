@@ -311,9 +311,7 @@ func cacheTooFresh(info os.FileInfo, written int64) bool {
 func lastChangeStamp(body string) string {
 	last := ""
 	for _, record := range taskstate.JournalRecords(body) {
-		if _, err := time.Parse(journalStampLayout, record.Stamp); err == nil { //nolint:error-masking // Malformed journal lines are ignored.
-			last = record.Stamp
-		}
+		last = record.Stamp
 	}
 	return last
 }

@@ -122,6 +122,26 @@ func TestSignalLeavesATrackedTicketAlone(t *testing.T) {
 	}
 }
 
+// The answer is any output of git, its errors included: no variable of git may add to it or change the pathspec.
+func TestFileTrackedWithVariablesOfGit(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	known, unknown := filepath.Join(root, "known.md"), filepath.Join(root, "unknown.md")
+	writeTestFile(t, known, "x\n")
+	gitTest(t, root, "add", ".")
+	writeTestFile(t, unknown, "x\n")
+	for _, name := range []string{"GIT_TRACE", "GIT_LITERAL_PATHSPECS"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "1")
+			for path, want := range map[string]bool{known: true, unknown: false} {
+				if got, err := fileTracked(path); err != nil || got != want {
+					t.Errorf("fileTracked(%s) = %v, %v; want %v", filepath.Base(path), got, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestOfClass(t *testing.T) {
 	for slug, want := range map[string]bool{
 		"red": true, "red-2": true, "red-1224": true, "red-20261126-0523": true,

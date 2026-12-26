@@ -3205,6 +3205,8 @@ func journalRecordHeader(record string) string {
 	return header
 }
 
+// journalRecords are the records with all their lines, dated or not, for showing and rewriting them. What a record says of
+// the time and the status is read by taskstate.JournalRecords.
 func journalRecords(doc ticketDocument) [][]string {
 	var records [][]string
 	for _, section := range doc.sections {
@@ -5623,25 +5625,18 @@ const journalStampLayout = "2006-01-02 15:04"
 // waitAndCloseStamps are the latest records of a wait and of a close, empty when there is none.
 func waitAndCloseStamps(body string) (waited, closed string) {
 	for _, record := range taskstate.JournalRecords(body) {
-		stamp, status := record.Stamp, record.Status
-		var latest *string
-		switch status {
-		case "ждёт":
-			latest = &waited
-		case "готово", "отклонён":
-			latest = &closed
-		default:
-			continue
-		}
-		if parsed, err := time.Parse(journalStampLayout, stamp); err == nil {
-			*latest = max(*latest, parsed.Format(journalStampLayout))
+		if record.Status == "ждёт" {
+			waited = max(waited, record.Stamp)
+		} else if taskstate.ClosedStatus(record.Status) {
+			closed = max(closed, record.Stamp)
 		}
 	}
 	return waited, closed
 }
 
 // journalSection is the text of the journal. A ticket may have more than one, as when the text it was given has its
-// own: tk writes to the last, so the readers take them all.
+// own: tk writes to the last, so the readers take them all. A merge compares and carries over the notes as they are
+// written, so it needs the raw text and not taskstate.JournalRecords, which gives the heads of the records.
 func journalSection(body string) string {
 	var sections []string
 	start, offset := -1, 0

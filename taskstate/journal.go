@@ -1,8 +1,14 @@
 package taskstate
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
-// JournalRecord is a dated status record in a ticket journal.
+// JournalRecord is a dated record of a ticket journal. Stamp is its time in the layout "2006-01-02 15:04", also for an
+// hour written with one digit, so stamps compare as text. Status is the status of tk that the record sets, whole ("в
+// работе"); a record that sets none has its first word there, like "note", or nothing. Line is the first line of the
+// record, and Offset is where it begins in the ticket.
 type JournalRecord struct {
 	Stamp  string
 	Status string
@@ -10,31 +16,67 @@ type JournalRecord struct {
 	Offset int
 }
 
-// JournalRecords returns status records from exact ## Журнал sections in text order.
-// A heading with a ForPeople continuation is not an exact journal heading.
+const (
+	stampLayout = "2006-01-02 15:04"
+	blanks      = " \t\r"
+)
+
+// JournalRecords returns the dated records from all ## Журнал sections in text order; a line without a date and a time is
+// not a record. A heading with a ForPeople continuation is not a journal heading.
 func JournalRecords(body string) []JournalRecord {
 	var records []JournalRecord
 	active := false
 	offset := 0
 	for line, code := range Lines(body) {
-		next := min(offset+len(line)+1, len(body))
 		if !code && IsHeading(line) {
-			active = line == journalHeading
-		} else if active && !code && strings.HasPrefix(line, "- ") {
-			fields := strings.Fields(line)
-			if len(fields) >= 4 {
+			active = isJournalHeading(line)
+		} else if active && !code {
+			if stamp, status, ok := recordHead(line); ok {
 				records = append(records, JournalRecord{
-					Stamp: fields[1] + " " + fields[2], Status: fields[3], Line: line, Offset: offset,
+					Stamp: stamp, Status: status, Line: strings.TrimSuffix(line, "\r"), Offset: offset,
 				})
 			}
 		}
-		offset = next
+		offset += len(line) + 1
 	}
 	return records
 }
 
-// LastClosingRecord returns the last record in text order with status, or the
-// last record with any closing status when status is empty.
+// recordHead reads the time and the status of a journal record. It looks only at the beginning of the line: the text of a
+// record may be long.
+func recordHead(line string) (stamp, status string, ok bool) {
+	rest, ok := strings.CutPrefix(line, "- ")
+	if !ok {
+		return "", "", false
+	}
+	date, rest := cutWord(rest)
+	clock, rest := cutWord(rest)
+	stamp = date + " " + clock
+	at, err := time.Parse(stampLayout, stamp)
+	if err != nil {
+		return "", "", false //nolint:error-masked-as-false-bool // A line that does not begin with a time is text, not a record.
+	}
+	if len(stamp) < len(stampLayout) {
+		stamp = at.Format(stampLayout)
+	}
+	status, rest = cutWord(rest)
+	if second, _ := cutWord(rest); ValidStatus(status + " " + second) {
+		status += " " + second
+	}
+	return stamp, status, true
+}
+
+// cutWord cuts the first word off s, with nothing left of s when there is none.
+func cutWord(s string) (word, rest string) {
+	s = strings.TrimLeft(s, blanks)
+	if end := strings.IndexAny(s, blanks); end >= 0 {
+		return s[:end], s[end:]
+	}
+	return s, ""
+}
+
+// LastClosingRecord returns the last record in text order with status, or the last record with any closing status when
+// status is empty. Text order and not the latest stamp: a ticket is as the last record left it.
 func LastClosingRecord(body, status string) (JournalRecord, bool) {
 	var last JournalRecord
 	found := false

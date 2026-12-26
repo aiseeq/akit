@@ -163,7 +163,9 @@ func signalOpen(dir string, o *options, out, errout io.Writer) (answered bool, c
 func fileTracked(path string) (bool, error) {
 	dir, name := filepath.Split(path)
 	cmd := exec.Command("git", "-C", dir, "ls-files", "--", ":(literal)"+name)
-	// a hook of git names its own repository in GIT_DIR and the like; the message is read below
+	// A hook of git names its own repository in GIT_DIR and the like. All GIT_* go and not only what
+	// gitroot.CleanLocalEnv takes off: any output here means a tracked file, so GIT_TRACE would answer for git, and
+	// GIT_LITERAL_PATHSPECS would turn :(literal) into a part of the name.
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") }), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err == nil {

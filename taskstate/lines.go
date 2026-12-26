@@ -9,6 +9,12 @@ import (
 
 const journalHeading = "## Журнал"
 
+// isJournalHeading takes the heading of the journal with blanks at its end too, as in a file with CRLF line ends.
+func isJournalHeading(line string) bool {
+	rest, ok := strings.CutPrefix(line, journalHeading)
+	return ok && strings.TrimRight(rest, blanks) == ""
+}
+
 // Lines gives the lines of a ticket, each with whether it is code: of a fenced block, its fences included. A "## " line
 // begins a section unless it is code. A fence that nothing closes opens no block, and the journal has none: tk indents
 // the text of its records, and a block left open in a note must not hide what follows.
@@ -28,9 +34,9 @@ func Lines(body string) iter.Seq2[string, bool] {
 			if code {
 				block--
 			} else if IsHeading(line) {
-				journal = line == journalHeading
+				journal = isJournalHeading(line)
 			}
-			if line == journalHeading {
+			if isJournalHeading(line) {
 				clear(endless) // below it a deep fence has an end that it had not above
 			}
 			if !yield(line, code) {
@@ -65,7 +71,7 @@ func OpenBlock(body string) (fenceLine, headingLine int, open bool) {
 		f := fenceOf(line)
 		switch {
 		case !code && IsHeading(line):
-			journal = line == journalHeading
+			journal = isJournalHeading(line)
 		case !code:
 			if f.Mark != "" && !journal && unpaired == 0 {
 				unpaired = n
@@ -121,7 +127,7 @@ func (f fence) linesTo(rest string) int {
 	n, depth := 1, f.depth()
 	for line := range strings.SplitSeq(rest, "\n") {
 		n++
-		if line == journalHeading {
+		if isJournalHeading(line) {
 			depth = min(depth, noteIndent-1) // a block in a record of the journal does not close one above it
 		}
 		if fenceOf(line).ends(f, depth) {

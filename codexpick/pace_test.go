@@ -56,3 +56,50 @@ func TestPaceFromHistoryPureCases(t *testing.T) {
 		}
 	})
 }
+
+// Reports of one window give its reset with a jitter of a second.
+func TestPaceFromHistoryGroupsResetSecondJitter(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	from := now.Add(-19 * time.Hour)
+	reset := now.Add(5 * 24 * time.Hour)
+	points := []PacePoint{
+		{At: from.Add(-time.Hour), Account: "a", Used: 8, Reset: reset, Plan: "prolite"},
+		{At: from.Add(time.Hour), Account: "a", Used: 10, Reset: reset.Add(time.Second), Plan: "prolite"},
+		{At: from.Add(2 * time.Hour), Account: "a", Used: 12, Reset: reset.Add(-time.Second), Plan: "prolite"},
+		{At: from.Add(3 * time.Hour), Account: "a", Used: 14, Reset: reset.Add(time.Second), Plan: "prolite"},
+	}
+	if got, _ := PaceFromHistory(points, now, 19, 19); got != 6.0/19 {
+		t.Errorf("pace %.6f, want %.6f", got, 6.0/19)
+	}
+}
+
+func TestPaceFromHistoryStartsResetWindowAtZero(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	from := now.Add(-19 * time.Hour)
+	points := []PacePoint{
+		{At: from.Add(-time.Hour), Account: "a", Used: 98, Reset: now.Add(-6 * 24 * time.Hour), Plan: "prolite"},
+		{At: from.Add(time.Hour), Account: "a", Used: 2, Reset: now.Add(7 * 24 * time.Hour), Plan: "prolite"},
+	}
+	if got, _ := PaceFromHistory(points, now, 19, 19); got != 2.0/19 {
+		t.Errorf("pace %.6f, want %.6f", got, 2.0/19)
+	}
+}
+
+func TestCapacityByPlan(t *testing.T) {
+	for _, tc := range []struct {
+		plan     string
+		capacity float64
+		known    bool
+	}{
+		{"self_serve_business_prolite", 100, true},
+		{"prolite", 100, true},
+		{"promax", 500, true},
+		{"free", 100, true},
+		{"future-plan", 100, false},
+		{"", 100, false},
+	} {
+		if capacity, known := Capacity(tc.plan); capacity != tc.capacity || known != tc.known {
+			t.Errorf("Capacity(%q) = %v, %v; want %v, %v", tc.plan, capacity, known, tc.capacity, tc.known)
+		}
+	}
+}

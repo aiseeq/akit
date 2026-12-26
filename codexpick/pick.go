@@ -13,14 +13,15 @@ import (
 
 const margin = 0.20
 
-// View is a usable account's limit window and early reset state. Used is in percent.
+// View is the limit window of an account that may be picked, and its early
+// resets. Pick does not leave out an exhausted account: the caller does.
 type View struct {
 	Name         string
-	Used         float64
+	Used         float64 // Usage in percent.
 	Capacity     float64
 	ResetsAt     time.Time
-	Resets       int
-	ResetsExpire time.Time
+	Resets       int       // Early resets that can still be used at now of the call; an expired one does not count.
+	ResetsExpire time.Time // When the first of them expires.
 }
 
 // Decision is the previous risk state and the windows it described.
@@ -51,16 +52,20 @@ func Pick(views []View, pace float64, now time.Time, previous *Decision) (int, m
 		}
 	}
 	if best < 0 {
-		best = pickRaw(views, 0, now)
+		best = pickWithoutRisk(views)
 	}
 	return best, risk
 }
 
 // RuleOneAt returns the first instant at which a currently non-risky account
-// becomes risky at pace. Compatible windows use the hysteresis edge matching
-// the previous answer; a missing answer or incompatible windows use the exact
-// threshold. The instant holds while previous stays the stored decision: once
-// a newer Pick replaces it, ask again.
+// becomes risky at pace: Pick with the same arguments has it at risk then.
+// Compatible windows use the hysteresis edge matching the previous answer; a
+// missing answer or incompatible windows use the exact threshold.
+//
+// The instant holds while previous stays the stored decision and no window of
+// views or previous resets. Once a newer Pick replaces the decision, ask again.
+// A reset before the instant ends the hysteresis for all accounts, and one kept
+// not at risk by the band may become risky sooner: ask again at each reset.
 func RuleOneAt(views []View, pace float64, now time.Time, previous *Decision) time.Time {
 	if pace <= 0 {
 		return time.Time{}
@@ -86,9 +91,8 @@ func RuleOneAt(views []View, pace float64, now time.Time, previous *Decision) ti
 			threshold = min(pace+margin, pace/0.9)
 		}
 		at := v.ResetsAt.Add(-time.Duration(v.Capacity * (100 - v.Used) / 100 / threshold * float64(time.Hour)))
-		if hasOld && !old {
-			at = at.Add(time.Nanosecond)
-		}
+		// The upper edge of the band still keeps the old answer, and rounding may put any edge a nanosecond early.
+		at = at.Add(time.Nanosecond)
 		if at.After(now) && (soon.IsZero() || at.Before(soon)) {
 			soon = at
 		}
@@ -96,19 +100,9 @@ func RuleOneAt(views []View, pace float64, now time.Time, previous *Decision) ti
 	return soon
 }
 
-func pickRaw(views []View, pace float64, now time.Time) int {
-	if len(views) == 0 {
-		return -1
-	}
+// pickWithoutRisk picks when no account is at risk: by the early resets, then by the nearest reset.
+func pickWithoutRisk(views []View) int {
 	best := -1
-	for i, v := range views {
-		if canSpendBeforeReset(v, pace, now) && (best < 0 || v.ResetsAt.Before(views[best].ResetsAt)) {
-			best = i
-		}
-	}
-	if best >= 0 {
-		return best
-	}
 	for i, v := range views {
 		if v.Resets <= 0 {
 			continue

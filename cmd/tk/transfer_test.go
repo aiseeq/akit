@@ -308,3 +308,47 @@ func TestTransferRecordsAuthor(t *testing.T) {
 		t.Fatalf("a second record of the same stem changed the ledger: %q, %v", again, err)
 	}
 }
+
+func TestTransferNamesTheBrokenLineOfTheLedger(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "git", "sample")
+	dir := filepath.Join(project, "docs", "tasks")
+	ledger := filepath.Join(dir, ".transferred.jsonl")
+	ticket := filepath.Join(dir, "20261104-1200-MED-DO-task.md")
+	writeTestFile(t, filepath.Join(home, "git", ".tk-transfer"), "#!/bin/sh\nprintf '%s' '{\"key\":\"EXT-9\",\"url\":\"https://example.test/EXT-9\"}'\n")
+	if err := os.Chmod(filepath.Join(home, "git", ".tk-transfer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "# Task\n\nСтатус: в работе\nИсполнитель: worker-a\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n"
+	writeTestFile(t, ticket, body)
+	old := `{"slug":"old","stem":"20260102-0304-LOW-old","key":"EXT-1"}` + "\n\n{broken\n" + `{"slug":"next","stem":"20260102-0305-LOW-next","key":"EXT-2"}` + "\n"
+	writeTestFile(t, ledger, old)
+	transfer := func() string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		o := options{cmd: "transfer", id: "task", baseRoot: project, mainRoot: project, by: "session-x"}
+		if code := runLockedCommand(project, dir, o, &out, &errOut); code == 0 {
+			t.Fatalf("transfer went on; stdout %q stderr %q", out.String(), errOut.String())
+		}
+		if got := readTestFile(t, ticket); got != body {
+			t.Fatalf("the ticket has changed: %q", got)
+		}
+		return errOut.String()
+	}
+	if got := transfer(); !strings.Contains(got, ledger+" at line 3: invalid character 'b'") {
+		t.Errorf("stderr = %q; want the ledger, line 3 and the error of JSON", got)
+	}
+	if got := readTestFile(t, ledger); got != old {
+		t.Errorf("the ledger has changed: %q", got)
+	}
+	if err := os.Remove(ledger); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ledger, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := transfer(); strings.Count(got, "read transfer ledger") != 1 || !strings.Contains(got, ledger) {
+		t.Errorf("stderr = %q; want one refusal to read that names the ledger", got)
+	}
+}

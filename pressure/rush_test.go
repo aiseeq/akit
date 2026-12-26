@@ -166,14 +166,45 @@ func TestRushProjectRealRepositoryForms(t *testing.T) {
 	}
 }
 
-func TestRushProjectTreatsNonDirectoriesAsNotRepository(t *testing.T) {
+func TestRushProjectOfFileIsNotRepository(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "plain-file")
 	if err := os.WriteFile(file, []byte("plain"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{file, filepath.Join(file, "child")} {
-		if _, err := RushProject(target); !errors.Is(err, ErrNotRepository) {
-			t.Errorf("RushProject(%s) error = %v; want ErrNotRepository", target, err)
+	if _, err := RushProject(file); !errors.Is(err, ErrNotRepository) {
+		t.Errorf("RushProject(%s) error = %v; want ErrNotRepository", file, err)
+	}
+	child := filepath.Join(file, "child")
+	if _, err := RushProject(child); !errors.Is(err, syscall.ENOTDIR) || errors.Is(err, ErrNotRepository) {
+		t.Errorf("RushProject(%s) error = %v; want the error of the path", child, err)
+	}
+}
+
+// A gitfile that leads to a file or below one is broken metadata: a rush must not take such a tree for a folder outside
+// Git and answer that it does not cover it.
+func TestRushRefusesGitfileThatLeadsToFile(t *testing.T) {
+	base := t.TempDir()
+	main := filepath.Join(base, "main")
+	tree := filepath.Join(base, "tree")
+	for _, dir := range []string{main, tree} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, main, "init", "-q")
+	if err := os.WriteFile(filepath.Join(main, "file"), []byte("plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rush := Rush{Project: filepath.Join(main, ".git"), Root: main}
+	for _, gitdir := range []string{"../main/file", "../main/file/x"} {
+		if err := os.WriteFile(filepath.Join(tree, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RushProject(tree); err == nil || errors.Is(err, ErrNotRepository) {
+			t.Errorf("gitdir: %s: RushProject error = %v; want broken metadata", gitdir, err)
+		}
+		if covers, err := rush.Covers(tree); err == nil || covers {
+			t.Errorf("gitdir: %s: Covers = %v, %v; want an error", gitdir, covers, err)
 		}
 	}
 }

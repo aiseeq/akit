@@ -12,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -21,7 +20,7 @@ import (
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
-// ErrNotRepository indicates that a directory has no valid git repository metadata.
+// ErrNotRepository means what gitroot.ErrNotRepository does: no git repository there, and not a broken one.
 var ErrNotRepository = errors.New("not inside a git repository")
 
 // Rush identifies a repository by its canonical git common dir and a ticket by creation stamp and saved slug.
@@ -247,7 +246,7 @@ type repository struct{ tree, gitDir, common string }
 
 func rushRepository(dir string) (repository, error) {
 	found, err := gitroot.Read(dir)
-	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, syscall.ENOTDIR) {
+	if errors.Is(err, gitroot.ErrNotRepository) {
 		return repository{}, fmt.Errorf("%s: %w", dir, ErrNotRepository)
 	}
 	if err != nil {

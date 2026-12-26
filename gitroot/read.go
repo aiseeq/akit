@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // ErrDanglingGitfile identifies a worktree whose .git file points to a missing git directory.
 var ErrDanglingGitfile = errors.New("worktree git directory does not exist")
 
-// ErrNotRepository means target is not inside a Git working tree.
+// ErrNotRepository means that target is a directory with no .git up to the root, or not a directory at all. Broken Git
+// metadata is another error.
 var ErrNotRepository = errors.New("not inside a git repository")
 
 // DanglingGitfileError reports the worktree root and unresolved path from its .git file.
@@ -38,8 +38,14 @@ type Repository struct {
 
 // Read resolves the repository containing target without running Git.
 // Empty .git directories are skipped as Git does. A dangling gitfile returns
-// the worktree root and unresolved git directory in DanglingGitfileError; a
-// target that is not a directory is syscall.ENOTDIR.
+// the worktree root and unresolved git directory in DanglingGitfileError.
+//
+// Read differs from Git in these cases:
+//   - a .git directory with files but no HEAD is an error, while Git looks further up;
+//   - Root is where .git was found, even if core.worktree names another working tree;
+//   - a HEAD without the blank, "ref:refs/...", is an error, while Git takes it;
+//   - inside a bare repository or a .git directory there is no .git to find: the
+//     answer is that of the directories above, ErrNotRepository without one.
 func Read(target string) (Repository, error) {
 	abs, err := filepath.Abs(target)
 	if err != nil {
@@ -47,14 +53,14 @@ func Read(target string) (Repository, error) {
 	}
 	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
-		return Repository{}, fmt.Errorf("resolve directory %s: %w", abs, err)
+		return Repository{}, fmt.Errorf("resolve directory %s: %w", target, err)
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
 		return Repository{}, fmt.Errorf("stat directory %s: %w", abs, err)
 	}
 	if !info.IsDir() {
-		return Repository{}, fmt.Errorf("%s: %w", abs, syscall.ENOTDIR)
+		return Repository{}, fmt.Errorf("%s is not a directory: %w", abs, ErrNotRepository)
 	}
 	for root := abs; ; root = filepath.Dir(root) {
 		marker := filepath.Join(root, ".git")

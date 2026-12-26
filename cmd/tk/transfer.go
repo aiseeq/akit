@@ -220,7 +220,7 @@ func readTransferLedger(dir string) ([]transferRecord, error) {
 	path := filepath.Join(dir, ".transferred.jsonl")
 	rows, bad, err := taskstate.ReadTransferLedger(path)
 	if err != nil {
-		return nil, fmt.Errorf("read transfer ledger: %w", err)
+		return nil, err // it names the ledger and its path
 	}
 	if len(bad) != 0 {
 		return nil, fmt.Errorf("invalid transfer ledger %s at line %d: %w", path, bad[0].Number, bad[0].Err)

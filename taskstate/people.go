@@ -25,8 +25,8 @@ func ForPeople(body string, masters ...string) string {
 		switch {
 		case !code && IsHeading(line):
 			section, take = true, false
-			journal = line == journalHeading || strings.HasPrefix(line, journalHeading+" ")
-			past = past || line == journalHeading
+			journal = isJournalHeading(line) || strings.HasPrefix(line, journalHeading+" ")
+			past = past || isJournalHeading(line)
 			if journal || !past {
 				out = append(out, line)
 			}
