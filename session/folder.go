@@ -139,7 +139,7 @@ func changed(projects string, pad Scratchpad) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, fmt.Errorf("time of the transcript: %w", err)
 	}
 	return info.ModTime(), nil
 }
