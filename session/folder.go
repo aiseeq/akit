@@ -15,7 +15,8 @@ import (
 
 // ProjectFolder is the name of the folder in ProjectsDir where Claude Code keeps the sessions started in cwd: every
 // character other than a Latin letter or digit becomes '-', one above U+FFFF becomes two, as it is two units of UTF-16.
-// Different folders may get one name. Checked against real folders with names of up to 84 characters.
+// Different folders may get one name. cwd is taken as a transcript
+// has it, with symbolic links resolved. Checked against real folders with names of up to 84 characters.
 func ProjectFolder(cwd string) string {
 	var b strings.Builder
 	for _, r := range cwd {
@@ -49,25 +50,27 @@ type Scratchpad struct {
 	Project string // the name of a folder in ProjectsDir
 }
 
-// ParseScratchpad reads a path that goes through a folder claude-<uid>; false when it is in no session's folder.
+// ParseScratchpad reads a path that goes through a folder claude-<uid>; false when that tells neither a session nor a
+// project. In the older layout a path that is in no session's folder still tells the Project.
 func ParseScratchpad(path string) (Scratchpad, bool) {
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
 	for i, part := range parts {
 		uid, ok := strings.CutPrefix(part, "claude-")
-		if !ok || !digits(uid) {
+		if !ok || !digits(uid) || len(parts) < i+2 {
 			continue
 		}
-		if len(parts) < i+3 {
-			return Scratchpad{}, false
+		folder, name := parts[i+1], ""
+		if len(parts) > i+2 {
+			name = parts[i+2]
 		}
-		folder, name := parts[i+1], parts[i+2]
 		switch {
 		case folder == "s" && len(name) == numberDigits && digits(name):
 			return Scratchpad{Number: name}, true
 		case strings.HasPrefix(folder, "-") && isID(name):
 			return Scratchpad{ID: strings.ToLower(name), Project: folder}, true
+		case strings.HasPrefix(folder, "-"):
+			return Scratchpad{Project: folder}, true
 		}
-		return Scratchpad{}, false
 	}
 	return Scratchpad{}, false
 }

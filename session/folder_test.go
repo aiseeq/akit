@@ -44,6 +44,11 @@ func TestParseScratchpad(t *testing.T) {
 		"/tmp/claude-1000/s/646178507792/scratchpad/claude-7/s/1":                   {Number: "646178507792"},
 		"/c/claude-tmp/claude-1/-home-u-git-app/" + padOther:                        old,
 		"/c/claude-1/-home-u-git-app/00000000-0000-4000-8000-0000000000AB/tasks/x/": old,
+		"/home/claude-1/.cache/claude-tmp/claude-1000/s/646178507792":               {Number: "646178507792"},
+		"/tmp/claude-1000/-home-u":                                                  {Project: "-home-u"},
+		"/tmp/claude-1000/-home-u/tasks":                                            {Project: "-home-u"},
+		"/tmp/claude-1000/-home-u/00000000-0000-4000-8000-00000000000g":             {Project: "-home-u"},
+		"/tmp/claude-1000/-home-u/00000000x0000-4000-8000-000000000001":             {Project: "-home-u"},
 	} {
 		if got, ok := ParseScratchpad(path); !ok || got != want {
 			t.Errorf("ParseScratchpad(%s) = %+v, %v; want %+v", path, got, ok, want)
@@ -52,8 +57,7 @@ func TestParseScratchpad(t *testing.T) {
 	for _, path := range []string{
 		"", "/", "/tmp/claude-1000", "/tmp/claude-1000/s", "/tmp/claude-1000/s/64617850779", "/tmp/claude-1000/s/64617850779x",
 		"/tmp/claude-tmp/s/646178507792", "/tmp/claude-/s/646178507792", "/tmp/s/646178507792",
-		"/tmp/claude-1000/-home-u", "/tmp/claude-1000/-home-u/tasks", "/tmp/claude-1000/home/" + padID,
-		"/tmp/claude-1000/-home-u/00000000-0000-4000-8000-00000000000g", "/tmp/claude-1000/-home-u/00000000x0000-4000-8000-000000000001",
+		"/tmp/claude-1000/home/" + padID,
 	} {
 		if got, ok := ParseScratchpad(path); ok || got != (Scratchpad{}) {
 			t.Errorf("ParseScratchpad(%s) = %+v, %v; want none", path, got, ok)
