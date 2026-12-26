@@ -424,6 +424,11 @@ completion details; a waiting ticket whose deadline parses has it in `due` (RFC3
 `docs/tasks-archive/` and prints paths relative to DIR. Completion journal entries record the
 checker session when it differs from `--by` (`checker_session` in JSON): a fresh sub-agent runs in its
 parent's session, so the session alone does not tell a self-check apart. `tk done --by` names the checker (a fresh sub-agent or worker); use `--doer` for the executor of an older ticket. `tk done` warns when the check runs in the executor's session and counts only as a check by a fresh sub-agent or a worker. Empty `Приёмка`/`Чем проверить` and a missing `--check` each produce a warning but do not block closing; `tk lint` reports empty acceptance and a completed ticket without a journal check. `--check` is optional. `tk release` returns an in-progress or waiting ticket to the open queue and clears its executor and its wait; it warns when used from another status, and refuses to change a closed ticket.
+`tk signal CLASS --note TEXT [--text FILE|- --title TEXT …]` is for watchers and scheduled scripts: one trouble has one open ticket. The tickets of a class are `CLASS`
+and `CLASS-NUMBER`, such as `CLASS-2` or `CLASS-20261126-0523`. The open one gets the note; when there is none, a new one is created from `--text` under a free name, also when
+the last one was closed today. It prints one line, the outcome first: `created SLUG PATH`, `noted SLUG PATH`, `tracked SLUG PATH` (open, but the file is under git: nothing is
+written, so that no uncommitted edit stays in the main tree, and the caller brings the note to the master another way) or `none [SLUG PATH]` (none is open and there was no
+`--text`; the last closed one is named). So a call without `--text` shows, before a ticket is created, whether the trouble was dealt with already.
 `tk model ID MODEL --word SESSION:LINE [--id MODEL_ID]` lets the work on one open ticket run on a model outside the approved list, by the word of the user.
 The line of the transcript must be the user's own (typed, queued or an answer in a question window) in a Claude Code session; the words of an agent, a letter
 of another session, tool output, a sub-agent and a Codex transcript are refused with exit 1, and so is a line with nothing but text the user pasted.

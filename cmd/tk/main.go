@@ -46,6 +46,7 @@ Usage:
   tk new SLUG [--prio CRIT|HIGH|MED|MEDIUM|LOW] [--diff DO|HUNT|ARCH] [--why TEXT] [--to PROJECT] [--back SESSION] [--title TEXT] [--by NAME] [--journal] [--text FILE|-] [--blocks ID] [--despite 'NAME: WHY']
   tk set ID [--prio P] [--diff D] [--why TEXT] [--title TEXT] [--back NAME] [--by NAME] [--journal] [--text FILE|-] [--blocks ID] [--unblocks ID]
   tk set JIRA-123 --unblocks ID
+  tk signal CLASS --note TEXT [--by NAME] [--to PROJECT] [--text FILE|- --title TEXT [--prio P] [--diff D] [--why TEXT] [--back NAME] [--despite 'NAME: WHY']]
   tk ls [--all] [--status STATUS] [--slug PREFIX] [--root DIR] [--by NAME] [--due] [--json]
   tk model ID MODEL --word SESSION:LINE [--id MODEL_ID] [--by NAME]   let the work on this ticket run on a model outside the approved list
   tk note ID TEXT [--by NAME]
@@ -83,7 +84,7 @@ Flags:
   --back NAME    new: requesting session; set: replace requester
   --title TEXT   new: ticket title (default: slug); set: replace title
   --by NAME      actor name (default: current session); done: checker (fresh sub-agent or worker, e.g. worker-<id>); release: actor; ls: show tickets assigned to NAME
-  --text FILE|-  new/set: fill or replace ticket sections, the header of a copied ticket is left out;
+  --text FILE|-  signal: the sections of a new ticket; new/set: fill or replace ticket sections, the header of a copied ticket is left out;
                  note: read note text from FILE or standard input with -
   --section NAME show: print only named sections (repeatable)
   --tail N       show: header, sections, and last N journal entries; 0 prints all
@@ -97,7 +98,7 @@ Flags:
   --root DIR     ls/lint/archive: scan DIR and its first-level repositories
   ID of another project: git/ID, work/ID, NAME/ID, git/NAME/ID or work/NAME/ID.
   TK_NO_PARSE_CACHE=1 disables the ls parse cache.
-  --note TEXT    review: add a review note to the journal
+  --note TEXT    review: add a review note to the journal; signal: what an open ticket gets (required, may have several lines)
   --check TEXT   done: describe independent verification (a missing check is reported)
   --doer NAME    done: specify the executor of an older ticket
   --glint-debt S done: link findings to an open ticket; .glint-baseline reports new findings
@@ -206,6 +207,7 @@ type options struct {
 	// the statement a start or a transfer was let through with.
 	despite, draftNote, draftHash string
 	textPath                      string // the file of --text, whose content o.text becomes
+	signal, signalNote            string // tk signal: the class of the ticket and the note for an open one
 	model, modelID, word          string // of tk model
 }
 
@@ -666,6 +668,10 @@ func parseOptions(args []string, o *options) ([]string, error) {
 }
 
 func validateCommand(o *options, pos []string) error {
+	switch o.cmd {
+	case "signal":
+		return validateSignal(o, pos)
+	}
 	if err := validateCommandFlags(o); err != nil {
 		return err
 	}
@@ -1381,6 +1387,11 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	}
 	if code := validateNewBlockTargets(root, main, o, errout); code != 0 {
 		return code
+	}
+	if o.signal != "" {
+		if answered, code := signalOpen(dir, &o, out, errout); answered {
+			return code
+		}
 	}
 	if err := prepareTaskDirectory(root, main); err != nil {
 		return fail(errout, err)
@@ -2146,18 +2157,26 @@ func readTicketText(o *options, errout io.Writer) int {
 			fmt.Fprintf(errout, "tk: раздел %q стоит внутри блока кода, строка %d\n", name, heading)
 		}
 	} else {
-		for i, line := range strings.Split(o.text, "\n") {
-			if !utf8.ValidString(line) || strings.ContainsFunc(line, notInLine) {
-				return fail(errout, fmt.Errorf("note text line %d contains a forbidden character", i+1))
-			}
-		}
-		o.text = strings.Join(trimBlankEdges(strings.Split(o.text, "\n")), "\n")
-		if o.text == "" {
-			return fail(errout, errors.New("note text must not be empty"))
+		if o.text, err = noteLines(o.text); err != nil {
+			return fail(errout, err)
 		}
 		o.note = o.text
 	}
 	return 0
+}
+
+// noteLines checks the text of a note, which may have several lines, and takes off the blank ones at its ends.
+func noteLines(text string) (string, error) {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !utf8.ValidString(line) || strings.ContainsFunc(line, notInLine) {
+			return "", fmt.Errorf("note text line %d contains a forbidden character", i+1)
+		}
+	}
+	if text = strings.Join(trimBlankEdges(lines), "\n"); text == "" {
+		return "", errors.New("note text must not be empty")
+	}
+	return text, nil
 }
 
 func unixLines(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
@@ -2189,7 +2208,11 @@ func create(root, dir string, o options, out, errout io.Writer) int {
 		return fail(errout, e)
 	}
 	defer release()
-	if code := refuseTakenName(dir, o.id, errout); code != 0 {
+	if o.signal != "" { // again, now under the lock the ticket is written with
+		if answered, code := answerSignal(dir, &o, out, errout); answered {
+			return code
+		}
+	} else if code := refuseTakenName(dir, o.id, errout); code != 0 {
 		return code
 	}
 	now := time.Now()
@@ -2209,6 +2232,9 @@ func create(root, dir string, o options, out, errout io.Writer) int {
 		recordAdvice(o, "tk: приоритет "+o.prio+" создан без причины; добавь причину через tk set "+o.id+" --why TEXT")
 	}
 	recordUnmarkedHeader(o, o.why)
+	if o.signal != "" {
+		return printSignal(out, errout, signalCreated, &task{slug: o.id, path: p})
+	}
 	createdPath := relative(root, p)
 	if o.to != "" {
 		createdPath, e = filepath.Abs(p)
@@ -2226,13 +2252,15 @@ func refuseTakenName(dir, id string, errout io.Writer) int {
 	if e != nil {
 		return fail(errout, e)
 	}
-	for i := range ts {
-		if matchesID(ts[i], id) {
-			fmt.Fprintf(errout, "tk: task %q already exists\n", id)
-			return exitNone
-		}
+	if nameTaken(ts, id) {
+		fmt.Fprintf(errout, "tk: task %q already exists\n", id)
+		return exitNone
 	}
 	return 0
+}
+
+func nameTaken(tasks []task, id string) bool {
+	return slices.ContainsFunc(tasks, func(t task) bool { return matchesID(t, id) })
 }
 
 // newTicketBody is the text of a ticket tk new writes; missingWhy tells that its priority needs a reason.

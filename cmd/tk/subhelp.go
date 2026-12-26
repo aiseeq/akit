@@ -11,6 +11,16 @@ const waitForms = `  TEXT starts with a date: tk wait ID --until '2026-12-29 09:
   the same: tk wait ID '2026-12-29 09:00' 'what is awaited'
 `
 
+// signalForms goes with the usage line of tk signal: what it does and what it prints.
+const signalForms = `  For a watcher: one trouble, one open ticket. The tickets of CLASS are CLASS and CLASS-NUMBER[-NUMBER].
+  An open one gets the note; when there is none, a new one is created from --text under a free name.
+  Prints one line, exit code 0 for each:
+    created SLUG PATH
+    noted SLUG PATH
+    tracked SLUG PATH   open, but its file is under git: nothing is written, bring the note to its master another way
+    none [SLUG PATH]    none is open and there is no --text; the last closed one is named, if any
+`
+
 // newAdvice names what the draft check returns most drafts for.
 const newAdvice = `Before you file a draft, see to what most drafts are returned for:
   - name every place that calls the code to be changed, and what else the change can break;
@@ -131,8 +141,11 @@ func flagNames(text string) map[string]bool {
 }
 
 func commandForms(cmd string) string {
-	if cmd == "wait" {
+	switch cmd {
+	case "wait":
 		return waitForms
+	case "signal":
+		return signalForms
 	}
 	return ""
 }
