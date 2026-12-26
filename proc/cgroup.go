@@ -38,8 +38,11 @@ func ScopeName(scope string) (name string, pid int, ok bool) {
 	if !found {
 		return "", 0, false
 	}
-	if i := strings.LastIndex(s, "-r"); i > 0 && isDigits(s[i+2:]) {
-		s = s[:i]
+	for _, mark := range []string{"-r", "-c"} {
+		if i := strings.LastIndex(s, mark); i > 0 && isDigits(s[i+len(mark):]) {
+			s = s[:i]
+			break
+		}
 	}
 	i := strings.LastIndexByte(s, '-')
 	if i <= 0 {

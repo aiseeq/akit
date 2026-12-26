@@ -187,7 +187,8 @@ func captureByScan(root string, tree processTree, failures *stopFailures) error 
 	}
 	for changed := true; changed; {
 		changed = false
-		for pid, s := range stats {
+		for pid := range stats {
+			s := stats[pid]
 			added, err := captureProcess(root, tree, stats, pid, s)
 			if err != nil {
 				failures.add(pid, err)

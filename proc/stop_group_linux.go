@@ -52,7 +52,8 @@ func discoverCommandTargets(root string, self, leader int) ([]int, error) {
 		stats[pid] = stat
 	}
 	var targets []int
-	for pid, stat := range stats {
+	for pid := range stats {
+		stat := stats[pid]
 		if pid == self || stat.Ended() || serviceManager(pid, stat) {
 			continue
 		}

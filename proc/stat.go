@@ -8,19 +8,24 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 // Stat — нужные поля /proc/<pid>/stat.
 type Stat struct {
-	Comm  string
-	State string // поле 3: R, S, D, Z (завершился, родитель ещё не прибрал) …
-	Ppid  int
-	Pgid  int
-	Sid   int
+	Comm                             string
+	State                            string // поле 3: R, S, D, Z (завершился, родитель ещё не прибрал) …
+	Ppid                             int
+	Pgid                             int
+	Sid                              int
+	TTY                              int64 // tty_nr: device number
+	Flags                            uint64
+	MinFlt, CMinFlt, MajFlt, CMajFlt uint64
+	UTime, STime                     uint64 // CPU time in ticks (USER_HZ)
+	CUTime, CSTime                   int64  // waited-for children's CPU time in ticks (USER_HZ)
 	// Threads — поле 20: сколько потоков ещё живо, считая главный.
-	Threads int
-	Start   string // поле 22, время старта в тиках с загрузки
+	Threads                     int
+	Start                       string // поле 22, время старта в тиках с загрузки
+	StartCode, EnvStart, EnvEnd uint64
 }
 
 // Ended сообщает, что процесс завершился целиком. Состояние Z ядро показывает и
@@ -35,38 +40,25 @@ func ReadStat(procRoot string, pid int) (Stat, error) {
 	if err != nil {
 		return Stat{}, fmt.Errorf("stat pid %d: %w", pid, err)
 	}
-	return ParseStat(string(b))
+	return ParseStatBytes(b)
 }
 
-// ParseStat разбирает строку /proc/<pid>/stat. comm может содержать пробелы
-// и скобки, поэтому режем по последней ')'.
+// ParseStat parses a /proc/<pid>/stat line. Comm may contain spaces and parentheses.
 func ParseStat(s string) (Stat, error) {
-	l, r := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
-	if l < 0 || r < l || r+2 > len(s) {
-		return Stat{}, fmt.Errorf("stat: нет comm в %.40q", s)
-	}
-	st := Stat{Comm: s[l+1 : r]}
-	f := strings.Fields(s[r+2:])
-	// после comm идут поля 3.. ; поле 22 (starttime) — f[19]
-	if len(f) < 20 {
-		return st, fmt.Errorf("stat: полей %d, нужно 20", len(f))
-	}
-	ppid, err := strconv.Atoi(f[1])
-	if err != nil {
-		return st, fmt.Errorf("stat: ppid: %w", err)
-	}
-	pgid, err := strconv.Atoi(f[2])
-	if err != nil {
-		return st, fmt.Errorf("stat: pgid: %w", err)
-	}
-	sid, err := strconv.Atoi(f[3])
-	if err != nil {
-		return st, fmt.Errorf("stat: sid: %w", err)
-	}
-	threads, err := strconv.Atoi(f[17])
-	if err != nil {
-		return st, fmt.Errorf("stat: num_threads: %w", err)
-	}
-	st.State, st.Ppid, st.Pgid, st.Sid, st.Threads, st.Start = f[0], ppid, pgid, sid, threads, f[19]
-	return st, nil
+	return ParseStatBytes([]byte(s))
+}
+
+// ParseStatBytes parses /proc/<pid>/stat bytes into an owned Stat value.
+func ParseStatBytes(data []byte) (Stat, error) {
+	var st Stat
+	err := ScanStat(data, func(r StatRecord) {
+		st = Stat{
+			Comm: string(r.Comm), State: string(r.State), Ppid: r.Ppid, Pgid: r.Pgid, Sid: r.Sid,
+			TTY: r.TTY, Flags: r.Flags, MinFlt: r.MinFlt, CMinFlt: r.CMinFlt,
+			MajFlt: r.MajFlt, CMajFlt: r.CMajFlt, UTime: r.UTime, STime: r.STime,
+			CUTime: r.CUTime, CSTime: r.CSTime, Threads: r.Threads, Start: string(r.Start),
+			StartCode: r.StartCode, EnvStart: r.EnvStart, EnvEnd: r.EnvEnd,
+		}
+	})
+	return st, err
 }
