@@ -20,16 +20,16 @@ import (
 // fakeCH answers the statements the loader sends, as ClickHouse would for these tables: inserts are kept by table,
 // a repeated insert_deduplication_token is dropped, DELETE removes the rows of a file. It records every insert.
 type fakeCH struct {
-	poisoned    []int  // files of every insert refused for poison
-	poison      string // a path whose insert into blobs is always refused
-	silent      string // a path whose insert into blobs gets no answer
-	badLine     string // a text of a line that no portion of event_lines gets past
-	blobInserts []int  // body bytes of every insert into blobs
-	mu          sync.Mutex
-	rows        map[string][][]string // table → rows as inserted
-	tokens      map[string]map[string]bool
-	inserts     []sent
-	deletes     []string
+	poisoned      []int  // files of every insert refused for poison
+	poison        string // a path whose insert into blobs is always refused
+	silent        string // a path whose insert into blobs gets no answer
+	badLine       string // a text of a line that no portion of event_lines gets past
+	blobInserts   []int  // body bytes of every insert into blobs
+	mu            sync.Mutex
+	rows          map[string][][]string // table → rows as inserted
+	tokens        map[string]map[string]bool
+	inserts       []sent
+	deletes       []string
 	overdueDelete string // the last delete of findFill
 	// fail: the next inserts into these tables are refused before they are applied (the server is down);
 	// lose: the next inserts are applied but the answer is an error (the answer was lost)
