@@ -455,7 +455,7 @@ Live names select the newest available indexed copy, even when a newer unindexed
     tl --all --role user,ask --grep wfor   # what the human said about wfor, last 7 days
     tl backend --role all --grep wfor --around 300  # 300 characters on each side of every match, not the event's start
     tl --all --since 75d --role cmd --grep '^Agent ' --json  # calls of one tool: --grep sees the name of the tool before the text; --json prints whole lines
-    tl --all --raw '"isSidechain":true'    # records marked as subagent events: for JSON fields --grep does not see; slow over weeks
+    tl --all --raw '"isSidechain":true'    # records marked as subagent events: for JSON fields --grep does not see
     tl backend --subagents                 # this session and its subagents
     tl 1a2b3c4d:7759                       # one event in full
     tl --all --since 1d --usage            # tokens and API cost per session, TSV

@@ -23,12 +23,14 @@ type fakeCH struct {
 	poisoned    []int  // files of every insert refused for poison
 	poison      string // a path whose insert into blobs is always refused
 	silent      string // a path whose insert into blobs gets no answer
+	badLine     string // a text of a line that no portion of event_lines gets past
 	blobInserts []int  // body bytes of every insert into blobs
 	mu          sync.Mutex
 	rows        map[string][][]string // table → rows as inserted
 	tokens      map[string]map[string]bool
 	inserts     []sent
 	deletes     []string
+	overdueDelete string // the last delete of findFill
 	// fail: the next inserts into these tables are refused before they are applied (the server is down);
 	// lose: the next inserts are applied but the answer is an error (the answer was lost)
 	fail, lose map[string]int
@@ -41,11 +43,13 @@ type fakeCH struct {
 	requests       int
 	failNext       bool
 	failedNext     chan struct{}
-	refuseRaw      bool   // selects of raw lines fail
-	kills          int    // KILL QUERY statements
-	logSeq         uint64 // what SELECT max(seq) FROM usage_log answers
-	maxURI         int    // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
-	maxQuery       int    // a query longer than this is refused as the server does (max_query_size)
+	refuseRaw      bool     // selects of raw lines fail
+	kills          int      // KILL QUERY statements
+	killed         []string // of one query each
+	cancelled      int      // inserts that a kill found waiting
+	logSeq         uint64   // what SELECT max(seq) FROM usage_log answers
+	maxURI         int      // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	maxQuery       int      // a query longer than this is refused as the server does (max_query_size)
 	// unknown closes at the first statement the fake does not know: the test fails then, and harness.started stops its
 	// loader, which would send it again and again
 	unknown      chan struct{}
@@ -107,6 +111,7 @@ var (
 	filesSelRe    = regexp.MustCompile(`^SELECT file_id, path, .* FROM \w+\.files FINAL`)
 	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines, parser_ver FROM \w+\.wait_complete_files FINAL`)
 	blobsSelRe    = regexp.MustCompile(`^SELECT path, argMax\(size, ver\), argMax\(toUnixTimestamp64Milli\(mtime\), ver\), max\(ver\) FROM \w+\.blobs GROUP BY path`)
+	killOneRe     = regexp.MustCompile(`^KILL QUERY WHERE query_id = '([^']+)' SYNC$`)
 	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
 )
 
@@ -154,6 +159,11 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if slices.Contains(f.killed, r.URL.Query().Get("query_id")) {
+		f.cancelled++
+		http.Error(w, "Code: 394. query was cancelled", http.StatusInternalServerError)
+		return
+	}
 	if f.down {
 		http.Error(w, "Code: 210. connection refused", http.StatusServiceUnavailable)
 		return
@@ -230,6 +240,16 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if m := fillRe.FindStringSubmatch(q); m != nil {
+			if take := inRanges(q); f.badLine != "" && slices.ContainsFunc(f.rows["raw"], func(row []string) bool {
+				return take(row[0], row[1]) && strings.Contains(row[3], f.badLine)
+			}) {
+				f.tried["event_lines"]++
+				http.Error(w, "Code: 241. memory limit exceeded", http.StatusInternalServerError)
+				return
+			}
+			rows = f.fillRows(q, m[1])
+		}
 		if table == "usage" && strings.Contains(q, "SELECT ") {
 			var err error
 			rows, err = f.usageFromEvents(q)
@@ -262,6 +282,9 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(q, "CREATE "), strings.HasPrefix(q, "ALTER TABLE "), strings.HasPrefix(q, "DROP TABLE "):
 	case strings.HasPrefix(q, "KILL QUERY "):
 		f.kills++
+		if m := killOneRe.FindStringSubmatch(q); m != nil {
+			f.killed = append(f.killed, m[1])
+		}
 	case logSeqRe.MatchString(q):
 		fmt.Fprintln(w, f.logSeq)
 	case q == "SELECT serverUUID()":
@@ -356,6 +379,14 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for id, c := range counts {
 			fmt.Fprintf(w, "%s\t%d\t%d\t%d\n", id, c.n, c.max, c.unique)
 		}
+	case linedRe.MatchString(q):
+		for _, row := range f.latestFiles() {
+			got, want := f.lined(row)
+			if want == nil || slices.Equal(got, want) {
+				continue
+			}
+			fmt.Fprintf(w, "%s\t%d\t%d\n", row[fileCol["file_id"]], len(got), len(want))
+		}
 	case strings.HasPrefix(q, "SELECT file_id, count() FROM ") && strings.Contains(q, ".events WHERE "):
 		counts := map[string]int{}
 		for _, row := range f.rows["events"] {
@@ -364,6 +395,24 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for id, n := range counts {
 			fmt.Fprintf(w, "%s\t%d\n", id, n)
 		}
+	case leastLineRe.MatchString(q):
+		least := map[string]int{}
+		for _, row := range f.rows["event_lines"] {
+			if n, ok := least[row[1]]; !ok || atoi(row[2]) < n {
+				least[row[1]] = atoi(row[2])
+			}
+		}
+		for id, n := range least {
+			fmt.Fprintf(w, "%s\t%d\n", id, n)
+		}
+	case staleLinesRe.MatchString(q):
+		m := staleLinesRe.FindStringSubmatch(q)
+		stale, held := inRanges(m[1]), map[string]bool{}
+		for _, row := range f.latestFiles() {
+			held[row[0]] = row[fileCol["ver"]] == m[2]
+		}
+		f.overdueDelete = q
+		f.rows["event_lines"] = slices.DeleteFunc(f.rows["event_lines"], func(row []string) bool { return stale(row[1], row[2]) && held[row[1]] })
 	case adoptDeleteRe.MatchString(q):
 		// the guard holds file by file, as file_id IN (SELECT ...) does on the server; without it every file goes
 		allowed, other := map[string]bool{}, f.otherGen(q)
@@ -389,7 +438,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		idCol, lineCol := 0, 1        // raw
 		if m[1] == "events" {
 			idCol, lineCol = 1, 5
-		} else if m[1] == "wait_calls" {
+		} else if m[1] == "wait_calls" || m[1] == "event_lines" {
 			idCol, lineCol = 1, 2
 		}
 		var kept [][]string
@@ -771,7 +820,7 @@ func (f *fakeCH) fenced(q, table string, rows [][]string) [][]string {
 		return rows
 	}
 	idCol := 0
-	if table == "events" || table == "wait_calls" {
+	if table == "events" || table == "wait_calls" || table == "event_lines" {
 		idCol = 1
 	}
 	var out [][]string

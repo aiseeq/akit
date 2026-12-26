@@ -31,6 +31,7 @@ type hit struct {
 
 type result struct {
 	hits     []hit
+	unlisted int             // matched events before hits that the query left out
 	raw      rawSummary      // --raw: what matched beyond the listed events
 	waits    []time.Duration // --wait: ожидания вывода команд
 	waitRows []waitSample
@@ -271,7 +272,7 @@ func report(res result, opts options, e env, w io.Writer) int {
 		return exitNone
 	}
 	hits = listedHits(hits, opts)
-	skipped := len(res.hits) - len(hits)
+	skipped := res.unlisted + len(res.hits) - len(hits)
 	seen := map[string]bool{}
 	header := func(h *hit) {
 		if seen[h.src.Path] {

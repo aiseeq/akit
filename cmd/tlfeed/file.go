@@ -33,11 +33,14 @@ type file struct {
 	mtime         time.Time
 	ingested      int64 // bytes of complete lines in raw
 
-	complete    int64 // end of the last complete line seen in the file
-	lines       int   // lines in raw
-	evLines     int   // lines whose events are in events (below lines only after a crash between the inserts)
-	ulLines     int   // lines whose usage keys usage_log has taken (usagelog.go)
-	ulSweep     bool  // loaded anew: usage_log takes every key it has for the file again
+	complete    int64  // end of the last complete line seen in the file
+	lines       int    // lines in raw
+	evLines     int    // lines whose events are in events (below lines only after a crash between the inserts)
+	elFrom      uint32 // lines up to this one have no rows in event_lines yet (lines.go)
+	fillFails   int    // portions of this file alone that failed since the last one made
+	fillAfter   time.Time
+	ulLines     int  // lines whose usage keys usage_log has taken (usagelog.go)
+	ulSweep     bool // loaded anew: usage_log takes every key it has for the file again
 	account     string
 	tail        uint64
 	gen         uint64
@@ -65,6 +68,7 @@ type file struct {
 // stored — the state of a file as the files table has it, for the dirty row of a batch that sends more.
 type stored struct {
 	lines, evLines, ulLines int
+	elFrom                  uint32
 	ulSweep                 bool
 	ingested                int64
 	tail                    uint64
@@ -73,14 +77,14 @@ type stored struct {
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, start: f.start}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, elFrom: f.elFrom, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, start: f.start}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
 	c.lines, c.evLines, c.ingested, c.tail, c.start = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail, f.ack.start
-	c.ulLines, c.ulSweep = f.ack.ulLines, f.ack.ulSweep
+	c.elFrom, c.ulLines, c.ulSweep = f.ack.elFrom, f.ack.ulLines, f.ack.ulSweep
 	return &c
 }
 

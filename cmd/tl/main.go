@@ -59,7 +59,9 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 over months. Of Write and Edit it sees the path.
                 Unparsable line counts include only lines retained for parsing.
   --raw RE      raw jsonl lines matching RE (case-insensitive), e.g. --raw '"hook_cancelled"';
-                masked like all output (see Masking). It reads every line: slow over weeks
+                masked like all output (see Masking). Seconds over months when the pattern has a word;
+                without one (--raw '.') it reads every line. It does not see inside base64
+                (images, signatures of thinking)
   --json        with --grep or --raw: print the jsonl line of each matching event as JSON, once;
                 with --raw the lines only in hidden roles are counted on stderr
   --around N    with --grep: N characters of text on each side of every match, not the

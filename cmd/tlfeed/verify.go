@@ -115,8 +115,8 @@ func fileSum(path string, n int64) ([]byte, error) {
 }
 
 // check — completeness: every transcript tl --all --codex --codex-ext reads has its files row, loaded up to its last
-// complete line, raw holds each of its lines once, and events has as many events as transcript.Read gives for those
-// lines. Codex roots that cannot be read fail the check: the loader would not see their transcripts either.
+// complete line, raw holds each of its lines once, events has as many events as transcript.Read gives for those
+// lines, and event_lines the lines of events once it is filled for the file. Codex roots that cannot be read fail the check: the loader would not see their transcripts either.
 func (c *checker) check() (bool, error) {
 	srcs, err := transcript.AllSources(c.home, time.Time{}, "", true, true)
 	if err != nil {
@@ -202,12 +202,13 @@ func (c *checker) recheck(found []wrong, now time.Time) ([]wrong, int, error) {
 type loadedFiles struct {
 	files, raw map[string][]string
 	events     map[string]string
+	lined      map[string][]string // files whose event_lines are not the lines of events: how many each has
 	now        time.Time
 }
 
 // loaded reads what the database holds of the transcripts the condition where on files picks.
 func (c *checker) loaded(where string, now time.Time) (loadedFiles, error) {
-	l := loadedFiles{files: map[string][]string{}, raw: map[string][]string{}, events: map[string]string{}, now: now}
+	l := loadedFiles{files: map[string][]string{}, raw: map[string][]string{}, events: map[string]string{}, lined: map[string][]string{}, now: now}
 	rows, err := c.rows("SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM " + c.db + ".files FINAL" + where + " FORMAT TabSeparated")
 	if err != nil {
 		return l, err
@@ -233,6 +234,12 @@ func (c *checker) loaded(where string, now time.Time) (loadedFiles, error) {
 	}
 	for _, r := range rows {
 		l.events[r[0]] = r[1]
+	}
+	if rows, err = c.rows(linedQuery(c.db, where, now)); err != nil {
+		return l, err
+	}
+	for _, r := range rows {
+		l.lined[r[0]] = r
 	}
 	return l, nil
 }
@@ -295,6 +302,9 @@ func (l loadedFiles) checkFile(path string) (string, error) {
 	}
 	if events != strconv.Itoa(n) {
 		return fmt.Sprintf("events\t%s\tevents %s, transcript.Read %d", path, events, n), nil
+	}
+	if r, ok := l.lined[id]; ok {
+		return fmt.Sprintf("event_lines\t%s\t%s lines, events has %s", path, r[1], r[2]), nil
 	}
 	return "", nil
 }

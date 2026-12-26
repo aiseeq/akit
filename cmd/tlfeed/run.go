@@ -36,7 +36,7 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 	f = &file{id: p.uint(c("file_id")), name: r[c("name")], size: int64(p.uint(c("size"))), ingested: int64(p.uint(c("ingested"))),
 		lines: p.int(c("lines")), evLines: p.int(c("ev_lines")), mtime: p.time(c("mtime")), inode: p.uint(c("inode")),
 		first: p.time(c("first_ts")), last: p.time(c("last_ts")), bad: p.int(c("bad")), tail: p.uint(c("tail")),
-		gen: p.uint(c("gen")), ulLines: p.int(c("ul_lines")), ulSweep: p.uint(c("ul_sweep")) != 0, account: r[c("account")]}
+		gen: p.uint(c("gen")), ulLines: p.int(c("ul_lines")), ulSweep: p.uint(c("ul_sweep")) != 0, account: r[c("account")], elFrom: uint32(p.uint(c("el_from")))}
 	f.start.at, f.start.lines = p.time(c("start_ts")), p.int(c("start_lines"))
 	f.start.found = !f.start.at.IsZero()
 	dirty = p.uint(c("dirty")) != 0
@@ -78,6 +78,9 @@ func (l *loader) start() ([]string, error) {
 	l.firstKnown += time.Since(started)
 	started = time.Now()
 	if err := l.findAdopt(); err != nil {
+		return nil, err
+	}
+	if err := l.findFill(); err != nil {
 		return nil, err
 	}
 	l.firstAdoptScan += time.Since(started)
@@ -145,7 +148,9 @@ func (l *loader) once() error {
 		l.completePass(passStart)
 		completeTime = time.Since(completeStarted)
 		adoptStarted := time.Now()
-		err = l.adoptWaits(0)
+		if err = l.adoptWaits(0); err == nil {
+			err = l.fillEventLines(0)
+		}
 		adoptTime = time.Since(adoptStarted)
 	}
 	if err == nil {
@@ -237,6 +242,9 @@ func (l *loader) pass(full bool) error {
 		l.completePass(now)
 	}
 	if err := l.adoptWaits(adoptBudget); err != nil {
+		return err
+	}
+	if err := l.fillEventLines(fillBudget); err != nil {
 		return err
 	}
 	return l.sendBlobs(blobPass)

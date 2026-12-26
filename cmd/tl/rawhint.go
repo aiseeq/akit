@@ -2,11 +2,11 @@ package main
 
 import "time"
 
-// rawHintWindow is the window from which --raw takes long enough for a hint: it reads every stored line of the window,
-// --grep goes by an index.
+// rawHintWindow is the window from which --raw takes long enough for a hint: it often has to match the lines its index
+// finds, whole ones of JSON.
 const rawHintWindow = 7 * 24 * time.Hour
 
-const rawHintText = `tl: --raw reads every line of the window; --grep takes seconds over months: --role cmd --grep '^Agent ' for the calls of a tool, --json for whole lines. ` +
+const rawHintText = `tl: --raw searches whole JSON lines; --grep is faster over a long window: --role cmd --grep '^Agent ' for the calls of a tool, --json for whole lines. ` +
 	"Only --raw sees the other JSON fields and what Write and Edit put into a file"
 
 // rawHint names --grep for a --raw over a long window; empty when the window is short or --grep is there.

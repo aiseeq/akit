@@ -60,6 +60,7 @@ type fakeCH struct {
 	noFlatLen    bool // the events table has rows loaded before flat_len, with 0 there
 	// rows loaded before start_ts: noStarts — with 0 there, noStartColumn — the table has no such column yet
 	noStarts, noStartColumn bool
+	unlined                 bool // the loader has not filled event_lines
 }
 
 type chFile struct {
@@ -327,7 +328,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
 			return
 		}
-		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork FROM") {
+		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork, 1 FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
 		if _, cond, ok := strings.Cut(strings.TrimSuffix(sql, " FORMAT TabSeparated"), " WHERE file_id IN (SELECT file_id FROM files WHERE "); ok {
@@ -343,9 +344,13 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !withStarts || s.noStarts {
 				start, startLines = 0, 0
 			}
+			elFrom := 0
+			if !withStarts || s.unlined {
+				elFrom = f.evLines
+			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
 				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines,
-				f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork)
+				f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork, elFrom)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))
@@ -379,6 +384,8 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "raw-lines":
 		s.rawLines(q, sql, row)
+	case "event-lines":
+		s.eventLines(q, sql, row)
 	case "raw-json":
 		if !s.gone {
 			s.rawJSON(q, sql, row)
@@ -409,14 +416,33 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				row(u.file.id, u.legacy, u.model, u.reply, u.request, u.Input, u.Output, u.CacheRead, u.CacheWrite, u.Write5m, u.Write1h, u.Fast, u.Geo, u.at, u.line)
 			}
 		}
-	case "events", "context-matches", "events-context-events":
+	case "events", "events-count", "context-matches", "events-context-events":
 		matchedFiles := map[uint64]bool{}
+		var times []time.Time // of the matched events, for the query that gives the last ones or their count
+		for _, f := range s.files {
+			for _, e := range f.events {
+				if e.ev.Line <= fakeLineLimit(q, f, "ev_lines") && s.match(q, sql, f, e) {
+					times = append(times, e.ev.Time)
+				}
+			}
+		}
+		if name == "events-count" {
+			row(len(times))
+			break
+		}
+		var last time.Time
+		if strings.Contains(sql, " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES ") {
+			slices.SortFunc(times, func(a, b time.Time) int { return b.Compare(a) })
+			if n, _ := strconv.Atoi(param("last")); n < len(times) {
+				last = times[n-1]
+			}
+		}
 		for _, f := range s.files {
 			for _, e := range f.events {
 				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && e.ev.Line > fakeLineLimit(q, f, "ev_lines") {
 					continue
 				}
-				if !s.match(q, sql, f, e) {
+				if !s.match(q, sql, f, e) || e.ev.Time.Before(last) {
 					continue
 				}
 				if name == "context-matches" {
@@ -1282,7 +1308,7 @@ func TestRawLinesSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &dbPath{c: c, ctx: context.Background(), opts: options{raw: `"model": ?"x`, json: true}, e: env{}}
-	inDB := []stored{{file: &dbFile{id: 11, lines: 3}}, {file: &dbFile{id: 12, lines: 7}}}
+	inDB := []stored{{file: &dbFile{id: 11, lines: 3, elFrom: 1}}, {file: &dbFile{id: 12, lines: 7, elFrom: 1}}}
 	got, err := d.readRawLines(inDB)
 	if err != nil || got.Name != "raw_lines" || got.TSV != answer {
 		t.Fatalf("raw lines = %+v, %v", got, err)
@@ -1331,6 +1357,7 @@ func TestRawLinesInPasses(t *testing.T) {
 	byID := map[uint64]*dbFile{}
 	for _, f := range []dbFile{{id: 15, lines: 5, size: 1}, {id: 11, lines: 1, size: half}, {id: 13, lines: 3, size: 2 * rawPassBytes},
 		{id: 12, lines: 2, size: half}, {id: 14, lines: 4, size: half}, {id: 16, lines: 6, size: half}} {
+		f.elFrom = 1
 		inDB = append(inDB, stored{file: &f})
 		byID[f.id] = &f
 	}
@@ -1453,12 +1480,13 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 		fail string
 		want []string
 	}{
-		{"listing", []string{"--all", "--raw", "model", "--max", "0"}, "", []string{"events", "raw-hidden", "raw-lines"}},
-		{"usage", []string{"--all", "--raw", "model", "--usage"}, "", []string{"raw-lines", "usage"}},
+		{"listing", []string{"--all", "--raw", "model", "--max", "0"}, "", []string{"event-lines", "events", "raw-hidden"}},
+		{"listing of all roles", []string{"--all", "--raw", "model", "--max", "0", "--role", "all"}, "", []string{"event-lines", "events"}},
+		{"usage", []string{"--all", "--raw", "model", "--usage"}, "", []string{"event-lines", "usage"}},
 		{"context", []string{"--all", "--raw", "model", "--grep", "visible", "-C", "1", "--max", "0"}, "",
-			[]string{"context-matches", "events-context-events", "raw-hidden", "raw-lines"}},
-		{"no match", []string{"--all", "--raw", "nowhere-at-all", "--max", "0"}, "", []string{"raw-lines"}},
-		{"failed pass", []string{"--all", "--raw", "model", "--max", "0"}, "raw-lines", []string{"raw-lines"}},
+			[]string{"context-matches", "event-lines", "events-context-events", "raw-hidden"}},
+		{"no match", []string{"--all", "--raw", "nowhere-at-all", "--max", "0"}, "", []string{"event-lines"}},
+		{"failed pass", []string{"--all", "--raw", "model", "--max", "0"}, "event-lines", []string{"event-lines"}},
 		{"failed listing", []string{"--all", "--raw", "model", "--max", "0"}, "events", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1474,7 +1502,7 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 			}
 			var got []string
 			for _, name := range ch.requests() {
-				if strings.HasPrefix(name, "raw-") || strings.HasPrefix(name, "events") || name == "usage" || name == "context-matches" {
+				if strings.HasPrefix(name, "raw-") || strings.HasPrefix(name, "event") || name == "usage" || name == "context-matches" {
 					got = append(got, name)
 				}
 			}

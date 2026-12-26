@@ -318,7 +318,7 @@ func TestRewind(t *testing.T) {
 	if f.id != id || gen1 == 0 {
 		t.Fatalf("id %d gen %d after rewind, want id %d and a new gen", f.id, f.gen, id)
 	}
-	if len(h.fake.deletes) != 5 { // events, wait_calls, replies, usage, raw
+	if len(h.fake.deletes) != 6 { // events, event_lines, wait_calls, replies, usage, raw
 		t.Fatalf("deletes %v", h.fake.deletes)
 	}
 	raws := h.fake.sentTo("raw")

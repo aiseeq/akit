@@ -15,18 +15,23 @@ func (d *dbPath) aroundTexts(hits []sortedHit) error {
 	if err != nil {
 		return fmt.Errorf("--grep: %w", err)
 	}
-	first := 0
-	if d.opts.max > 0 {
-		first = max(0, len(hits)-d.opts.max)
-	}
-	shown := make([]int, 0, len(hits)-first)
-	for i := first; i < len(hits); i++ {
-		shown = append(shown, i)
-	}
-	return d.eachText(hits, shown, func(h *sortedHit, text string) {
+	return d.eachText(hits, shownIndexes(len(hits), d.opts.max), func(h *sortedHit, text string) {
 		cut := textAround(h.ev.Who, text, re, d.opts.around, d.opts.width)
 		h.cut = &cut
 	})
+}
+
+// shownIndexes are the indexes of the last limit of n sorted events, of all of them when limit is 0.
+func shownIndexes(n, limit int) []int {
+	first := 0
+	if limit > 0 {
+		first = max(0, n-limit)
+	}
+	shown := make([]int, 0, n-first)
+	for i := first; i < n; i++ {
+		shown = append(shown, i)
+	}
+	return shown
 }
 
 // hiddenLabel is a marker of secretmask, drawn with or without length and tag.

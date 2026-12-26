@@ -68,6 +68,7 @@ type dbFile struct {
 	ingested    uint64
 	size        uint64
 	loaded      time.Time // when the loader wrote this row
+	elFrom      int       // up to this line event_lines lacks the lines of the file
 	bad         int       // lines the loader could not parse
 	dirty       int       // the loader is still ingesting this transcript
 }
@@ -76,6 +77,7 @@ const (
 	filesIngestedField   = 16
 	filesSizeField       = 17
 	filesStartLinesField = 19
+	filesElFromField     = 24
 )
 
 type dbPath struct {
@@ -90,6 +92,7 @@ type dbPath struct {
 	namedSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
+	unlisted       int // matched events before those the event query gave (listsLast)
 	trace          io.Writer
 	waitQueryTest  func(chQuery) ([][]string, error)
 	waitReadAll    bool // a failed completion comparison requires the lines, including transcripts the event index missed
@@ -400,17 +403,17 @@ func (d *dbPath) loadFiles() error {
 		return err
 	}
 	from := filesFrom(where)
-	ask := func(starts string) ([][]string, error) {
+	ask := func(starts, elFrom string) ([][]string, error) {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
 			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, dirty, ingested, size, " + starts +
-			", agent_type, parent_agent_id, tool_use_id, is_fork" + from,
+			", agent_type, parent_agent_id, tool_use_id, is_fork, " + elFrom + from,
 			Params: where.params})
 	}
-	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines")
-	// a table the loader has not migrated yet: every row is one loaded before the start columns
+	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines", "el_from")
+	// a table the loader has not migrated yet: every row is one loaded before the start columns and event_lines
 	if server := (*chServerError)(nil); errors.As(err, &server) && server.UnknownColumn() {
-		rows, err = ask("0, 0")
+		rows, err = ask("0, 0", "1")
 	}
 	if err != nil {
 		return err
@@ -418,15 +421,15 @@ func (d *dbPath) loadFiles() error {
 	d.files = make(map[string]*dbFile, len(rows))
 	d.filesByID = make(map[uint64]*dbFile, len(rows))
 	for _, row := range rows {
-		if len(row) != 24 {
-			return fmt.Errorf("files: %d fields in a row, want 24", len(row))
+		if len(row) != 25 {
+			return fmt.Errorf("files: %d fields in a row, want 25", len(row))
 		}
 		p := fields{row: row}
 		f := &dbFile{id: p.uint(0), path: row[1], name: row[2], desc: row[3], lines: p.int(4), evLines: p.int(5),
 			loaded: time.UnixMilli(int64(p.uint(6))), bad: p.int(7), mtime: time.UnixMilli(int64(p.uint(8))),
 			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], dirty: p.int(15),
 			agent:    transcript.AgentMeta{Type: row[20], ParentAgent: row[21], ToolUseID: row[22], Fork: row[23] == "true"},
-			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField)}
+			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField), elFrom: p.int(filesElFromField)}
 		if first := p.uint(9); first != 0 {
 			f.first = time.UnixMilli(int64(first))
 		}
@@ -903,11 +906,41 @@ const (
 	rawLinesColumns = "file_id UInt64, lines Array(UInt32)"
 )
 
-// readRawLines reads the raw lines of the files once and returns the lines --raw matched as a table to send with the
-// queries over the events: raw has no text index, so a pass over it costs far more than sending the numbers, a few
-// bytes a line even when a common word matches most of them. No match is a table without rows. The time of a query is
-// limited, so the files go in passes of at most rawPassBytes: a search over months takes more passes, not a longer one.
+// readRawLines finds the lines of the files --raw matches and returns them as a table to send with the queries over the
+// events: sending the numbers, a few bytes a line even when a common word matches most of them, costs far less than a
+// second search. No match is a table without rows. event_lines has an index and is searched first; raw is read for the
+// files event_lines lacks lines of. The time of a query is limited, so these go in passes of at most rawPassBytes: a
+// search over months takes more passes, not a longer one.
 func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
+	var tsv strings.Builder
+	add := func(rows [][]string) error {
+		for _, row := range rows {
+			if len(row) != 2 {
+				return fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
+			}
+			tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+		}
+		return nil
+	}
+	long := len(rawPasses(inDB)) > 1
+	var lined []*dbFile
+	var unlined []stored
+	for _, s := range inDB {
+		if d.inEventLines(s.file) {
+			lined = append(lined, s.file)
+		} else {
+			unlined = append(unlined, s)
+		}
+	}
+	if len(lined) > 0 {
+		rows, err := d.readEventLines(lined, long)
+		if err != nil {
+			return nil, err
+		}
+		if err := add(rows); err != nil {
+			return nil, err
+		}
+	}
 	cond, params, err := rawCondition(d.opts.raw)
 	if err != nil {
 		return nil, err
@@ -915,23 +948,19 @@ func (d *dbPath) readRawLines(inDB []stored) (*transcriptdb.Table, error) {
 	sql := "SELECT file_id, groupArray(line) FROM raw WHERE file_id IN {files:Array(UInt64)} AND " + cond +
 		" AND line <= transform(file_id, {files:Array(UInt64)}, {file_lines:Array(UInt64)}, toUInt64(0))" +
 		" GROUP BY file_id"
-	var tsv strings.Builder
-	passes, ctx := rawPasses(inDB), d.ctx
-	if len(passes) > 1 {
+	ctx := d.ctx
+	if long {
 		ctx = withLongRead(ctx)
 	}
-	for _, ids := range passes {
+	for _, ids := range rawPasses(unlined) {
 		params["files"] = chUints(ids)
 		params["file_lines"] = chUints(d.snapshotLineParams(ids, false))
 		rows, err := d.queryIn(ctx, chQuery{Name: "raw-lines", SQL: sql, Params: params, Settings: rawSettings})
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			if len(row) != 2 {
-				return nil, fmt.Errorf("raw-lines: %d fields in a row, want 2", len(row))
-			}
-			tsv.WriteString(row[0] + "\t" + row[1] + "\n")
+		if err := add(rows); err != nil {
+			return nil, err
 		}
 	}
 	return &transcriptdb.Table{Name: rawLinesTable, Columns: rawLinesColumns, TSV: tsv.String()}, nil
@@ -1033,12 +1062,20 @@ func (d *dbPath) result(sources []source) (result, error) {
 	start := time.Now()
 	sortHits(all)
 	d.tracef("sort", start, len(all))
-	if d.opts.around > 0 {
+	switch {
+	case d.opts.around > 0:
 		if err := d.aroundTexts(all); err != nil {
 			return result{}, err
 		}
+	case d.listsLast() && !d.opts.json:
+		if err := d.eachText(all, shownIndexes(len(all), d.opts.max), func(h *sortedHit, text string) {
+			cut := maskedShort(text, d.opts.width)
+			h.cut = &cut
+		}); err != nil {
+			return result{}, err
+		}
 	}
-	res.hits = make([]hit, len(all))
+	res.hits, res.unlisted = make([]hit, len(all)), d.unlisted
 	for i := range all {
 		res.hits[i] = all[i].hit
 	}
@@ -1089,10 +1126,11 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 }
 
 // startRawSummary counts on the server, beside the event query, what --raw matched but the listing leaves out
-// (rawSummary). The channel is nil when there is nothing to count: no --raw, or --usage, whose report has no such
-// note. The cancel func stops the count once the call no longer waits for it.
+// (rawSummary). The channel is nil when there is nothing to count: no --raw, no role hidden, or --usage, whose report
+// has no such note. The cancel func stops the count once the call no longer waits for it.
 func (d *dbPath) startRawSummary(inDB []stored) (<-chan rawSummary, context.CancelFunc) {
-	if d.opts.raw == "" || d.opts.usage {
+	hidden := slices.ContainsFunc(transcript.Roles, func(role transcript.Role) bool { return !d.opts.roles[role] })
+	if d.opts.raw == "" || d.opts.usage || !hidden {
 		return nil, func() {}
 	}
 	// a slow count drops only the note, so it gives up well before the call does: at half of the time left
@@ -1408,6 +1446,27 @@ const spaceClass = `[\t\n\v\f\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{
 
 type eventTextStart struct{ at, flat int }
 
+// listsLast tells that the event query gives the last --max events alone, without their texts, and a count tells how
+// many there are: --raw over months matches the lines of millions of events to show a hundred.
+func (d *dbPath) listsLast() bool {
+	return d.opts.raw != "" && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage && d.opts.context == 0
+}
+
+// countUnlisted counts the matched events that the event query left out.
+func (d *dbPath) countUnlisted(ids []uint64, kinds []string, listed int) (int, error) {
+	rows, err := d.selectEvents("events-count", func(w where) chQuery {
+		return chQuery{SQL: "SELECT count() FROM events WHERE " + w.sql, Params: w.params, Settings: w.settings, Table: w.table}
+	}, ids, kinds)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 {
+		return 0, fmt.Errorf("events-count: got %d rows, want one", len(rows))
+	}
+	p := fields{row: rows[0]}
+	return max(0, p.int(0)-listed), p.err
+}
+
 func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored) ([]sortedHit, error) {
 	width := d.opts.width
 	var grep string
@@ -1430,6 +1489,11 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 	rows, err := selectRows("events", d.eventQuery(width, grep), ids, kinds)
 	if err != nil {
 		return nil, err
+	}
+	if d.listsLast() && !d.opts.json && len(rows) >= d.opts.max {
+		if d.unlisted, err = d.countUnlisted(ids, kinds, len(rows)); err != nil {
+			return nil, err
+		}
 	}
 	hits, starts, err := d.parseEventRows(rows, byID)
 	if err != nil {
@@ -1471,7 +1535,7 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 	return func(w where) chQuery {
 		projection, matchExpr := "text, 0", ""
-		if d.opts.json || d.opts.around > 0 { // aroundTexts reads the texts it cuts
+		if d.opts.json || d.opts.around > 0 || d.listsLast() { // the texts of the shown events are read after the sort
 			projection = "'', 0"
 		} else if width > 0 {
 			projection = eventTextSQL
@@ -1485,7 +1549,12 @@ func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 			w.params["grep"] = grep
 			matchExpr = ", match(concat(who, ' ', text), {grep:String})"
 		}
-		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + matchExpr + " FROM events WHERE " + w.sql,
+		order := ""
+		if d.listsLast() {
+			w.params["last"] = strconv.Itoa(d.opts.max)
+			order = " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES"
+		}
+		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + matchExpr + " FROM events WHERE " + w.sql + order,
 			Params: w.params, Settings: w.settings, Table: w.table}
 	}
 }
@@ -1815,6 +1884,7 @@ func (d *dbPath) rawJSONRefs(refs []eventRef, stdout, stderr io.Writer) (int, er
 		}
 		d.rawLines = table
 	}
+	d.opts.max = 0 // of all the events of the files, those of the lines asked for are picked here
 	hits, err := d.storedHits(inDB)
 	if err != nil {
 		return 0, err

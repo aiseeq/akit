@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 const (
@@ -104,7 +105,9 @@ CREATE TABLE IF NOT EXISTS {db}.files
     agent_type LowCardinality(String) DEFAULT '', -- subagent: from its metadata file, as the next three
     parent_agent_id String DEFAULT '',    -- the agent that started it; empty: the main session
     tool_use_id String DEFAULT '',        -- the call that started it
-    is_fork Bool DEFAULT false
+    is_fork Bool DEFAULT false,
+    -- lines up to this one have no rows in event_lines yet; the default, all of them: a loader without the table wrote the row
+    el_from UInt32 DEFAULT 4294967295
 )
 ENGINE = ReplacingMergeTree(ver)
 ORDER BY file_id
@@ -125,6 +128,7 @@ ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS agent_type LowCardinality(String
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS parent_agent_id String DEFAULT '' AFTER agent_type;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS tool_use_id String DEFAULT '' AFTER parent_agent_id;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS is_fork Bool DEFAULT false AFTER tool_use_id;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS el_from UInt32 DEFAULT 4294967295 AFTER is_fork;
 
 CREATE TABLE IF NOT EXISTS {db}.raw
 (
@@ -194,6 +198,26 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS flat_len UInt32 DEFAULT 0 AFTER
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS prompt_id String DEFAULT '' CODEC(ZSTD(1)) AFTER flat_len;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS account LowCardinality(String) DEFAULT '' AFTER prompt_id;
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(ZSTD(1)) AFTER account;
+
+-- The lines of raw that have events, once each: a search of raw lines (tl --raw) shows no others. Base64 is cut out, a
+-- byte JSON cannot hold (\x02) in its place. The index holds the words of a line: tl finds in its dictionary those that
+-- hold a needle. A line is of the week of its events, so a week goes whole when it expires. role, the one of the first
+-- event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
+CREATE TABLE IF NOT EXISTS {db}.event_lines
+(
+    ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
+    file_id UInt64,
+    line UInt32 CODEC(Delta, ZSTD(1)),
+    role Enum8('user' = 1, 'ask' = 2, 'peer' = 3, 'agent' = 4, 'think' = 5, 'cmd' = 6, 'out' = 7, 'attach' = 8, 'note' = 9),
+    line_raw String EPHEMERAL,            -- the line as raw has it
+    raw String DEFAULT {line_kept} CODEC(LZ4HC(9)), -- a search of common words reads most of it: ZSTD takes a third more CPU, a seventh less disk
+    INDEX tok {line_words} TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+PARTITION BY toMonday(ts)
+ORDER BY (role, file_id, line)
+TTL {wait_ttl}
+SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1;
 
 CREATE TABLE IF NOT EXISTS {db}.replies
 (
@@ -397,7 +421,8 @@ const usageSelect = "file_id, ts, usage_session AS session, project, model, repl
 // statements splits the schema of database db into single statements: the HTTP interface takes one per query.
 func statements(db string) []string {
 	var out []string
-	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL(), "{usage_select}", usageSelect).Replace(schema)
+	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL(), "{usage_select}", usageSelect,
+		"{line_kept}", lineKept("line_raw"), "{line_words}", transcriptdb.LineWordsSQL).Replace(schema)
 	for s := range strings.SplitSeq(ddl, ";\n") {
 		var kept []string
 		for l := range strings.SplitSeq(s, "\n") {

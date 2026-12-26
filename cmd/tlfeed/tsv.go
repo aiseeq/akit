@@ -130,12 +130,13 @@ func msTime(t time.Time) string {
 
 const (
 	rawColumns   = "file_id, line, off, raw"
+	lineColumns  = "ts, file_id, line, role, line_raw"
 	eventColumns = "ts, file_id, session, kind, project, line, seq, role, who, text, images, error, subtype, model, reply_id, " +
 		"request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, cache_write_1h, fast, geo, cwd, usage_session, flat_len, " +
 		"prompt_id, account, limits"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
 		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd, ul_lines, ul_sweep, account, agent_id, agent_type, " +
-		"parent_agent_id, tool_use_id, is_fork"
+		"parent_agent_id, tool_use_id, is_fork, el_from"
 	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, " +
@@ -148,6 +149,17 @@ func rawRow(b *bytes.Buffer, id uint64, line int, off int64, raw []byte) {
 	r.num(id)
 	r.num(uint64(line))
 	r.num(uint64(off))
+	escape(b, raw)
+	r.end()
+}
+
+// lineRow — a line that has events, the first of them e.
+func lineRow(b *bytes.Buffer, id uint64, at time.Time, e *transcript.Event, raw []byte) {
+	r := row{b}
+	r.ms(at)
+	r.num(id)
+	r.num(uint64(e.Line))
+	r.str(string(e.Role))
 	escape(b, raw)
 	r.end()
 }
@@ -311,7 +323,8 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.str(a.Type)
 	r.str(a.ParentAgent)
 	r.str(a.ToolUseID)
-	r.b.WriteString(strconv.FormatBool(a.Fork))
+	r.flag(a.Fork)
+	r.b.WriteString(strconv.FormatUint(uint64(f.elFrom), 10))
 	r.end()
 }
 

@@ -174,6 +174,9 @@ func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
+// rawMatchSQL decides whether --raw matches a line; the other conditions only spare it lines.
+const rawMatchSQL = "match(raw, {raw:String})"
+
 // rawCondition is --raw over the raw lines: match (RE2, the syntax and case folding of Go's regexp) after a
 // case-insensitive search of the needles every match has.
 func rawCondition(pattern string) (string, map[string]string, error) {
@@ -194,6 +197,6 @@ func rawCondition(pattern string) (string, map[string]string, error) {
 			conds = append(conds, fmt.Sprintf("multiSearchAnyCaseInsensitiveUTF8(raw, {%s:Array(String)})", name))
 		}
 	}
-	conds = append(conds, "match(raw, {raw:String})")
+	conds = append(conds, rawMatchSQL)
 	return strings.Join(conds, " AND "), params, nil
 }

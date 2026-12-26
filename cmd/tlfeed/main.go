@@ -42,10 +42,10 @@ Usage:
                                  times at a time from the oldest; --fill-rate N hours a second (default 2
                                  here); holds the loader lock, so it runs while the loader is stopped. A
                                  key already in the log gets only what it lacks: a repeat writes nothing
-  tlfeed --check [flags]         every transcript loaded to its last line, raw and events complete; reads
-                                 all of them whole, over 10 minutes: next to other work run it under
-                                 nice ionice -c3; after an install --verify N and the state file's
-                                 db_through are enough
+  tlfeed --check [flags]         every transcript loaded to its last line, raw, events and event_lines
+                                 complete; reads all of them whole, over 10 minutes: next to other work
+                                 run it under nice ionice -c3; after an install --verify N and the state
+                                 file's db_through are enough
 
 Sources are the files tl --all --codex --codex-ext reads: Claude Code transcripts with subagents and
 the rollouts of worker codex sessions under --home (kind codex), and the rollouts under the Codex
@@ -65,6 +65,10 @@ At start the rows of wait_calls of another generation than their file (written b
 gen, or kept after a stop mid-batch) are compared with raw, files for about 0.5s a pass (--once: all of them):
 those that agree take the generation of their file, the rest go, and tl reads the lines of such a file.
 
+The lines that have events go to event_lines too, without their base64: tl --raw searches them by the index of their
+words. Of the files loaded before the table was there a pass fills one portion of about 64 MiB of raw (--once: all of
+them), the newest files first; until a file is filled (files.el_from is 0) tl --raw reads its lines in raw.
+
 At its start a following loader has the table files merged into one part beside the passes: old versions of its rows
 cost every search. The log says how it ended; a failed merge waits for the next start and holds no lines back.
 
@@ -75,7 +79,7 @@ Flags:
   --state FILE     state file for a supervisor, rewritten every --beat; '' — none
                    (default $XDG_STATE_HOME/akit/tlfeed/state.json, ~/.local/state when unset)
   --tick D         pass period (default 5s): a line is in the base within about this period; a pass with new
-                   lines is a few inserts (files twice, raw, events, wait_calls, and the views fill replies and
+                   lines is a few inserts (files twice, raw, events, event_lines, wait_calls, and the views fill replies and
                    usage) whatever the number of lines, so a longer period means fewer and larger inserts and
                    fewer parts for ClickHouse to merge
   --idle D         a file that has not grown this long releases its parser (default 1h)
