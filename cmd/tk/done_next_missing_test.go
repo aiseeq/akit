@@ -13,7 +13,7 @@ import (
 func TestDoneHintNamesLineWithMissingFolder(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	root := filepath.Join(home, "shared")
+	root := filepath.Join(home, "git")
 	dir := filepath.Join(root, "docs", "tasks")
 	scopeTicket(t, dir, "closing", "в работе", "alpha-master")
 	scopeTicket(t, dir, "root-open", "открыт", "")
@@ -42,7 +42,7 @@ func TestDoneHintExecutorForms(t *testing.T) {
 		t.Helper()
 		home := t.TempDir()
 		t.Setenv("HOME", home)
-		root := filepath.Join(home, "shared")
+		root := filepath.Join(home, "git")
 		dir := filepath.Join(root, "docs", "tasks")
 		scopeTicket(t, dir, "closing", "в работе", executor)
 		scopeTicket(t, dir, "root-open", "открыт", "")
@@ -83,7 +83,7 @@ func TestDoneHintExecutorForms(t *testing.T) {
 func TestDoneHintFileNamedLikeProject(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	root := filepath.Join(home, "tool")
+	root := filepath.Join(home, "git", "tool")
 	dir := filepath.Join(root, "docs", "tasks")
 	scopeTicket(t, dir, "closing", "в работе", "tool-master")
 	scopeTicket(t, dir, "root-open", "открыт", "")
@@ -104,7 +104,7 @@ func TestDoneHintFileNamedLikeProject(t *testing.T) {
 func TestDoneHintTasksFileIsNoProject(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	root := filepath.Join(home, "tool")
+	root := filepath.Join(home, "git", "tool")
 	dir := filepath.Join(root, "docs", "tasks")
 	scopeTicket(t, dir, "closing", "в работе", "tool-master")
 	scopeTicket(t, dir, "root-open", "открыт", "")

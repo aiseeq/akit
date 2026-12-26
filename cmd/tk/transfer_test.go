@@ -29,7 +29,8 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 	}
 	name := "20261104-1200-MED-DO-task.md"
 	ticketPath := filepath.Join(dir, name)
-	body := "# Task\n\nСтатус: открыт\nЗаказчик: back-item\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n"
+	writeNames(t, home, "~/git/sample\tcustom-master\n")
+	body := "# Task\n\nСтатус: открыт\nЗаказчик: back-item\n\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-01-01 10:00 note — custom-master: internal\n- 2026-01-01 10:01 note — sample-master: old internal\n"
 	if err := os.WriteFile(ticketPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,8 @@ func TestTransferRunsUnderLockAndRecordsOnce(t *testing.T) {
 		t.Fatalf("ticket remains after transfer: %v", err)
 	}
 	gotInput, err := os.ReadFile(input)
-	if err != nil || string(gotInput) != body {
+	wantInput := "# Task\n## Что сделать\nbody\n\n## Приёмка\ncheck\n\n## Журнал\n"
+	if err != nil || string(gotInput) != wantInput {
 		t.Fatalf("command stdin = %q, %v", gotInput, err)
 	}
 	gotCalls, err := os.ReadFile(marker)

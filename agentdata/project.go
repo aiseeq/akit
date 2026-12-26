@@ -5,19 +5,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/sessionname"
 )
-
-type projectSpace struct {
-	directory string
-	name      string
-}
-
-// projectSpaces defines the named project spaces beneath a home directory.
-var projectSpaces = []projectSpace{
-	{directory: "git", name: "git-admin"},
-	{directory: "work", name: "work-admin"},
-	{directory: ".", name: "lead"},
-}
 
 // ProjectName returns the ticket project name for a main project root: a space itself or a directory right beneath git
 // or work. TicketRoots finds the tickets of every name it returns. A root nested deeper or named as a space has no
@@ -31,19 +21,19 @@ func ProjectName(home, root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("project root: %w", err)
 	}
-	for _, space := range projectSpaces {
-		if root == filepath.Join(home, space.directory) {
-			return space.name, nil
+	for _, space := range sessionname.Spaces {
+		if root == filepath.Join(home, space.Directory) {
+			return space.Name, nil
 		}
 	}
 	project := filepath.Base(root)
-	for _, space := range projectSpaces {
-		if project == space.name {
+	for _, space := range sessionname.Spaces {
+		if project == space.Name {
 			return "", fmt.Errorf("project root %q has the reserved name %q", root, project)
 		}
 	}
-	for _, space := range projectSpaces {
-		if space.directory != "." && filepath.Dir(root) == filepath.Join(home, space.directory) {
+	for _, space := range sessionname.Spaces {
+		if space.Directory != "." && filepath.Dir(root) == filepath.Join(home, space.Directory) {
 			return project, nil
 		}
 	}
@@ -52,11 +42,11 @@ func ProjectName(home, root string) (string, error) {
 
 // TicketRoots returns the ticket directories searched for a project name.
 func TicketRoots(home, project string) []string {
-	for _, space := range projectSpaces {
-		if project != space.name {
+	for _, space := range sessionname.Spaces {
+		if project != space.Name {
 			continue
 		}
-		return []string{filepath.Join(home, space.directory, "docs", "tasks")}
+		return []string{filepath.Join(home, space.Directory, "docs", "tasks")}
 	}
 	return []string{
 		filepath.Join(home, "git", project, "docs", "tasks"),

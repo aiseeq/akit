@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,8 +236,8 @@ func TestFrozenTableProblemsGiveNoOtherName(t *testing.T) {
 		t.Errorf("line without a name: code %d, out %q, err %q", code, out, errOut)
 	}
 	writeNames(t, home, "relative\tx\n~/work/sample\tsample-master\n")
-	if code, _, errOut := tkIn(t, project, "sample-master", "next"); code != 0 || !strings.Contains(errOut, "names.tsv:1: line ignored") {
-		t.Errorf("a bad line concerns only itself: code %d, err %q", code, errOut)
+	if code, _, errOut := tkIn(t, project, "sample-master", "next"); code == 0 || !strings.Contains(errOut, "names.tsv:1") {
+		t.Errorf("a line with a relative folder: code %d, err %q", code, errOut)
 	}
 	path := filepath.Join(home, ".config", "cl", "names.tsv")
 	if err := os.Remove(path); err != nil {
@@ -426,5 +427,18 @@ func TestFrozenBadPathsConcernOnlyThemselves(t *testing.T) {
 				t.Errorf("warning %q is missing: %q", warning, errOut)
 			}
 		})
+	}
+}
+
+func TestFrozenWithoutOwnerRefuses(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "outside", "nested")
+	if err := os.MkdirAll(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	files := frozenFiles{home: home, listPath: filepath.Join(home, "frozen"), list: project + "\tuser\t2026-01-01\treason\n"}
+	reason, err := files.refusal(project, "", io.Discard)
+	if err != nil || !strings.Contains(reason, "no session owns") {
+		t.Fatalf("refusal = %q, %v", reason, err)
 	}
 }

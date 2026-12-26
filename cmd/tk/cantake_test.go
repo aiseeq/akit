@@ -236,8 +236,8 @@ func TestCanTakeBadNameRowOfAFrozenProjectCostsOnlyItself(t *testing.T) {
 	if !takes["medopen"] {
 		t.Fatal("another project lost its answer")
 	}
-	if strings.Count(errOut, "can_take is false") != 1 || !strings.Contains(errOut, "names.tsv:1") {
-		t.Fatalf("the reason once, with its place: %q", errOut)
+	if strings.Count(errOut, "can_take is false") != 2 || !strings.Contains(errOut, "names.tsv:1") {
+		t.Fatalf("the malformed table prevents all frozen projects from naming a master: %q", errOut)
 	}
 	if code, _, _ := tkIn(t, filepath.Join(base, "frozenlive"), "", "next", "--by", "frozenlive-master"); code == 0 {
 		t.Fatal("tk next must not give work here")

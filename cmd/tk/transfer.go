@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/sessionname"
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
@@ -89,7 +90,16 @@ func transferFoundTask(root string, t task, o options, out, errout io.Writer) in
 	if err := trustedSource(commandPath); err != nil {
 		return transferError(errout, commandPath, err.Error())
 	}
-	stdout, _, runErr := runBoundedCommand(commandPath, []string{filepath.Base(project), stem, o.parent, o.estimate}, []byte(t.body), 30*time.Second)
+	files, err := readFrozenFiles()
+	if err != nil {
+		return transferError(errout, t.path, err.Error())
+	}
+	master, err := files.masterName(project)
+	if err != nil {
+		return transferError(errout, t.path, err.Error())
+	}
+	people := taskstate.ForPeople(t.body, master, sessionname.Folder(filepath.Base(project)))
+	stdout, _, runErr := runBoundedCommand(commandPath, []string{filepath.Base(project), stem, o.parent, o.estimate}, []byte(people), 30*time.Second)
 	if runErr != nil {
 		return transferError(errout, commandPath, runErr.Error())
 	}

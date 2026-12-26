@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/sessionname"
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
@@ -603,7 +604,7 @@ func decidesForSelf(d draft, o options, errout io.Writer) bool {
 // projectDeciders are the master of the project and the admin.
 func projectDeciders(d draft, errout io.Writer) []string {
 	if d.root == "" {
-		return []string{d.project + "-master"}
+		return []string{sessionname.Folder(d.project)}
 	}
 	files, err := readFrozenFiles()
 	var root string
@@ -614,13 +615,15 @@ func projectDeciders(d draft, errout io.Writer) []string {
 	for _, folder := range []string{root, filepath.Dir(root)} {
 		var name string
 		if err == nil {
-			name, err = files.masterName(folder, errout)
+			name, err = files.masterName(folder)
 		}
-		names = append(names, name)
+		if name != "" {
+			names = append(names, name)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
-		return []string{filepath.Base(d.root) + "-master"}
+		return []string{sessionname.For(d.root, files.home, nil)}
 	}
 	return names
 }

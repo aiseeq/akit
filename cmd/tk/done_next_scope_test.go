@@ -36,7 +36,7 @@ func TestDoneHintsNextInExecutorProject(t *testing.T) {
 		t.Helper()
 		home := t.TempDir()
 		t.Setenv("HOME", home)
-		root := filepath.Join(home, "shared")
+		root := filepath.Join(home, "git")
 		dir := filepath.Join(root, "docs", "tasks")
 		scopeTicket(t, dir, "closing", "в работе", s.executor)
 		scopeTicket(t, dir, "root-open", "открыт", "")
@@ -60,20 +60,20 @@ func TestDoneHintsNextInExecutorProject(t *testing.T) {
 		return out.String(), errout.String()
 	}
 
-	t.Run("project folder inside the root by master name", func(t *testing.T) {
-		out, _ := run(t, setup{executor: "alpha-master", dirs: []string{"shared/alpha"}})
+	t.Run("project folder in the root by master name", func(t *testing.T) {
+		out, _ := run(t, setup{executor: "alpha-master", dirs: []string{"git/alpha"}})
 		if !strings.Contains(out, "следующий в alpha: alpha-own ") || strings.Contains(out, "root-open") {
 			t.Errorf("output %q", out)
 		}
 	})
-	t.Run("project folder beside the root by master name", func(t *testing.T) {
-		out, _ := run(t, setup{executor: "beta-master", dirs: []string{"beta"}})
+	t.Run("project folder in the other space by master name", func(t *testing.T) {
+		out, _ := run(t, setup{executor: "beta-master", dirs: []string{"work/beta"}})
 		if !strings.Contains(out, "следующий в beta: beta-own ") || strings.Contains(out, "root-open") {
 			t.Errorf("output %q", out)
 		}
 	})
 	t.Run("session names table maps the executor to its project", func(t *testing.T) {
-		out, _ := run(t, setup{executor: "custom", names: "~/shared/gamma\tcustom\n", dirs: []string{"shared/gamma"}})
+		out, _ := run(t, setup{executor: "custom", names: "~/git/gamma\tcustom\n", dirs: []string{"git/gamma"}})
 		if !strings.Contains(out, "следующий в gamma: gamma-own ") || strings.Contains(out, "root-open") {
 			t.Errorf("output %q", out)
 		}
@@ -81,7 +81,7 @@ func TestDoneHintsNextInExecutorProject(t *testing.T) {
 	t.Run("executor's project with an empty queue gives no hint from the root", func(t *testing.T) {
 		h := t.TempDir()
 		t.Setenv("HOME", h)
-		root := filepath.Join(h, "shared")
+		root := filepath.Join(h, "git")
 		dir := filepath.Join(root, "docs", "tasks")
 		scopeTicket(t, dir, "closing", "в работе", "eps-master")
 		scopeTicket(t, dir, "root-open", "открыт", "")
@@ -98,19 +98,19 @@ func TestDoneHintsNextInExecutorProject(t *testing.T) {
 		}
 	})
 	t.Run("the root's own master keeps the root queue", func(t *testing.T) {
-		out, _ := run(t, setup{executor: "root-admin", names: "~/shared\troot-admin\n", dirs: []string{"shared/alpha"}})
+		out, _ := run(t, setup{executor: "root-admin", names: "~/git\troot-admin\n", dirs: []string{"git/alpha"}})
 		if !strings.Contains(out, "следующий: root-open ") {
 			t.Errorf("output %q", out)
 		}
 	})
 	t.Run("an executor with no project keeps the root queue", func(t *testing.T) {
-		out, _ := run(t, setup{executor: "stranger", dirs: []string{"shared/alpha"}})
+		out, _ := run(t, setup{executor: "stranger", dirs: []string{"git/alpha"}})
 		if !strings.Contains(out, "следующий: root-open ") {
 			t.Errorf("output %q", out)
 		}
 	})
 	t.Run("two folders match the master name: no guess, a warning", func(t *testing.T) {
-		out, errout := run(t, setup{executor: "zeta-master", dirs: []string{"shared/zeta", "zeta"}})
+		out, errout := run(t, setup{executor: "zeta-master", dirs: []string{"git/zeta", "work/zeta"}})
 		if strings.Contains(out, "следующий") || !strings.Contains(errout, "zeta") {
 			t.Errorf("output %q, stderr %q", out, errout)
 		}
