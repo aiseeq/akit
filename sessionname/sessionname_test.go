@@ -53,3 +53,36 @@ func TestMalformed(t *testing.T) {
 		}
 	}
 }
+
+// A caller may give a path with the links resolved, or the link itself.
+func TestLinkedSpace(t *testing.T) {
+	home, store := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"git/app", "elsewhere"} {
+		if err := os.MkdirAll(filepath.Join(store, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for from, to := range map[string]string{filepath.Join(home, "git"): "git", filepath.Join(store, "git", "linked"): "elsewhere"} {
+		if err := os.Symlink(filepath.Join(store, to), from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		filepath.Join(store, "git", "app"): "app-master", filepath.Join(home, "git", "app") + "/": "app-master",
+		filepath.Join(home, "git", "linked"): "linked-master", filepath.Join(store, "git"): "git-admin", store: "",
+	} {
+		if got := For(path, home, nil); got != want {
+			t.Errorf("For(%s) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestAdmin(t *testing.T) {
+	for path, want := range map[string]string{
+		"/h/git": "git-admin", "/h/git/app/deep": "git-admin", "/h/work/app": "work-admin", "/h": "", "/h/workshop": "", "/h/.cache/app": "", "/": "",
+	} {
+		if got := Admin(path, "/h"); got != want {
+			t.Errorf("Admin(%s) = %q, want %q", path, got, want)
+		}
+	}
+}

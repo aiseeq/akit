@@ -729,12 +729,8 @@ func TestNextBlockDepthHandlesCyclesDeterministically(t *testing.T) {
 }
 
 func TestListNextRankDefaultsToProjectMaster(t *testing.T) {
+	root, dir := blockTestProject(t)
 	home := t.TempDir()
-	root := filepath.Join(home, "git", "example")
-	dir := filepath.Join(root, "docs", "tasks")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("HOME", home)
 	gateDir := filepath.Join(home, ".local", "state", "queue")
 	if err := os.MkdirAll(gateDir, 0755); err != nil {

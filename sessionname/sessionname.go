@@ -98,9 +98,23 @@ func For(cwd, home string, table map[string]string) string {
 			return s.Name
 		}
 	}
-	parent := filepath.Dir(cwd)
-	if parent == filepath.Join(home, "git") || parent == filepath.Join(home, "work") {
-		return Folder(filepath.Base(cwd))
+	for _, path := range []string{cwd, target} {
+		for _, s := range Spaces {
+			if s.Directory != "." && resolved(filepath.Dir(path)) == resolved(filepath.Join(home, s.Directory)) {
+				return Folder(filepath.Base(path))
+			}
+		}
+	}
+	return ""
+}
+
+// Admin returns the session of the project space that path is in, at any depth, or an empty string outside git and work.
+func Admin(path, home string) string {
+	for _, s := range Spaces {
+		rel, err := filepath.Rel(filepath.Join(home, s.Directory), filepath.Clean(path))
+		if s.Directory != "." && err == nil && filepath.IsLocal(rel) {
+			return s.Name
+		}
 	}
 	return ""
 }

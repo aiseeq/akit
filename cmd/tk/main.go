@@ -5251,7 +5251,7 @@ func hintNext(t task, dir string, o options, out, errout io.Writer) {
 		fmt.Fprintf(errout, "tk: next ticket is unknown: resolve project %s: %v\n", project, err)
 		return
 	}
-	executorProject, foundProject, err := files.executorProject(actor, errout)
+	executorProject, foundProject, err := files.executorProject(actor, currentRoot, errout)
 	if err != nil {
 		fmt.Fprintf(errout, "tk: next ticket is unknown: %v\n", err)
 		return

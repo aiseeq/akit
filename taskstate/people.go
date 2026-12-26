@@ -7,7 +7,9 @@ import (
 
 var peopleNote = regexp.MustCompile(`^- [0-9-]+ [0-9:]+ note — ([^ :]+)`)
 
-// ForPeople keeps the title, sections and human-authored journal notes in ticket format.
+// ForPeople keeps, in ticket format, what people outside the sessions get: the title, the sections above the journal and
+// the notes that neither a service nor one of masters wrote. A section below the journal stays out: a note may quote a
+// heading, and what follows it is the journal still.
 func ForPeople(body string, masters ...string) string {
 	internal := map[string]bool{"aguard": true, "graft": true, "worker": true, "tk": true}
 	for _, name := range masters {
@@ -16,32 +18,28 @@ func ForPeople(body string, masters ...string) string {
 		}
 	}
 	var out []string
-	section, journal, take, titled := false, false, false, false
+	var journal, past, take bool // in a journal, below the first one, in a note for people
+	titled, section := false, false
 	for line, code := range Lines(body) {
-		if !code && strings.HasPrefix(line, "# ") && !section {
-			if !titled {
+		switch {
+		case !code && IsHeading(line):
+			section, take = true, false
+			journal = line == journalHeading
+			past = past || journal
+			if journal || !past {
 				out = append(out, line)
-				titled = true
 			}
 			continue
-		}
-		if !code && strings.HasPrefix(line, "## ") {
-			if journal {
-				break
+		case !section:
+			if !titled && !code && strings.HasPrefix(line, "# ") {
+				out, titled = append(out, line), true
 			}
-			section = true
-			journal = strings.HasPrefix(line, "## Журнал")
-			take = false
-			if journal {
-				out = append(out, line)
-				continue
-			}
-		}
-		if journal && !code && strings.HasPrefix(line, "- ") {
+			continue
+		case journal && strings.HasPrefix(line, "- "):
 			m := peopleNote.FindStringSubmatch(line)
 			take = m != nil && !internal[strings.ToLower(m[1])]
 		}
-		if section && !journal || take {
+		if !past || take {
 			out = append(out, line)
 		}
 	}

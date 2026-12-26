@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,7 @@ func readFrozenFiles() (frozenFiles, error) {
 	if err != nil {
 		return frozenFiles{}, fmt.Errorf("determine frozen list home: %w", err)
 	}
-	files := frozenFiles{home: home, listPath: frozen.Path(home), namesPath: filepath.Join(home, ".config", "cl", "names.tsv")}
+	files := frozenFiles{home: home, listPath: frozen.Path(home), namesPath: filepath.Join(home, sessionname.File)}
 	list, err := os.ReadFile(files.listPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return frozenFiles{}, fmt.Errorf("read frozen list: %w", err)
@@ -105,8 +106,9 @@ func (f frozenFiles) table() (map[string]string, error) {
 	return sessionname.Parse(strings.NewReader(f.names), f.namesPath, f.home)
 }
 
-// executorProject is the first folder of the session that has tickets.
-func (f frozenFiles) executorProject(executor string, errout io.Writer) (string, bool, error) {
+// executorProject is the folder of the session whose queue it goes on with: current when it is one of them, else the
+// first one that has tickets, else the first one.
+func (f frozenFiles) executorProject(executor, current string, errout io.Writer) (string, bool, error) {
 	table, err := f.table()
 	if err != nil {
 		// The hint is advice after the ticket is closed: an unreadable table leaves the folder convention, and says so.
@@ -116,21 +118,27 @@ func (f frozenFiles) executorProject(executor string, errout io.Writer) (string,
 	if err != nil {
 		return "", false, err
 	}
+	found := ""
 	for _, project := range projects {
-		info, err := os.Stat(filepath.Join(project, "docs", "tasks"))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			continue
-		}
+		resolved, err := normalizedRoot(project)
 		if err != nil {
+			return "", false, err
+		}
+		if resolved == current {
+			return current, true, nil
+		}
+		info, err := os.Stat(filepath.Join(project, "docs", "tasks"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return "", false, fmt.Errorf("inspect project %s: %w", project, err)
 		}
-		if !info.IsDir() {
-			continue
+		if found == "" && err == nil && info.IsDir() {
+			found = resolved
 		}
-		resolved, err := normalizedRoot(project)
-		return resolved, err == nil, err
 	}
-	return "", false, nil
+	if found == "" && len(projects) > 0 {
+		found, err = normalizedRoot(projects[0])
+	}
+	return found, found != "", err
 }
 
 // masterName is the session that owns the project, empty when none does. A table that exists but cannot be read is an
@@ -141,6 +149,13 @@ func (f frozenFiles) masterName(want string) (string, error) {
 		return "", err
 	}
 	return sessionname.For(want, f.home, table), nil
+}
+
+// matchedMaster is the session that work in progress is matched to: the owner, and where none is known, or the table is
+// not readable, the name the folder would give. The error tells of the table; the name is there with it.
+func (f frozenFiles) matchedMaster(want string) (string, error) {
+	master, err := f.masterName(want)
+	return cmp.Or(master, sessionname.For(want, f.home, nil), sessionname.Folder(filepath.Base(want))), err
 }
 
 func liveMaster(home, who, master string, errout io.Writer) bool {

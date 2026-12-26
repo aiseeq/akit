@@ -607,25 +607,27 @@ func projectDeciders(d draft, errout io.Writer) []string {
 		return []string{sessionname.Folder(d.project)}
 	}
 	files, err := readFrozenFiles()
-	var root string
+	root := d.root
 	if err == nil {
 		root, err = normalizedRoot(d.root)
 	}
-	var names []string
-	for _, folder := range []string{root, filepath.Dir(root)} {
-		var name string
-		if err == nil {
-			name, err = files.masterName(folder)
-		}
-		if name != "" {
-			names = append(names, name)
-		}
+	if err != nil {
+		fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
+		return []string{sessionname.Folder(filepath.Base(d.root))}
+	}
+	master, err := files.matchedMaster(root)
+	var admin string
+	if err == nil {
+		admin, err = files.masterName(filepath.Dir(root))
 	}
 	if err != nil {
 		fmt.Fprintf(errout, "tk: имя мастера взято по папке проекта: %v\n", err)
-		return []string{sessionname.For(d.root, files.home, nil)}
+		return []string{master}
 	}
-	return names
+	if admin == "" {
+		return []string{master}
+	}
+	return []string{master, admin}
 }
 
 func logDespite(d draft, o options, errout io.Writer) {

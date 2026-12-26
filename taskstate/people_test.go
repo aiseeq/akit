@@ -21,6 +21,16 @@ func TestForPeople(t *testing.T) {
 	}
 }
 
+// Only the exact heading begins a journal, a second journal counts, and a heading that a note quotes opens nothing.
+func TestForPeopleJournals(t *testing.T) {
+	const note = "- 2026-01-01 12:00 note — "
+	body := "# Example\n\n## Журнал стоит\nstuck\n\n## Журнал\n" + note + "guest: one\n\n## Quoted\n" + note + "river-master: hidden\n\n## Журнал\n" + note + "guest: two\n"
+	want := "# Example\n## Журнал стоит\nstuck\n\n## Журнал\n" + note + "guest: one\n\n## Журнал\n" + note + "guest: two\n"
+	if got := ForPeople(body, "River-Master"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestForPeopleWrapperCompatibility(t *testing.T) {
 	body := "# Sample\n\nStatus: open\n## Work\nText\n## Журнал\n- 2026-01-01 12:00 note — worker: hidden\n- 2026-01-01 12:01 note — guest: shown\n continued\n- 2026-01-01 12:02 done — guest\n"
 	awk := `BEGIN{print "---body---"} /^## Журнал/{exit} /^## /{on=1} on`

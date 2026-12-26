@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/queuegate"
-	"github.com/aiseeq/akit/v2/sessionname"
 )
 
 // takeView answers what tk next would give the master of a project. It reads the
@@ -68,9 +67,8 @@ func (v *takeView) resolve(project string) (takeProject, error) {
 	}
 	// tk next asks the table only about a frozen project, and there refusal below
 	// fails the same way. Elsewhere the name only tells whose work is in progress.
-	master, nameErr := v.files.masterName(want)
+	master, nameErr := v.files.matchedMaster(want)
 	if nameErr != nil {
-		master = sessionname.For(want, v.files.home, nil)
 		fmt.Fprintf(v.warn, "tk: %s: work in progress is matched to %s: %v\n", project, master, nameErr)
 	}
 	refusal, err := v.files.refusal(project, master, io.Discard)
