@@ -1042,25 +1042,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	}
 	b := &l.batch
 	b.touch(f)
-	line, off, ev, now := first, at, 0, l.now()
-	for rest := data; len(rest) > 0; line++ {
-		raw, next, _ := bytes.Cut(rest, []byte{'\n'})
-		if line > f.lines {
-			b.rawPart(f, line)
-			f.start.add(line, raw)
-			rawRow(&b.raw, f.id, line, off, raw)
-			b.rawRows++
-			b.rawBytes += int64(len(raw) + 1)
-		}
-		if ev < len(evs) && evs[ev].Line == line {
-			b.line(f, &evs[ev], raw, now)
-			for ev < len(evs) && evs[ev].Line == line {
-				ev++
-			}
-		}
-		off += int64(len(raw) + 1)
-		rest = next
-	}
+	line := b.lineRowsOf(f, data, at, first, evs, l.now())
 	var eventLine int
 	var eventSeq uint32
 	for i := range evs {
@@ -1088,6 +1070,30 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 		return l.flush()
 	}
 	return nil
+}
+
+// lineRowsOf adds the raw rows of the lines of data past f.lines and the event_lines rows of those with events; data
+// starts at byte off with line number line. It gives the number of the line after data.
+func (b *batch) lineRowsOf(f *file, data []byte, off int64, line int, evs []transcript.Event, now time.Time) int {
+	for ev := 0; len(data) > 0; line++ {
+		raw, next, _ := bytes.Cut(data, []byte{'\n'})
+		if line > f.lines {
+			b.rawPart(f, line)
+			f.start.add(line, raw)
+			rawRow(&b.raw, f.id, line, off, raw)
+			b.rawRows++
+			b.rawBytes += int64(len(raw) + 1)
+		}
+		if ev < len(evs) && evs[ev].Line == line {
+			b.line(f, &evs[ev], raw, now)
+			for ev < len(evs) && evs[ev].Line == line {
+				ev++
+			}
+		}
+		off += int64(len(raw) + 1)
+		data = next
+	}
+	return line
 }
 
 // flushFull sends the batch once it names as many files as one insert may.
@@ -1227,23 +1233,21 @@ func (l *loader) flush() error {
 			return err
 		}
 	}
-	if b.rawRows > 0 {
-		if err := l.insert("raw", rawColumns, &b.raw, b.rawRows, token(b.rawTok), l.genIs(b.touched...)); err != nil {
-			return err
+	for _, t := range []struct {
+		name, columns string
+		rows          *bytes.Buffer
+		n             int
+		token         []string
+	}{
+		{"raw", rawColumns, &b.raw, b.rawRows, b.rawTok},
+		{"events", eventColumns, &b.events, b.evRows, b.evTok},
+		{"event_lines", lineColumns, &b.lines, b.lineRows, b.lineTok},
+		{"wait_calls", waitColumns, &b.waits, b.waitRows, b.waitTok},
+	} {
+		if t.n == 0 {
+			continue
 		}
-	}
-	if b.evRows > 0 {
-		if err := l.insert("events", eventColumns, &b.events, b.evRows, token(b.evTok), l.genIs(b.touched...)); err != nil {
-			return err
-		}
-	}
-	if b.lineRows > 0 {
-		if err := l.insert("event_lines", lineColumns, &b.lines, b.lineRows, token(b.lineTok), l.genIs(b.touched...)); err != nil {
-			return err
-		}
-	}
-	if b.waitRows > 0 {
-		if err := l.insert("wait_calls", waitColumns, &b.waits, b.waitRows, token(b.waitTok), l.genIs(b.touched...)); err != nil {
+		if err := l.insert(t.name, t.columns, t.rows, t.n, token(t.token), l.genIs(b.touched...)); err != nil {
 			return err
 		}
 	}
