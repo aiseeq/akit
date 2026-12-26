@@ -21,11 +21,12 @@ func TestForPeople(t *testing.T) {
 	}
 }
 
-// Only the exact heading begins a journal, a second journal counts, and a heading that a note quotes opens nothing.
+// A journal carried over from another ticket is read as one, a second journal counts, and a heading that a note quotes
+// opens nothing.
 func TestForPeopleJournals(t *testing.T) {
 	const note = "- 2026-01-01 12:00 note — "
-	body := "# Example\n\n## Журнал стоит\nstuck\n\n## Журнал\n" + note + "guest: one\n\n## Quoted\n" + note + "river-master: hidden\n\n## Журнал\n" + note + "guest: two\n"
-	want := "# Example\n## Журнал стоит\nstuck\n\n## Журнал\n" + note + "guest: one\n\n## Журнал\n" + note + "guest: two\n"
+	body := "# Example\n\n## Журнал of old\n" + note + "river-master: hidden\n" + note + "guest: zero\n\n## Журналы\ntext\n\n## Журнал\n" + note + "guest: one\n\n## Quoted\n" + note + "river-master: hidden\n\n## Журнал\n" + note + "guest: two\n"
+	want := "# Example\n## Журнал of old\n" + note + "guest: zero\n\n## Журналы\ntext\n\n## Журнал\n" + note + "guest: one\n\n## Журнал\n" + note + "guest: two\n"
 	if got := ForPeople(body, "River-Master"); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

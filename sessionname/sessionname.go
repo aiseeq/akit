@@ -109,6 +109,7 @@ func For(cwd, home string, table map[string]string) string {
 }
 
 // Admin returns the session of the project space that path is in, at any depth, or an empty string outside git and work.
+// It compares the spelling of the paths and resolves no links.
 func Admin(path, home string) string {
 	for _, s := range Spaces {
 		rel, err := filepath.Rel(filepath.Join(home, s.Directory), filepath.Clean(path))
