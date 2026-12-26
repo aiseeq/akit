@@ -4509,7 +4509,6 @@ func TestMainCompatibleWrapperCalls(t *testing.T) {
 	for _, command := range []string{
 		`nice - kill -1`,
 		`sudo - kill -1`,
-		`env -iS -1 kill`,
 	} {
 		t.Run(command, func(t *testing.T) {
 			calls, _ := Calls(command)

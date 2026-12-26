@@ -276,7 +276,7 @@ func (c *scriptCalls) readPositional(file *syntax.File, top map[*syntax.CallExpr
 		words := make([]string, len(call.Args))
 		literal := true
 		for i, arg := range call.Args {
-			words[i], ok = wordValue(arg)
+			words[i], ok = WordValue(arg)
 			literal = literal && ok
 		}
 		if words[0] != "set" || words[1] != "--" {
@@ -396,7 +396,7 @@ func (c *scriptCalls) command(args []*syntax.Word, dynamic []dynamicName) ([]dyn
 func (c *scriptCalls) readText(args []*syntax.Word, trap bool) {
 	words := make([]string, 0, len(args))
 	for _, arg := range args {
-		value, ok := wordValue(arg)
+		value, ok := WordValue(arg)
 		if !ok {
 			c.open = true
 			return
@@ -439,7 +439,7 @@ func subscriptOperands(name string, args []*syntax.Word) bool {
 	values := make([]string, len(args))
 	literal := make([]bool, len(args))
 	for i, arg := range args {
-		values[i], literal[i] = wordValue(arg)
+		values[i], literal[i] = WordValue(arg)
 	}
 	switch name {
 	case "read":
@@ -499,7 +499,7 @@ func (c *scriptCalls) declaration(decl *syntax.DeclClause) {
 		if !arg.Naked || arg.Name != nil || arg.Value == nil {
 			continue
 		}
-		value, ok := wordValue(arg.Value)
+		value, ok := WordValue(arg.Value)
 		if !ok {
 			c.open = true
 			return

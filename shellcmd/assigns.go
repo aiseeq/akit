@@ -307,7 +307,7 @@ func (s *suspiciousAssignScan) visitCoproc(clause *syntax.CoprocClause) {
 	if clause.Name == nil {
 		return
 	}
-	name, ok := wordValue(clause.Name)
+	name, ok := WordValue(clause.Name)
 	if !ok {
 		s.all = true
 		return
@@ -328,14 +328,14 @@ func (s *suspiciousAssignScan) call(call *syntax.CallExpr) {
 	if len(call.Args) == 0 {
 		return
 	}
-	name, ok := wordValue(call.Args[0])
+	name, ok := WordValue(call.Args[0])
 	if !ok {
 		s.all = true
 		return
 	}
 	args := make([]string, len(call.Args))
 	for i, word := range call.Args {
-		args[i], _ = wordValue(word)
+		args[i], _ = WordValue(word)
 	}
 	name, args = unwrapBuiltinCommand(name, args)
 	s.callEffects(name, args, call)
@@ -518,7 +518,7 @@ func declarationOperand(assign *syntax.Assign, src string) string {
 	if assign.Name != nil {
 		return assign.Name.Value
 	}
-	if value, ok := wordValue(assign.Value); ok {
+	if value, ok := WordValue(assign.Value); ok {
 		return value
 	}
 	return nodeText(assign.Value, src)
@@ -853,7 +853,7 @@ func declOptions(decl *syntax.DeclClause) string {
 		if assign.Name != nil {
 			word = assign.Name.Value
 		} else if assign.Value != nil {
-			word, _ = wordValue(assign.Value)
+			word, _ = WordValue(assign.Value)
 		}
 		if strings.HasPrefix(word, "-") {
 			b.WriteString(" " + word)
@@ -896,7 +896,7 @@ func (s *suspiciousAssignScan) markNakedDeclaration(assign *syntax.Assign) {
 	if assign.Value == nil {
 		return
 	}
-	word, ok := wordValue(assign.Value)
+	word, ok := WordValue(assign.Value)
 	if !ok {
 		return
 	}
@@ -911,10 +911,12 @@ func (s *suspiciousAssignScan) nestedShellInput(call *syntax.CallExpr) {
 	}
 	values := make([]string, len(call.Args))
 	for i, word := range call.Args {
-		values[i], _ = wordValue(word)
+		values[i], _ = WordValue(word)
 	}
-	if i, ok := shellCommandIndex(values); ok && shellReadsInlineScript(values[i+1:]) {
-		s.all = true
+	if i, ok := shellCommandIndex(values); ok {
+		args := values[i+1:]
+		_, command, stdin := shellArgs(baseName(values[i]), args)
+		s.all = s.all || command || stdin && len(args) > 0
 	}
 }
 
@@ -924,11 +926,12 @@ func (s *suspiciousAssignScan) nestedShellHeredoc(call *syntax.CallExpr) {
 	}
 	values := make([]string, len(call.Args))
 	for i, word := range call.Args {
-		values[i], _ = wordValue(word)
+		values[i], _ = WordValue(word)
 	}
-	i, ok := shellCommandIndex(values)
-	if ok && (shellReadsInlineScript(values[i+1:]) || !shellHasScriptFile(values[i+1:])) {
-		s.all = true
+	if i, ok := shellCommandIndex(values); ok {
+		args := values[i+1:]
+		operand, command, stdin := shellArgs(baseName(values[i]), args)
+		s.all = s.all || command || stdin || operand >= len(args)
 	}
 }
 
@@ -943,79 +946,13 @@ func shellCommandIndex(args []string) (int, bool) {
 		if !wrapperSet[name] {
 			return 0, false
 		}
-		rest := args[i+1:]
-		start := wrapperStart(name, rest)
-		if name == "timeout" && start < len(rest) && rest[start] != "--" {
-			start++
-		}
-		if name == "env" {
-			start = envCommandStart(rest, start)
-		}
-		if name == "parallel" {
-			var ok bool
-			start, ok = parallelCommandStart(rest)
-			if !ok {
-				return 0, false
-			}
-		}
-		if start >= len(rest) {
+		start, ok := wrappedIndex(name, args[i+1:])
+		if !ok {
 			return 0, false
 		}
 		i += start + 1
 	}
 	return 0, false
-}
-
-func shellReadsInlineScript(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			return false
-		}
-		if arg == "-c" || arg == "-s" {
-			return true
-		}
-		if arg == "--command" || strings.HasPrefix(arg, "--command=") {
-			return true
-		}
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
-			if strings.ContainsAny(arg[1:], "cs") {
-				return true
-			}
-			if arg == "-o" || arg == "-O" {
-				i++
-			}
-			continue
-		}
-		if strings.HasPrefix(arg, "--") {
-			if arg == "--rcfile" || arg == "--init-file" || arg == "--startup-file" {
-				i++
-			}
-			continue
-		}
-		return false
-	}
-	return false
-}
-
-func shellHasScriptFile(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			return i+1 < len(args)
-		}
-		if arg == "-c" || arg == "-s" || strings.HasPrefix(arg, "--command=") {
-			return false
-		}
-		if strings.HasPrefix(arg, "-") {
-			if arg == "-o" || arg == "-O" || arg == "--rcfile" || arg == "--init-file" || arg == "--startup-file" {
-				i++
-			}
-			continue
-		}
-		return true
-	}
-	return false
 }
 
 func (s *suspiciousAssignScan) parameter(param *syntax.ParamExp) {
@@ -1422,7 +1359,7 @@ func redirectDefinitelySucceeds(redir *syntax.Redirect) bool {
 		if redir.Word == nil {
 			return false
 		}
-		target, literal := wordValue(redir.Word)
+		target, literal := WordValue(redir.Word)
 		if !literal {
 			return false
 		}
@@ -1437,7 +1374,7 @@ func redirectDefinitelySucceeds(redir *syntax.Redirect) bool {
 		if redir.Word == nil {
 			return false
 		}
-		target, literal := wordValue(redir.Word)
+		target, literal := WordValue(redir.Word)
 		return literal && target == "/dev/null"
 	}
 }
@@ -1636,7 +1573,7 @@ func isLocalDeclaration(decl *syntax.DeclClause) bool {
 func declHasGlobal(decl *syntax.DeclClause) bool {
 	for _, a := range decl.Args {
 		if a.Name == nil && a.Value != nil {
-			flag, literal := wordValue(a.Value)
+			flag, literal := WordValue(a.Value)
 			if !literal {
 				return true
 			}

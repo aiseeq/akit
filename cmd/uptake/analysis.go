@@ -177,7 +177,7 @@ func (u *run) editShellWay(c shellcmd.Call) string {
 	switch c.Name {
 	case "sed":
 		return "sed -i"
-	case "perl":
+	case "perl", "ruby":
 		return "perl -pi"
 	default:
 		return ".replace"

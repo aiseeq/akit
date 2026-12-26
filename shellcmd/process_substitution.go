@@ -22,7 +22,7 @@ func processSubstitutionCallKind(call *syntax.CallExpr, src string, vars map[str
 	if len(call.Args) == 0 {
 		return false, false
 	}
-	name, literal := wordValue(call.Args[0])
+	name, literal := WordValue(call.Args[0])
 	if !literal {
 		resolved, _ := words(call.Args[:1], src, vars)
 		if len(resolved) > 0 {

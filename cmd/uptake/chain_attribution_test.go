@@ -525,6 +525,27 @@ func TestChainAttributionR5ShortShellFlags(t *testing.T) {
 	}
 }
 
+func TestShellCommandScriptWord(t *testing.T) {
+	for command, want := range map[string]string{
+		"bash -oc pipefail 'tl a'":           "tl a",
+		"bash -euo pipefail -c 'tl a' _ b":   "tl a",
+		"/bin/bash --rcfile rc -c -- 'tl a'": "tl a",
+		"bash y.sh -c 'tl a'":                "",
+	} {
+		file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if word, found := shellCommandScriptWord(file.Stmts[0].Cmd.(*syntax.CallExpr).Args, 0); found {
+			got, _ = shellcmd.WordValue(word)
+		}
+		if got != want {
+			t.Errorf("script of %s = %q, want %q", command, got, want)
+		}
+	}
+}
+
 func TestChainAttributionR6SingleCallRedirectsAndUsageOwnership(t *testing.T) {
 	u := newRun(time.Time{}, time.Time{}, 1, t.TempDir(), t.TempDir())
 	for _, tc := range []struct {

@@ -73,6 +73,11 @@ Scripts are expanded from `bash -c` (also under an unknown program), a shell her
 the remote command of `ssh` (`Via` names the way in). A shell heredoc is not treated as a script when
 the shell has `-c` or a script file. `Calls` and `Find` return calls found outside a malformed nested
 script with a `NestedError` that identifies the script and unwraps its parse error.
+`Unwrap` finds the program among the words of a command line behind `env`, `sudo`, `xargs` and other wrappers;
+`ShellScript` tells what a shell runs with its arguments: the text of `-c`, a script file or standard input;
+`GitSubcommand` finds the subcommand of git after its global options. `Call.Writes` returns the files a call writes by
+redirections and by `-i` of sed, perl and ruby; `InPlaceFiles` answers the latter by a name and arguments.
+`WordValue` is the value of a literal word of the `mvdan.cc/sh` syntax tree.
 `Scopes` returns function bodies, subshells, substitutions, coprocesses, pipeline parts and background
 jobs with byte bounds and kinds. These bounds describe syntax; they do not encode trap, callback,
 alias, or `lastpipe` execution effects.

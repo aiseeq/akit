@@ -498,7 +498,7 @@ func parseWithBudget(src string, lineBase int, inherited []string, vars map[stri
 		if !ok || optionErr != nil || len(call.Args) == 0 {
 			return true
 		}
-		command, literal := wordValue(call.Args[0])
+		command, literal := WordValue(call.Args[0])
 		name := baseName(command)
 		if !literal || name != "flock" && name != "setsid" {
 			return true
@@ -583,7 +583,7 @@ func staticWrapperOptionsSafe(file *syntax.File) bool {
 func unsafeStaticWrapperCall(call *syntax.CallExpr, timed bool) bool {
 	words := call.Args
 	if timed && len(words) > 0 {
-		if option, literal := wordValue(words[0]); literal && option == "--" {
+		if option, literal := WordValue(words[0]); literal && option == "--" {
 			words = words[1:]
 		}
 	}
@@ -593,7 +593,7 @@ func unsafeStaticWrapperCall(call *syntax.CallExpr, timed bool) bool {
 	if name, _ := syntaxCallName(words); name == "" {
 		return true
 	}
-	name, literal := wordValue(words[0])
+	name, literal := WordValue(words[0])
 	if !literal || strings.HasPrefix(name, "-") {
 		return true
 	}
@@ -608,7 +608,7 @@ func unsafeStaticWrapperCall(call *syntax.CallExpr, timed bool) bool {
 
 func wrapperHasUnsafeOption(words []*syntax.Word, flag byte) bool {
 	for _, word := range words {
-		option, literal := wordValue(word)
+		option, literal := WordValue(word)
 		if !literal || option == "--" || !strings.HasPrefix(option, "-") {
 			return false
 		}
@@ -652,7 +652,7 @@ func staticUnsafeArgManipulation(file *syntax.File, src string) bool {
 		}
 		words := call.Args
 		if timed[call] {
-			if option, literal := wordValue(words[0]); literal && option == "--" {
+			if option, literal := WordValue(words[0]); literal && option == "--" {
 				words = words[1:]
 			}
 		}
@@ -692,7 +692,7 @@ func unsafeDeclarationClause(decl *syntax.DeclClause, src string) bool {
 			if !literalWord(arg.Value, src) {
 				return true
 			}
-			if option, ok := wordValue(arg.Value); ok && strings.HasPrefix(option, "-") &&
+			if option, ok := WordValue(arg.Value); ok && strings.HasPrefix(option, "-") &&
 				(strings.Contains(option, "n") || name == "export" && strings.Contains(option, "f")) {
 				return true
 			}
@@ -702,7 +702,7 @@ func unsafeDeclarationClause(decl *syntax.DeclClause, src string) bool {
 }
 
 func syntaxCallName(words []*syntax.Word) (string, []*syntax.Word) {
-	name, ok := wordValue(words[0])
+	name, ok := WordValue(words[0])
 	if !ok || strings.HasPrefix(name, "-") {
 		return "", nil
 	}
@@ -714,7 +714,7 @@ func syntaxCallName(words []*syntax.Word) (string, []*syntax.Word) {
 		if len(words) == 0 {
 			return "", nil
 		}
-		name, ok = wordValue(words[0])
+		name, ok = WordValue(words[0])
 		if !ok || strings.HasPrefix(name, "-") {
 			return "", nil
 		}
@@ -724,7 +724,7 @@ func syntaxCallName(words []*syntax.Word) (string, []*syntax.Word) {
 
 func skipSyntaxWrapperOptions(wrapper string, words []*syntax.Word) ([]*syntax.Word, bool) {
 	for len(words) > 0 {
-		option, literal := wordValue(words[0])
+		option, literal := WordValue(words[0])
 		if !literal {
 			return nil, false
 		}
@@ -782,7 +782,7 @@ func declarationCommand(name string) bool {
 
 func unsafeDeclarationWords(command string, args []*syntax.Word, src string) bool {
 	for _, word := range args {
-		value, literal := wordValue(word)
+		value, literal := WordValue(word)
 		raw := sourceWord(word, src)
 		if literal && strings.HasPrefix(value, "-") && !strings.Contains(value, "=") {
 			if strings.Contains(value, "n") || command == "export" && strings.Contains(value, "f") {
@@ -802,7 +802,7 @@ func unsafeCallbackWords(name string, args []*syntax.Word) bool {
 		return false
 	}
 	for _, word := range args {
-		value, ok := wordValue(word)
+		value, ok := WordValue(word)
 		if ok && (value == "-C" || len(value) > 1 && strings.HasPrefix(value, "-") && strings.Contains(value[1:], "C")) {
 			return true
 		}
@@ -821,7 +821,7 @@ func unsafeBuiltinArguments(name string, args []*syntax.Word, src string) bool {
 	case "printf":
 		setVariable := false
 		for _, word := range args {
-			value, ok := wordValue(word)
+			value, ok := WordValue(word)
 			if ok && printfVariableOption(value) || printfVariableOptionPrefix(sourceWord(word, src)) {
 				setVariable = true
 				break
@@ -840,7 +840,7 @@ func unsafeBuiltinArguments(name string, args []*syntax.Word, src string) bool {
 			if !literalWord(args[format], src) {
 				return true
 			}
-			value, ok := wordValue(args[format])
+			value, ok := WordValue(args[format])
 			if !ok {
 				return true
 			}
@@ -1101,7 +1101,7 @@ func staticScriptContext(file *syntax.File, src string) ([]string, bool, [][2]in
 			}
 		case *syntax.CallExpr:
 			if len(n.Args) != 0 {
-				if name, ok := wordValue(n.Args[0]); ok && commandName(name) == "alias" {
+				if name, ok := WordValue(n.Args[0]); ok && commandName(name) == "alias" {
 					aliasCall = true
 				}
 			}
@@ -1755,7 +1755,7 @@ func definesDeferredCode(file *syntax.File) bool {
 			found = true
 		case *syntax.CallExpr:
 			if len(n.Args) > 0 {
-				if name, literal := wordValue(n.Args[0]); !literal || commandName(name) == "trap" {
+				if name, literal := WordValue(n.Args[0]); !literal || commandName(name) == "trap" {
 					found = true
 				}
 			}
@@ -1839,7 +1839,7 @@ func (f *shellFunctions) spreadFunctionEffect(name string, gain shellModes) {
 // trapCommand reports a trap command, also behind builtin or command.
 func trapCommand(call *syntax.CallExpr) bool {
 	for _, arg := range call.Args {
-		name, literal := wordValue(arg)
+		name, literal := WordValue(arg)
 		if !literal {
 			return false
 		}
@@ -1868,7 +1868,7 @@ func functionCallees(body syntax.Node) ([]string, error) {
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		first, literal := wordValue(call.Args[0])
+		first, literal := WordValue(call.Args[0])
 		if !literal {
 			return true
 		}
@@ -1957,7 +1957,7 @@ func (w *shellModeWalker) markUnknown(node syntax.Node, mode shellModes) {
 		case *syntax.CallExpr:
 			w.record(n, mode)
 			if len(n.Args) > 0 {
-				if name, literal := wordValue(n.Args[0]); literal {
+				if name, literal := WordValue(n.Args[0]); literal {
 					if body := w.functions[commandName(name)]; body != nil {
 						w.markFunctionUnknown(body, mode)
 					}
@@ -2146,7 +2146,7 @@ func posixPrefixAffectsShell(name string) bool {
 }
 
 func literalCommandName(word *syntax.Word) bool {
-	_, ok := wordValue(word)
+	_, ok := WordValue(word)
 	return ok
 }
 
@@ -2224,7 +2224,7 @@ func trapActionMayChangeMode(call *syntax.CallExpr, w *shellModeWalker) (bool, e
 	mutates := false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if c, ok := node.(*syntax.CallExpr); ok && len(c.Args) > 0 {
-			name, literal := wordValue(c.Args[0])
+			name, literal := WordValue(c.Args[0])
 			if literal && w.functionMutationEffects(commandName(name)).any() {
 				mutates = true
 			}
@@ -2292,7 +2292,7 @@ func literalEvalText(args []*syntax.Word) (string, bool) {
 	}
 	values := make([]string, len(args)-1)
 	for i, arg := range args[1:] {
-		value, ok := wordValue(arg)
+		value, ok := WordValue(arg)
 		if !ok {
 			return "", false
 		}
@@ -2509,7 +2509,7 @@ func (t *modeTexts) functionModeMutation(body *syntax.Stmt, src string) shellMod
 func localRestoresOptions(decl *syntax.DeclClause, src string) bool {
 	for _, assign := range decl.Args {
 		if assign.Naked && assign.Value != nil {
-			if value, ok := wordValue(assign.Value); ok && value == "-" {
+			if value, ok := WordValue(assign.Value); ok && value == "-" {
 				return true
 			}
 			if unquotedText(assign.Value, src) == "-" {
@@ -2718,7 +2718,7 @@ func (t *modeTexts) parse(text string) (*syntax.File, string, error) {
 func trapAction(call *syntax.CallExpr) (string, bool) {
 	args := call.Args
 	for len(args) > 0 {
-		name, literal := wordValue(args[0])
+		name, literal := WordValue(args[0])
 		if !literal {
 			return "", false
 		}
@@ -2728,14 +2728,14 @@ func trapAction(call *syntax.CallExpr) (string, bool) {
 		}
 	}
 	if len(args) > 0 {
-		if first, literal := wordValue(args[0]); literal && first == "--" {
+		if first, literal := WordValue(args[0]); literal && first == "--" {
 			args = args[1:]
 		}
 	}
 	if len(args) < 2 {
 		return "", true
 	}
-	action, literal := wordValue(args[0])
+	action, literal := WordValue(args[0])
 	if !literal {
 		return "", false
 	}
@@ -2755,7 +2755,7 @@ func dynamicModeArgs(name string, call *syntax.CallExpr) shellModes {
 	}
 	command := false
 	for _, word := range call.Args {
-		value, literal := wordValue(word)
+		value, literal := WordValue(word)
 		if !command {
 			command = literal && commandName(value) == name
 			continue
@@ -3006,7 +3006,7 @@ func collectPipedLiteralWalkInfo(binary *syntax.BinaryCmd, src string, vars map[
 	if producer == nil || len(producer.Args) == 0 {
 		return false, nil
 	}
-	name, literal := wordValue(producer.Args[0])
+	name, literal := WordValue(producer.Args[0])
 	if !literal || (commandName(name) != "echo" && commandName(name) != "printf") {
 		return false, nil
 	}
@@ -3016,7 +3016,7 @@ func collectPipedLiteralWalkInfo(binary *syntax.BinaryCmd, src string, vars map[
 	}
 	if call, ok := binary.Y.Cmd.(*syntax.CallExpr); ok {
 		for _, arg := range call.Args[1:] {
-			if value, literal := wordValue(arg); literal && value == "--noexec" {
+			if value, literal := WordValue(arg); literal && value == "--noexec" {
 				return false, nil
 			}
 		}
@@ -3054,7 +3054,7 @@ func literalPipeBody(name string, args []*syntax.Word, src string, vars map[stri
 	values := make([]string, 0, len(args))
 	parts := make([]mapped, 0, len(args))
 	for _, arg := range args {
-		value, literal := wordValue(arg)
+		value, literal := WordValue(arg)
 		if !literal {
 			return mapped{}, false, nil
 		}
@@ -3676,7 +3676,7 @@ func collectStmtProcessSubstitutionCandidate(stmt *syntax.Stmt, call *syntax.Cal
 	}
 	possibleShell := len(call.Args) == 0
 	if len(call.Args) > 0 {
-		first, literal := wordValue(call.Args[0])
+		first, literal := WordValue(call.Args[0])
 		if !literal {
 			possibleShell = true
 		} else {
@@ -3908,7 +3908,7 @@ func possibleShellInput(call *syntax.CallExpr) bool {
 	if len(call.Args) == 0 {
 		return false
 	}
-	first, literal := wordValue(call.Args[0])
+	first, literal := WordValue(call.Args[0])
 	if !literal {
 		return false
 	}
@@ -4108,7 +4108,7 @@ func shellScriptInputForm(call *syntax.CallExpr, src string, vars map[string]str
 	if len(call.Args) == 0 {
 		return false
 	}
-	first, literal := wordValue(call.Args[0])
+	first, literal := WordValue(call.Args[0])
 	if !literal {
 		return false
 	}
@@ -4232,7 +4232,7 @@ func hasUnknownStdinRedir(redirs []*syntax.Redirect) bool {
 // redirectTarget returns a redirection word and whether it is literal: a
 // substitution, a glob and a leading tilde are expanded at run time.
 func redirectTarget(redir *syntax.Redirect) (string, bool) {
-	target, literal := wordValue(redir.Word)
+	target, literal := WordValue(redir.Word)
 	return target, literal && !strings.ContainsAny(target, "*?[") && !strings.HasPrefix(target, "~")
 }
 
@@ -4270,7 +4270,7 @@ func knownExecFDStates(file *syntax.File, before int) (map[int]bool, map[int]boo
 		}
 		directExec := false
 		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-			name, literal := wordValue(call.Args[0])
+			name, literal := WordValue(call.Args[0])
 			directExec = literal && commandName(name) == "exec"
 		}
 		if !directExec {
@@ -4278,7 +4278,7 @@ func knownExecFDStates(file *syntax.File, before int) (map[int]bool, map[int]boo
 			syntax.Walk(stmt, func(node syntax.Node) bool {
 				call, ok := node.(*syntax.CallExpr)
 				if ok && len(call.Args) > 0 {
-					name, literal := wordValue(call.Args[0])
+					name, literal := WordValue(call.Args[0])
 					nestedExec = nestedExec || literal && commandName(name) == "exec"
 				}
 				return !nestedExec
@@ -4637,7 +4637,7 @@ func (w *callWalker) constantStatus(cond []*syntax.Stmt) commandStatus {
 	if !ok || len(call.Args) == 0 {
 		return statusUnknown
 	}
-	name, literal := wordValue(call.Args[0])
+	name, literal := WordValue(call.Args[0])
 	status := statusUnknown
 	switch {
 	case !literal:
@@ -4946,7 +4946,7 @@ func bodyWrites(body syntax.Node, src string, known map[int][]string) (map[strin
 				return true
 			}
 			names := known[int(n.Pos().Offset())]
-			if name, ok := wordValue(n.Args[0]); ok {
+			if name, ok := WordValue(n.Args[0]); ok {
 				names = []string{name}
 			}
 			switch {
@@ -4956,7 +4956,7 @@ func bodyWrites(body syntax.Node, src string, known map[int][]string) (map[strin
 				all = true
 			case slices.ContainsFunc(names, func(name string) bool { return writingBuiltins[name] || declarationCommand(name) }):
 				for _, arg := range n.Args[1:] {
-					if _, ok := wordValue(arg); !ok {
+					if _, ok := WordValue(arg); !ok {
 						all = true
 					}
 				}
@@ -5349,7 +5349,7 @@ func declaredLiteral(word *syntax.Word) (string, bool) {
 			}
 		}
 	}
-	return wordValue(word)
+	return WordValue(word)
 }
 
 // declarationArgs gives the words of a declaration as a call gives them.
@@ -6000,7 +6000,7 @@ func heredocDelimiter(word *syntax.Word) (string, error) {
 			value.WriteString(decoded.String())
 			continue
 		}
-		piece, ok := wordValue(&syntax.Word{Parts: []syntax.WordPart{part}})
+		piece, ok := WordValue(&syntax.Word{Parts: []syntax.WordPart{part}})
 		if !ok {
 			return "", fmt.Errorf("unsupported heredoc delimiter")
 		}
@@ -6026,7 +6026,7 @@ func quotedHeredoc(word *syntax.Word) bool {
 // assignValue is the literal value of an assignment, or its source text without quotes
 // when the value has an expansion.
 func assignValue(assign *syntax.Assign, src string) string {
-	value, literal := wordValue(assign.Value)
+	value, literal := WordValue(assign.Value)
 	if !literal {
 		value = unquotedText(assign.Value, src)
 	}
@@ -6909,7 +6909,7 @@ func literalScriptNodeSimple(node syntax.Node, src string) bool {
 				return false
 			}
 		}
-		name, ok := wordValue(n.Args[0])
+		name, ok := WordValue(n.Args[0])
 		if !ok {
 			return false
 		}
@@ -7175,7 +7175,7 @@ func heredocText(redir *syntax.Redirect, src string) string {
 	if !validSpan(src, start, end) {
 		return ""
 	}
-	delim, _ := wordValue(redir.Word)
+	delim, _ := WordValue(redir.Word)
 	end = start + heredocBodyLen(src[start:end], delim)
 	return src[start:end]
 }
@@ -7193,13 +7193,13 @@ func shellInputNameFrom(stmt *syntax.Stmt, src string, vars map[string]string, s
 		return "", nil, false, nil
 	}
 	hasHeredoc := stdinInput != nil
-	if first, literal := wordValue(call.Args[0]); literal {
+	if first, literal := WordValue(call.Args[0]); literal {
 		name := commandName(first)
 		if !isScriptInputShell(name) && !wrapperSet[name] {
 			execTarget := false
 			execSeen := false
 			for _, arg := range call.Args[1:] {
-				value, ok := wordValue(arg)
+				value, ok := WordValue(arg)
 				if !ok {
 					execTarget = true
 					break
@@ -7407,20 +7407,19 @@ func shellNoExec(shell string, args []string) bool {
 	if shell == "fish" || isKornShell(shell) {
 		return false
 	}
+	off := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" || args[i] == "-" {
-			return false
+			return off
 		}
 		option, values, _, _, noExec := shellArgumentOption(shell, args[i])
 		if !option {
-			return false
+			return off
 		}
-		if noExec {
-			return true
-		}
+		off = noExec || off && !(args[i][0] == '+' && strings.Contains(args[i], "n"))
 		i += values
 	}
-	return false
+	return off
 }
 
 // shellArgs разбирает `bash [опции] [-c СКРИПТ | -s | ФАЙЛ] [аргументы]`: operand — индекс первого
@@ -7486,7 +7485,7 @@ func shellArgumentOption(shell, arg string) (option bool, values int, stdin, com
 	if arg == "--rcfile" || arg == "--init-file" {
 		return true, 1, false, false, false
 	}
-	if strings.HasPrefix(arg, "--") {
+	if strings.HasPrefix(arg, "--") || arg == "+" { // a lone + is an empty group of options
 		return true, 0, false, false, false
 	}
 	if len(arg) < 2 || (arg[0] != '-' && arg[0] != '+') {
@@ -8200,7 +8199,7 @@ func stmtRedirs(rs []*syntax.Redirect, src string, braceMode, braceUnknown bool)
 			if red.Op != "<<" && red.Op != "<<-" {
 				red.Tilde = redirectionWordTilde(r.Word, src, red.Op, braceMode, braceUnknown)
 			}
-			if value, literal := wordValue(r.Word); literal {
+			if value, literal := WordValue(r.Word); literal {
 				red.Target = value
 			} else {
 				red.Target = nodeText(r.Word, src)
@@ -8468,7 +8467,7 @@ type mapped struct {
 
 func (m *mapped) String() string { return string(m.text) }
 
-// addLiteral добавляет значение части слова без подстановок (её пропускает wordValue).
+// addLiteral добавляет значение части слова без подстановок (её пропускает WordValue).
 func (m *mapped) addLiteral(part syntax.WordPart, src string) error {
 	switch p := part.(type) {
 	case *syntax.Lit:
@@ -8644,7 +8643,7 @@ func wordValues(ws []*syntax.Word, src string, vars map[string]string, needLiter
 		literals = make([]bool, len(ws))
 	}
 	for i, w := range ws {
-		if value, ok := wordValue(w); ok {
+		if value, ok := WordValue(w); ok {
 			result[i] = value
 			if needLiterals {
 				literals[i] = true
@@ -8795,8 +8794,11 @@ func simpleParamExp(p *syntax.ParamExp) bool {
 		p.NestedParam == nil && p.Index == nil && len(p.Modifiers) == 0 && p.Slice == nil && p.Repl == nil && p.Names == 0 && p.Exp == nil
 }
 
-// wordValue — значение слова без кавычек, если в нём нет подстановок.
-func wordValue(w *syntax.Word) (string, bool) {
+// WordValue is the word a program gets: w without quotes and escapes, and true
+// when w is a literal. It is "" and false when only the running shell knows the
+// value: w has an expansion or a locale-dependent $'\u…'. A tilde, a glob and
+// a brace pattern stay as written.
+func WordValue(w *syntax.Word) (string, bool) {
 	var value strings.Builder
 	for _, part := range w.Parts {
 		switch p := part.(type) {
@@ -9235,7 +9237,7 @@ func literalProducerBody(stmt *syntax.Stmt, src string, vars map[string]string) 
 	if producer == nil || len(producer.Args) == 0 {
 		return mapped{}, false, nil
 	}
-	name, literal := wordValue(producer.Args[0])
+	name, literal := WordValue(producer.Args[0])
 	if !literal || commandName(name) != "echo" && commandName(name) != "printf" {
 		return mapped{}, false, nil
 	}
@@ -10244,7 +10246,7 @@ func mainShellArgIndex(args []string) int {
 	return -1
 }
 
-// baselineWrapper и baselineOptionValue сохраняют совместимый с прежней версией разбор обёрток.
+// baselineWrapper names the wrappers whose command is looked for past an unknown option too.
 func baselineWrapper(name string) bool {
 	switch name {
 	case "timeout", "env", "sudo", "nohup", "nice", "ionice", "stdbuf", "time", "command", "builtin", "exec", "xargs":
@@ -10253,36 +10255,6 @@ func baselineWrapper(name string) bool {
 		return false
 	}
 }
-
-func baselineOptionValue(name, option string) bool {
-	if baselineValueOptionSet[name][option] {
-		return true
-	}
-	if len(option) < 3 || option[0] != '-' || option[1] == '-' {
-		return false
-	}
-	for i := 1; i < len(option); i++ {
-		if baselineValueOptionSet[name]["-"+option[i:i+1]] {
-			return i == len(option)-1
-		}
-	}
-	return false
-}
-
-var buildBaselineValueOptions = sync.OnceValue(func() map[string]map[string]bool {
-	options := map[string]map[string]bool{
-		"timeout": set("-s", "--signal", "-k", "--kill-after"),
-		"env":     set("-u", "--unset", "-C", "--chdir"),
-		"sudo":    set("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"),
-		"nice":    set("-n", "--adjustment"),
-		"ionice":  set("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"),
-		"stdbuf":  set("-i", "--input", "-o", "--output", "-e", "--error"),
-		"time":    set("-f", "--format", "-o", "--output"),
-		"exec":    set("-a"),
-		"xargs":   set("-I", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-E", "-s", "--max-chars", "-a", "--arg-file"),
-	}
-	return options
-})
 
 func sudoDashDashAssignmentStart(name string, args []string) (int, bool) {
 	_, end, ok := sudoDashDashAssignmentBounds(name, args)
@@ -10382,7 +10354,7 @@ func sudoRouteNext(name string, args []string) (int, string, bool) {
 // mainUnwrapStart mirrors the permissive option scan used by unwrapMain and
 // returns the wrapped command's index in args.
 func mainUnwrapStart(name string, args []string) (int, bool) {
-	if !baselineWrapper(name) || name == "command" && commandIsLookup(args) {
+	if !baselineWrapper(name) || name == "command" && commandIsLookup(args) || name == "sudo" && sudoRunsNothing(args) || envSplitWrapperStart(name, args) > 0 {
 		return 0, false
 	}
 	i := 0
@@ -10391,11 +10363,7 @@ func mainUnwrapStart(name string, args []string) (int, bool) {
 			i++
 			break
 		}
-		if baselineOptionValue(name, args[i]) && i+1 < len(args) {
-			i += 2
-		} else {
-			i++
-		}
+		i = max(optionNext(name, args, i), i+1) // a lone - is an option of env
 	}
 	if name == "timeout" && i < len(args) && args[i] != "--" {
 		i++
@@ -10654,13 +10622,13 @@ func fishEchoPipeInput(c cmd) (string, bool, error) {
 	if !ok || len(call.Args) == 0 {
 		return "", false, nil
 	}
-	name, ok := wordValue(call.Args[0])
+	name, ok := WordValue(call.Args[0])
 	if !ok || name != "echo" {
 		return "", false, nil
 	}
 	values := make([]string, len(call.Args)-1)
 	for i, word := range call.Args[1:] {
-		value, literal := wordValue(word)
+		value, literal := WordValue(word)
 		if !literal {
 			return "", false, nil
 		}
@@ -10931,14 +10899,14 @@ func (remote *remoteStdin) addXargs(stmt *syntax.Stmt) {
 	if !ok || len(call.Args) == 0 {
 		return
 	}
-	name, literal := wordValue(call.Args[0])
+	name, literal := WordValue(call.Args[0])
 	if !literal || commandName(name) != "xargs" {
 		return
 	}
 	// A word with an expansion reads as empty: an option value, or the end of the options.
 	options := make([]string, 0, len(call.Args)-1)
 	for _, word := range call.Args[1:] {
-		value, _ := wordValue(word)
+		value, _ := WordValue(word)
 		options = append(options, value)
 	}
 	if !xargsChildInheritsStdin(options) {
@@ -11445,7 +11413,7 @@ func (index *stdinIndex) execList(stmts []*syntax.Stmt, end int) (int, []int) {
 		}
 		start := int(stmt.End().Offset())
 		if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) == 1 {
-			if name, literal := wordValue(call.Args[0]); literal && name == "exec" {
+			if name, literal := WordValue(call.Args[0]); literal && name == "exec" {
 				if execFDs := redirectedFDs(stmt.Redirs); len(execFDs) > 0 {
 					last = index.addContext(stdinContext{kind: execContext, start: start, before: int(stmt.Pos().Offset()), redirs: stmt.Redirs}, end)
 					fds = unionFDs(fds, execFDs)
@@ -11590,7 +11558,7 @@ func (index *stdinIndex) addStmt(stmt *syntax.Stmt) {
 	if !ok || len(call.Args) == 0 {
 		return
 	}
-	if name, literal := wordValue(call.Args[0]); literal {
+	if name, literal := WordValue(call.Args[0]); literal {
 		name = commandName(name)
 		index.calls[name] = append(index.calls[name], int(call.Args[0].Pos().Offset()))
 	}
@@ -12461,6 +12429,10 @@ func mappedScriptWords(c cmd, words []scriptArg) (mapped, bool) {
 			return mapped{}, false
 		}
 		w := c.words[arg.index+1]
+		if c.call.Name == "env" && i > 0 && c.call.Args[arg.index] == "" {
+			script.add(" ''", -1) // the command of env -S gets the empty argument
+			continue
+		}
 		if w.script == "" && (c.call.Name != "eval" || w.offset < 0) || arg.offset > len(w.script) {
 			return mapped{}, false
 		}
@@ -13120,12 +13092,6 @@ func wrapperRunsScript(name string, args []string) bool {
 }
 
 func unwrapOnce(name string, args []string) ([]string, bool) {
-	if name == "command" && commandIsLookup(args) {
-		return nil, false
-	}
-	if (name == "setsid" || name == "flock" || name == "chrt" || name == "strace" || addedWrapper(name)) && wrapperExitsWithoutCommand(name, args) {
-		return nil, false
-	}
 	if name == "parallel" {
 		start, ok := parallelCommandStart(args)
 		if !ok {
@@ -13139,6 +13105,31 @@ func unwrapOnce(name string, args []string) ([]string, bool) {
 		}
 		return target, true
 	}
+	i, ok := wrappedIndex(name, args)
+	if !ok {
+		return nil, false
+	}
+	return args[i:], true
+}
+
+// wrappedIndex is the index in args of the command wrapper name runs, false when it runs none.
+func wrappedIndex(name string, args []string) (int, bool) {
+	switch name {
+	case "command":
+		if commandIsLookup(args) {
+			return 0, false
+		}
+	case "sudo":
+		if sudoRunsNothing(args) {
+			return 0, false
+		}
+	case "parallel":
+		i, _ := parallelCommandStart(args)
+		return i, i < len(args)
+	}
+	if (name == "setsid" || name == "flock" || name == "chrt" || name == "strace" || addedWrapper(name)) && wrapperExitsWithoutCommand(name, args) {
+		return 0, false
+	}
 	i := wrapperStart(name, args)
 	if name == "timeout" && i < len(args) && args[i] != "--" {
 		i++
@@ -13147,10 +13138,27 @@ func unwrapOnce(name string, args []string) ([]string, bool) {
 		i = envCommandStart(args, i)
 	}
 	i = skipZshDashModifier(name, args, i)
-	if i >= len(args) {
-		return nil, false
+	return i, i < len(args)
+}
+
+// sudoRunsNothing — sudo -l печатает, что разрешено, sudo -e правит файлы: слово после ключей не программа.
+func sudoRunsNothing(args []string) bool {
+	for i := 0; i < len(args) && wrapperOptionWord("sudo", args[i]) && args[i] != "--"; i = optionNext("sudo", args, i) {
+		key, _, _ := strings.Cut(args[i], "=")
+		if key = wrapperLongOption("sudo", key); key == "--list" || key == "--edit" {
+			return true
+		}
+		for j := 1; j < len(args[i]) && args[i][0] == '-' && args[i][1] != '-'; j++ {
+			letter, takesValue := shortOptionAt("sudo", args[i], j)
+			if letter == "-l" || letter == "-e" {
+				return true
+			}
+			if takesValue {
+				break
+			}
+		}
 	}
-	return args[i:], true
+	return false
 }
 
 // envCommandStart пропускает присваивания env и -i или - перед ними: GNU env заканчивает
@@ -13351,7 +13359,6 @@ var (
 	valueOptionSet         map[string]map[string]bool
 	flagOptionSet          map[string]map[string]bool
 	optionalValueOptionSet map[string]map[string]bool
-	baselineValueOptionSet map[string]map[string]bool
 )
 
 func initShellTables() {
@@ -13360,7 +13367,6 @@ func initShellTables() {
 		valueOptionSet = buildValueOptions()
 		flagOptionSet = buildFlagOptions()
 		optionalValueOptionSet = buildOptionalValueOptions()
-		baselineValueOptionSet = buildBaselineValueOptions()
 	})
 }
 

@@ -255,7 +255,8 @@ func (u *run) habitForCall(c shellcmd.Call, cmd string) string {
 
 func (u *run) isAnchorHabit(c shellcmd.Call, low string) bool {
 	if c.Name == "sed" {
-		return sedInPlace(c.Args) && (regexp.MustCompile(`(^|\s)[0-9]+(?:,[0-9]+)?[acdi]?(\s|$)`).MatchString(low) || regexp.MustCompile(`(^|\s)'?/(?:[^ ]|\\/)+/\s*,\s*/`).MatchString(low))
+		_, inPlace := shellcmd.InPlaceFiles(c.Name, c.Args)
+		return inPlace && (regexp.MustCompile(`(^|\s)[0-9]+(?:,[0-9]+)?[acdi]?(\s|$)`).MatchString(low) || regexp.MustCompile(`(^|\s)'?/(?:[^ ]|\\/)+/\s*,\s*/`).MatchString(low))
 	}
 	return (c.Name == "python" || c.Name == "python3") && (strings.Contains(low, ".index(") || strings.Contains(low, ".find(")) && (strings.Contains(low, "read_text") || strings.Contains(low, "open(")) && strings.Contains(low, "[") && (strings.Contains(low, "write_text") || strings.Contains(low, ".write("))
 }
@@ -276,11 +277,8 @@ func transcriptSearchCall(c shellcmd.Call, args, lowCmd string, u *run) bool {
 
 // directEditCall — единое определение прямой правки для привычек и способов.
 func directEditCall(c shellcmd.Call) bool {
-	switch c.Name {
-	case "sed":
-		return sedInPlace(c.Args)
-	case "perl":
-		return perlInPlace(c.Args)
+	if _, inPlace := shellcmd.InPlaceFiles(c.Name, c.Args); inPlace {
+		return true
 	}
 	if !editInterpreter(c) {
 		return false
@@ -366,44 +364,6 @@ func editInterpreter(c shellcmd.Call) bool {
 func pythonExecutable(name string) bool {
 	name = strings.ToLower(name)
 	return name == "python" || regexp.MustCompile(`^python[0-9]+(?:\.[0-9]+)*$`).MatchString(name)
-}
-
-func sedInPlace(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
-			return true
-		}
-		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
-			continue
-		}
-		flags := a[1:]
-		if strings.HasPrefix(flags, "i") || strings.ContainsRune(flags, 'i') && strings.Trim(flags, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
-			return true
-		}
-	}
-	return false
-}
-
-func perlInPlace(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
-			continue
-		}
-		flags := a[1:]
-		if strings.ContainsRune(flags, 'i') && strings.Trim(flags, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
-			return true
-		}
-		if strings.HasPrefix(a, "-i.") || strings.HasPrefix(a, "-pi.") {
-			return true
-		}
-	}
-	return false
 }
 
 func jqNullInputReadsNothing(args []string) bool {

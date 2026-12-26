@@ -658,6 +658,9 @@ func TestRunAnalysisHelpers(t *testing.T) {
 	if got := u.attributeUtility("busy", "busy; echo x", "busy: invalid input", 2, 0); got.code != -1 {
 		t.Errorf("attribution after command chain = %+v", got)
 	}
+	if got := u.shellWay(shellcmd.Call{Name: "ruby", Args: []string{"-pi", "file"}, Raw: "ruby -pi file"}, ""); got != "perl -pi" {
+		t.Errorf("shell way of ruby -pi = %q", got)
+	}
 	if got := u.shellWay(shellcmd.Call{Name: "sed", Args: []string{"-i", "file"}, Raw: "sed -i file"}, ""); got != "sed -i" {
 		t.Errorf("shellWay = %q", got)
 	}
@@ -965,12 +968,12 @@ func TestSedPerlInPlaceFlagFromArgs(t *testing.T) {
 	if got := u.habitType("sed -n 1p '/-item/p' f"); got == "habit-anchor" {
 		t.Fatalf("sed script text containing -i classified as %q", got)
 	}
-	for _, cmd := range []string{"sed -i 's/a/b/' f", "sed -i.bak 's/a/b/' f", "sed --in-place=backup 's/a/b/' f", "sed -Ei 's/a/b/' f", "sed -ni 's/a/b/' f", "perl -pi -e 's/a/b/' f", "perl -i -pe 's/a/b/' f", "perl -pi.bak -e 's/a/b/' f", "perl -i.bak -pe 's/a/b/' f"} {
+	for _, cmd := range []string{"sed -i 's/a/b/' f", "sed -i.bak 's/a/b/' f", "sed --in-place=backup 's/a/b/' f", "sed -Ei 's/a/b/' f", "sed -ni 's/a/b/' f", "perl -pi -e 's/a/b/' f", "perl -i -pe 's/a/b/' f", "perl -pi.bak -e 's/a/b/' f", "perl -i.bak -pe 's/a/b/' f", "sed -Ei.bak 's/a/b/' f", "sed --in 's/a/b/' f", "ruby -pi -e '$_.upcase!' f"} {
 		if got := u.habitType(cmd); got != "habit-edit" || !u.hasDirectReplace(cmd) {
 			t.Errorf("%q: habit %q, direct ways %v", cmd, got, u.shellWays(cmd))
 		}
 	}
-	for _, cmd := range []string{"sed 's/-i/x/' f", "sed -n '/-item/p' f", "perl -ne '/-i/' f"} {
+	for _, cmd := range []string{"sed 's/-i/x/' f", "sed -n '/-item/p' f", "perl -ne '/-i/' f", "sed -es/i/x/ f", "sed -fi f", "perl -Ei f"} {
 		if got := u.habitType(cmd); got == "habit-edit" || u.hasDirectReplace(cmd) {
 			t.Errorf("%q misclassified as direct edit: habit %q, ways %v", cmd, got, u.shellWays(cmd))
 		}

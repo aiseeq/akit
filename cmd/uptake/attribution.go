@@ -982,13 +982,15 @@ func firstIndexAtOrAfter(indices []int, min int) int {
 }
 
 func shellCommandScriptWord(args []*syntax.Word, shellIndex int) (*syntax.Word, bool) {
-	for flagIndex := shellIndex + 1; flagIndex+1 < len(args); flagIndex++ {
-		flag := args[flagIndex].Lit()
-		if flag == "-c" || len(flag) > 2 && strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "--") && strings.Contains(flag[1:], "c") {
-			return args[flagIndex+1], true
-		}
+	values := make([]string, len(args))
+	for i, arg := range args {
+		values[i], _ = shellcmd.WordValue(arg)
 	}
-	return nil, false
+	source, index, _ := shellcmd.ShellScript(path.Base(values[shellIndex]), values[shellIndex+1:])
+	if source != shellcmd.ScriptText {
+		return nil, false
+	}
+	return args[shellIndex+1+index], true
 }
 
 func scriptWrapperVia(via []string, shellIndex int, hasCommandFlag bool) []string {

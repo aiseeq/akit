@@ -1,0 +1,120 @@
+package shellcmd
+
+import "strings"
+
+// FileWrite is a file a call writes.
+type FileWrite struct {
+	// Path is the literal value of the word, or its source text when it has an expansion.
+	Path  string
+	Tilde Tilde
+}
+
+// Writes returns the files c writes by its redirections, then those it edits in
+// place (InPlaceFiles). Files a program writes by its nature, as tee, cp or the
+// w command of sed do, are not among them, and neither is the target of <>.
+func (c Call) Writes() []FileWrite {
+	var writes []FileWrite
+	for i := range c.Redirs {
+		if redir := &c.Redirs[i]; redir.writesFile() {
+			writes = append(writes, FileWrite{Path: redir.Target, Tilde: redir.Tilde})
+		}
+	}
+	files, _ := InPlaceFiles(c.Name, c.Args)
+	for _, i := range files {
+		writes = append(writes, FileWrite{Path: c.Args[i], Tilde: c.ArgTilde(i)})
+	}
+	return writes
+}
+
+func (r *Redir) writesFile() bool {
+	if r.Op == ">&" {
+		// >&word is a file only for standard output and a word other than a descriptor (1, 1-) or -.
+		return (r.N == "" || r.N == "1") && strings.Trim(r.Target, "0123456789-") != ""
+	}
+	return strings.HasPrefix(r.Op, ">") || strings.HasPrefix(r.Op, "&>")
+}
+
+// inPlaceEditor tells how a program with the option -i reads its arguments.
+type inPlaceEditor struct {
+	values   string   // letters with a value: the rest of the word or the next word
+	attached string   // letters whose value, if any, is the rest of the word
+	program  string   // letters whose value is the program, else the first operand is it
+	long     []string // long options with a value, which sed lets one abbreviate
+	permuted bool     // options may follow operands
+}
+
+// : stands for the value of perl -d:MOD and ruby -W:CATEGORY.
+var inPlaceEditors = map[string]inPlaceEditor{
+	"sed":  {values: "efl", attached: "i", program: "ef", long: []string{"--expression", "--file", "--line-length"}, permuted: true},
+	"perl": {values: "eEI", attached: "iCDFMVmx:", program: "eE"},
+	"ruby": {values: "eCEIXr", attached: "iFTx:", program: "e", long: []string{
+		"--backtrace-limit", "--disable", "--dump", "--enable", "--encoding", "--external-encoding", "--internal-encoding", "--parser",
+	}},
+}
+
+// InPlaceFiles reports whether the options in args, the arguments of sed, perl
+// or ruby, ask to edit files in place, and the indexes in args of the files. In
+// sed -Ei and perl -pi.bak they do; in sed -es/i/x/ and perl -Ei the i belongs
+// to a program. For another name it returns nil and false.
+func InPlaceFiles(name string, args []string) (files []int, inPlace bool) {
+	editor, ok := inPlaceEditors[name]
+	if !ok {
+		return nil, false
+	}
+	program, ended := false, false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if ended || len(arg) < 2 || arg[0] != '-' {
+			files = append(files, i)
+			ended = ended || !editor.permuted
+			continue
+		}
+		if arg == "--" {
+			ended = true
+			continue
+		}
+		option := editor.read(arg)
+		inPlace = inPlace || option.inPlace
+		program = program || option.program
+		if option.takesNext {
+			i++
+		}
+	}
+	if !inPlace {
+		return nil, false
+	}
+	if !program {
+		files = files[min(1, len(files)):]
+	}
+	return files, true
+}
+
+type editorOption struct{ inPlace, program, takesNext bool }
+
+// read reads one word of options.
+func (e *inPlaceEditor) read(arg string) editorOption {
+	var option editorOption
+	if key, _, attached := strings.Cut(arg, "="); strings.HasPrefix(arg, "--") {
+		option.inPlace = e.permuted && strings.HasPrefix("--in-place", key)
+		for _, long := range e.long {
+			if strings.HasPrefix(long, key) {
+				option.takesNext = !attached
+				option.program = long == "--expression" || long == "--file"
+			}
+		}
+		return option
+	}
+	for j := 1; j < len(arg); j++ {
+		letter := arg[j : j+1]
+		option.inPlace = option.inPlace || letter == "i"
+		option.program = option.program || strings.Contains(e.program, letter)
+		if strings.Contains(e.values, letter) {
+			option.takesNext = j == len(arg)-1
+			break
+		}
+		if strings.Contains(e.attached, letter) {
+			break
+		}
+	}
+	return option
+}

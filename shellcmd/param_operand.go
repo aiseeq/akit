@@ -114,7 +114,7 @@ func declaredArrays(decl *syntax.DeclClause, indexed, assoc map[string]bool) (dy
 		case arg.Name != nil:
 			names = append(names, arg.Name.Value)
 		case arg.Value != nil:
-			word, literal := wordValue(arg.Value)
+			word, literal := WordValue(arg.Value)
 			dynamic = dynamic || !literal
 			if !strings.HasPrefix(word, "-") {
 				// A quoted name, such as "a" or "a=()", is a name all the same.
@@ -157,13 +157,13 @@ func calledArrays(call *syntax.CallExpr, indexed map[string]bool) (dynamic bool)
 	if len(call.Args) == 0 {
 		return false
 	}
-	name, literal := wordValue(call.Args[0])
+	name, literal := WordValue(call.Args[0])
 	switch {
 	case !literal || hiddenDeclarations[name]:
 		return true
 	case name == "builtin" || name == "command":
 		for _, arg := range call.Args[1:] {
-			word, literal := wordValue(arg)
+			word, literal := WordValue(arg)
 			if !literal || hiddenDeclarations[word] {
 				return true
 			}
@@ -188,12 +188,12 @@ func filledArray(command string, args []*syntax.Word) (array string, ok bool) {
 	}
 	for i := 0; i < len(args); i++ {
 		// -- takes no letter for an option and so ends them as any operand does.
-		word, _ := wordValue(args[i])
+		word, _ := WordValue(args[i])
 		if !strings.HasPrefix(word, "-") {
 			if command == "read" {
 				return "", false
 			}
-			return wordValue(args[i])
+			return WordValue(args[i])
 		}
 		for j := 1; j < len(word); j++ {
 			if !strings.ContainsRune(withArgument, rune(word[j])) {
@@ -205,7 +205,7 @@ func filledArray(command string, args []*syntax.Word) (array string, ok bool) {
 				if i == len(args) {
 					return "", false
 				}
-				value, _ = wordValue(args[i])
+				value, _ = WordValue(args[i])
 			}
 			if word[j] == 'a' {
 				return value, true

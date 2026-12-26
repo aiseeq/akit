@@ -142,7 +142,7 @@ func (w *callWalker) assign(assign *syntax.Assign) {
 	default:
 		value := assignValue(assign, w.src)
 		w.setValue(name, value)
-		if _, literal := wordValue(assign.Value); !literal && (strings.Contains(value, "(") || strings.Contains(value, "`")) {
+		if _, literal := WordValue(assign.Value); !literal && (strings.Contains(value, "(") || strings.Contains(value, "`")) {
 			if w.budget.printed == nil {
 				w.budget.printed = make(map[string]bool)
 			}
