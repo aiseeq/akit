@@ -166,6 +166,45 @@ func TestRushProjectRealRepositoryForms(t *testing.T) {
 	}
 }
 
+func TestRushProjectTreatsNonDirectoriesAsNotRepository(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "plain-file")
+	if err := os.WriteFile(file, []byte("plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{file, filepath.Join(file, "child")} {
+		if _, err := RushProject(target); !errors.Is(err, ErrNotRepository) {
+			t.Errorf("RushProject(%s) error = %v; want ErrNotRepository", target, err)
+		}
+	}
+}
+
+func TestSiblingWorktreeRootResolvesCandidateBehindParentSymlink(t *testing.T) {
+	base := t.TempDir()
+	physicalParent := filepath.Join(base, "physical")
+	if err := os.Mkdir(physicalParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(physicalParent, "main")
+	common := filepath.Join(base, "git-data", "repo.git")
+	if err := os.MkdirAll(filepath.Dir(common), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, main, "init", "-q", "--separate-git-dir", common)
+	fallback := filepath.Join(physicalParent, "linked")
+	git(t, main, "worktree", "add", "-q", "--orphan", "-b", "linked", fallback)
+	aliasParent := filepath.Join(base, "alias")
+	if err := os.Symlink(physicalParent, aliasParent); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := siblingWorktreeRoot(common, filepath.Join(aliasParent, "linked"))
+	if err != nil || !found || got != main {
+		t.Fatalf("siblingWorktreeRoot = %q, %v, %v; want %s, true, nil", got, found, err, main)
+	}
+}
+
 // Another program and a build of an earlier version lock <state>.lock with a plain flock: a change waits for them.
 func TestRushChangeWaitsForAnotherProgram(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rush.json")

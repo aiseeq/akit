@@ -31,16 +31,7 @@ func TestProjectPath(t *testing.T) {
 
 func TestMainWorktreeRepositories(t *testing.T) {
 	base := t.TempDir()
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
+	run := func(dir string, args ...string) string { return runGitTest(t, dir, args...) }
 	// want is the main checkout, folder the answer of MainWorktreePath where there is none and failure tells why.
 	check := func(dir, want, folder string, failure error) {
 		t.Helper()

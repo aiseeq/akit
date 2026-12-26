@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -246,71 +246,14 @@ func RushCommonDir(dir string) (string, error) {
 type repository struct{ tree, gitDir, common string }
 
 func rushRepository(dir string) (repository, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return repository{}, fmt.Errorf("resolve directory %s: %w", dir, err)
-	}
-	abs, err = filepath.EvalSymlinks(abs)
-	if err != nil {
-		return repository{}, fmt.Errorf("resolve directory %s: %w", abs, err)
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return repository{}, fmt.Errorf("stat directory %s: %w", abs, err)
-	}
-	if !info.IsDir() {
-		return repository{}, fmt.Errorf("%s: %w", abs, ErrNotRepository)
-	}
-	for current := abs; ; current = filepath.Dir(current) {
-		marker := filepath.Join(current, ".git")
-		_, err := os.Lstat(marker)
-		if err == nil {
-			empty, err := emptyDir(marker)
-			if err != nil {
-				return repository{}, fmt.Errorf("git metadata %s: %w", marker, err)
-			}
-			if !empty {
-				gitDir, common, err := readGitDirs(marker)
-				if err != nil {
-					return repository{}, fmt.Errorf("git metadata %s: %w", marker, err)
-				}
-				return repository{tree: current, gitDir: gitDir, common: common}, nil
-			}
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return repository{}, fmt.Errorf("inspect git marker %s: %w", marker, err)
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			break
-		}
-	}
-	return repository{}, fmt.Errorf("%s: %w", abs, ErrNotRepository)
-}
-
-// emptyDir reports whether path is a directory with nothing in it. Git takes an empty .git for no repository and looks
-// further up; a sandbox leaves such a directory in a shared temporary directory while it runs.
-func emptyDir(path string) (bool, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false, fmt.Errorf("stat marker: %w", err)
-	}
-	if !info.IsDir() {
-		return false, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false, fmt.Errorf("open marker: %w", err)
-	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	if errors.Is(err, io.EOF) {
-		return true, nil
+	found, err := gitroot.Read(dir)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, syscall.ENOTDIR) {
+		return repository{}, fmt.Errorf("%s: %w", dir, ErrNotRepository)
 	}
 	if err != nil {
-		return false, fmt.Errorf("read marker: %w", err)
+		return repository{}, fmt.Errorf("git metadata %s: %w", dir, err)
 	}
-	return false, nil
+	return repository{tree: found.Root, gitDir: found.GitDir, common: found.CommonDir}, nil
 }
 
 func canonicalCommonDir(path string) (string, error) {
@@ -321,104 +264,10 @@ func canonicalCommonDir(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve common dir %s: %w", path, err)
 	}
-	if err := validGitDir(resolved); err != nil {
+	if err := gitroot.CheckGitDir(resolved); err != nil {
 		return "", fmt.Errorf("invalid common dir %s: %w", resolved, err)
 	}
 	return filepath.Clean(resolved), nil
-}
-
-func readGitDirs(marker string) (gitDir, common string, err error) {
-	info, err := os.Stat(marker)
-	if err != nil {
-		return "", "", fmt.Errorf("stat marker: %w", err)
-	}
-	gitDir = marker
-	if !info.IsDir() {
-		data, err := os.ReadFile(marker)
-		if err != nil {
-			return "", "", fmt.Errorf("read marker: %w", err)
-		}
-		line := strings.TrimSpace(string(data))
-		if !strings.HasPrefix(line, "gitdir:") {
-			return "", "", errors.New("invalid .git file")
-		}
-		gitDir = strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-		if gitDir == "" {
-			return "", "", errors.New("empty gitdir")
-		}
-		if !filepath.IsAbs(gitDir) {
-			gitDir = filepath.Join(filepath.Dir(marker), gitDir)
-		}
-	}
-	gitDir, err = filepath.EvalSymlinks(filepath.Clean(gitDir))
-	if err != nil {
-		return "", "", fmt.Errorf("resolve gitdir: %w", err)
-	}
-	if err := validGitDir(gitDir); err != nil {
-		return "", "", fmt.Errorf("invalid gitdir: %w", err)
-	}
-	common = gitDir
-	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
-	if err == nil {
-		common = strings.TrimSpace(string(data))
-		if common == "" {
-			return "", "", errors.New("empty commondir")
-		}
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(gitDir, common)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", "", fmt.Errorf("read commondir: %w", err)
-	}
-	common, err = filepath.EvalSymlinks(filepath.Clean(common))
-	if err != nil {
-		return "", "", fmt.Errorf("resolve commondir: %w", err)
-	}
-	if err := validGitCommonDir(common); err != nil {
-		return "", "", fmt.Errorf("invalid commondir: %w", err)
-	}
-	return gitDir, filepath.Clean(common), nil
-}
-
-func validGitDir(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("stat: %w", err)
-	}
-	if !info.IsDir() {
-		return errors.New("not a directory")
-	}
-	head, err := os.ReadFile(filepath.Join(path, "HEAD"))
-	if err != nil {
-		return fmt.Errorf("read HEAD: %w", err)
-	}
-	line := strings.TrimSpace(string(head))
-	if strings.HasPrefix(line, "ref: refs/") {
-		return nil
-	}
-	if len(line) != 40 && len(line) != 64 {
-		return errors.New("invalid HEAD")
-	}
-	if _, err := hex.DecodeString(line); err != nil {
-		return fmt.Errorf("invalid detached HEAD: %w", err)
-	}
-	return nil
-}
-
-func validGitCommonDir(path string) error {
-	if err := validGitDir(path); err != nil {
-		return err
-	}
-	for _, name := range []string{"objects", "refs"} {
-		info, err := os.Stat(filepath.Join(path, name))
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", name, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a directory", name)
-		}
-	}
-	return nil
 }
 
 // primaryRoot is the main checkout of the repository, read without running git: a rush is looked up by every program
@@ -477,12 +326,11 @@ func primaryRoot(common, fallback string) (string, error) {
 // common/worktrees, while the primary checkout's .git file points back to the
 // common directory. Check sibling checkout markers without invoking git.
 func siblingWorktreeRoot(common, fallback string) (string, bool, error) {
-	fallbackMarker := filepath.Join(fallback, ".git")
-	fallbackGitDir, _, err := readGitDirs(fallbackMarker)
+	fallbackRepo, err := gitroot.Read(fallback)
 	if err != nil {
-		return "", false, fmt.Errorf("git metadata %s: %w", fallbackMarker, err)
+		return "", false, fmt.Errorf("git metadata %s: %w", fallback, err)
 	}
-	if fallbackGitDir == common {
+	if fallbackRepo.GitDir == common {
 		return filepath.Clean(fallback), true, nil
 	}
 	if _, err := os.Stat(filepath.Join(common, "worktrees")); errors.Is(err, os.ErrNotExist) {
@@ -506,17 +354,21 @@ func siblingWorktreeRoot(common, fallback string) (string, bool, error) {
 		} else if err != nil {
 			return "", false, fmt.Errorf("inspect git marker %s: %w", marker, err)
 		}
-		candidateGitDir, candidateCommon, err := readGitDirs(marker)
+		candidateRepo, err := gitroot.Read(candidate)
 		if err != nil {
 			return "", false, fmt.Errorf("git metadata %s: %w", marker, err)
 		}
-		if candidateCommon != common || candidateGitDir != common {
+		resolvedCandidate, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve worktree candidate %s: %w", candidate, err)
+		}
+		if candidateRepo.Root != resolvedCandidate || candidateRepo.CommonDir != common || candidateRepo.GitDir != common {
 			continue
 		}
 		if match != "" {
 			return "", false, fmt.Errorf("multiple primary worktree candidates for %s", common)
 		}
-		match = candidate
+		match = resolvedCandidate
 	}
 	if match == "" {
 		return "", false, nil

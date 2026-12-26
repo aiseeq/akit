@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 // The full check of done is not repeated for code that has already passed one: done accepts any green graft gate, of a
@@ -172,6 +174,11 @@ func ticketPath(path string) bool {
 
 func gitOutput(root string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+	cleanEnv, err := gitroot.CleanLocalEnv(os.Environ())
+	if err != nil {
+		return "", fmt.Errorf("read Git local environment names: %w", err)
+	}
+	cmd.Env = cleanEnv
 	cmd.Stdin = stdin
 	out, err := cmd.Output()
 	if err != nil {

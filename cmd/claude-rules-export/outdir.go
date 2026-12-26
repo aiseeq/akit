@@ -9,21 +9,22 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 // The export clears OUT_DIR only when git can bring every file back: a folder that already holds something must be
 // the root of its own repository with nothing changed, untracked or ignored in it. Only tracked files are removed,
 // then folders left empty; .git is not touched, and nothing new is written over an existing path.
 
-// gitOutput runs git in dir. A hook or a caller may pass on GIT_DIR, GIT_INDEX_FILE and the like, which would make
-// git answer about another repository, so no such variable reaches it.
+// gitOutput runs git in dir without environment variables that bind it to another repository.
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"--no-optional-locks", "-C", dir}, args...)...)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			cmd.Env = append(cmd.Env, v)
-		}
+	cleanEnv, err := gitroot.CleanLocalEnv(os.Environ())
+	if err != nil {
+		return "", fmt.Errorf("read Git local environment names: %w", err)
 	}
+	cmd.Env = cleanEnv
 	out, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(exit.Stderr)))
