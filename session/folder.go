@@ -31,11 +31,14 @@ func ProjectFolder(cwd string) string {
 	return b.String()
 }
 
+// numberDigits is the length of a ScratchpadNumber.
+const numberDigits = 12
+
 // ScratchpadNumber is the name Claude Code gives the temporary folder of the session id: claude-<uid>/s/<number>.
 // The ID cannot be told from it.
 func ScratchpadNumber(id string) string {
 	sum := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("%012d", binary.BigEndian.Uint64(sum[:8])%1_000_000_000_000)
+	return fmt.Sprintf("%0*d", numberDigits, binary.BigEndian.Uint64(sum[:8])%1e12)
 }
 
 // Scratchpad is what a path in the temporary directory of Claude Code tells of the session whose folder it is in:
@@ -59,7 +62,7 @@ func ParseScratchpad(path string) (Scratchpad, bool) {
 		}
 		folder, name := parts[i+1], parts[i+2]
 		switch {
-		case folder == "s" && len(name) == 12 && digits(name):
+		case folder == "s" && len(name) == numberDigits && digits(name):
 			return Scratchpad{Number: name}, true
 		case strings.HasPrefix(folder, "-") && isID(name):
 			return Scratchpad{ID: strings.ToLower(name), Project: folder}, true
