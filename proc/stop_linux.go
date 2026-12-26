@@ -572,38 +572,6 @@ func killTree(tree processTree, failures *stopFailures) StopResult {
 	return result
 }
 
-// captureDescendants adds the not yet tracked descendants of tracked
-// processes. Only an unreadable process list is returned as an error; a failure
-// for a single process is collected and the scan goes on.
-func captureDescendants(root string, tree processTree, failures *stopFailures) error {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return fmt.Errorf("read process list %s: %w", root, err)
-	}
-	stats := map[int]Stat{}
-	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 1 {
-			continue
-		}
-		s, err := ReadStat(root, pid)
-		if err == nil {
-			stats[pid] = s
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for pid, s := range stats {
-			added, err := captureProcess(root, tree, stats, pid, s)
-			if err != nil {
-				failures.add(pid, err)
-			}
-			changed = added || changed
-		}
-	}
-	return nil
-}
-
 // captureProcess tracks pid if it is a child of a tracked process. An error is
 // a failure for this process alone; the caller collects it and goes on.
 func captureProcess(root string, tree processTree, stats map[int]Stat, pid int, s Stat) (bool, error) {
@@ -625,7 +593,7 @@ func captureProcess(root string, tree processTree, stats map[int]Stat, pid int, 
 	if err != nil {
 		return false, fmt.Errorf("pidfd_open: %w", pidfdOpenError(err))
 	}
-	current, err := ReadStat(root, pid)
+	current, err := readTreeStat(root, pid)
 	if err != nil {
 		_ = unix.Close(fd)
 		if Gone(err) {
