@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -981,6 +982,14 @@ func TestStoredRewrittenShorterBrief(t *testing.T) {
 
 // longDialog — 4000 ответов и реплика на каждый седьмой, запись каждые две минуты с начала дня октября, несколько МиБ.
 func longDialog(day int) []string {
+	build, _ := longDialogs.LoadOrStore(day, sync.OnceValue(func() []string { return buildLongDialog(day) }))
+	return build.(func() []string)()
+}
+
+// longDialogs — диалоги longDialog по дню: собрать один дороже, чем проверить по нему случай.
+var longDialogs sync.Map
+
+func buildLongDialog(day int) []string {
 	var ls []string
 	at := time.Date(2026, 10, day, 0, 0, 0, 0, time.UTC)
 	stamp := func() string { at = at.Add(2 * time.Minute); return at.Format(time.RFC3339) }
@@ -993,7 +1002,7 @@ func longDialog(day int) []string {
 			ls = append(ls, agent(stamp(), strings.Repeat("длинный ответ ", 100_000)))
 		}
 	}
-	return ls
+	return slices.Clip(ls) // append к общему срезу его не меняет
 }
 
 // Длинный транскрипт: поиск места по времени и чтение блоками raw дают то же, что файл.
