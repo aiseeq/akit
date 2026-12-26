@@ -310,13 +310,9 @@ func cacheTooFresh(info os.FileInfo, written int64) bool {
 // lastChangeStamp is the one reader of the last change, so a ticket shows the same one from the cache and from its file.
 func lastChangeStamp(body string) string {
 	last := ""
-	for line := range strings.SplitSeq(journalSection(body), "\n") {
-		if !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		stamp, _ := journalHead(line)
-		if _, err := time.Parse(journalStampLayout, stamp); err == nil { //nolint:error-masking // Malformed journal lines are ignored.
-			last = stamp
+	for _, record := range taskstate.JournalRecords(body) {
+		if _, err := time.Parse(journalStampLayout, record.Stamp); err == nil { //nolint:error-masking // Malformed journal lines are ignored.
+			last = record.Stamp
 		}
 	}
 	return last

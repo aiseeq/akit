@@ -4495,13 +4495,9 @@ func guardClosedTransition(t task, o options, errout io.Writer) (int, bool) {
 }
 
 func lastClosingJournalLine(body string) string {
-	entries := journalLines(body)
-	for i := len(entries) - 1; i >= 0; i-- {
-		line := journalRecordHeader(entries[i])
-		fields := strings.Fields(line)
-		if len(fields) > 3 && (fields[3] == "готово" || fields[3] == "отклонён") {
-			return line
-		}
+	record, ok := taskstate.LastClosingRecord(body, "")
+	if ok {
+		return record.Line
 	}
 	return ""
 }
@@ -5624,26 +5620,10 @@ func waitHasUnresolvedCandidate(value string, refs []string) bool {
 // journalStampLayout is the time of a journal record; stamps written by it compare as text.
 const journalStampLayout = "2006-01-02 15:04"
 
-// journalHead reads the time and the status of a journal record without splitting its text, which may be long.
-func journalHead(line string) (stamp, status string) {
-	var head [4]string // the dash, the date, the clock and the status
-	n := 0
-	for field := range strings.FieldsSeq(line) {
-		head[n] = field
-		if n++; n == len(head) {
-			break
-		}
-	}
-	return head[1] + " " + head[2], head[3]
-}
-
 // waitAndCloseStamps are the latest records of a wait and of a close, empty when there is none.
 func waitAndCloseStamps(body string) (waited, closed string) {
-	for line := range strings.SplitSeq(journalSection(body), "\n") {
-		if !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		stamp, status := journalHead(line)
+	for _, record := range taskstate.JournalRecords(body) {
+		stamp, status := record.Stamp, record.Status
 		var latest *string
 		switch status {
 		case "ждёт":

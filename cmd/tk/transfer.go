@@ -17,16 +17,7 @@ import (
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
-type transferRecord struct {
-	At     string   `json:"at"`
-	Slug   string   `json:"slug"`
-	Stem   string   `json:"stem"`
-	Back   string   `json:"back"`
-	Key    string   `json:"key"`
-	URL    string   `json:"url"`
-	Blocks []string `json:"blocks,omitempty"`
-	By     string   `json:"by"` // who transferred; empty in records written before the field
-}
+type transferRecord = taskstate.TransferRecord
 
 type transferResult struct {
 	Key  string `json:"key"`
@@ -227,23 +218,12 @@ func hasControl(s string) bool {
 
 func readTransferLedger(dir string) ([]transferRecord, error) {
 	path := filepath.Join(dir, ".transferred.jsonl")
-	content, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	rows, bad, err := taskstate.ReadTransferLedger(path)
 	if err != nil {
 		return nil, fmt.Errorf("read transfer ledger: %w", err)
 	}
-	var rows []transferRecord
-	for line := range strings.SplitSeq(strings.TrimSuffix(string(content), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		var row transferRecord
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("invalid transfer ledger %s: %w", path, err)
-		}
-		rows = append(rows, row)
+	if len(bad) != 0 {
+		return nil, fmt.Errorf("invalid transfer ledger %s at line %d: %w", path, bad[0].Number, bad[0].Err)
 	}
 	return rows, nil
 }
