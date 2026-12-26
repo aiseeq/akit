@@ -46,7 +46,7 @@ type Tasks struct {
 
 // NewTasks initializes a tracker for a process started at since.
 func NewTasks(since time.Time) *Tasks {
-	return &Tasks{Version: 2, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]uint64{}}
+	return &Tasks{Version: 1, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]uint64{}}
 }
 
 // UnmarshalJSON rejects invalid or incompatible saved state.
@@ -56,7 +56,7 @@ func (s *Tasks) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return fmt.Errorf("decode tasks snapshot: %w", err)
 	}
-	if st.Version != 2 || st.Calls == nil || st.Items == nil || st.Closed == nil {
+	if st.Version != 1 || st.Calls == nil || st.Items == nil || st.Closed == nil {
 		return errors.New("invalid tasks snapshot")
 	}
 	for id, seq := range st.Closed {
@@ -96,7 +96,7 @@ type taskBlock struct {
 
 // FeedLine consumes one complete JSON transcript record, including queue operations.
 func (s *Tasks) FeedLine(line []byte) error {
-	if s.Version != 2 || s.Calls == nil || s.Items == nil || s.Closed == nil {
+	if s.Version != 1 || s.Calls == nil || s.Items == nil || s.Closed == nil {
 		return errors.New("uninitialized tasks tracker")
 	}
 	if !bytes.Contains(line, []byte(`"tool_use"`)) && !bytes.Contains(line, []byte(`"tool_result"`)) && !bytes.Contains(line, []byte("task-notification")) {

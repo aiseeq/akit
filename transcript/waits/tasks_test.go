@@ -97,7 +97,7 @@ func TestTasksLifecycle(t *testing.T) {
 		}
 	}
 	var bad Tasks
-	for _, raw := range []string{`{}`, `{"version":2,"calls":null,"items":{},"closed":{}}`, `{"version":2,"calls":{},"items":{"x":{}},"closed":{}}`, `null`, `{`} {
+	for _, raw := range []string{`{}`, `{"version":1,"calls":null,"items":{},"closed":{}}`, `{"version":1,"calls":{},"items":{"x":{}},"closed":{}}`, `null`, `{`} {
 		if json.Unmarshal([]byte(raw), &bad) == nil {
 			t.Errorf("accepted %s", raw)
 		}
