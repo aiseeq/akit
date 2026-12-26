@@ -8,7 +8,7 @@ import (
 )
 
 func TestProbeAlternateWithoutLiteral(t *testing.T) {
-	cond, params, err := grepCondition("kk|needle")
+	cond, params, err := grepCondition("kk|needle", true)
 	if err != nil {
 		t.Fatal(err)
 	}

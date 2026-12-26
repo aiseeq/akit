@@ -874,9 +874,10 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	conds := []string{"file_id IN {files:Array(UInt64)}", "kind IN {kinds:Array(String)}", "role IN {roles:Array(String)}"}
 	// a row past ev_lines of the files row is not confirmed: a load still running or stopped before its files row
 	// writes it; the listing ends where the files row says, and nothing is read from disk
-	w.params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
+	evLines := d.snapshotLineParams(ids, true)
+	w.params["ev_lines"] = chUints(evLines)
 	conds = append(conds, "line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))")
-	filter, err := eventFilter(opts, w.params)
+	filter, err := eventFilter(opts, w.params, manyEvents(opts, evLines))
 	if err != nil {
 		return w, err
 	}
@@ -1000,8 +1001,23 @@ func rawPasses(inDB []stored) [][]uint64 {
 	return passes
 }
 
+// manyEvents tells that the files with these lines may have so many events in the window that their hay takes longer to
+// read than the dictionary of its index.
+func manyEvents(opts options, evLines []uint64) bool {
+	var lines uint64
+	for _, n := range evLines {
+		lines += n
+	}
+	until := opts.until
+	if until.IsZero() {
+		until = time.Now()
+	}
+	return lines > 1_000_000 && until.Sub(opts.since) > 5*24*time.Hour
+}
+
 // eventFilter is the conditions of --since, --until and --grep over the events table; their parameters go to params.
-func eventFilter(opts options, params map[string]string) ([]string, error) {
+// many is what manyEvents tells of the files.
+func eventFilter(opts options, params map[string]string, many bool) ([]string, error) {
 	var conds []string
 	if !opts.since.IsZero() {
 		// ts holds milliseconds: an event at the same millisecond as since but before it in finer time is out
@@ -1017,7 +1033,7 @@ func eventFilter(opts options, params map[string]string) ([]string, error) {
 		conds = append(conds, "ts <= {until:DateTime64(3, 'UTC')}")
 	}
 	if opts.grep != "" {
-		cond, grepParams, err := grepCondition(opts.grep)
+		cond, grepParams, err := grepCondition(opts.grep, many)
 		if err != nil {
 			return nil, err
 		}
@@ -1187,7 +1203,7 @@ func (d *dbPath) rawSummaryQuery(inDB []stored) (chQuery, error) {
 	params := map[string]string{"files": chUints(ids), "ev_lines": chUints(evLines),
 		"kinds": chStrings(slices.Sorted(maps.Keys(kindSet))), "role_names": chStrings(names),
 		"visible": strconv.FormatUint(uint64(roleBits(d.opts.roles)), 10)}
-	filter, err := eventFilter(d.opts, params)
+	filter, err := eventFilter(d.opts, params, manyEvents(d.opts, evLines))
 	if err != nil {
 		return chQuery{}, err
 	}
@@ -1455,32 +1471,17 @@ const spaceClass = `[\t\n\v\f\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{
 
 type eventTextStart struct{ at, flat int }
 
-// listsLast tells that the event query gives the last --max events alone, without their texts, and a count tells how
-// many there are: --raw over months matches the lines of millions of events to show a hundred.
+// listsLast tells that the event query gives the last --max events alone, without their texts, and how many there are: a
+// search over months matches millions of events to show a hundred.
 func (d *dbPath) listsLast() bool {
-	return d.opts.raw != "" && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage && d.opts.context == 0
-}
-
-// countUnlisted counts the matched events that the event query left out.
-func (d *dbPath) countUnlisted(ids []uint64, kinds []string, listed int) (int, error) {
-	rows, err := d.selectEvents("events-count", func(w where) chQuery {
-		return chQuery{SQL: "SELECT count() FROM events WHERE " + w.sql, Params: w.params, Settings: w.settings, Table: w.table}
-	}, ids, kinds)
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) != 1 {
-		return 0, fmt.Errorf("events-count: got %d rows, want one", len(rows))
-	}
-	p := fields{row: rows[0]}
-	return max(0, p.int(0)-listed), p.err
+	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage && d.opts.context == 0
 }
 
 func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored) ([]sortedHit, error) {
 	width := d.opts.width
 	var grep string
 	if d.opts.context > 0 {
-		_, params, err := grepCondition(d.opts.grep)
+		_, params, err := grepCondition(d.opts.grep, false)
 		if err != nil {
 			return nil, fmt.Errorf("context grep: %w", err)
 		}
@@ -1498,11 +1499,6 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 	rows, err := selectRows("events", d.eventQuery(width, grep), ids, kinds)
 	if err != nil {
 		return nil, err
-	}
-	if d.listsLast() && !d.opts.json && len(rows) >= d.opts.max {
-		if d.unlisted, err = d.countUnlisted(ids, kinds, len(rows)); err != nil {
-			return nil, err
-		}
 	}
 	hits, starts, err := d.parseEventRows(rows, byID)
 	if err != nil {
@@ -1560,6 +1556,7 @@ func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 		}
 		order := ""
 		if d.listsLast() {
+			matchExpr = ", count() OVER ()"
 			w.params["last"] = strconv.Itoa(d.opts.max)
 			order = " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES"
 		}
@@ -1601,7 +1598,7 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 	hits := make([]sortedHit, 0, len(rows))
 	var starts []eventTextStart
 	wantFields := 11
-	if d.opts.context > 0 {
+	if d.opts.context > 0 || d.listsLast() {
 		wantFields++
 	}
 	for _, row := range rows {
@@ -1622,6 +1619,12 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 		h.ev.Subtype = row[6]
 		if d.opts.context > 0 {
 			h.matched = row[11] == "1"
+		}
+		if d.listsLast() {
+			d.unlisted = max(0, p.int(11)-len(rows))
+			if p.err != nil {
+				return nil, nil, fmt.Errorf("events: %w", p.err)
+			}
 		}
 		if flat > 0 {
 			starts = append(starts, eventTextStart{at: len(hits), flat: flat})

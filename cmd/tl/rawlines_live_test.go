@@ -5,10 +5,13 @@ import (
 	"cmp"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +129,67 @@ func TestLiveLineTokens(t *testing.T) {
 		if row != want {
 			t.Fatalf("%q:\n got %s\nwant %s", lines[i], row, want)
 		}
+	}
+}
+
+// TestLiveGrepOverTheIndex: over a table with the text index on hay a condition of --grep gives the events that Go's
+// regexp gives, whether it asks the dictionary of the index or reads hay.
+func TestLiveGrepOverTheIndex(t *testing.T) {
+	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
+		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
+	}
+	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	db := fmt.Sprintf("tl_grep_%d", os.Getpid())
+	liveQuery(t, base, "CREATE DATABASE "+db)
+	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE "+db+" SYNC") })
+	liveQuery(t, base, "CREATE TABLE "+db+".events (file_id UInt64, line UInt32, seq UInt64, who LowCardinality(String), text String, "+
+		"hay String MATERIALIZED lowerUTF8(concat(who, ' ', text)), INDEX hay_ng hay TYPE text(tokenizer = ngrams(3))) ENGINE = MergeTree ORDER BY (file_id, line)")
+	rnd := rand.New(rand.NewPCG(8, 9))
+	parts := []string{" ", " ", "Б", "в", "Не", "x", "X", "%", "_", `\`, "'", "id", "ID", "tk", "error", "Маска", "İ", "ı", "ſ", "\u212A", "σ", "Σ", "é", "🙂", "\n", "\t", "7", "100%_", "-"}
+	piece := func(most int) string {
+		var b strings.Builder
+		for range rnd.IntN(most + 1) {
+			b.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		return b.String()
+	}
+	var whos, texts []string
+	for range 4000 {
+		whos = append(whos, []string{"", "", "Bash", "x"}[rnd.IntN(4)])
+		texts = append(texts, piece(1+rnd.IntN(8)))
+	}
+	rows := fmt.Sprintf("SELECT 1, i + 1, 0, %s[i + 1], %s[i + 1] FROM (SELECT number AS i FROM numbers(%d))", chStrings(whos), chStrings(texts), len(texts))
+	liveQuery(t, base, "INSERT INTO "+db+".events (file_id, line, seq, who, text) "+rows)
+	patterns := []string{"x", "б", "%", "_", `\\`, "'", "не", "id", " %", " x", "x ", "tk", "100%_", "маска", "error", "x|не", "id.*error", "ſ", "k", "İ", "i", "😀"}
+	for range 60 {
+		patterns = append(patterns, regexp.QuoteMeta(piece(3)))
+	}
+	found := 0
+	for _, pattern := range patterns {
+		re := regexp.MustCompile("(?i)" + pattern)
+		var want []string
+		for i, text := range texts {
+			if re.MatchString(whos[i] + " " + text) {
+				want = append(want, strconv.Itoa(i+1))
+			}
+		}
+		found += len(want)
+		for _, many := range []bool{true, false} {
+			cond, params, err := grepCondition(pattern, many)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := url.Values{"database": {db}}
+			for name, value := range params {
+				q.Set("param_"+name, value)
+			}
+			got := liveQuery(t, base+"/?"+q.Encode(), "SELECT arrayStringConcat(arraySort(x -> toUInt32(x), groupArray(toString(line))), ' ') FROM events WHERE "+cond)
+			if got = strings.TrimSuffix(got, "\n"); got != strings.Join(want, " ") {
+				t.Errorf("%q, many %t: %s\n got %.300s\nwant %.300s", pattern, many, cond, got, strings.Join(want, " "))
+			}
+		}
+	}
+	if found < 1000 {
+		t.Errorf("the test proves little: %d events found", found)
 	}
 }

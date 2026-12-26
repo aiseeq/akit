@@ -377,7 +377,7 @@ func worktimeKeyFile(t *testing.T, dir string, n int) (matches int32) {
 		if err != nil {
 			t.Fatalf("key %q: %v", key, err)
 		}
-		cond, params, err := grepCondition(worktimePattern(key))
+		cond, params, err := grepCondition(worktimePattern(key), true)
 		if err != nil {
 			t.Fatal(err)
 		}

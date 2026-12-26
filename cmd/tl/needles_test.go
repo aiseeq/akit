@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -265,23 +266,35 @@ func TestRawSearchesLoseNothing(t *testing.T) {
 	}
 }
 
-// TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass as well.
+// TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass as well. A
+// condition without match, of a pattern that is a text, holds just where the pattern matches.
 func TestGrepPrefilterLosesNothing(t *testing.T) {
 	g := patternGen{rand.New(rand.NewPCG(5, 6))}
-	matched, rejected, rare := 0, 0, 0
+	matched, rejected, rare, exact := 0, 0, 0, 0
 	const patterns = 4000
-	for range patterns {
+	for n := range patterns {
 		pattern := g.pattern(4)
+		if n%4 == 0 { // a piece of a text that the pattern matches, as it is
+			text := []rune(g.lines(pattern, 1)[0])
+			from := g.IntN(len(text) + 1)
+			pattern = regexp.QuoteMeta(string(text[from:min(len(text), from+1+g.IntN(6))]))
+		}
 		re := regexp.MustCompile("(?i)" + pattern)
-		cond, params, err := grepCondition(pattern)
+		cond, params, err := grepCondition(pattern, n%8 < 4)
 		if err != nil {
 			t.Fatal(err)
 		}
 		passes := serverPrefilter(t, cond, func(name string) string { return params[name] })
 		for _, text := range g.lines(pattern, 8) {
+			text = " " + text // of an event without who
 			match, pass := re.MatchString(text), passes(lowerUTF8(text))
 			if match && !pass {
 				t.Fatalf("lost: pattern %q, text %q, %s %q", pattern, text, cond, params)
+			}
+			if !strings.Contains(cond, "match(") {
+				if exact++; pass && !match {
+					t.Fatalf("added: pattern %q, text %q, %s %q", pattern, text, cond, params)
+				}
 			}
 			if !pass {
 				rejected++
@@ -294,33 +307,52 @@ func TestGrepPrefilterLosesNothing(t *testing.T) {
 			}
 		}
 	}
-	if matched < 2*patterns || rejected < patterns/2 || rare < patterns/10 {
-		t.Errorf("the test proves little: %d texts matched, %d of them with a rare form, %d rejected", matched, rare, rejected)
+	if matched < 2*patterns || rejected < patterns/2 || rare < patterns/10 || exact < patterns {
+		t.Errorf("the test proves little: %d texts matched, %d of them with a rare form, %d rejected, %d without match", matched, rare, rejected, exact)
 	}
 }
 
 // TestGrepConditionPrefersTheIndex: a condition reads hay only where the index answers nothing, and asks nothing twice.
 func TestGrepConditionPrefersTheIndex(t *testing.T) {
-	const has, like = "hasAllTokens(hay, {hay0_%d:Array(String)})", "hay LIKE {hay0_%d:String}"
+	const (
+		has   = "hasAllTokens(hay, {hay0_%d:Array(String)})"
+		match = " AND match(concat(who, ' ', text), {grep:String})"
+	)
+	short := func(choice int) string { return fmt.Sprintf(hayTokensSQL, fmt.Sprintf("hay0_%d", choice)) }
+	alone := " OR " + fmt.Sprintf(hayShortSQL, "hay0_0") + ")"
 	for pattern, want := range map[string][]string{
-		`build failed`:     {"(" + has + ")", "bui uil ild"},
-		`error.*:`:         {"(" + has + ")", "err rro ror"},
-		`ab|error`:         {"(" + like + " OR " + like + ")", ""},
-		`x-(ab|abc|error)`: {"(" + has + " OR " + has + ")", "x-a -ab"},
-		`(Астра|вода).*(мера|цена)`:   {"(" + has + " OR " + has + ")", "мер ера"},
-		`paper.*tale-supper|zebra.*x`: {"(" + has + " OR " + has + ")", "tal upp"}, // of two equal longest pieces the text with more trigrams
+		`build failed`:     {"(" + has + ") AND (hay LIKE {like:String})", "bui uil ild"},
+		`Err`:              {"(" + has + ")", "err"},
+		`Er`:               {"(" + short(0) + ")", ""},
+		` r`:               {"(" + short(0) + alone, ""},
+		`r`:                {"(" + short(0) + alone, ""},
+		`ſecret`:           {"(" + has + ")" + match, "ecr cre ret"},
+		`\x{FFFD}`:         {match[len(" AND "):], ""}, // a rune that also stands for bytes that are none
+		`İ`:                {match[len(" AND "):], ""},
+		`bid`:              {"(" + has + ")", "bid"},
+		`hobbi`:            {"(" + has + ")" + match, "hob bbi"}, // hay has İ as i and a mark
+		`ab.*x`:            {"(" + short(0) + ")" + match, ""},
+		`ab.*error`:        {"(" + has + ")" + match, "err ror"},
+		`a.*b`:             {"(hay LIKE {hay0_0:String})" + match, ""},
+		`error.*:`:         {"(" + has + ")" + match, "err rro ror"},
+		`ab|error`:         {"(" + short(0) + " OR " + strings.Replace(has, "%d", "1", 1) + ")" + match, ""},
+		`x-(ab|abc|error)`: {"(" + has + " OR " + has + ")" + match, "x-a -ab"},
+		`(Астра|вода).*(мера|цена)`:   {"(" + has + " OR " + has + ")" + match, "мер ера"},
+		`paper.*tale-supper|zebra.*x`: {"(" + has + " OR " + has + ")" + match, "tal upp"}, // of two equal longest pieces the text with more trigrams
 	} {
-		cond, params, err := grepCondition(pattern)
+		cond, params, err := grepCondition(pattern, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := strings.Count(want[0], "%d")
-		args := make([]any, n)
-		for i := range args {
-			args[i] = i
+		whole := want[0]
+		for i := range 2 {
+			whole = strings.Replace(whole, "%d", strconv.Itoa(i), 1)
 		}
-		if got := fmt.Sprintf(want[0], args...) + " AND match(concat(who, ' ', text), {grep:String})"; cond != got {
-			t.Errorf("%q: %s, want %s", pattern, cond, got)
+		if cond != whole {
+			t.Errorf("%q: %s, want %s", pattern, cond, whole)
+		}
+		if few, _, _ := grepCondition(pattern, false); strings.Contains(few, "mergeTreeTextIndex") || strings.Contains(cond, "mergeTreeTextIndex") && !strings.Contains(few, "hay LIKE {hay0_") {
+			t.Errorf("%q over few events: %s", pattern, few)
 		}
 		tokens := chArray(params["hay0_0"])
 		for token := range strings.FieldsSeq(want[1]) {
@@ -387,5 +419,26 @@ func TestLiveRawCondition(t *testing.T) {
 	}
 	if matched < 1000 {
 		t.Errorf("the test proves little: %d lines matched", matched)
+	}
+}
+
+// TestManyEvents: the dictionary of the index on hay is asked for a wide search alone.
+func TestManyEvents(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		lines        []uint64
+		since, until time.Time
+		want         bool
+	}{
+		{[]uint64{900_000, 200_000}, now.AddDate(0, 0, -30), time.Time{}, true},
+		{[]uint64{900_000, 200_000}, time.Time{}, time.Time{}, true},
+		{[]uint64{900_000, 200_000}, now.AddDate(0, 0, -2), time.Time{}, false},
+		{[]uint64{900_000, 200_000}, now.AddDate(0, 0, -30), now.AddDate(0, 0, -28), false},
+		{[]uint64{900_000}, now.AddDate(0, 0, -30), time.Time{}, false},
+		{nil, time.Time{}, time.Time{}, false},
+	} {
+		if got := manyEvents(options{since: tc.since, until: tc.until}, tc.lines); got != tc.want {
+			t.Errorf("%v from %v to %v: %t", tc.lines, tc.since, tc.until, got)
+		}
 	}
 }

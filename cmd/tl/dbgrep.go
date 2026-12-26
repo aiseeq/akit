@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"regexp/syntax"
 	"slices"
@@ -14,45 +15,94 @@ import (
 // grepCondition is --grep over the events table: match (RE2, the syntax and case folding of Go's regexp) over
 // who + ' ' + text as written decides, (?-s) turns off the server's default of a
 // dot matching a newline, which Go's regexp does not. Before it, a prefilter over hay — lowerUTF8 of the same
-// string — keeps the rows that hold the texts every match has (hayPrefilter): where every choice of a group has
-// a piece of three or more characters, its trigrams in the ngram index of hay, which the server answers from the
-// index alone; LIKE, which reads hay, only where the index answers no group.
-func grepCondition(pattern string) (string, map[string]string, error) {
+// string — keeps the rows that hold the texts every match has (hayPrefilter), by the ngram index of hay alone: its
+// trigrams tell of a text of three or more characters, and its dictionary which of them hold a shorter one. The
+// dictionary is that of all events: LIKE, which reads hay, takes its place where there are not many to read, and for a
+// single character of a pattern. A pattern that is a text is decided without match: by the index up
+// to three characters, else by LIKE, as hay is smaller to read than text.
+func grepCondition(pattern string, many bool) (string, map[string]string, error) {
 	parsed, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 	if err != nil {
 		return "", nil, fmt.Errorf("--grep: %w", err)
 	}
 	params := map[string]string{"grep": chString("(?-s)(?i)" + pattern)}
 	groups := hayPrefilter(needles.Required(parsed, hayLength))
-	unindexed := func(group []hayChoice) bool {
-		return slices.ContainsFunc(group, func(c hayChoice) bool { return len(c.trigrams) == 0 })
-	}
-	indexed := slices.ContainsFunc(groups, func(group []hayChoice) bool { return !unindexed(group) })
-	if indexed {
-		groups = slices.DeleteFunc(groups, unindexed)
+	literal := grepLiteral(parsed)
+	if literal == "" || len(groups) != 1 || len(groups[0]) != 1 || groups[0][0].longest != literal {
+		literal, groups = "", hayIndexed(groups)
 	}
 	var conds []string
 	for i, group := range groups {
 		var choices []string
 		for j, choice := range group {
 			name := fmt.Sprintf("hay%d_%d", i, j)
-			if indexed {
+			switch {
+			case len(choice.trigrams) > 0:
 				params[name] = chStrings(choice.trigrams)
 				choices = append(choices, fmt.Sprintf("hasAllTokens(hay, {%s:Array(String)})", name))
-				continue
+			case many && (choice.length > 1 || literal != ""):
+				params[name] = chString(choice.longest)
+				choices = append(choices, fmt.Sprintf(hayTokensSQL, name))
+				if choice.length == 1 || strings.Contains(choice.longest, " ") {
+					choices = append(choices, fmt.Sprintf(hayShortSQL, name))
+				}
+			default:
+				params[name] = chString(choice.like)
+				choices = append(choices, fmt.Sprintf("hay LIKE {%s:String}", name))
 			}
-			params[name] = chString(choice.like)
-			choices = append(choices, fmt.Sprintf("hay LIKE {%s:String}", name))
 		}
 		conds = append(conds, "("+strings.Join(choices, " OR ")+")")
 	}
-	conds = append(conds, "match(concat(who, ' ', text), {grep:String})")
+	switch {
+	case literal == "":
+		conds = append(conds, "match(concat(who, ' ', text), {grep:String})")
+	case utf8.RuneCountInString(literal) > 3:
+		params["like"] = chString("%" + likeEscape(literal) + "%")
+		conds = append(conds, "(hay LIKE {like:String})")
+	}
 	return strings.Join(conds, " AND "), params, nil
 }
 
-// hayChoice is one text over hay: its LIKE pattern and the trigrams of its pieces of three or more characters.
+// hayTokensSQL holds for a hay of three characters or more with a text of one or two: some token of it holds the text.
+// A shorter hay is a space and at most one character; hayShortSQL finds the text there.
+const hayTokensSQL = "hasAnyTokens(hay, (SELECT groupUniqArray(token) FROM mergeTreeTextIndex(currentDatabase(), events, hay_ng) WHERE position(token, {%s:String}) > 0))"
+
+const hayShortSQL = "(file_id, line, seq) IN (SELECT file_id, line, seq FROM events PREWHERE length(who) + length(text) < 5 WHERE position(hay, {%s:String}) > 0)"
+
+// grepLiteral is the text in lower case that the pattern is, in any case and nothing else, when hay has it just where the
+// pattern matches; else it is empty. A text that part of İ may be is no such one: hay has İ as i and U+0307.
+func grepLiteral(re *syntax.Regexp) string {
+	if re.Op != syntax.OpLiteral || re.Flags&syntax.FoldCase == 0 {
+		return ""
+	}
+	text := string(re.Rune)
+	pieces := hayPieces(text)
+	if len(pieces) != 1 || utf8.RuneCountInString(pieces[0]) != len(re.Rune) || strings.HasSuffix(pieces[0], "i") || strings.ContainsRune(pieces[0], 0x307) {
+		return ""
+	}
+	return pieces[0]
+}
+
+// hayIndexed leaves the groups worth asking: all that trigrams answer, else the one with the longest texts.
+func hayIndexed(groups [][]hayChoice) [][]hayChoice {
+	shortest := func(group []hayChoice) int {
+		return slices.MinFunc(group, func(a, b hayChoice) int { return cmp.Compare(a.length, b.length) }).length
+	}
+	if slices.ContainsFunc(groups, func(group []hayChoice) bool { return shortest(group) > 2 }) {
+		return slices.DeleteFunc(groups, func(group []hayChoice) bool { return shortest(group) <= 2 })
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	return [][]hayChoice{slices.MaxFunc(groups, func(a, b []hayChoice) int { return cmp.Compare(shortest(a), shortest(b)) })}
+}
+
+// hayChoice is one text over hay: its LIKE pattern, its longest piece with the length in characters, and the trigrams of
+// its pieces of three or more characters.
 type hayChoice struct {
 	like     string
+	longest  string
+	length   int
 	trigrams []string
 }
 
@@ -70,6 +120,11 @@ func hayPrefilter(texts [][]string) [][]hayChoice {
 		var choices []hayChoice
 		for _, p := range pieces {
 			choice := hayChoice{like: hayLike(p), trigrams: trigrams(p)}
+			for _, piece := range p {
+				if n := utf8.RuneCountInString(piece); n > choice.length {
+					choice.longest, choice.length = piece, n
+				}
+			}
 			wider := func(other []string) bool { return piecesWithin(other, p) && !piecesWithin(p, other) }
 			// a choice that holds only where another one does adds nothing
 			if !slices.ContainsFunc(pieces, wider) && !slices.ContainsFunc(choices, func(c hayChoice) bool { return c.like == choice.like }) {

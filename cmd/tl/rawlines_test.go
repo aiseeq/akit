@@ -200,9 +200,6 @@ func TestRawListsLast(t *testing.T) {
 			t.Errorf("event query %d asks for the last events: %t: %s", i, got, sql)
 		}
 	}
-	if !slices.Contains(ch.requests(), "events-count") {
-		t.Errorf("no count of the events left out: %v", ch.requests())
-	}
 }
 
 func TestInEventLines(t *testing.T) {

@@ -421,7 +421,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				row(u.file.id, u.legacy, u.model, u.reply, u.request, u.Input, u.Output, u.CacheRead, u.CacheWrite, u.Write5m, u.Write1h, u.Fast, u.Geo, u.at, u.line)
 			}
 		}
-	case "events", "events-count", "context-matches", "events-context-events":
+	case "events", "context-matches", "events-context-events":
 		matchedFiles := map[uint64]bool{}
 		var times []time.Time // of the matched events, for the query that gives the last ones or their count
 		for _, f := range s.files {
@@ -430,10 +430,6 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					times = append(times, e.ev.Time)
 				}
 			}
-		}
-		if name == "events-count" {
-			row(len(times))
-			break
 		}
 		var last time.Time
 		if strings.Contains(sql, " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES ") {
@@ -487,6 +483,9 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						matched = "1"
 					}
 					values = append(values, matched)
+				}
+				if strings.Contains(sql, ", count() OVER () FROM events") {
+					values = append(values, len(times))
 				}
 				row(values...)
 			}
@@ -996,8 +995,10 @@ func lowerUTF8(s string) string {
 	return b.String()
 }
 
-// hayChoiceSQL is one choice of a prefilter group over hay: a LIKE or the trigrams of the ngram index.
-const hayChoiceSQL = `(?:hay LIKE \{(\w+):String\}|hasAllTokens\(hay, \{(\w+):Array\(String\)\}\))`
+// hayChoiceSQL is one choice of a prefilter group over hay: a LIKE, the trigrams of the ngram index, the tokens of its
+// dictionary that hold a shorter text, or a hay too short for a token.
+var hayChoiceSQL = `(?:hay LIKE \{(\w+):String\}|hasAllTokens\(hay, \{(\w+):Array\(String\)\}\)|` +
+	strings.ReplaceAll(regexp.QuoteMeta(hayTokensSQL), "%s", `(\w+)`) + `|` + strings.ReplaceAll(regexp.QuoteMeta(hayShortSQL), "%s", `(\w+)`) + `)`
 
 var (
 	hayChoiceRe = regexp.MustCompile(hayChoiceSQL)
@@ -1044,6 +1045,18 @@ func serverPrefilter(t *testing.T, sql string, param func(string) string) func(h
 		for _, m := range hayChoiceRe.FindAllStringSubmatch(g, -1) {
 			if m[1] != "" {
 				parsed[i] = append(parsed[i], likeRegexp(tsvUnescape(param(m[1]))).MatchString)
+				continue
+			}
+			if m[3] != "" {
+				text := tsvUnescape(param(m[3]))
+				parsed[i] = append(parsed[i], func(hay string) bool {
+					return slices.ContainsFunc(trigrams([]string{hay}), func(token string) bool { return strings.Contains(token, text) })
+				})
+				continue
+			}
+			if m[4] != "" {
+				text := tsvUnescape(param(m[4]))
+				parsed[i] = append(parsed[i], func(hay string) bool { return utf8.RuneCountInString(hay) < 3 && strings.Contains(hay, text) })
 				continue
 			}
 			tokens := chArray(param(m[2]))
@@ -1277,7 +1290,7 @@ func TestRawSummarySQL(t *testing.T) {
 		"FROM events WHERE file_id IN {files:Array(UInt64)} AND kind IN {kinds:Array(String)} AND " +
 		"(file_id, line) IN (SELECT file_id, arrayJoin(lines) FROM raw_lines) AND " +
 		"line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0)) AND ts >= {since:DateTime64(3, 'UTC')} AND " +
-		"ts <= {until:DateTime64(3, 'UTC')} AND (hasAllTokens(hay, {hay0_0:Array(String)})) AND match(concat(who, ' ', text), {grep:String}) " +
+		"ts <= {until:DateTime64(3, 'UTC')} AND (hasAllTokens(hay, {hay0_0:Array(String)})) AND (hay LIKE {like:String}) " +
 		"GROUP BY file_id, line HAVING roles != 0 AND bitAnd(roles, {visible:UInt16}) = 0)"
 	if q.SQL != want {
 		t.Errorf("raw summary SQL:\n got %s\nwant %s", q.SQL, want)
@@ -1838,7 +1851,7 @@ func TestDBStartOfTextAtTheWidth(t *testing.T) {
 			}
 			ch := newFakeCH(t, paths, unloaded)
 			e.serve(t, ch)
-			args := []string{paths[0], "--grep", marker, "--role", "agent", "--width", strconv.Itoa(width)}
+			args := []string{paths[0], "--grep", marker, "--role", "agent", "--width", strconv.Itoa(width), "--max", "0"}
 			code, out, stderr := runTL(t, e, args...)
 			if code != 0 || !strings.Contains(out, maskedShort(text, width)) {
 				t.Fatalf("listing = (%d,%q,%q)", code, out, stderr)
@@ -1913,8 +1926,8 @@ func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("db answer code=%d err=%v: %s", code, err, stderr.String())
 	}
-	want := "данные актуальны на " + through.Local().Format("15:04:05")
-	if !strings.Contains(stderr.String(), want) {
+	want := "данные актуальны на "
+	if !strings.Contains(stderr.String(), want) || !strings.Contains(stderr.String(), through.Local().Format("15:04:05\n")) { // with the date past midnight
 		t.Fatalf("freshness line %q missing from %q", want, stderr.String())
 	}
 	if !strings.Contains(out.String(), "sub") {
@@ -2128,7 +2141,7 @@ func TestDBWideListingUsesAWholeLimitAtLeastAsWideAsItsCut(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, unloaded)
 	e.serve(t, ch)
-	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "33000"}
+	args := []string{paths[0], "--grep", marker, "--role", "user", "--width", "33000", "--max", "0"}
 	code, out, stderr := runTL(t, e, args...)
 	wantWhole := strconv.Itoa(max(wholeText, textCut(33000)))
 	if code != 0 || !strings.Contains(out, maskedShort(text, 33000)) {
@@ -2192,7 +2205,7 @@ func TestDBCutsByStoredFlatLen(t *testing.T) {
 	ch := newFakeCH(t, paths, unloaded)
 	e.serve(t, ch)
 	for _, width := range []string{"60", "80", "200"} {
-		args := []string{paths[0], "--grep", marker, "--role", "user", "--width", width}
+		args := []string{paths[0], "--grep", marker, "--role", "user", "--width", width, "--max", "0"}
 		w, _ := strconv.Atoi(width)
 		code, out, stderr := runTL(t, e, args...)
 		if code != 0 || !strings.Contains(out, maskedShort(text, w)) || !strings.Contains(out, "…(+") {
@@ -2642,7 +2655,7 @@ func TestLiveEventText(t *testing.T) {
 func TestLiveGrepCondition(t *testing.T) {
 	c := liveDB(t)
 	for _, c2 := range grepCases {
-		cond, params, err := grepCondition(c2.pattern)
+		cond, params, err := grepCondition(c2.pattern, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2673,7 +2686,7 @@ func TestGrepTrigramsMatchTheIndexOnHay(t *testing.T) {
 	if !strings.Contains(string(ddl), "INDEX hay_ng hay TYPE text(tokenizer = ngrams(3))") {
 		t.Error("cmd/tlfeed/ddl.go has no ngrams(3) text index on events.hay; grepCondition's trigrams need it")
 	}
-	cond, params, err := grepCondition("Wfor|мЕра")
+	cond, params, err := grepCondition("Wfor|мЕра", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2686,8 +2699,8 @@ func TestGrepTrigramsMatchTheIndexOnHay(t *testing.T) {
 	if got := chArray(params["hay0_1"]); !slices.Equal(got, []string{"мер", "ера"}) {
 		t.Errorf("trigrams of мЕра %q", got)
 	}
-	// a choice too short for a trigram keeps its group on LIKE
-	if cond, _, _ := grepCondition("wfor|ab"); !strings.Contains(cond, "hay LIKE {hay0_0:String} OR hay LIKE {hay0_1:String}") {
+	// a choice too short for a trigram takes the trigrams that hold it from the dictionary of the index
+	if cond, _, _ := grepCondition("wfor|ab", true); !strings.HasPrefix(cond, "("+fmt.Sprintf(hayTokensSQL, "hay0_0")+" OR hasAllTokens(hay, {hay0_1:Array(String)})) AND match(") {
 		t.Errorf("short choice: %q", cond)
 	}
 }
@@ -2707,7 +2720,7 @@ func TestFakeGrepCondition(t *testing.T) {
 	ch := &fakeCH{t: t}
 	f := &chFile{id: 1, kind: "claude"}
 	for _, c2 := range grepCases {
-		cond, params, err := grepCondition(c2.pattern)
+		cond, params, err := grepCondition(c2.pattern, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2725,7 +2738,7 @@ func TestFakeGrepCondition(t *testing.T) {
 
 func TestFakeGrepFoldedAlternateKeepsUnfoldableBranch(t *testing.T) {
 	const pattern = "ſ|s"
-	cond, params, err := grepCondition(pattern)
+	cond, params, err := grepCondition(pattern, true)
 	if err != nil {
 		t.Fatal(err)
 	}

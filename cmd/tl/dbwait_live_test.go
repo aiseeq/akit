@@ -25,7 +25,10 @@ import (
 // liveQuery sends q to the live server and gives its answer.
 func liveQuery(t *testing.T, base, q string) string {
 	t.Helper()
-	resp, err := http.Post(base+"/", "text/plain", strings.NewReader(q))
+	if !strings.Contains(base, "?") { // else it has the parameters of q
+		base += "/"
+	}
+	resp, err := http.Post(base, "text/plain", strings.NewReader(q))
 	if err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}

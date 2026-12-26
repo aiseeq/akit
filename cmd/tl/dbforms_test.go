@@ -71,16 +71,16 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 	for _, tc := range []struct {
 		key      string
 		trigrams []string // of the one literal the index answers
-		like     string   // of a literal too short for the index
+		short    string   // a literal too short for them, looked up in the dictionary
 	}{
 		{"TL_BACKEND", []string{"tl_", "l_b", "_ba", "bac", "end"}, ""},
 		{"100%", []string{"100", "00%"}, ""},
 		{"foo\"bar", []string{"foo", "oo\"", "o\"b", "\"ba", "bar"}, ""},
-		{"%_", nil, `%\%\_%`},
+		{"%_", nil, "%_"},
 		{"İ", nil, ""},
 		{"(?-i:FOO)", []string{"foo"}, ""},
 	} {
-		cond, params, err := grepCondition(worktimePattern(tc.key))
+		cond, params, err := grepCondition(worktimePattern(tc.key), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,11 +91,11 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 		if got := chArray(params["hay0_0"]); strings.Contains(cond, "hasAllTokens") != (tc.trigrams != nil) || tc.trigrams != nil && !slices.Equal(got, tc.trigrams) {
 			t.Errorf("%q: trigrams %q, want %q: %s", tc.key, got, tc.trigrams, cond)
 		}
-		if strings.Contains(cond, "hay LIKE") != (tc.like != "") || tc.like != "" && tsvUnescape(params["hay0_0"]) != tc.like {
-			t.Errorf("%q: LIKE %q, want %q: %s", tc.key, params["hay0_0"], tc.like, cond)
+		if strings.Contains(cond, "hasAnyTokens") != (tc.short != "") || tc.short != "" && tsvUnescape(params["hay0_0"]) != tc.short {
+			t.Errorf("%q: looked up %q, want %q: %s", tc.key, params["hay0_0"], tc.short, cond)
 		}
 	}
-	if _, _, err := grepCondition(worktimePattern("(")); err == nil {
+	if _, _, err := grepCondition(worktimePattern("("), true); err == nil {
 		t.Error("a key that is no regexp went to the server")
 	}
 }

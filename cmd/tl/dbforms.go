@@ -272,10 +272,11 @@ func (d *dbPath) worktimeQuery(ids []uint64, keys bool) (chQuery, error) {
 	}
 	params := map[string]string{"files": chUints(ids), "roles": chStrings(names)}
 	cond := "file_id IN {files:Array(UInt64)} AND role IN {roles:Array(String)}"
-	params["ev_lines"] = chUints(d.snapshotLineParams(ids, true))
+	evLines := d.snapshotLineParams(ids, true)
+	params["ev_lines"] = chUints(evLines)
 	cond += " AND line <= transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}, toUInt64(0))"
 	if keys {
-		keyCond, keyParams, err := grepCondition(worktimePattern(d.opts.grep))
+		keyCond, keyParams, err := grepCondition(worktimePattern(d.opts.grep), manyEvents(d.opts, evLines))
 		if err != nil {
 			return chQuery{}, err
 		}

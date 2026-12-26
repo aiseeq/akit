@@ -307,7 +307,7 @@ func (d *dbPath) readEventLines(files []*dbFile, long bool) ([][]string, error) 
 		var err error
 		opts := d.opts
 		opts.grep = ""
-		if window, err = eventFilter(opts, params); err != nil {
+		if window, err = eventFilter(opts, params, false); err != nil {
 			return nil, err
 		}
 		hold = partsOf(d.opts.since, d.opts.until)

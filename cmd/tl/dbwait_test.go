@@ -692,8 +692,8 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 			if got := strings.Count(stderr.String(), plainID+": догружается, учтено строк "); got != 1 {
 				t.Fatalf("dirty file notice count=%d stderr=%q", got, stderr.String())
 			}
-			wantFresh := "данные актуальны на " + through.Local().Format("15:04:05")
-			if !strings.Contains(stderr.String(), wantFresh) {
+			at := through.Local().Format("15:04:05\n") // with the date past midnight
+			if !strings.Contains(stderr.String(), "данные актуальны на ") || !strings.Contains(stderr.String(), at) {
 				t.Fatalf("freshness did not use db_through %v: %q", through, stderr.String())
 			}
 		})
