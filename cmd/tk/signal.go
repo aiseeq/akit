@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,8 +58,12 @@ func ofClass(slug, class string) bool {
 	return ok
 }
 
-// signalTicket is the ticket of the class that is open, else the one created last; nil — the class has none.
+// signalTicket is the ticket of the class that is open, else the one created last; nil — the class has none. The time of
+// a ticket is known to the minute, and in one minute CLASS-10 comes after CLASS-2 and CLASS.
 func signalTicket(tasks []task, class string) *task {
+	before := func(a, b *task) bool {
+		return cmp.Or(a.created.Compare(b.created), cmp.Compare(len(a.slug), len(b.slug)), strings.Compare(a.slug, b.slug)) < 0
+	}
 	var last *task
 	for i := range tasks {
 		t := &tasks[i]
@@ -66,7 +72,7 @@ func signalTicket(tasks []task, class string) *task {
 		}
 		if last != nil {
 			lastOpen, open := !taskstate.ClosedStatus(last.status), !taskstate.ClosedStatus(t.status)
-			if lastOpen != open && lastOpen || lastOpen == open && t.created.Before(last.created) {
+			if lastOpen != open && lastOpen || lastOpen == open && before(t, last) {
 				continue
 			}
 		}
@@ -126,8 +132,12 @@ func printSignal(out, errout io.Writer, outcome string, t *task) int {
 	return 0
 }
 
-// signalOpen is answerSignal before the draft of a new ticket is checked: a class with an open one needs no check.
+// signalOpen is answerSignal before the draft of a new ticket is checked: a class with an open one needs no check. A
+// command other than tk signal is never answered.
 func signalOpen(dir string, o *options, out, errout io.Writer) (answered bool, code int) {
+	if o.signal == "" {
+		return false, 0
+	}
 	release, err := lockTasks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		if o.text != "" {
@@ -145,7 +155,8 @@ func signalOpen(dir string, o *options, out, errout io.Writer) (answered bool, c
 func fileTracked(path string) (bool, error) {
 	dir, name := filepath.Split(path)
 	cmd := exec.Command("git", "-C", dir, "ls-files", "--", ":(literal)"+name)
-	cmd.Env = append(os.Environ(), "LC_ALL=C") // its message is read below
+	// a hook of git names its own repository in GIT_DIR and the like; the message is read below
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") }), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return len(out) > 0, nil

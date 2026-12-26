@@ -1388,10 +1388,8 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if code := validateNewBlockTargets(root, main, o, errout); code != 0 {
 		return code
 	}
-	if o.signal != "" {
-		if answered, code := signalOpen(dir, &o, out, errout); answered {
-			return code
-		}
+	if answered, code := signalOpen(dir, &o, out, errout); answered {
+		return code
 	}
 	if err := prepareTaskDirectory(root, main); err != nil {
 		return fail(errout, err)
@@ -1400,7 +1398,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if body, _, err := newTicketBody(o, time.Now()); err == nil {
 		warnUnwrittenFields(o.text, errout, body)
 	}
-	return createWithDraftCheck(dir, main, o, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
+	return createWithDraftCheck(dir, main, o, out, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
 }
 
 func createProject(root, main string, o options, errout io.Writer) (string, error) {

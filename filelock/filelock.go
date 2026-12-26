@@ -42,7 +42,8 @@ var sysFlock = syscall.Flock // tests see the calls and fail them
 
 // Lock opens the file at path, making it with mode 0600 where it is missing, and waits for its lock until ctx is over;
 // the error is then that of ctx. The folder of the file has to be there. The locked file is the one at path: when
-// another process has removed or replaced it during the wait, Lock starts again with the new one.
+// another process has removed or replaced it during the wait, Lock starts again with the new one — after the old one is
+// free: the wait itself is for the file opened first.
 func Lock(ctx context.Context, path string, mode Mode) (*os.File, error) {
 	return lockPath(path, os.O_CREATE, func(f *os.File) error { return LockFile(ctx, f, mode) })
 }

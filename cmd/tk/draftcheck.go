@@ -820,7 +820,7 @@ func holdSignals() (context.Context, context.CancelFunc) {
 
 // createWithDraftCheck checks the draft of tk new between the cheap refusals and the locked write of create, which tells
 // whether the ticket is there: it is when only its links have failed.
-func createWithDraftCheck(dir, main string, o options, errout io.Writer, create func(options) (bool, int)) int {
+func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, create func(options) (bool, int)) int {
 	judge := draftJudgeFor(dir, errout)
 	// Without a session, as from a timer, nobody reads a refusal: tk start checks such a ticket.
 	if judge == nil || session() == "" || time.Now().Before(judge.since) {
@@ -860,28 +860,22 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 		return code
 	}
 	removeOldDrafts(d.file, errout)
-	if code := refuseTakenNameLocked(dir, o.id, errout); code != 0 {
+	// The class of a signal may have got its ticket since the first look.
+	if answered, code := signalOpen(dir, &o, out, errout); answered {
+		return code
+	}
+	if code := refuseTakenNameLocked(dir, o, errout); code != 0 {
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
 	}
 	fmt.Fprintf(errout, "tk: черновик на время проверки — %s; %s\n", d.file, judge.deadline())
 	answer := judge.consult(ctx, d, o.cmd, errout)
 	if answer.returned() {
-		// Another run with the same text could have removed the named file meanwhile.
-		if err := d.save(); err != nil {
-			fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
+		// Or during the check: no draft is needed then.
+		if answered, code := signalOpen(dir, &o, out, errout); answered {
+			return code
 		}
-		fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
-		fmt.Fprintf(errout, "tk: поправь %s и повтори tk new %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, d.slug)
-		printDisagreement(errout)
-		lines := slices.Concat(answer.lines(false), answer.lines(true))
-		path, err := keepRemarks(d, lines)
-		if err != nil {
-			fmt.Fprintf(errout, "tk: замечания не записаны в файл: %v\n", err)
-			path = "выше"
-		}
-		printRefusalRemarks(lines, path, errout)
-		return exitDraft
+		return returnDraft(d, o, answer, errout)
 	}
 	printRemarks(answer, errout)
 	o.draftNote = answer.note(d)
@@ -889,13 +883,39 @@ func createWithDraftCheck(dir, main string, o options, errout io.Writer, create 
 	return code
 }
 
-func refuseTakenNameLocked(dir, id string, errout io.Writer) int {
+// returnDraft leaves the draft and the remarks to its author.
+func returnDraft(d draft, o options, answer draftAnswer, errout io.Writer) int {
+	// Another run with the same text could have removed the named file meanwhile.
+	if err := d.save(); err != nil {
+		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
+	}
+	again := "new " + d.slug
+	if o.signal != "" {
+		again = "signal " + o.signal
+	}
+	fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
+	fmt.Fprintf(errout, "tk: поправь %s и повтори tk %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, again)
+	printDisagreement(errout)
+	lines := slices.Concat(answer.lines(false), answer.lines(true))
+	path, err := keepRemarks(d, lines)
+	if err != nil {
+		fmt.Fprintf(errout, "tk: замечания не записаны в файл: %v\n", err)
+		path = "выше"
+	}
+	printRefusalRemarks(lines, path, errout)
+	return exitDraft
+}
+
+func refuseTakenNameLocked(dir string, o options, errout io.Writer) int {
+	if o.signal != "" {
+		return 0 // create finds a free name, or the ticket for the note
+	}
 	release, err := lockForCommand(dir, "new")
 	if err != nil {
 		return fail(errout, err)
 	}
 	defer release()
-	return refuseTakenName(dir, id, errout)
+	return refuseTakenName(dir, o.id, errout)
 }
 
 // printRemarks shows the remarks of a check that has let the work go.

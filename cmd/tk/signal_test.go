@@ -97,6 +97,8 @@ func TestSignal(t *testing.T) {
 func TestSignalLeavesATrackedTicketAlone(t *testing.T) {
 	root, dir := testRunMainRoot(t)
 	gitTest(t, root, "init", "-q")
+	other := t.TempDir()
+	gitTest(t, other, "init", "-q")
 	path := writeRunMainTask(t, dir, "20260101-1000-MED-red-1231.md", "# Red\n\nСтатус: в работе\n\n## Приёмка\n- check\n\n## Журнал\n")
 	if got := signalLine(t, "red", "--note", "сбой"); got != "noted red-1231 "+path {
 		t.Fatalf("a file git does not know: %q", got)
@@ -105,10 +107,14 @@ func TestSignalLeavesATrackedTicketAlone(t *testing.T) {
 	gitTest(t, root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "tickets")
 	text := filepath.Join(t.TempDir(), "text.md")
 	writeTestFile(t, text, "## Что сделать\nПочинить.\n\n## Приёмка\n- Да.\n")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git")) // as in a hook of git
 	for _, args := range [][]string{{"red", "--note", "сбой"}, {"red", "--note", "сбой", "--text", text}} {
 		if got := signalLine(t, args...); got != "tracked red-1231 "+path {
 			t.Errorf("%q: %q", args, got)
 		}
+	}
+	if err := os.Unsetenv("GIT_DIR"); err != nil {
+		t.Fatal(err)
 	}
 	if status := gitTest(t, root, "status", "--porcelain"); status != "" {
 		t.Errorf("the tree has changed: %s", status)
@@ -134,6 +140,69 @@ func TestSignalUsage(t *testing.T) {
 	} {
 		if code, out, errout := runTK(t, append([]string{"signal"}, args...)...); code != exitUsage || out != "" || errout == "" {
 			t.Errorf("tk signal %q: code %d, stdout %q, stderr %q", args, code, out, errout)
+		}
+	}
+}
+
+// While the draft of one alarm is checked, another alarm makes the ticket: the first goes there as a note, whatever the
+// answer on its draft is.
+func TestSignalWhileTheDraftIsChecked(t *testing.T) {
+	for name, answer := range map[string]string{"publish": publishAnswer, "returned": fixAnswer} {
+		t.Run(name, func(t *testing.T) {
+			w := newDraftWorld(t)
+			w.answer(answer)
+			w.hook("printf '# Red\\n\\nСтатус: открыт\\n\\n## Приёмка\\n- check\\n\\n## Журнал\\n' >\"$HOME/git/tasks/store-name/20260101-1000-MED-red.md\"\n")
+			w.run(0, "signal", "red", "--note", "second alarm", "--text", w.text("repair"))
+			if !strings.HasPrefix(w.out, "noted red ") {
+				t.Errorf("stdout %q", w.out)
+			}
+			w.wantIn(w.ticket("red"), "second alarm")
+		})
+	}
+}
+
+// A rival makes the ticket after the first look at the folder and before the draft is handed over: a note, not "already exists".
+func TestSignalJustBeforeTheDraftIsChecked(t *testing.T) {
+	w := newDraftWorld(t)
+	calls := 0
+	session = func() string { // read once the first look is over; newDraftWorld puts it back
+		calls++
+		if calls == 1 {
+			if names := ticketNames(t, w.store); names != "" {
+				t.Fatalf("too early: %s", names)
+			}
+			w.write(filepath.Join(w.store, "20260101-1000-MED-red.md"), "# Red\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n")
+		}
+		return "author"
+	}
+	w.run(0, "signal", "red", "--note", "second alarm", "--by", "watcher", "--text", w.text("repair"))
+	if !strings.HasPrefix(w.out, "noted red ") {
+		t.Errorf("stdout %q", w.out)
+	}
+	w.wantIn(w.ticket("red"), "second alarm")
+	w.wantCalls(0)
+}
+
+func TestSignalReturnedDraftNamesTheCommand(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.run(exitDraft, "signal", "red", "--note", "alarm", "--text", w.text("repair"))
+	w.wantIn(w.err, "повтори tk signal red --text ")
+}
+
+// Two tickets of one minute: the later name of the class is the later ticket.
+func TestSignalTicketOfOneMinute(t *testing.T) {
+	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	of := func(slugs ...string) []task {
+		var tasks []task
+		for _, slug := range slugs {
+			tasks = append(tasks, task{slug: slug, status: "закрыт", created: at})
+		}
+		return tasks
+	}
+	for want, tasks := range map[string][]task{"red-2": of("red-2", "red"), "red-10": of("red", "red-10", "red-2", "red-9")} {
+		if got := signalTicket(tasks, "red"); got == nil || got.slug != want {
+			t.Errorf("%+v, want %s", got, want)
 		}
 	}
 }

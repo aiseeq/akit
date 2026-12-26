@@ -25,7 +25,7 @@ func TestSubcommand(t *testing.T) {
 	}
 }
 
-var helpCommand = regexp.MustCompile(`(?m)^  ([a-z][a-z|-]*)(?: |$)`)
+var helpCommand = regexp.MustCompile(`(?m)^  ([a-z][a-z0-9|-]*)(?: |$)`)
 
 // helpCommands are the names, aliases too, under "Commands:" of a claude --help.
 func helpCommands(help string) []string {
@@ -39,8 +39,8 @@ func helpCommands(help string) []string {
 
 func TestHelpCommands(t *testing.T) {
 	help := "Usage: claude\n\nOptions:\n  -p, --print  Print\n\nCommands:\n" +
-		"  stop|kill <id>    Stop a session, `claude\n                    attach` opens it\n  brand-new\n                    Does it\n"
-	if got, want := helpCommands(help), []string{"stop", "kill", "brand-new"}; !slices.Equal(got, want) {
+		"  stop|kill <id>    Stop a session, `claude\n                    attach` opens it\n  brand-new2\n                    Does it\n"
+	if got, want := helpCommands(help), []string{"stop", "kill", "brand-new2"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
