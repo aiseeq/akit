@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/grown"
 )
 
 const (
@@ -95,6 +96,17 @@ func filePrefixHash(source io.ReaderAt, size int64) ([]byte, error) {
 		_, _ = h.Write(buf)
 	}
 	return h.Sum(nil), nil
+}
+
+// prefixInPlace tells whether the file with that inode still begins with the bytes that gave hash. The windows of the
+// hash see an edit in place that the last bytes of the prefix would not show.
+func prefixInPlace(source *os.File, inode uint64, size int64, hash []byte) bool {
+	state, err := grown.Check(source, inode, size, func(r io.ReaderAt) (bool, error) {
+		now, err := filePrefixHash(r, size)
+		return bytes.Equal(now, hash), err
+	})
+	logCacheError(err)
+	return state == grown.Appended
 }
 
 func sameFileIdentity(info os.FileInfo, device, inode uint64) bool {

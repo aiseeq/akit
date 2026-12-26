@@ -11,6 +11,8 @@ import (
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/aiseeq/akit/v2/grown"
 )
 
 var replyIndexMagic = [8]byte{'P', 'R', 'R', 'P', 'L', 'Y', '0', '1'}
@@ -272,11 +274,14 @@ func replyAppendNeedsRebuild(source *os.File, old replyIndex, oldSize int64) (bo
 	// The journal writer uses O_APPEND. Check the previous tail as protection against
 	// an in-place edit near the append point; edits farther back are caught by the
 	// 24-hour full-rebuild limit.
-	previousTailCRC, err := replySourceTailChecksum(source, oldSize)
+	state, err := grown.Check(source, readStamp(old.data[12:]).Inode, oldSize, func(r io.ReaderAt) (bool, error) {
+		sum, err := replySourceTailChecksum(r, oldSize)
+		return sum == old.tailCRC, err
+	})
 	if err != nil {
 		return false, fmt.Errorf("check previous reply journal tail: %w", err)
 	}
-	return previousTailCRC != old.tailCRC || replyIndexExpired(old.builtAt, time.Now()), nil
+	return state != grown.Appended || replyIndexExpired(old.builtAt, time.Now()), nil
 }
 
 func persistAppendedReplyIndex(info os.FileInfo, blocks []replyBlockOffset, old replyIndex, appended map[[3]byte][]uint32, tailCRC uint32) (replyIndex, error) {
@@ -299,7 +304,7 @@ func parseReplyAppendIndex(data []byte, info os.FileInfo) (replyIndex, error) {
 		return replyIndex{}, err
 	}
 	stamp, ok := stampOf(info)
-	if !ok || source.Size >= stamp.Size || source.Device != stamp.Device || source.Inode != stamp.Inode {
+	if !ok || source.Size >= stamp.Size || source.Device != stamp.Device {
 		return replyIndex{}, fmt.Errorf("reply index cannot be appended")
 	}
 	if err := index.grams.validate(); err != nil {
@@ -326,14 +331,12 @@ func replyTailChecksum(data []byte) uint32 {
 	return crc32.ChecksumIEEE(data)
 }
 
-func replySourceTailChecksum(source *os.File, end int64) (uint32, error) {
-	start := max(end-replyTailBytes, 0)
-	data := make([]byte, end-start)
-	n, err := source.ReadAt(data, start)
-	if err != nil && !errors.Is(err, io.EOF) {
+func replySourceTailChecksum(source io.ReaderAt, end int64) (uint32, error) {
+	data, ok, err := grown.Tail(source, end, replyTailBytes)
+	if err != nil {
 		return 0, err
 	}
-	if n != len(data) {
+	if !ok {
 		return 0, io.ErrUnexpectedEOF
 	}
 	return crc32.ChecksumIEEE(data), nil

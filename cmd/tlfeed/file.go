@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/grown"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
@@ -206,15 +207,11 @@ func bytesBefore(path string, end int64) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("tail sum: %w", err)
 	}
 	defer f.Close()
-	from := max(end-tailBytes, 0)
-	b := make([]byte, end-from)
-	if _, err := f.ReadAt(b, from); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, false, nil
-		}
+	b, ok, err := grown.Tail(f, end, tailBytes)
+	if err != nil {
 		return nil, false, fmt.Errorf("tail sum: %w", err)
 	}
-	return b, true, nil
+	return b, ok, nil
 }
 
 // tailWith — the tail sum with data, read at byte at, loaded. The file may have been written anew since checkTail: its

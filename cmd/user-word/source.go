@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/aiseeq/akit/v2/grown"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -268,17 +269,12 @@ func openTail(f transcriptdb.File) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transcript: %w", asTranscriptFileError(err))
 	}
-	end := int64(f.Ingested)
-	from := max(end-transcriptdb.TailBytes, 0)
-	loaded := make([]byte, end-from)
-	if _, err := disk.ReadAt(loaded, from); err != nil {
+	state, err := f.Mark().Check(disk)
+	if err != nil {
 		disk.Close()
-		if errors.Is(err, io.EOF) {
-			return nil, errReadFile
-		}
 		return nil, fmt.Errorf("transcript tail: %w", asTranscriptFileError(err))
 	}
-	if transcriptdb.TailSum(loaded) != f.Tail {
+	if state != grown.Appended {
 		disk.Close()
 		return nil, errReadFile
 	}

@@ -337,6 +337,29 @@ func TestRewind(t *testing.T) {
 }
 
 // A renamed file that grows keeps its id: the files row gets the new path, no line is loaded twice.
+// A file replaced by its longer copy has another inode and the loaded bytes in place: it goes on, nothing is loaded again.
+func TestAtomicReplaceKeepsTheLoadedPart(t *testing.T) {
+	h := newHarness(t)
+	data := sample(t, "claude.jsonl")
+	path := claudePath(h.home)
+	write(t, path, data)
+	l := h.loader(nil)
+	was := *h.same(l, path)
+	write(t, path+".new", data)
+	appendTo(t, path+".new", bytes.SplitAfter(data, []byte{'\n'})[2])
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	h.pass(l)
+	f := h.same(l, path)
+	if f.id != was.id || f.gen != was.gen || f.lines != was.lines+1 {
+		t.Fatalf("id %d, gen %d, lines %d; were %d, %d, %d", f.id, f.gen, f.lines, was.id, was.gen, was.lines)
+	}
+	if len(h.fake.deletes) != 0 {
+		t.Fatalf("the replacement deleted rows: %v", h.fake.deletes)
+	}
+}
+
 func TestRename(t *testing.T) {
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")

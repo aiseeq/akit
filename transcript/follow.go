@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
+
+	"github.com/aiseeq/akit/v2/grown"
 )
 
 // ErrFollowRestart — rollout codex впервые записал событие user_message или agent_message: по Read реплики и текст
@@ -194,10 +195,7 @@ func LineEndsAfter(path string, off, size int64) (bool, error) {
 	return false, nil
 }
 
-// Inode is the inode of a stat: a file written anew at the same path has another one. 0 where the system has none.
+// Inode is grown.Inode.
 func Inode(st os.FileInfo) uint64 {
-	if s, ok := st.Sys().(*syscall.Stat_t); ok {
-		return s.Ino
-	}
-	return 0
+	return grown.Inode(st)
 }

@@ -713,7 +713,7 @@ func prewarmReplyTranscripts(repliesPath, data string, transcripts transcriptInd
 	if !identityOK || !info.Mode().IsRegular() || int64(len(data)) != info.Size() {
 		return
 	}
-	start, completeEnd, skip := replyPrewarmRange(repliesPath, data, source, info, device, inode)
+	start, completeEnd, skip := replyPrewarmRange(repliesPath, data, source, info, device)
 	if skip {
 		return
 	}
@@ -742,10 +742,10 @@ func prewarmReplyTranscripts(repliesPath, data string, transcripts transcriptInd
 	}
 }
 
-func replyPrewarmRange(path, data string, source *os.File, info os.FileInfo, device, inode uint64) (start, end int64, skip bool) {
+func replyPrewarmRange(path, data string, source *os.File, info os.FileInfo, device uint64) (start, end int64, skip bool) {
 	cache, valid, err := loadReplyPrewarmCache()
 	logCacheError(err)
-	identityValid := valid && replyPrewarmIdentityValid(path, source, cache, device, inode)
+	identityValid := valid && replyPrewarmIdentityValid(path, source, cache, device)
 	if identityValid && cache.Size == info.Size() && cache.ModTime == info.ModTime().UnixNano() {
 		return 0, 0, true
 	}
@@ -759,12 +759,8 @@ func replyPrewarmRange(path, data string, source *os.File, info os.FileInfo, dev
 	return start, end, false
 }
 
-func replyPrewarmIdentityValid(path string, source *os.File, cache replyPrewarmCache, device, inode uint64) bool {
-	if cache.Path != path || cache.Device != device || cache.Inode != inode {
-		return false
-	}
-	prefix, err := filePrefixHash(source, cache.ScannedBytes)
-	return err == nil && bytes.Equal(prefix, cache.PrefixHash)
+func replyPrewarmIdentityValid(path string, source *os.File, cache replyPrewarmCache, device uint64) bool {
+	return cache.Path == path && cache.Device == device && prefixInPlace(source, cache.Inode, cache.ScannedBytes, cache.PrefixHash)
 }
 
 // replyNeedle — время реплики из заголовка журнала, как его пишет транскрипт (UTC, миллисекунды), и поле с ним, по
@@ -893,7 +889,7 @@ func transcriptTimestampLinesAttempt(path string, needles map[string]struct{}) (
 	}
 	cache, ok, cacheErr := loadTranscriptLines(path)
 	logCacheError(cacheErr)
-	cache = prepareTranscriptTimestampCache(path, f, info, device, inode, cache, ok)
+	cache = prepareTranscriptTimestampCache(path, f, info, device, cache, ok)
 	if cache.Lines == nil {
 		cache.Lines = make(map[string]int)
 	}
@@ -954,16 +950,11 @@ func transcriptCacheReadStable(f *os.File, before, after, pathInfo os.FileInfo, 
 	return bytes.Equal(hash, priorPrefixHash)
 }
 
-func prepareTranscriptTimestampCache(path string, f *os.File, info os.FileInfo, device, inode uint64, cache transcriptLinesCache, ok bool) transcriptLinesCache {
+func prepareTranscriptTimestampCache(path string, f *os.File, info os.FileInfo, device uint64, cache transcriptLinesCache, ok bool) transcriptLinesCache {
 	if !ok || cache.Size > info.Size() || (cache.Size == info.Size() && cache.ModTime != info.ModTime().UnixNano()) {
 		return transcriptLinesCache{Version: transcriptCacheVersion, Path: path, Lines: make(map[string]int)}
 	}
-	if cache.Device != device || cache.Inode != inode {
-		return transcriptLinesCache{Version: transcriptCacheVersion, Path: path, Lines: make(map[string]int)}
-	}
-	hash, err := filePrefixHash(f, cache.ScannedBytes)
-	if err != nil || !bytes.Equal(hash, cache.PrefixHash) {
-		logCacheError(err)
+	if cache.Device != device || !prefixInPlace(f, cache.Inode, cache.ScannedBytes, cache.PrefixHash) {
 		return transcriptLinesCache{Version: transcriptCacheVersion, Path: path, Lines: make(map[string]int)}
 	}
 	return cache

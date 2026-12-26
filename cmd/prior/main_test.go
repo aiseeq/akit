@@ -1078,11 +1078,11 @@ func TestTranscriptCacheRejectsInodeReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	device, inode, ok := fileIdentity(info)
+	device, _, ok := fileIdentity(info)
 	if !ok {
 		t.Fatal("replacement file has no identity")
 	}
-	cache = prepareTranscriptTimestampCache(path, f, info, device, inode, cache, true)
+	cache = prepareTranscriptTimestampCache(path, f, info, device, cache, true)
 	if cache.ScannedBytes != 0 || len(cache.Lines) != 0 {
 		t.Fatalf("replaced inode retained stale line index: %+v", cache)
 	}

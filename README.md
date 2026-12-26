@@ -20,6 +20,8 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `mdfence` tells the code blocks of a Markdown text from its prose: `mdfence.Lines(text)` walks the lines with their numbers and says of each whether it is text, code or a fence, lists taken into account; `mdfence.Parse(line)` reads one fence, for a caller with its own rules of what a block is.
 
+`grown` tells whether a file that was read in part has only grown since: keep the `grown.Mark` of what was read (`grown.Of`), ask `mark.Check` before reading on, and get appended, rewritten, another file or unknown.
+
 `codexlimit` provides `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
 
 ## pstop

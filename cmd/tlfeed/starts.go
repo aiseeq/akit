@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/grown"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -98,28 +99,21 @@ func compareUint(a, b uint64) int {
 // startFromFile reads the start from the loaded head of the file on disk; false — the file is gone or is not the
 // one loaded.
 func (l *loader) startFromFile(f *file) (bool, error) {
-	st, err := os.Stat(f.src.Path)
+	h, err := os.Open(f.src.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("start from file: %w", err)
 	}
-	if transcript.Inode(st) != f.inode || st.Size() < f.ingested {
-		return false, nil
-	}
-	sum, ok, err := tailAt(f.src.Path, f.ingested)
+	defer h.Close()
+	state, err := grown.Mark{Inode: f.inode, End: f.ingested, Sum: f.tail}.Check(h)
 	if err != nil {
 		return false, fmt.Errorf("start from file %s: %w", f.src.Path, err)
 	}
-	if !ok || sum != f.tail {
+	if state != grown.Appended {
 		return false, nil
 	}
-	h, err := os.Open(f.src.Path)
-	if err != nil {
-		return false, fmt.Errorf("start from file: %w", err)
-	}
-	defer h.Close()
 	r := bufio.NewReader(io.LimitReader(h, f.ingested))
 	var s startScan
 	for n := 1; n <= min(f.lines, transcript.SourceStartLines) && !s.found; n++ {

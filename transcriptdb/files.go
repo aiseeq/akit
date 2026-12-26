@@ -3,13 +3,13 @@ package transcriptdb
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/aiseeq/akit/v2/grown"
 )
 
 // SourceError is a failure of the database as a source of transcripts: the query or its HTTP answer, a raw stream
@@ -67,18 +67,15 @@ func (f *File) EventsWhole(size int64) bool {
 	return f.Bad == 0 && f.EvLines >= f.Lines && size >= int64(f.Ingested)
 }
 
+// Mark is the mark of the loaded part of the file on disk. The row has no inode.
+func (f *File) Mark() grown.Mark { return grown.Mark{End: int64(f.Ingested), Sum: f.Tail} }
+
 // TailBytes is how many of the last loaded bytes TailSum covers.
-const TailBytes = 256
+const TailBytes = grown.SumBytes
 
 // TailSum is the sum of the bytes before the end of the loaded ones, at most TailBytes: a file that still has them
 // there was not rewritten.
-func TailSum(b []byte) uint64 {
-	if len(b) == 0 {
-		return 0
-	}
-	s := sha256.Sum256(b)
-	return binary.BigEndian.Uint64(s[:8])
-}
+func TailSum(b []byte) uint64 { return grown.Sum(b) }
 
 // MTime is the modification time of the file, to the millisecond when available.
 func (f File) MTime() time.Time {

@@ -16,8 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // cond — одно условие ожидания. check отвечает, выполнено ли оно сейчас; ошибка — ждать дальше нельзя (нет прав,
@@ -275,6 +276,7 @@ const (
 	another               // другой файл: другой inode, короче прочитанного, другая первая строка или переписанный журнал
 )
 
+// compare is not grown.Check: it reads a short file whole and tells an edit in place from a new run by the first line.
 func (c *lineCond) compare(f *os.File, st os.FileInfo) (change, error) {
 	if c.file != nil && !os.SameFile(c.file, st) {
 		return another, nil
