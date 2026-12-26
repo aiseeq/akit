@@ -2,7 +2,10 @@ package secretmask
 
 import (
 	"encoding/json"
+	"math"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -883,28 +886,38 @@ func TestMaskRussianLongWhitespace(t *testing.T) {
 }
 
 func TestMaskRussianRepeatedLabelsScaleLinearly(t *testing.T) {
-	elapsed := make([][]time.Duration, 2)
-	for i, n := range []int{1000, 4000} {
-		input := strings.Repeat("пароль ", n) + ":"
+	inputs := map[int]string{}
+	for _, n := range []int{1000, 4000} {
+		inputs[n] = strings.Repeat("пароль ", n) + ":"
+	}
+	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	// the least processor time of a few rounds: a busy machine makes some of them longer
+	for round := 1; round <= 10; round++ {
+		small, large = min(small, maskCPU(t, inputs[1000])), min(large, maskCPU(t, inputs[4000]))
+		if round >= 3 && large <= 8*small {
+			return
+		}
+	}
+	t.Fatalf("four times the labels took %s against %s", large, small)
+}
+
+// maskCPU is the processor time of four calls of Mask.
+func maskCPU(t *testing.T, input string) time.Duration {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	used := func() time.Duration {
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_THREAD, &usage); err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+	}
+	start := used()
+	for range 4 {
 		Mask(input)
-		for range 5 {
-			start := time.Now()
-			for range 4 {
-				Mask(input)
-			}
-			elapsed[i] = append(elapsed[i], time.Since(start)/4)
-		}
 	}
-	for i := range elapsed {
-		for j := i + 1; j < len(elapsed[i]); j++ {
-			if elapsed[i][j] < elapsed[i][i] {
-				elapsed[i][i], elapsed[i][j] = elapsed[i][j], elapsed[i][i]
-			}
-		}
-	}
-	if elapsed[1][4] > elapsed[0][4]*8 {
-		t.Fatalf("Russian label scan scaled superlinearly: N=1000 %v, N=4000 %v", elapsed[0][4], elapsed[1][4])
-	}
+	return used() - start
 }
 
 func TestMaskLinearOnJSONArrayLikeText(t *testing.T) {

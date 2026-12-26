@@ -353,6 +353,43 @@ func TestCheckErrorStops(t *testing.T) {
 	}
 }
 
+// The process of a shell that execs a program goes on under the name of the program.
+func TestExitNamesTheProgramThatRunsNow(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sh", "-c", "read -r _; exec sleep 30")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = proc.SignalChild(pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	c, err := newExitCond([]int{pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(stdin, "\n"); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("running: %d (sleep)", pid)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		if done, err := c.check(t.Context()); done || err != nil {
+			t.Fatalf("check: %t, %v", done, err)
+		}
+		if c.state() == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state %q, want %q", c.state(), want)
+		}
+	}
+}
+
 func TestExit(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sleep", "30")

@@ -480,6 +480,7 @@ func (c *exitCond) check(context.Context) (bool, error) {
 			delete(c.start, pid)
 			continue
 		}
+		c.comm[pid] = st.Comm // after an exec it is another program
 		c.left = append(c.left, pid)
 	}
 	return len(c.left) == 0, nil
