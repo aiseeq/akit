@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/session"
 )
 
 // human, agent, ask, answer — строки транскрипта Claude Code: реплика человека, ответ агента, окно вопроса и ответ в нём.
@@ -475,7 +477,7 @@ func TestSearchMultilineAskAnswerSeparatesQuestion(t *testing.T) {
 // --project takes a path with ~ also when quotes kept the shell from expanding it.
 func TestSearchProjectWithQuotedTilde(t *testing.T) {
 	e := testEnv(t)
-	writeTranscript(t, e.home, notAlnum.ReplaceAllString(e.home, "-")+"-git-proj", "tilde", human("2026-10-31T10:00:00Z", "оставь кэш"))
+	writeTranscript(t, e.home, session.ProjectFolder(e.home)+"-git-proj", "tilde", human("2026-10-31T10:00:00Z", "оставь кэш"))
 	code, out, errOut := runUW(t, e, "--search", "оставь кэш", "--project", "~/git/proj")
 	if code != 0 || !strings.Contains(out, "оставь кэш") {
 		t.Errorf("code %d, err %q\n%s", code, errOut, out)

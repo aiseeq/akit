@@ -159,12 +159,6 @@ func TestEventRowCodexExtUsesFullRollout(t *testing.T) {
 	}
 }
 
-func TestProjectOfCWD(t *testing.T) {
-	if got := projectOfCWD("/home/u/.cache/farm/run-1_x"); got != "-home-u--cache-farm-run-1-x" {
-		t.Fatalf("projectOfCWD = %q", got)
-	}
-}
-
 // recWatch — a watcher that records the folders given to it.
 type recWatch struct {
 	noWatch

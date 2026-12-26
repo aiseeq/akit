@@ -992,8 +992,6 @@ var jsonEscape = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r
 // jsonEscaped — кусок так, как он лежит в строке JSON транскрипта.
 func jsonEscaped(s string) []byte { return []byte(jsonEscape.Replace(s)) }
 
-var notAlnum = regexp.MustCompile(`[^a-zA-Z0-9]`)
-
 var briefLink = regexp.MustCompile("user-word\\s+((?:/|~/)[^\\s'\"`]*(?:\\.jsonl|…jsonl))\\s+")
 
 // briefLinkLike — всё, что похоже на ссылку: не подошедшее под briefLink попадает в итог как «не найдено», а не
@@ -4016,7 +4014,7 @@ func transcripts(home, since, project string, loc *time.Location) ([]string, err
 	}
 	var candidates []string
 	for _, p := range paths {
-		if project == "" || strings.Contains(p, project) || strings.Contains(p, notAlnum.ReplaceAllString(project, "-")) {
+		if project == "" || strings.Contains(p, project) || strings.Contains(p, session.ProjectFolder(project)) {
 			candidates = append(candidates, p)
 		}
 	}
