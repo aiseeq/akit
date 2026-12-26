@@ -10,7 +10,7 @@ import (
 func TestSourcesOfTlfeed(t *testing.T) {
 	root := moduleRoot(t)
 	files := readSources(t, root) // a changed set of sources must not get the remembered result
-	for _, want := range []string{"cmd/tlfeed/main.go", "transcript/claude.go", "price/prices.tsv", "cmd/tlfeed/lock_other.go", "go.mod", "go.sum"} {
+	for _, want := range []string{"cmd/tlfeed/main.go", "transcript/claude.go", "price/prices.tsv", "cmd/tlfeed/watch_other.go", "go.mod", "go.sum"} {
 		if !slices.Contains(files, filepath.Join(root, want)) {
 			t.Errorf("%s is not among the sources", want)
 		}

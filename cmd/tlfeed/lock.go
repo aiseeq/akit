@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // errLocked — another loader holds the lock of the database: this one ends at once.
@@ -48,18 +51,9 @@ func takeLock(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("lock folder: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("lock: %w", err)
-	}
-	busy, err := tryLock(f)
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("lock %s: %w", path, err)
-	}
-	if busy {
+	f, err := filelock.TryLock(path, filelock.Exclusive)
+	if errors.Is(err, filelock.ErrBusy) {
 		pid, err := os.ReadFile(path)
-		f.Close()
 		holder := strings.TrimSpace(string(pid))
 		switch {
 		case err != nil:
@@ -69,8 +63,11 @@ func takeLock(path string) (*os.File, error) {
 		}
 		return nil, &errLocked{fmt.Sprintf("another loader works on this database: pid %s holds %s", holder, path)}
 	}
+	if err != nil {
+		return nil, err
+	}
 	if err := writePid(f); err != nil {
-		f.Close()
+		filelock.Unlock(f)
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return f, nil

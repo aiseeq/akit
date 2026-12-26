@@ -2,8 +2,10 @@
 package atomicfile
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,14 +18,44 @@ const staleAge = time.Hour
 
 // Write replaces path with data. After a power loss the file may be empty or cut: use WriteSync where the reader does
 // not notice that or the content cannot be made again. On an error the old file stays.
-func Write(path string, data []byte, perm fs.FileMode) error { return write(path, data, perm, false) }
+func Write(path string, data []byte, perm fs.FileMode) error {
+	return write(path, perm, false, whole(data))
+}
 
 // WriteSync is Write that puts the data on the disk before the file gets its name.
 func WriteSync(path string, data []byte, perm fs.FileMode) error {
-	return write(path, data, perm, true)
+	return write(path, perm, true, whole(data))
 }
 
-func write(path string, data []byte, perm fs.FileMode, sync bool) error {
+// WriteFunc is Write for content that need not be in memory at once: fill writes it, in pieces of any size. An error of
+// fill is returned, and the old file stays.
+func WriteFunc(path string, perm fs.FileMode, fill func(io.Writer) error) error {
+	return write(path, perm, false, buffered(fill))
+}
+
+// WriteFuncSync is WriteFunc that puts the data on the disk before the file gets its name.
+func WriteFuncSync(path string, perm fs.FileMode, fill func(io.Writer) error) error {
+	return write(path, perm, true, buffered(fill))
+}
+
+func whole(data []byte) func(io.Writer) error {
+	return func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}
+}
+
+func buffered(fill func(io.Writer) error) func(io.Writer) error {
+	return func(w io.Writer) error {
+		buf := bufio.NewWriterSize(w, 64<<10)
+		if err := fill(buf); err != nil {
+			return err
+		}
+		return buf.Flush()
+	}
+}
+
+func write(path string, perm fs.FileMode, sync bool, fill func(io.Writer) error) error {
 	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp-"
 	if err := sweep(dir, prefix); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -32,7 +64,7 @@ func write(path string, data []byte, perm fs.FileMode, sync bool) error {
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	_, err = tmp.Write(data)
+	err = fill(tmp)
 	if err == nil {
 		err = tmp.Chmod(perm)
 	}

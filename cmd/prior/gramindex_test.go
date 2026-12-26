@@ -100,6 +100,7 @@ func TestGramTableValidate(t *testing.T) {
 	}
 }
 
+// The probes are plain flock calls: a prior of an earlier version locks the same file with them.
 func TestLockCacheIsExclusive(t *testing.T) {
 	t.Setenv("AKIT_PRIOR_CACHE_DIR", t.TempDir())
 	unlock, err := lockCache("test.lock")

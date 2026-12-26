@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 // stateFile — what a supervisor reads to tell a working loader from a stuck one. Rewritten atomically.
@@ -123,7 +125,7 @@ func stamp(t time.Time) string {
 	return t.UTC().Format(stampFormat)
 }
 
-// write replaces the state file: a temporary file in the same folder, then rename.
+// write replaces the state file.
 func (s *status) write(now time.Time) error {
 	if s.path == "" {
 		return nil
@@ -136,21 +138,8 @@ func (s *status) write(now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("state file: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".state-*.json")
-	if err != nil {
+	if err := atomicfile.Write(s.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("state file: %w", err)
-	}
-	_, werr := tmp.Write(append(data, '\n'))
-	cerr := tmp.Close()
-	if werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Rename(tmp.Name(), s.path)
-	}
-	if werr != nil {
-		os.Remove(tmp.Name())
-		return fmt.Errorf("state file: %w", werr)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -162,6 +163,32 @@ func TestRushProjectRealRepositoryForms(t *testing.T) {
 	}
 	if _, err := RushProject(plain); !errors.Is(err, ErrNotRepository) {
 		t.Fatal("non-git directory resolved as a repository")
+	}
+}
+
+// Another program and a build of an earlier version lock <state>.lock with a plain flock: a change waits for them.
+func TestRushChangeWaitsForAnotherProgram(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rush.json")
+	other, err := os.Create(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() { changed <- ClearRush(path) }()
+	select {
+	case err := <-changed:
+		t.Fatalf("changed beside another program: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
 	}
 }
 

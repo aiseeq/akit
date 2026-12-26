@@ -1,6 +1,7 @@
 package edit
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 func build(t *testing.T, edits ...Edit) *Plan {
@@ -205,6 +208,7 @@ func TestSummaryOfACreatedFile(t *testing.T) {
 	}
 }
 
+// lockDir locks a folder with a plain flock, as any other program does.
 func lockDir(t *testing.T, dir string) (unlock func()) {
 	t.Helper()
 	d, err := os.Open(dir)
@@ -263,6 +267,25 @@ func TestLockDoesNotWaitForever(t *testing.T) {
 	}
 }
 
+// Where the file system has no locks the edit goes on without one; any other failure is told.
+func TestLockThatFails(t *testing.T) {
+	defer func() { lockFile = filelock.LockFile }()
+	e := one(filepath.Join(t.TempDir(), "f"), "old", "new")
+	for _, c := range []struct {
+		err  error
+		goes bool
+	}{{unix.ENOTSUP, true}, {unix.ENOSYS, true}, {unix.ENOLCK, true}, {unix.EBADF, true}, {unix.EIO, false}} {
+		lockFile = func(context.Context, *os.File, filelock.Mode) error { return fmt.Errorf("lock: %w", c.err) }
+		unlock, err := Lock([]Edit{e})
+		if c.goes && err != nil || !c.goes && !errors.Is(err, c.err) {
+			t.Errorf("%v: got %v", c.err, err)
+		}
+		if err == nil {
+			unlock()
+		}
+	}
+}
+
 func TestLockTakesEveryFolder(t *testing.T) {
 	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
 	var e Edit
@@ -279,6 +302,7 @@ func TestLockTakesEveryFolder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// a plain flock: the lock is one that other programs meet
 		if err := unix.Flock(int(d.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
 			t.Errorf("folder %d is free: %v", i, err)
 		}

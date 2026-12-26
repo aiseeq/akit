@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/internal/cliout"
 )
 
@@ -226,7 +227,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "tlfeed: %v\n", err)
 			return 2 // as a loader that finds the lock taken
 		}
-		defer held.Close()
+		defer filelock.Unlock(held)
 		return result(c.materialize(), true, stderr)
 	case o.verify > 0:
 		ok, err := c.verify(o.verify)

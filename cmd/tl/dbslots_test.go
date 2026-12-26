@@ -90,6 +90,7 @@ func setLoad(t *testing.T, s string) {
 	}
 }
 
+// probeSlot takes slot 0 with a plain flock, as a tl of an earlier version does.
 func probeSlot(t *testing.T, wantFree bool) *os.File {
 	t.Helper()
 	path := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "db-slots", "0")

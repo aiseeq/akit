@@ -371,6 +371,9 @@ func TestLiveRestore(t *testing.T) {
 	tl(exitUsage, "90000000-0000-4000-8000-000000000778")
 }
 
+// lockPoll is enough for a restore that waits to look at the lock.
+const lockPoll = 50 * time.Millisecond
+
 // A second restore of the session waits for the first: it must not take the files placed by then for its own.
 func TestRestoreWaitsForAnother(t *testing.T) {
 	e, root, paths, content := restoreCase(t)
@@ -530,6 +533,43 @@ func TestFolderLockIsOfTheFolderThere(t *testing.T) {
 	defer there.Close()
 	if !second.holds(there) {
 		t.Error("the lock is of the folder that is gone")
+	}
+}
+
+// A tl of an earlier version locks the folder itself with a plain flock: each of the two waits for the other, and no
+// lock file appears among the transcripts.
+func TestFolderLockIsThatOfEarlierVersions(t *testing.T) {
+	dir := t.TempDir()
+	earlier, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer earlier.Close()
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	var made folders
+	var locks folderLocks
+	short, cancel := context.WithTimeout(t.Context(), lockPoll)
+	defer cancel()
+	if err := locks.add(short, dir, &made); err == nil || !strings.Contains(err.Error(), "another restore") {
+		t.Fatalf("a lock beside an earlier version: %v", err)
+	}
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := locks.add(t.Context(), dir, &made); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("an earlier version beside this one: %v", err)
+	}
+	locks.release()
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("an earlier version after the release: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); len(entries) != 0 || err != nil {
+		t.Errorf("the lock left %v, %v", entries, err)
 	}
 }
 

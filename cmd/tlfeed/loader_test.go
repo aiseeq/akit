@@ -850,6 +850,11 @@ func TestParserReleased(t *testing.T) {
 // last_row_at kept from the previous run.
 func TestStateFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
+	abandoned := filepath.Join(filepath.Dir(path), ".state.json.tmp-1") // by a loader that was killed
+	write(t, abandoned, nil)
+	if err := os.Chtimes(abandoned, time.Time{}, time.Now().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	s := newStatus(path)
 	t0 := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	s.rowsLoaded(t0)

@@ -2,6 +2,7 @@ package edit
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,9 +15,13 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 var beforeRename = func() {} // место чужой записи в тестах
+
+var lockFile = filelock.LockFile // тесты подставляют отказ файловой системы
 
 // Write записывает изменённые файлы: сначала все во временные рядом с целью, затем переименованием поверх. Если файл
 // изменился на диске после чтения, временный не записался или один из файлов не заменился — не меняется ни один.
@@ -183,37 +188,38 @@ func Lock(edits []Edit) (unlock func(), err error) {
 	order := slices.SortedFunc(maps.Keys(dirs), func(a, b place) int {
 		return cmp.Or(cmp.Compare(a.dev, b.dev), cmp.Compare(a.ino, b.ino))
 	})
-	var fds []int
+	var held []*os.File
 	unlock = func() {
-		for _, fd := range fds {
-			_ = unix.Close(fd) // замок уходит вместе с дескриптором
+		for _, dir := range held {
+			filelock.Unlock(dir) // замка могло и не быть
 		}
 	}
-	deadline := time.Now().Add(lockWait)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	defer cancel()
 	for _, at := range order {
-		fd, err := unix.Open(dirs[at], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		dir, err := os.OpenFile(dirs[at], os.O_RDONLY|unix.O_DIRECTORY, 0)
 		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT) {
 			continue // читать папку нельзя или её уже нет
 		}
 		if err != nil {
 			unlock()
-			return nil, fmt.Errorf("open the directory %s: %w", dirs[at], err)
+			return nil, fmt.Errorf("the directory of an edited file: %w", err)
 		}
-		fds = append(fds, fd)
-		flock(fd, deadline)
+		held = append(held, dir)
+		if err := lockFile(ctx, dir, filelock.Exclusive); err != nil && !withoutLock(err) {
+			unlock()
+			return nil, fmt.Errorf("the directory of an edited file: %w", err)
+		}
 	}
 	return unlock, nil
 }
 
-// flock ждёт замка до deadline.
-func flock(fd int, deadline time.Time) {
-	for {
-		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
+// withoutLock — отказ, с которым правка идёт дальше: остаётся сверка в Write. Срок вышел или файловая система не даёт
+// замка на папке: ENOLCK отвечает сетевая без службы замков, EBADF — NFS, которой для замка нужен файл, открытый на
+// запись.
+func withoutLock(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errors.ErrUnsupported) ||
+		errors.Is(err, unix.ENOLCK) || errors.Is(err, unix.EBADF)
 }
 
 // Check — отказы Write, которые видны до записи: расхождение числа совпадений, файл изменился на диске, жёсткие

@@ -1,6 +1,8 @@
 package atomicfile
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,8 +24,29 @@ func names(t *testing.T, dir string) []string {
 	return out
 }
 
+// writers are the ways to replace a file; those that take a function get the data a byte at a time.
+var writers = map[string]func(string, []byte, fs.FileMode) error{
+	"Write":         Write,
+	"WriteSync":     WriteSync,
+	"WriteFunc":     byBytes(WriteFunc),
+	"WriteFuncSync": byBytes(WriteFuncSync),
+}
+
+func byBytes(write func(string, fs.FileMode, func(io.Writer) error) error) func(string, []byte, fs.FileMode) error {
+	return func(path string, data []byte, perm fs.FileMode) error {
+		return write(path, perm, func(w io.Writer) error {
+			for i := range data {
+				if _, err := w.Write(data[i : i+1]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+}
+
 func TestWrite(t *testing.T) {
-	for name, write := range map[string]func(string, []byte, fs.FileMode) error{"Write": Write, "WriteSync": WriteSync} {
+	for name, write := range writers {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "state[1].json")
 		for _, content := range []string{"long first content", "second"} {
@@ -64,7 +87,7 @@ func TestWriteRemovesOnlyAbandonedFilesOfItsPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Write(path, nil, 0o600); err != nil {
+	if err := WriteFunc(path, 0o600, func(io.Writer) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	got := names(t, dir)
@@ -106,5 +129,37 @@ func TestFailedWriteKeepsTheOldFileAndLeavesNothing(t *testing.T) {
 	}
 	if err := Write(filepath.Join(dir, "missing", "state"), nil, 0o600); err == nil {
 		t.Fatal("a write into a missing folder gave no error")
+	}
+}
+
+// The old content is there until the function has written all of the new one, and stays when it fails.
+func TestFailedFunctionKeepsTheOldFileAndLeavesNothing(t *testing.T) {
+	failure := errors.New("no more data")
+	for name, write := range map[string]func(string, fs.FileMode, func(io.Writer) error) error{
+		"WriteFunc": WriteFunc, "WriteFuncSync": WriteFuncSync,
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "state")
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := write(path, 0o600, func(w io.Writer) error {
+			if _, err := w.Write(make([]byte, 1<<20)); err != nil {
+				return err
+			}
+			if got := names(t, dir); len(got) != 2 {
+				t.Errorf("%s: %q while the new content is written", name, got)
+			}
+			return failure
+		})
+		if !errors.Is(err, failure) {
+			t.Errorf("%s: %v, want the error of the function", name, err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Errorf("%s: the old file is %d bytes, %v", name, len(data), err)
+		}
+		if got := names(t, dir); len(got) != 1 {
+			t.Errorf("%s left %q", name, got)
+		}
 	}
 }

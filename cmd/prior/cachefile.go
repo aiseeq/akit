@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // mapFile maps the first size bytes of a file for reading; syscall.Munmap ends it.
@@ -43,14 +46,11 @@ func lockCache(name string) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
 		return nil, fmt.Errorf("create the directory of the prior cache: %w", err)
 	}
-	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := filelock.Lock(context.Background(), path, filelock.Exclusive)
 	if err != nil {
-		return nil, fmt.Errorf("open the lock of the prior cache: %w", err)
+		return nil, fmt.Errorf("prior cache: %w", err)
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), lock.Close())
-	}
-	return func() { logCacheError(lock.Close()) }, nil // closing drops the lock: no other process has the descriptor
+	return func() { filelock.Unlock(lock) }, nil
 }
 
 // fileStamp tells a regular file changed since it was cached.

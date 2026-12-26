@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -220,5 +221,50 @@ func TestATicketThatCannotBeReadIsNotReportedMissing(t *testing.T) {
 	reportFindError(err, options{id: "one"}, &errout)
 	if err == nil || strings.Contains(errout.String(), "not found") || !strings.Contains(errout.String(), "20260101-1001-MED-gone.md") {
 		t.Fatalf("error %v, said %q", err, errout.String())
+	}
+}
+
+// A tk of an earlier version locks the folder itself with a plain flock: each of the two waits for the other, and no
+// lock file appears among the tickets.
+func TestFolderLockIsThatOfEarlierVersions(t *testing.T) {
+	dir := t.TempDir()
+	earlier, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer earlier.Close()
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		release func()
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		release, err := lockTasks(dir)
+		done <- result{release, err}
+	}()
+	select {
+	case got := <-done:
+		t.Fatalf("locked beside an earlier version: %v", got.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("an earlier version beside this one: %v", err)
+	}
+	got.release()
+	if err := syscall.Flock(int(earlier.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("an earlier version after the release: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); len(entries) != 0 || err != nil {
+		t.Errorf("the lock left %v, %v", entries, err)
 	}
 }

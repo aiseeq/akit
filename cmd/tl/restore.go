@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
@@ -394,7 +395,7 @@ type folderLocks struct{ held []*os.File }
 
 func (l *folderLocks) release() {
 	for _, f := range l.held {
-		f.Close()
+		filelock.Unlock(f)
 	}
 }
 
@@ -418,18 +419,23 @@ func (l *folderLocks) add(ctx context.Context, dir string, made *folders) error 
 			f.Close()
 			return nil
 		}
-		if err := lockFile(ctx, f); err != nil {
+		if err := filelock.LockFile(ctx, f, filelock.Exclusive); err != nil {
 			f.Close()
 			made.made = made.made[:before] // another works there now
+			if ctx.Err() != nil {
+				return fmt.Errorf("stopped waiting for another restore, nothing is written: %w", err)
+			}
 			return err
 		}
-		locked, errLocked := f.Stat()
-		there, errThere := os.Stat(dir)
-		if errLocked == nil && errThere == nil && os.SameFile(locked, there) {
+		same, err := filelock.SamePath(f, dir)
+		if same {
 			l.held = append(l.held, f)
 			return nil
 		}
-		f.Close()
+		filelock.Unlock(f)
+		if err != nil {
+			return err
+		}
 	}
 }
 
@@ -441,26 +447,6 @@ func (l *folderLocks) holds(f *os.File) bool {
 		return err == nil && os.SameFile(held, st)
 	})
 }
-
-func lockFile(ctx context.Context, f *os.File) error {
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			return fmt.Errorf("lock %s: %w", f.Name(), err)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("stopped waiting for another restore, nothing is written: %w", ctx.Err())
-		case <-time.After(lockPoll):
-		}
-	}
-}
-
-// lockPoll — how often a restore that waits for another looks at the lock.
-const lockPoll = 50 * time.Millisecond
 
 // place links the files to their names; on an error it takes back those it has linked. The files that were there
 // get the time of now, as the new ones have: Claude Code deletes the old ones when it starts.

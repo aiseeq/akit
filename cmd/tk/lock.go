@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/aiseeq/akit/v2/filelock"
 )
 
 // lockTasks takes the exclusive lock of a task folder and returns its release. Every read-modify-write
@@ -18,20 +21,10 @@ func lockTasks(dir string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock task folder: %w", err)
 	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
+	if err := filelock.LockFile(context.Background(), f, filelock.Exclusive); err != nil {
+		return nil, fmt.Errorf("lock task folder: %w", errors.Join(err, f.Close()))
 	}
-	if err != nil {
-		if cerr := f.Close(); cerr != nil {
-			err = errors.Join(err, cerr)
-		}
-		return nil, fmt.Errorf("lock task folder %s: %w", dir, err)
-	}
-	// Closing the folder drops the lock; a failed close leaves nothing to undo.
-	return func() { _ = f.Close() }, nil
+	return func() { filelock.Unlock(f) }, nil
 }
 
 // writeTask replaces a ticket in one rename: a reader sees the old or the new text, never a mix. A new

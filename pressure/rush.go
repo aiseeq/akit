@@ -2,6 +2,7 @@ package pressure
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,10 +13,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/taskstate"
 )
@@ -179,23 +180,15 @@ func ClearRushIfSame(path string, expected Rush) (bool, error) {
 	return cleared, err
 }
 
-func withRushLock(path string, fn func() error) (retErr error) {
+func withRushLock(path string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create rush state directory: %w", err)
 	}
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := filelock.Lock(context.Background(), path+".lock", filelock.Exclusive)
 	if err != nil {
-		return fmt.Errorf("open rush lock: %w", err)
+		return fmt.Errorf("rush state: %w", err)
 	}
-	defer func() {
-		if err := f.Close(); retErr == nil && err != nil {
-			retErr = fmt.Errorf("close rush lock: %w", err)
-		}
-	}()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock rush state: %w", err)
-	}
-	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	defer filelock.Unlock(f)
 	return fn()
 }
 

@@ -11,9 +11,9 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
@@ -24,7 +24,7 @@ var dbProcRoot = "/proc"
 
 // One pool per user on this machine. All participating processes must use
 // the same state directory and slot count. Change the count between runs.
-// Never unlink or replace a slot: flock identifies the inode, not the path.
+// Never unlink or replace a slot: a query that holds the old file does not keep the new one busy.
 type dbSlots struct {
 	dir    string
 	count  int
@@ -93,18 +93,12 @@ func (s *dbSlots) acquire(ctx context.Context) (*os.File, error) {
 					break
 				}
 			}
-			// os.OpenFile uses O_CLOEXEC. Close is the only unlock operation.
-			f, err := os.OpenFile(filepath.Join(s.dir, strconv.Itoa(i)), os.O_CREATE|os.O_RDWR, 0o600)
-			if err != nil {
-				return nil, fmt.Errorf("SQL slot: %w", err)
-			}
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			f, err := filelock.TryLock(filepath.Join(s.dir, strconv.Itoa(i)), filelock.Exclusive)
 			if err == nil {
 				return f, nil
 			}
-			f.Close()
-			if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-				return nil, fmt.Errorf("lock SQL slot %d: %w", i, err)
+			if !errors.Is(err, filelock.ErrBusy) {
+				return nil, fmt.Errorf("SQL slot: %w", err)
 			}
 			busy++
 		}
@@ -170,6 +164,6 @@ func (s *dbSlots) admit(ctx context.Context, params url.Values) (context.Context
 	}
 	return ctx, func() {
 		cancel()
-		f.Close()
+		filelock.Unlock(f)
 	}, nil
 }
