@@ -71,7 +71,7 @@ func TestEachJSONCarriesStatsOnSuccessAndErrors(t *testing.T) {
 	}
 }
 
-func TestEachJSONRequiresSummaryAndQueryID(t *testing.T) {
+func TestEachJSONRequiresSummary(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "{}\n") }))
 	defer s.Close()
 	c, _ := New(s.URL, "tr")

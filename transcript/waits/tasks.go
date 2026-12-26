@@ -31,7 +31,6 @@ type taskCall struct {
 	Description string    `json:"description,omitempty"`
 	TaskID      string    `json:"task_id,omitempty"`
 	At          time.Time `json:"at"`
-	Seq         uint64    `json:"seq,omitempty"`
 }
 
 // Tasks tracks background tasks across complete transcript lines. Its JSON representation
@@ -41,14 +40,13 @@ type Tasks struct {
 	Since   time.Time           `json:"since"`
 	Calls   map[string]taskCall `json:"calls"`
 	Items   map[string]Task     `json:"items"`
-	Closed  map[string]uint64   `json:"closed"`
+	Closed  map[string]bool     `json:"closed"`
 	Noticed map[string][]string `json:"noticed,omitempty"` // sums of the notices taken of what may be resumed, the last ones
-	Seq     uint64              `json:"seq"`
 }
 
 // NewTasks initializes a tracker for a process started at since.
 func NewTasks(since time.Time) *Tasks {
-	return &Tasks{Version: 1, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]uint64{}, Noticed: map[string][]string{}}
+	return &Tasks{Version: 1, Since: since, Calls: map[string]taskCall{}, Items: map[string]Task{}, Closed: map[string]bool{}, Noticed: map[string][]string{}}
 }
 
 // UnmarshalJSON rejects invalid or incompatible saved state.
@@ -61,18 +59,18 @@ func (s *Tasks) UnmarshalJSON(data []byte) error {
 	if st.Version != 1 || st.Calls == nil || st.Items == nil || st.Closed == nil {
 		return errors.New("invalid tasks snapshot")
 	}
-	for id, seq := range st.Closed {
-		if id == "" || seq == 0 || seq > st.Seq {
+	for id, closed := range st.Closed {
+		if id == "" || !closed {
 			return errors.New("invalid closed task in snapshot")
 		}
 	}
 	for id, task := range st.Items {
-		if id == "" || task.ID != id || task.Closed != (st.Closed[id] != 0) {
+		if id == "" || task.ID != id || task.Closed != st.Closed[id] {
 			return errors.New("invalid task in snapshot")
 		}
 	}
 	for id, call := range st.Calls {
-		if id == "" || call.Name == "" || call.Seq > st.Seq {
+		if id == "" || call.Name == "" {
 			return errors.New("invalid call in snapshot")
 		}
 	}
@@ -154,7 +152,7 @@ func (s *Tasks) FeedLine(line []byte) error {
 func (s *Tasks) consumeTaskBlocks(recordType string, at time.Time, result json.RawMessage, blocks []taskBlock) error {
 	for _, b := range blocks {
 		if recordType == "assistant" && b.Type == "tool_use" && b.ID != "" {
-			call := taskCall{Name: b.Name, At: at, Seq: s.Seq}
+			call := taskCall{Name: b.Name, At: at}
 			switch b.Name {
 			case "Bash", "Agent", "Task", "Workflow", "Monitor", "TaskStop", "SendMessage":
 				input, err := taskFields(b.Input)
@@ -190,7 +188,7 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 	add := func(id string, agent bool, output string) {
 		if id != "" {
 			s.Items[id] = Task{ID: id, Tool: call.Name, Description: description, Agent: agent, OutputPath: output}
-			if s.Closed[id] != 0 {
+			if s.Closed[id] {
 				s.compact(id)
 			}
 		}
@@ -200,13 +198,11 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 		add(res.text("agentId"), true, "")
 	}
 	if resumed := res.text("resumedAgentId"); resumed != "" {
-		closedAfterCall := s.Closed[resumed] > call.Seq
-		if !closedAfterCall {
-			delete(s.Closed, resumed)
-		}
+		// the answer names an agent that had ended when the message came, so a notice before it is of the run before
+		delete(s.Closed, resumed)
 		old, ok := s.Items[resumed]
 		if ok {
-			old.Closed = closedAfterCall
+			old.Closed = false
 			old.Agent = true
 			old.Expires = time.Time{}
 			old.OutputPath = ""
@@ -246,7 +242,7 @@ func (s *Tasks) monitorTask(call taskCall, res taskObject, content string) error
 		item.Expires = call.At.Add(ttl)
 	}
 	s.Items[item.ID] = item
-	if s.Closed[item.ID] != 0 {
+	if s.Closed[item.ID] {
 		s.compact(item.ID)
 	}
 	return nil
@@ -342,8 +338,7 @@ func (s *Tasks) compact(id string) {
 
 func (s *Tasks) close(id string, closed bool) {
 	if closed {
-		s.Seq++
-		s.Closed[id] = s.Seq
+		s.Closed[id] = true
 		s.compact(id)
 		return
 	}

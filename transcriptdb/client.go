@@ -384,9 +384,6 @@ func parseQueryStats(h http.Header) (QueryStats, error) {
 	rows, e1 := strconv.ParseUint(sum["read_rows"], 10, 64)
 	bytesRead, e2 := strconv.ParseUint(sum["read_bytes"], 10, 64)
 	stats := QueryStats{ID: h.Get("X-ClickHouse-Query-Id"), ReadRows: rows, ReadBytes: bytesRead}
-	if stats.ID == "" {
-		return stats, fmt.Errorf("%w: no query id", ErrNoQueryStats)
-	}
 	if e1 != nil || e2 != nil {
 		return stats, fmt.Errorf("%w: read_rows=%q read_bytes=%q", ErrNoQueryStats, sum["read_rows"], sum["read_bytes"])
 	}

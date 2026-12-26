@@ -37,7 +37,7 @@ func TestTaskResumeNoticeOrder(t *testing.T) {
 			feedTaskTest(t, s, notice)
 		}
 		active, err := s.Active(time.Now())
-		if err != nil || len(active) != 0 {
+		if err != nil || (len(active) == 1) != early { // early, it told the end of the run before
 			t.Fatalf("early=%v active=%v err=%v", early, active, err)
 		}
 		if item := s.Items["agent"]; !item.Agent || item.Description != "work" {
