@@ -150,8 +150,6 @@ func TestRuleOneAtUsesPreviousRiskBoundaries(t *testing.T) {
 }
 
 //go:fix inline
-func boolPointer(value bool) *bool { return new(value) }
-
 func TestRuleOneAtFalseAnswerSchedulesPastInclusiveEdge(t *testing.T) {
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	views := []View{{Name: "work", Capacity: 100, ResetsAt: now.Add(200 * time.Hour)}}
