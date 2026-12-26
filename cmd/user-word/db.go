@@ -548,7 +548,7 @@ func (c *searchCandidate) keptRaw(raw []byte, keep func([]byte) bool, frag strin
 
 // inProject — путь в проекте --project, как у transcripts: подстрока пути или папки проекта.
 func inProject(path, project string) bool {
-	return project == "" || strings.Contains(path, project) || strings.Contains(path, notAlnum.ReplaceAllString(project, "-"))
+	return project == "" || strings.Contains(path, project) || strings.Contains(path, session.ProjectFolder(project))
 }
 
 // setWordFreshnessFailure снимает запуск с базы; файла нет или он не читается - не отказ базы.

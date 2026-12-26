@@ -1,0 +1,150 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// ProjectFolder is the name of the folder in ProjectsDir where Claude Code keeps the sessions started in cwd: every
+// character other than a Latin letter or digit becomes '-', one above U+FFFF becomes two, as it is two units of UTF-16.
+// Different folders may get one name. Checked against real folders with names of up to 84 characters.
+func ProjectFolder(cwd string) string {
+	var b strings.Builder
+	for _, r := range cwd {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r > 0xFFFF:
+			b.WriteString("--")
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// ScratchpadNumber is the name Claude Code gives the temporary folder of the session id: claude-<uid>/s/<number>.
+// The ID cannot be told from it.
+func ScratchpadNumber(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("%012d", binary.BigEndian.Uint64(sum[:8])%1_000_000_000_000)
+}
+
+// Scratchpad is what a path in the temporary directory of Claude Code tells of the session whose folder it is in:
+// the Number, or in the older layout, claude-<uid>/<project folder>/<session ID>, the ID and the Project.
+type Scratchpad struct {
+	Number  string
+	ID      string // in lower case
+	Project string // the name of a folder in ProjectsDir
+}
+
+// ParseScratchpad reads a path that goes through a folder claude-<uid>; false when it is in no session's folder.
+func ParseScratchpad(path string) (Scratchpad, bool) {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
+	for i, part := range parts {
+		uid, ok := strings.CutPrefix(part, "claude-")
+		if !ok || !digits(uid) {
+			continue
+		}
+		if len(parts) < i+3 {
+			return Scratchpad{}, false
+		}
+		folder, name := parts[i+1], parts[i+2]
+		switch {
+		case folder == "s" && len(name) == 12 && digits(name):
+			return Scratchpad{Number: name}, true
+		case strings.HasPrefix(folder, "-") && isID(name):
+			return Scratchpad{ID: strings.ToLower(name), Project: folder}, true
+		}
+		return Scratchpad{}, false
+	}
+	return Scratchpad{}, false
+}
+
+// Scratchpads are the sessions with a transcript or a folder of their own in ProjectsDir, by ScratchpadNumber: a
+// session is there more than once when it went on in another project, the last changed one first.
+type Scratchpads map[string][]Scratchpad
+
+// ReadScratchpads lists the sessions in projects. It reads the names of the files, not the files.
+func ReadScratchpads(projects string) (Scratchpads, error) {
+	folders, err := os.ReadDir(projects)
+	if err != nil {
+		return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
+	}
+	pads := Scratchpads{}
+	for _, folder := range folders {
+		if !folder.IsDir() || !strings.HasPrefix(folder.Name(), "-") {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(projects, folder.Name()))
+		if errors.Is(err, fs.ErrNotExist) { // removed since it was listed
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
+		}
+		for _, entry := range entries {
+			name, transcript := strings.CutSuffix(strings.ToLower(entry.Name()), ".jsonl")
+			if isID(name) && (entry.IsDir() && !transcript || entry.Type().IsRegular() && transcript) {
+				pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder.Name()})
+			}
+		}
+	}
+	return pads, nil
+}
+
+func (s Scratchpads) add(projects string, pad Scratchpad) {
+	known := s[pad.Number]
+	if slices.Contains(known, pad) { // the transcript and the folder of one session
+		return
+	}
+	at := len(known)
+	if at > 0 && changed(projects, pad).After(changed(projects, known[0])) {
+		at = 0
+	}
+	s[pad.Number] = slices.Insert(known, at, pad)
+}
+
+// changed is the time of the last change of the transcript, zero without one.
+func changed(projects string, pad Scratchpad) time.Time {
+	info, err := os.Stat(filepath.Join(projects, pad.Project, pad.ID+".jsonl"))
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+// Of tells the session and the project of a path as ParseScratchpad does, and finds them by the number. When no
+// session has that number, only the Number is set.
+func (s Scratchpads) Of(path string) (Scratchpad, bool) {
+	pad, ok := ParseScratchpad(path)
+	if known := s[pad.Number]; ok && len(known) > 0 {
+		return known[0], true
+	}
+	return pad, ok
+}
+
+func digits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// isID: s is a UUID, as the session IDs are.
+func isID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range []byte(s) {
+		if dash := i == 8 || i == 13 || i == 18 || i == 23; dash != (r == '-') || !dash && !strings.ContainsRune("0123456789abcdefABCDEF", rune(r)) {
+			return false
+		}
+	}
+	return true
+}

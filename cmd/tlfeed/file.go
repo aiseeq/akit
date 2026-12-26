@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
 	"github.com/aiseeq/akit/v2/transcriptdb"
@@ -150,19 +151,8 @@ func (f *file) describeWithCWD(home string, src transcript.Source, cwd string, c
 // taken from them would put a machine's folder names into the column.
 func (f *file) setCodexExtProject() {
 	if f.kind == transcriptdb.KindCodexExt {
-		f.project = projectOfCWD(f.cwd)
+		f.project = session.ProjectFolder(f.cwd)
 	}
-}
-
-// projectOfCWD — the folder name Claude Code gives a project in ~/.claude/projects: every character other than a
-// Latin letter or digit becomes '-'.
-func projectOfCWD(cwd string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '-'
-	}, cwd)
 }
 
 // kindOf — claude, sub, codex or codex-ext, and the project: the Claude project folder or worker:<task>; the
