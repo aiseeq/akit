@@ -34,8 +34,6 @@ func ForPeople(body string, masters ...string) string {
 			take = false
 			if journal {
 				out = append(out, line)
-			}
-			if journal {
 				continue
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/aiseeq/akit/v2/frozen"
 	sessions "github.com/aiseeq/akit/v2/session"
@@ -116,7 +117,14 @@ func (f frozenFiles) executorProject(executor string, errout io.Writer) (string,
 		return "", false, err
 	}
 	for _, project := range projects {
-		if info, err := os.Stat(filepath.Join(project, "docs", "tasks")); err != nil || !info.IsDir() {
+		info, err := os.Stat(filepath.Join(project, "docs", "tasks"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("inspect project %s: %w", project, err)
+		}
+		if !info.IsDir() {
 			continue
 		}
 		resolved, err := normalizedRoot(project)
