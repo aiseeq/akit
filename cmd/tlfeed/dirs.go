@@ -200,7 +200,8 @@ func (d *dirs) addFileDir(path string, mt time.Time) {
 			d.activate(path)
 		}
 	}()
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+	for dir, top := filepath.Dir(path), false; !top; dir = filepath.Dir(dir) {
+		top = d.isRoot(dir) // the folders above a root hold no transcripts
 		if _, ok := d.known[dir]; ok {
 			break
 		}
@@ -211,7 +212,9 @@ func (d *dirs) addFileDir(path string, mt time.Time) {
 		// cannot be stat'ed stays zero and is listed by the first poll that can
 		st, err := os.Stat(dir)
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // the database keeps the transcripts of folders gone long ago; made again, it is seen in its parent
+			// the database keeps the transcripts of folders gone long ago; made again, it is seen in its parent, and a
+			// root by the poll of the roots
+			continue
 		}
 		if err != nil {
 			d.failed(err)

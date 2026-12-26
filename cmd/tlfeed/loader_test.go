@@ -1601,6 +1601,40 @@ func TestMessageEventsBeganWithoutParser(t *testing.T) {
 	}
 }
 
+// A loader that starts over loaded transcripts learns of their folders before it learns of the roots. The folders above
+// a root, the home among them, hold no transcripts: they are neither listed nor polled.
+func TestFoldersAboveTheRootsAreNotKnown(t *testing.T) {
+	h := newHarness(t)
+	loaded := []string{filepath.Join(h.home, ".claude", "projects", "-p", "a.jsonl"), rolloutPath(h.home)}
+	write(t, loaded[0], sample(t, "claude.jsonl"))
+	write(t, loaded[1], sample(t, "codex.jsonl"))
+	h.loader(nil)
+	check := func(d *dirs) {
+		t.Helper()
+		for _, root := range d.roots {
+			if _, ok := d.known[root]; !ok || !d.on[root] {
+				t.Errorf("the root %s: known %t, watched %t", root, ok, d.on[root])
+			}
+		}
+		for _, dir := range slices.Concat(d.order, d.polled) {
+			if !slices.ContainsFunc(d.roots, func(root string) bool { return dir == root || strings.HasPrefix(dir, root+"/") }) {
+				t.Errorf("%s is above the roots", dir)
+			}
+		}
+	}
+	d := h.loader(nil).dirs
+	check(d)
+	for _, path := range loaded {
+		if dir := filepath.Dir(path); d.known[dir].IsZero() {
+			t.Errorf("the folder %s of a loaded transcript is not known", dir)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(h.home, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	check(h.loader(nil).dirs) // the database keeps the transcripts of a root that is gone
+}
+
 // Only worker tasks written to lately have their session folders watched; an old task that starts a session on a
 // new day is found by the sweep of the folders not watched, and from then on its folders are watched.
 func TestOldWorkerTaskFoldersPolled(t *testing.T) {
