@@ -4,6 +4,9 @@
 // Tagger writes [скрыто:<kind> len=<characters> #<tag>] instead, the tag being
 // a hash of the value under the caller's key.
 //
+// Kinds is the table of the kinds of keys for a caller that refuses a text
+// instead of masking it: its patterns are stricter than the mask.
+//
 // Detection has deliberate limits:
 //   - Short fragments after a bare letter or digit, and generic sk values
 //     without digits, can leak.
@@ -52,7 +55,9 @@
 //     "name"/"key" member naming a secret ({"value":…,"name":…} in this order
 //     stays), and -u/--user after curl in an argv.
 //   - Tokens recognized only by their shape are the kinds in patterns; JWT,
-//     glpat- and npm_ values are hidden only after a secret name or option.
+//     glpat- and npm_ values are hidden only after a secret name or option, and
+//     so are the kinds of the table that patterns does not have: Telegram,
+//     GOCSPX-, re_ and Slack xoxc-, xoxd-, xapp- and xwfp-.
 //   - Context rules run only for texts holding their anchor words
 //     (contextAnchors); a secret name counts where it is used as a name, before
 //     : or =, or as an option.
@@ -96,8 +101,8 @@ const contextEnglishPasswordPattern = `(?i)\A(?:((?:\*\*\*|\*\*|\*|__|_|~~|\x60|
 var newLazyRegexp = lazyregexp.New
 
 var (
-	privateKeyRE               = newLazyRegexp(`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
-	awsRE                      = newLazyRegexp(`AKIA[0-9A-Z]{16}`)
+	privateKeyRE               = newLazyRegexp(privateKey.needles[0] + `[A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+	awsRE                      = newLazyRegexp(awsKeyID.pattern(awsKeyID.exact))
 	escapeRE                   = newLazyRegexp(`(?:\\[A-Za-z]|\\[0-7]{1,3}|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\}|\\U[0-9A-Fa-f]{8}|%(?:25)*[0-9A-Fa-f]{2}|=[0-9A-F]{2}|&#[0-9]+;?|&#x[0-9A-Fa-f]+;?|(?:\x1b|\\[eE]|\\033|\\33|\\x1[bB]|\\u001[bB]|\^\[|␛)\[[0-9;?]*[A-Za-z]|\x1b\(B|\[[0-9;]+m)$`)
 	contextNameRE              = newLazyRegexp(`(?i)([a-z0-9_.-]+)(?:\\*["'])?([ \t]*)(:=|=>|=|:)`)
 	contextRussianNameRE       = newLazyRegexp(contextRussianNamePattern)
@@ -533,13 +538,7 @@ const (
 	acceptAlsoStandingAlone
 )
 
-const (
-	skAntMinimumLength       = 27
-	githubPatMinimumLength   = 41
-	githubTokenMinimumLength = 34
-	googleTokenMinimumLength = 34
-	liveKeyKind              = "sk_live"
-)
+const liveKeyKind = "sk_live"
 
 type pattern struct {
 	kind       string
@@ -567,18 +566,19 @@ type tokenVariant struct {
 	minLength int
 }
 
-// patterns is the single ordered source for all secret kinds. Generic sk is
-// last so it sees the text after more specific tokens have been replaced.
+// patterns are the kinds the mask looks for, in the order of its passes; their
+// prefixes come from the table in kinds.go. Generic sk is last so it sees the
+// text after more specific tokens have been replaced.
 var patterns = sync.OnceValue(func() [9]pattern {
 	return [...]pattern{
-		{kind: "private-key", re: privateKeyRE.Get(), needle: "-----BEGIN "},
-		{kind: liveKeyKind, variants: []tokenVariant{{"sk_live_", alphaNum, 24}, {"sk_test_", alphaNum, 24}, {"rk_live_", alphaNum, 24}, {"rk_test_", alphaNum, 24}, {"pk_live_", alphaNum, 24}, {"pk_test_", alphaNum, 24}}, acceptance: acceptAlsoStandingAlone},
-		{kind: "sk", variants: []tokenVariant{{"sk-proj-", tokenChars, 28}, {"sk-ant-", tokenChars, skAntMinimumLength}}, acceptance: acceptDigitAndRun},
-		{kind: "github", variants: []tokenVariant{{"github_pat_", alphaUnderscore, githubPatMinimumLength}}, acceptance: acceptDigitAndRun},
-		{kind: "github", variants: []tokenVariant{{"ghp_", alphaNum, githubTokenMinimumLength}, {"gho_", alphaNum, githubTokenMinimumLength}, {"ghu_", alphaNum, githubTokenMinimumLength}, {"ghs_", alphaNum, githubTokenMinimumLength}, {"ghr_", alphaNum, githubTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
-		{kind: "slack", variants: []tokenVariant{{"xoxa-", alphaDash, 15}, {"xoxb-", alphaDash, 15}, {"xoxe-", alphaDash, 15}, {"xoxo-", alphaDash, 15}, {"xoxp-", alphaDash, 15}, {"xoxr-", alphaDash, 15}, {"xoxs-", alphaDash, 15}}, acceptance: acceptDigitAndRun},
-		{kind: "aws", re: awsRE.Get(), needle: "AKIA"},
-		{kind: "google", variants: []tokenVariant{{"AIza", tokenChars, googleTokenMinimumLength}}, acceptance: acceptAlsoStandingAlone},
+		{kind: "private-key", re: privateKeyRE.Get(), needle: privateKey.needles[0]},
+		{kind: liveKeyKind, variants: maskVariants(stripeKey, stripePublishableKey), acceptance: acceptAlsoStandingAlone},
+		{kind: "sk", variants: maskVariants(openAIKey, anthropicKey), acceptance: acceptDigitAndRun},
+		{kind: "github", variants: maskVariants(githubFineGrainedToken), acceptance: acceptDigitAndRun},
+		{kind: "github", variants: maskVariants(githubToken), acceptance: acceptAlsoStandingAlone},
+		{kind: "slack", variants: maskVariants(slackToken), acceptance: acceptDigitAndRun},
+		{kind: "aws", re: awsRE.Get(), needle: awsKeyID.needles[0]},
+		{kind: "google", variants: maskVariants(googleKey), acceptance: acceptAlsoStandingAlone},
 		{kind: "sk", variants: []tokenVariant{{"sk-", tokenChars, 23}, {"sk_", tokenChars, 23}}, acceptance: acceptGenericSk},
 	}
 })

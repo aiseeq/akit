@@ -11,6 +11,7 @@ a command that has changed something is not to be repeated. A reader that has go
 SIGPIPE, silently. An output closed by the caller (`>&-`) cannot be told from `/dev/null` and gives no error.
 
 Layout: library packages at the root (`edit`, `transcript`, `frozen`, …), one command per tool in `cmd/<tool>`. The `frozen` package reads and parses the frozen-project list for `tk` and other callers.
+The `secretmask` package hides secrets in text; its `Kinds` is the table of kinds of keys, with patterns strict enough to refuse a commit.
 Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/bin` from committed code only, prints each tool's revision.
 
 `models` reads the list of approved models and the difficulty map, and tells which provider a model belongs to.
