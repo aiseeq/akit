@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // server is the ClickHouse HTTP interface: one POST per statement, the standard library only.
@@ -55,16 +56,14 @@ func (s *server) insert(ctx context.Context, query string, body io.Reader, setti
 	if err != nil {
 		return 0, err
 	}
-	var sum struct {
-		Written string `json:"written_rows"`
-	}
-	raw := h.Get("X-ClickHouse-Summary")
-	if err := json.Unmarshal([]byte(raw), &sum); err != nil {
+	sum, err := transcriptdb.ParseSummary(h)
+	if err != nil {
+		raw := h.Get("X-ClickHouse-Summary")
 		return 0, fmt.Errorf("clickhouse: insert answered without a summary of written rows (%q): %w", shorten(raw, 100), err)
 	}
-	n, err := strconv.ParseInt(sum.Written, 10, 64)
+	n, err := strconv.ParseInt(sum["written_rows"], 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("clickhouse: written_rows %q: %w", sum.Written, err)
+		return 0, fmt.Errorf("clickhouse: written_rows %q: %w", sum["written_rows"], err)
 	}
 	return n, nil
 }

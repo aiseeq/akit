@@ -411,8 +411,8 @@ func (e codexEvents) answer(parseErr error) (string, price.Usage, error) {
 	return e.msg, e.usage, nil
 }
 
-// env — окружение без признаков сессии-родителя: вложенный claude иначе принял бы чужое имя сессии и CLAUDE_PID.
-func env(source []string) []string {
+// CleanEnv removes parent Claude Code session markers so a nested Claude does not adopt its parent's session name or CLAUDE_PID.
+func CleanEnv(source []string) []string {
 	out := make([]string, 0, len(source)+1)
 	for _, kv := range source {
 		name, _, _ := strings.Cut(kv, "=")
@@ -434,7 +434,7 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	if source == nil {
 		source = os.Environ()
 	}
-	cmd.Env = env(source)
+	cmd.Env = CleanEnv(source)
 	if req.CodexHome != "" {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+req.CodexHome) // при повторе имени верх берёт последнее
 	}

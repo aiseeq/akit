@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -190,6 +191,20 @@ func (c *Client) WithTool(tool string) *Client {
 	return &d
 }
 
+// WithHeaderTimeout returns a client with a different wait for response headers. Zero disables that timeout.
+func (c *Client) WithHeaderTimeout(timeout time.Duration) *Client {
+	d := *c
+	hc := *c.hc
+	tr, ok := c.hc.Transport.(*http.Transport)
+	if ok {
+		copyTransport := tr.Clone()
+		copyTransport.ResponseHeaderTimeout = timeout
+		hc.Transport = copyTransport
+	}
+	d.hc = &hc
+	return &d
+}
+
 // DB is the database name the client reads.
 func (c *Client) DB() string { return c.db }
 
@@ -213,6 +228,9 @@ type ServerError struct {
 func (e *ServerError) Error() string {
 	return fmt.Sprintf("clickhouse: HTTP %d, code %s: %s", e.status, e.code, e.msg)
 }
+
+// Code is the ClickHouse exception code, when the server returned one.
+func (e *ServerError) Code() string { return e.code }
 
 // Busy reports whether the server refused the query because too many ran at once.
 func (e *ServerError) Busy() bool { return e.code == tooManyQueries }
@@ -271,8 +289,46 @@ func (c *Client) EachTSV(ctx context.Context, q Query, fn func(fields []string) 
 		return err
 	}
 	defer resp.Body.Close()
+	return walkResponse(ctx, resp, q.Compress, func(line []byte) error {
+		fields := strings.Split(string(line), "\t")
+		for i := range fields {
+			fields[i] = TSVUnescape(fields[i])
+		}
+		return fn(fields)
+	})
+}
+
+// QueryStats is the ClickHouse identity and read volume reported for a query.
+type QueryStats struct {
+	ID        string
+	ReadRows  uint64
+	ReadBytes uint64
+}
+
+// EachJSON executes q as JSONEachRow, calling fn once per raw JSON row. Stats accompany every outcome, including
+// server errors and errors returned by fn. Missing or malformed summary headers are reported as errors.
+func (c *Client) EachJSON(ctx context.Context, q Query, fn func(json.RawMessage) error) (QueryStats, error) {
+	q.SQL += " FORMAT JSONEachRow"
+	resp, err := c.postResponse(ctx, q)
+	if err != nil {
+		return QueryStats{}, err
+	}
+	stats, statsErr := parseQueryStats(resp.Header)
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return stats, errors.Join(readServerError(resp), statsErr)
+	}
+	defer resp.Body.Close()
+	walkErr := walkResponse(ctx, resp, q.Compress, func(line []byte) error {
+		return fn(json.RawMessage(bytes.Clone(line)))
+	})
+	return stats, errors.Join(walkErr, statsErr)
+}
+
+// walkResponse reads a ClickHouse body as lines, including compressed answers, exception blocks, and transport errors.
+func walkResponse(ctx context.Context, resp *http.Response, compress bool, fn func([]byte) error) error {
 	var answer io.Reader = resp.Body
-	if q.Compress {
+	if compress {
 		compressed, err := gzip.NewReader(resp.Body)
 		if err != nil {
 			return fmt.Errorf("clickhouse answer gzip: %w", err)
@@ -281,38 +337,93 @@ func (c *Client) EachTSV(ctx context.Context, q Query, fn func(fields []string) 
 		answer = compressed
 	}
 	br := bufio.NewReaderSize(answer, 1<<20)
-	// An error after the first rows comes inside the answer, the status 200 already sent: a block between lines
-	// "__exception__\r" with the tag of the header. A row cannot hold a bare \r: TabSeparated escapes it.
 	tag := resp.Header.Get("X-ClickHouse-Exception-Tag")
 	for {
-		line, rerr := br.ReadString('\n')
-		if tag != "" && line == "__exception__\r\n" {
+		line, readErr := br.ReadBytes('\n')
+		if tag != "" && bytes.Equal(line, []byte("__exception__\r\n")) {
 			return exceptionBlock(br, tag, resp.Header.Get("X-ClickHouse-Exception-Code"))
 		}
-		if line = strings.TrimSuffix(line, "\n"); line != "" && line != "\r" {
-			fields := strings.Split(line, "\t")
-			for i := range fields {
-				fields[i] = TSVUnescape(fields[i])
-			}
-			if err := fn(fields); err != nil {
+		line = bytes.TrimSuffix(line, []byte{'\n'})
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) > 0 {
+			if err := fn(line); err != nil {
 				return err
 			}
 		}
-		if errors.Is(rerr, io.EOF) {
+		if errors.Is(readErr, io.EOF) {
 			return nil
 		}
-		if rerr != nil {
-			if IsTransportError(rerr) || ctx.Err() != nil {
-				return fmt.Errorf("%w: answer cut: %w", ErrUnavailable, rerr)
+		if readErr != nil {
+			if IsTransportError(readErr) || ctx.Err() != nil {
+				return fmt.Errorf("%w: answer cut: %w", ErrUnavailable, readErr)
 			}
-			return fmt.Errorf("clickhouse answer: %w", rerr)
+			return fmt.Errorf("clickhouse answer: %w", readErr)
 		}
 	}
+}
+
+func parseQueryStats(h http.Header) (QueryStats, error) {
+	sum, err := ParseSummary(h)
+	if err != nil {
+		return QueryStats{ID: h.Get("X-ClickHouse-Query-Id")}, err
+	}
+	rows, e1 := strconv.ParseUint(sum["read_rows"], 10, 64)
+	bytesRead, e2 := strconv.ParseUint(sum["read_bytes"], 10, 64)
+	stats := QueryStats{ID: h.Get("X-ClickHouse-Query-Id"), ReadRows: rows, ReadBytes: bytesRead}
+	if stats.ID == "" {
+		return stats, errors.New("clickhouse: missing query id")
+	}
+	if e1 != nil || e2 != nil {
+		return stats, fmt.Errorf("clickhouse: invalid read summary: read_rows=%q read_bytes=%q", sum["read_rows"], sum["read_bytes"])
+	}
+	return stats, nil
+}
+
+// ParseSummary decodes ClickHouse's X-ClickHouse-Summary header fields.
+func ParseSummary(h http.Header) (map[string]string, error) {
+	raw := h.Get("X-ClickHouse-Summary")
+	if raw == "" {
+		return nil, errors.New("clickhouse: missing query summary")
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, fmt.Errorf("clickhouse: invalid query summary: %w", err)
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			return nil, fmt.Errorf("clickhouse: invalid query summary field %s", key)
+		}
+		out[key] = text
+	}
+	return out, nil
 }
 
 // post sends the statement of q as it is, its format clause included, and returns the answer of status 200; any
 // other status is a ServerError with the first line of the message, no answer — ErrUnavailable.
 func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
+	resp, err := c.postResponse(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, readServerError(resp)
+	}
+	return resp, nil
+}
+
+func readServerError(resp *http.Response) error {
+	msg, rerr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if rerr != nil {
+		msg = append(msg, " (answer cut: "+rerr.Error()+")"...)
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(string(msg)), "\n")
+	return &ServerError{status: resp.StatusCode, code: resp.Header.Get("X-ClickHouse-Exception-Code"), msg: first}
+}
+
+func (c *Client) postResponse(ctx context.Context, q Query) (*http.Response, error) {
 	params := url.Values{}
 	maps.Copy(params, q.Settings)
 	params.Set("database", c.db)
@@ -377,15 +488,6 @@ func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
 	if release != nil {
 		resp.Body = watchBody(ctx, resp.Body, release)
 		release = nil // the response owns the slot, including on HTTP errors
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		msg, rerr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if rerr != nil {
-			msg = append(msg, " (answer cut: "+rerr.Error()+")"...)
-		}
-		first, _, _ := strings.Cut(strings.TrimSpace(string(msg)), "\n")
-		return nil, &ServerError{status: resp.StatusCode, code: resp.Header.Get("X-ClickHouse-Exception-Code"), msg: first}
 	}
 	return resp, nil
 }

@@ -152,6 +152,18 @@ func (e Event) Shown() string {
 	return e.Text + "\n" + marks
 }
 
+// WithoutImages removes the trailing image markers added by Event.Shown.
+func WithoutImages(shown string, images int) string {
+	if images <= 0 {
+		return shown
+	}
+	marks := strings.TrimSpace(strings.Repeat(imageMarker+" ", images))
+	if shown == marks {
+		return ""
+	}
+	return strings.TrimSuffix(shown, "\n"+marks)
+}
+
 // SyntheticText перечисляет фрагменты, создаваемые обвязкой при построении событий.
 func SyntheticText() string {
 	return imageMarker + " " + promptWho + " " + metaWho + " " + compactWho + " " + compactText + " " +

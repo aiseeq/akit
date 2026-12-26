@@ -509,20 +509,9 @@ func openQuestionEvent(row []string, line int, ms int64) (transcript.Event, erro
 	if err != nil {
 		return transcript.Event{}, fmt.Errorf("open-questions: invalid image count %q: %w", row[6], err)
 	}
-	text := trimStoredImageMarkers(row[5], images)
+	text := transcript.WithoutImages(row[5], images)
 	return transcript.Event{ //nolint:scattered-construction // event columns are read directly; raw parsing supplies the full tool metadata
 		Line: line, Time: msToTime(ms), Role: transcript.Role(row[3]), Who: row[4], Text: text, Images: images}, nil
-}
-
-func trimStoredImageMarkers(text string, images int) string {
-	if images <= 0 {
-		return text
-	}
-	marks := strings.TrimSpace(strings.Repeat("[image] ", images))
-	if text == marks {
-		return ""
-	}
-	return strings.TrimSuffix(text, "\n"+marks)
 }
 
 func sortOpenQuestions(questions []openQuestion) {

@@ -156,7 +156,7 @@ func eventLine(file, no, ms, role, text, images string) (line, rawKey, bool, err
 	if err != nil {
 		return line{}, rawKey{}, false, fmt.Errorf("events images: %w", err)
 	}
-	l := line{no: n, t: time.UnixMilli(at), text: withoutImages(text, count)}
+	l := line{no: n, t: time.UnixMilli(at), text: transcript.WithoutImages(text, count)}
 	switch role {
 	case "user":
 		l.user, l.match = true, l.text
@@ -167,21 +167,6 @@ func eventLine(file, no, ms, role, text, images string) (line, rawKey, bool, err
 		return line{}, rawKey{}, false, nil
 	}
 	return l, rawKey{file: id, line: n}, true, nil
-}
-
-// imageMark — отметка картинки, которую transcript.Event.Shown добавляет к словам события.
-const imageMark = "[image]"
-
-// withoutImages — слова события по тексту для показа (Shown) и числу картинок: без отметок картинок.
-func withoutImages(shown string, images int) string {
-	if images <= 0 {
-		return shown
-	}
-	marks := strings.TrimSpace(strings.Repeat(imageMark+" ", images))
-	if shown == marks {
-		return ""
-	}
-	return strings.TrimSuffix(shown, "\n"+marks)
 }
 
 // askAnswer — ответы окна вопроса по сырой записи с его выводом, как Answer события ask у transcript: по строке на

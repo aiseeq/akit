@@ -117,7 +117,7 @@ func TestDBWorktimeDropsOnlyEpochKey(t *testing.T) {
 
 func TestDBWorktimeRestoresStoredImageMarkersOnce(t *testing.T) {
 	stored := (transcript.Event{Text: "KEY", Images: 2}).Shown()
-	text := trimStoredImageMarkers(stored, 2)
+	text := transcript.WithoutImages(stored, 2)
 	shown := (transcript.Event{Text: text, Images: 2}).Shown()
 	if text != "KEY" || shown != stored {
 		t.Fatalf("stored text=%q shown=%q, want text KEY and exactly the stored markers %q", text, shown, stored)
