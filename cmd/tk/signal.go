@@ -46,6 +46,14 @@ func validateSignal(o *options, pos []string) error {
 	return validateNew(o, pos)
 }
 
+// command is the word the caller has typed: inside, tk signal is a tk new.
+func (o *options) command() string {
+	if o.signal != "" {
+		return "signal"
+	}
+	return o.cmd
+}
+
 // ofClass tells the tickets CLASS, CLASS-2 and, as scripts name them, CLASS-1224 or CLASS-20261126-0523 from those that
 // only begin with the same words.
 func ofClass(slug, class string) bool {

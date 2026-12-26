@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,6 +189,24 @@ func TestSignalReturnedDraftNamesTheCommand(t *testing.T) {
 	w.answer(fixAnswer)
 	w.run(exitDraft, "signal", "red", "--note", "alarm", "--text", w.text("repair"))
 	w.wantIn(w.err, "повтори tk signal red --text ")
+}
+
+func TestSignalRefusedDespiteNamesTheCommand(t *testing.T) {
+	w := newDraftWorld(t)
+	w.run(exitNone, "signal", "red", "--note", "alarm", "--text", w.text("repair"), "--despite", "master: no reason")
+	w.wantIn(w.err, "повтори tk signal без него")
+}
+
+// A rival makes the ticket right before a CRIT alarm is written: the text of the note is no statement to check.
+func TestSignalCriticalNoteIsNotChecked(t *testing.T) {
+	w := newDraftWorld(t)
+	calls := 0
+	code := createWithDraftCheck(w.store, "", options{cmd: "new", id: "red", signal: "red", prio: "CRIT", by: "watcher", text: "repair"}, io.Discard, io.Discard,
+		func(options) (string, int) { calls++; return "", 0 })
+	if code != 0 || calls != 1 {
+		t.Errorf("code %d after %d calls", code, calls)
+	}
+	w.wantCalls(0)
 }
 
 // Two tickets of one minute: the later name of the class is the later ticket.

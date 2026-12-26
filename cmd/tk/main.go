@@ -1398,7 +1398,7 @@ func createAtBase(root, dir string, o options, out, errout io.Writer) int {
 	if body, _, err := newTicketBody(o, time.Now()); err == nil {
 		warnUnwrittenFields(o.text, errout, body)
 	}
-	return createWithDraftCheck(dir, main, o, out, errout, func(o options) (bool, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
+	return createWithDraftCheck(dir, main, o, out, errout, func(o options) (string, int) { return createAtBaseTask(root, dir, main, o, out, errout) })
 }
 
 func createProject(root, main string, o options, errout io.Writer) (string, error) {
@@ -1434,28 +1434,27 @@ func validateNewBlockTargets(root, main string, o options, errout io.Writer) int
 	return 0
 }
 
-// createAtBaseTask tells whether the ticket is there: it is when only its links have failed.
-func createAtBaseTask(root, dir, main string, o options, out, errout io.Writer) (created bool, code int) {
+// createAtBaseTask tells the name of the ticket it has made: there is one also when only its links have failed.
+func createAtBaseTask(root, dir, main string, o options, out, errout io.Writer) (slug string, code int) {
 	blocks := o.blocks
 	o.blocks = nil
 	if len(blocks) == 0 {
-		code = create(root, dir, o, out, errout)
-		return code == 0, code
+		return create(root, dir, o, out, errout)
 	}
 	// The name and the hint wait for the links: a link can raise the new ticket and rename it.
 	var createdErr bytes.Buffer
-	if code = create(root, dir, o, io.Discard, &createdErr); code != 0 {
+	if slug, code = create(root, dir, o, io.Discard, &createdErr); code != 0 {
 		_, _ = createdErr.WriteTo(errout)
-		return false, code
+		return slug, code
 	}
 	t, err := find(dir, o.id)
 	if err != nil {
-		return true, fail(errout, err)
+		return slug, fail(errout, err)
 	}
 	o.blocks = blocks
 	o.baseRoot = root
 	o.mainRoot = main
-	return true, finishCreateAtBase(root, dir, t, o, out, errout, blocks)
+	return slug, finishCreateAtBase(root, dir, t, o, out, errout, blocks)
 }
 
 func finishCreateAtBase(root, dir string, t task, o options, out, errout io.Writer, blocks []string) int {
@@ -2197,26 +2196,29 @@ func relative(root, p string) string {
 	}
 	return filepath.ToSlash(r)
 }
-func create(root, dir string, o options, out, errout io.Writer) int {
+
+// create tells the name of the ticket it has made: tk signal takes a free one of its class, or none when its note went
+// to an open ticket.
+func create(root, dir string, o options, out, errout io.Writer) (slug string, code int) {
 	if e := os.MkdirAll(dir, dirMode); e != nil {
-		return fail(errout, e)
+		return "", fail(errout, e)
 	}
 	release, e := lockTasks(dir)
 	if e != nil {
-		return fail(errout, e)
+		return "", fail(errout, e)
 	}
 	defer release()
 	if o.signal != "" { // again, now under the lock the ticket is written with
 		if answered, code := answerSignal(dir, &o, out, errout); answered {
-			return code
+			return "", code
 		}
 	} else if code := refuseTakenName(dir, o.id, errout); code != 0 {
-		return code
+		return "", code
 	}
 	now := time.Now()
 	body, missingWhy, e := newTicketBody(o, now)
 	if e != nil {
-		return fail(errout, e)
+		return "", fail(errout, e)
 	}
 	name := now.Format("20060102-1504") + "-" + o.prio + "-"
 	if o.diff != "" {
@@ -2224,25 +2226,25 @@ func create(root, dir string, o options, out, errout io.Writer) int {
 	}
 	p := filepath.Join(dir, name+o.id+".md")
 	if e = writeTask(p, body); e != nil {
-		return fail(errout, e)
+		return "", fail(errout, e)
 	}
 	if missingWhy {
 		recordAdvice(o, "tk: приоритет "+o.prio+" создан без причины; добавь причину через tk set "+o.id+" --why TEXT")
 	}
 	recordUnmarkedHeader(o, o.why)
 	if o.signal != "" {
-		return printSignal(out, errout, signalCreated, &task{slug: o.id, path: p})
+		return o.id, printSignal(out, errout, signalCreated, &task{slug: o.id, path: p})
 	}
 	createdPath := relative(root, p)
 	if o.to != "" {
 		createdPath, e = filepath.Abs(p)
 		if e != nil {
-			return fail(errout, e)
+			return o.id, fail(errout, e)
 		}
 	}
 	fmt.Fprintln(out, createdPath)
 	fmt.Fprintln(errout, hintAfterNew(o, createdPath, body))
-	return 0
+	return o.id, 0
 }
 
 func refuseTakenName(dir, id string, errout io.Writer) int {

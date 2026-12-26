@@ -388,7 +388,7 @@ func TestNewAcceptanceIsEmptyAndNoCheckIsShown(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	var out, errout bytes.Buffer
-	if code := create(root, dir, options{id: "plain", by: "worker", prio: "MED"}, &out, &errout); code != 0 {
+	if _, code := create(root, dir, options{id: "plain", by: "worker", prio: "MED"}, &out, &errout); code != 0 {
 		t.Fatalf("new without text: %d %s", code, errout.String())
 	}
 	plainPath := filepath.Join(root, strings.TrimSpace(out.String()))
@@ -403,7 +403,7 @@ func TestNewAcceptanceIsEmptyAndNoCheckIsShown(t *testing.T) {
 	out.Reset()
 	errout.Reset()
 	text := "## Приёмка\n- run checks\n"
-	if code := create(root, dir, options{id: "with-text", by: "worker", prio: "MED", text: text}, &out, &errout); code != 0 {
+	if _, code := create(root, dir, options{id: "with-text", by: "worker", prio: "MED", text: text}, &out, &errout); code != 0 {
 		t.Fatalf("new with text: %d %s", code, errout.String())
 	}
 	withText, err := os.ReadFile(filepath.Join(root, strings.TrimSpace(out.String())))
@@ -421,7 +421,7 @@ func TestNewPlanSectionIsOptionalAndTextAddsItBeforeJournal(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	var out, errOut bytes.Buffer
-	if code := create(root, dir, options{id: "no-plan", by: "worker", prio: "MEDIUM"}, &out, &errOut); code != 0 {
+	if _, code := create(root, dir, options{id: "no-plan", by: "worker", prio: "MEDIUM"}, &out, &errOut); code != 0 {
 		t.Fatalf("new without plan: %d %s", code, errOut.String())
 	}
 	plain, err := os.ReadFile(filepath.Join(root, strings.TrimSpace(out.String())))
@@ -430,7 +430,7 @@ func TestNewPlanSectionIsOptionalAndTextAddsItBeforeJournal(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := create(root, dir, options{id: "with-plan", by: "worker", prio: "MEDIUM", text: "## План\n- build: go build ./cmd/tk"}, &out, &errOut); code != 0 {
+	if _, code := create(root, dir, options{id: "with-plan", by: "worker", prio: "MEDIUM", text: "## План\n- build: go build ./cmd/tk"}, &out, &errOut); code != 0 {
 		t.Fatalf("new with plan text: %d %s", code, errOut.String())
 	}
 	withPlan, err := os.ReadFile(filepath.Join(root, strings.TrimSpace(out.String())))
@@ -3265,7 +3265,7 @@ func TestMarkedJournalFieldsAndUnmarkedHeaders(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	var out, errout bytes.Buffer
-	if code := create(root, dir, options{cmd: "new", id: "header-reason", prio: "MED", by: "tester", why: "06:4x reason"}, &out, &errout); code != 0 {
+	if _, code := create(root, dir, options{cmd: "new", id: "header-reason", prio: "MED", by: "tester", why: "06:4x reason"}, &out, &errout); code != 0 {
 		t.Fatalf("create: %d, %s", code, errout.String())
 	}
 	files, err := os.ReadDir(dir)
@@ -4655,7 +4655,7 @@ func TestNewAndStartNameNextStep(t *testing.T) {
 			dir := filepath.Join(root, "docs", "tasks")
 			o := options{cmd: "new", id: "sample", prio: "MED", by: "me", text: tc.text}
 			var out, errOut bytes.Buffer
-			if code := create(root, dir, o, &out, &errOut); code != 0 {
+			if _, code := create(root, dir, o, &out, &errOut); code != 0 {
 				t.Fatalf("create = %d: %s", code, errOut.String())
 			}
 			if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); len(lines) != 1 || !strings.HasSuffix(lines[0], "-sample.md") {
@@ -4699,7 +4699,7 @@ func TestNewToAndJournalHints(t *testing.T) {
 	}
 	root := t.TempDir()
 	var out, errOut bytes.Buffer
-	if code := create(root, filepath.Join(root, "docs", "tasks"), options{cmd: "new", id: "log", prio: "MED", by: "me", journal: true}, &out, &errOut); code != 0 {
+	if _, code := create(root, filepath.Join(root, "docs", "tasks"), options{cmd: "new", id: "log", prio: "MED", by: "me", journal: true}, &out, &errOut); code != 0 {
 		t.Fatalf("create = %d: %s", code, errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "tk note log") || strings.Contains(errOut.String(), "tk start") {
@@ -4749,7 +4749,7 @@ func TestNewHighWithoutWhySucceedsWithJournalMarkerAndHint(t *testing.T) {
 	root := t.TempDir()
 	facts := &timeHintFacts{}
 	var out, errOut bytes.Buffer
-	if code := create(root, filepath.Join(root, "docs", "tasks"), options{cmd: "new", id: "urgent", prio: "HIGH", by: "tester", hintFacts: facts}, &out, &errOut); code != 0 {
+	if _, code := create(root, filepath.Join(root, "docs", "tasks"), options{cmd: "new", id: "urgent", prio: "HIGH", by: "tester", hintFacts: facts}, &out, &errOut); code != 0 {
 		t.Fatalf("new code=%d stderr=%q", code, errOut.String())
 	}
 	files, err := os.ReadDir(filepath.Join(root, "docs", "tasks"))

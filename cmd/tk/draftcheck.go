@@ -635,7 +635,7 @@ func logDespite(d draft, o options, errout io.Writer) {
 }
 
 func refuseDespite(o options, errout io.Writer) int {
-	fmt.Fprintf(errout, "tk: --despite принимается после ответа «исправить» на этот же черновик; повтори tk %s без него\n", o.cmd)
+	fmt.Fprintf(errout, "tk: --despite принимается после ответа «исправить» на этот же черновик; повтори tk %s без него\n", o.command())
 	return exitNone
 }
 
@@ -819,8 +819,8 @@ func holdSignals() (context.Context, context.CancelFunc) {
 }
 
 // createWithDraftCheck checks the draft of tk new between the cheap refusals and the locked write of create, which tells
-// whether the ticket is there: it is when only its links have failed.
-func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, create func(options) (bool, int)) int {
+// the name of the ticket it has made, also when only its links have failed; none — a signal became a note.
+func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, create func(options) (string, int)) int {
 	judge := draftJudgeFor(dir, errout)
 	// Without a session, as from a timer, nobody reads a refusal: tk start checks such a ticket.
 	if judge == nil || session() == "" || time.Now().Before(judge.since) {
@@ -841,8 +841,9 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 		return createDespite(d, o, errout, create)
 	}
 	if o.journal || d.empty || o.prio == "CRIT" {
-		created, code := create(o)
-		if created && !o.journal && !d.empty {
+		slug, code := create(o)
+		if slug != "" && !o.journal && !d.empty {
+			d.slug, o.id = slug, slug // a signal takes the name that is free at the write
 			judge.checkLate(d, o, errout)
 		}
 		return code
@@ -889,12 +890,12 @@ func returnDraft(d draft, o options, answer draftAnswer, errout io.Writer) int {
 	if err := d.save(); err != nil {
 		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
 	}
-	again := "new " + d.slug
+	name := d.slug
 	if o.signal != "" {
-		again = "signal " + o.signal
+		name = o.signal
 	}
 	fmt.Fprintf(errout, "tk: черновик возвращён на правку, тикет не создан: %s\n", oneLine(answer.Summary))
-	fmt.Fprintf(errout, "tk: поправь %s и повтори tk %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, again)
+	fmt.Fprintf(errout, "tk: поправь %s и повтори tk %s %s --text %[1]s с остальными флагами; заголовок меняет --title\n", d.file, o.command(), name)
 	printDisagreement(errout)
 	lines := slices.Concat(answer.lines(false), answer.lines(true))
 	path, err := keepRemarks(d, lines)
@@ -949,7 +950,7 @@ func printDisagreement(errout io.Writer) {
 	fmt.Fprintln(errout, "tk: не согласен — решает мастер проекта, а если автор он сам — админ; решение передай той же командой с --despite \"ИМЯ: причина\"")
 }
 
-func createDespite(d draft, o options, errout io.Writer, create func(options) (bool, int)) int {
+func createDespite(d draft, o options, errout io.Writer, create func(options) (string, int)) int {
 	returned, ok, err := readReturned(d)
 	if err != nil {
 		return fail(errout, err)
@@ -962,26 +963,31 @@ func createDespite(d draft, o options, errout io.Writer, create func(options) (b
 		return code
 	}
 	o.draftNote = note
-	created, code := createFromDraft(d, o, errout, create)
-	if created {
+	slug, code := createFromDraft(d, o, errout, create)
+	if slug != "" {
 		logDespite(d, o, errout)
 	}
 	return code
 }
 
-// createFromDraft creates the ticket. A name taken during the check leaves the draft, also when the other tk new had
-// the same text and has removed it.
-func createFromDraft(d draft, o options, errout io.Writer, create func(options) (bool, int)) (bool, int) {
-	created, code := create(o)
-	if created {
+// createFromDraft creates the ticket and tells its name. A name taken during the check leaves the draft, also when the
+// other tk new had the same text and has removed it.
+func createFromDraft(d draft, o options, errout io.Writer, create func(options) (string, int)) (string, int) {
+	slug, code := create(o)
+	if slug != "" || code == 0 {
 		dropDraft(d, o.draftNote, errout)
-		printOpenQuestions(d.slug, journal("", checkNoteLine(timeStamp(), o.draftNote)), errout)
-	} else if err := d.save(); err != nil {
-		fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
-	} else {
-		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 	}
-	return created, code
+	if slug != "" {
+		printOpenQuestions(slug, journal("", checkNoteLine(timeStamp(), o.draftNote)), errout)
+	}
+	if slug == "" && code != 0 {
+		if err := d.save(); err != nil {
+			fmt.Fprintf(errout, "tk: черновик не сохранён: %v\n", err)
+		} else {
+			fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
+		}
+	}
+	return slug, code
 }
 
 // checkLate checks a CRIT ticket that has already gone to work: the answer stops nothing and goes to the journal.
