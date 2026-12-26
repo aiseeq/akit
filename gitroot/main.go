@@ -2,6 +2,7 @@
 package gitroot
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -19,6 +20,26 @@ func MainFromCommon(common string) string {
 
 // ErrBareRepository means that the first worktree is a bare repository.
 var ErrBareRepository = errors.New("first worktree entry is bare")
+
+// ErrNoMainCheckout means that Git does not know the main checkout: its common directory is apart from it, and
+// core.worktree is not set.
+var ErrNoMainCheckout = errors.New("the main checkout is not configured")
+
+// ProjectPath is the folder of the repository with the common directory common, told without Git: the parent of .git, or
+// common itself under another name.
+func ProjectPath(common string) string {
+	return cmp.Or(MainFromCommon(common), common)
+}
+
+// MainWorktreePath is MainWorktree, or ProjectPath where there is no main checkout to name: a bare repository and
+// ErrNoMainCheckout.
+func MainWorktreePath(root, gitDir, commonDir string, git func(...string) (string, error)) (string, error) {
+	main, err := MainWorktree(root, gitDir, commonDir, git)
+	if errors.Is(err, ErrBareRepository) || errors.Is(err, ErrNoMainCheckout) {
+		return ProjectPath(commonDir), nil
+	}
+	return main, err
+}
 
 // MainWorktree resolves the first checkout listed by Git. root, gitDir and
 // commonDir are absolute paths from the current repository. git runs Git in
@@ -47,9 +68,12 @@ func MainWorktree(root, gitDir, commonDir string, git func(...string) (string, e
 		if filepath.Clean(gitDir) == filepath.Clean(commonDir) {
 			return root, nil
 		}
-		configured, configErr := git("config", "--path", "--get", "core.worktree")
-		if configErr != nil || strings.TrimSpace(configured) == "" {
-			return "", fmt.Errorf("git worktree list reports the common directory %s and the main checkout is not configured", commonDir)
+		configured, err := git("config", "--path", "--default", "", "--get", "core.worktree")
+		if err != nil {
+			return "", fmt.Errorf("reading core.worktree: %w", err)
+		}
+		if strings.TrimSpace(configured) == "" {
+			return "", fmt.Errorf("git worktree list reports the common directory %s and %w", commonDir, ErrNoMainCheckout)
 		}
 		configured = filepath.FromSlash(strings.TrimSpace(configured))
 		if !filepath.IsAbs(configured) {

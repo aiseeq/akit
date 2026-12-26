@@ -2321,11 +2321,6 @@ func prepareTaskDirectory(target, knownMain string) error {
 			return err
 		}
 	}
-	common, err := exec.Command("git", "-C", target, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err != nil {
-		return fmt.Errorf("git rev-parse in %s: %w", target, err)
-	}
-	commonDir := strings.TrimSpace(string(common))
 	_, applicable, pathErr := taskSourcePath(main)
 	if pathErr != nil {
 		return pathErr
@@ -2364,7 +2359,7 @@ func prepareTaskDirectory(target, knownMain string) error {
 	if err := installTaskLink(docsTasks, link); err != nil {
 		return err
 	}
-	return ensureTaskExclude(main, commonDir)
+	return ensureTaskExclude(main)
 }
 
 func existingTaskDirectory(path string) (bool, error) {
@@ -2416,7 +2411,7 @@ func installTaskLink(path, target string) error {
 	return nil
 }
 
-func ensureTaskExclude(main, commonDir string) error {
+func ensureTaskExclude(main string) error {
 	check := exec.Command("git", "-C", main, "check-ignore", "-q", "--no-index", "docs/tasks")
 	err := check.Run()
 	if err == nil {
@@ -2426,7 +2421,7 @@ func ensureTaskExclude(main, commonDir string) error {
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return fmt.Errorf("git check-ignore in %s: %w", main, err)
 	}
-	path := filepath.Join(commonDir, "info/exclude")
+	path := filepath.Join(main, ".git/info/exclude")
 	if err = os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 		return fmt.Errorf("create exclude directory: %w", err)
 	}

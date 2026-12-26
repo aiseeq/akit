@@ -428,6 +428,8 @@ func validGitCommonDir(path string) error {
 	return nil
 }
 
+// primaryRoot is the main checkout of the repository, read without running git: a rush is looked up by every program
+// that waits for the machine. gitroot.MainWorktree asks git.
 func primaryRoot(common, fallback string) (string, error) {
 	if main := gitroot.MainFromCommon(common); main != "" {
 		return main, nil

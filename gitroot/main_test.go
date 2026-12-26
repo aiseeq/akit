@@ -1,6 +1,7 @@
 package gitroot
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,14 @@ func TestMainFromCommon(t *testing.T) {
 	}
 }
 
+func TestProjectPath(t *testing.T) {
+	for common, want := range map[string]string{"/repo/.git": "/repo", "/repo/other": "/repo/other"} {
+		if got := ProjectPath(common); got != want {
+			t.Errorf("ProjectPath(%q) = %q, want %q", common, got, want)
+		}
+	}
+}
+
 func TestMainWorktreeRepositories(t *testing.T) {
 	base := t.TempDir()
 	run := func(dir string, args ...string) string {
@@ -32,7 +41,8 @@ func TestMainWorktreeRepositories(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	check := func(dir, want string, bare bool) {
+	// want is the main checkout, folder the answer of MainWorktreePath where there is none and failure tells why.
+	check := func(dir, want, folder string, failure error) {
 		t.Helper()
 		paths := strings.Split(run(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"), "\n")
 		if len(paths) != 3 {
@@ -45,38 +55,36 @@ func TestMainWorktreeRepositories(t *testing.T) {
 			return string(out), err
 		}
 		got, err := MainWorktree(paths[0], paths[1], paths[2], git)
-		if bare {
-			if got != "" || !errors.Is(err, ErrBareRepository) {
-				t.Fatalf("bare: %q, %v", got, err)
-			}
-			return
+		if got != want || !errors.Is(err, failure) {
+			t.Fatalf("MainWorktree(%s) = %q, %v; want %q, %v", dir, got, err, want, failure)
 		}
-		if err != nil || got != want {
-			t.Fatalf("MainWorktree(%s) = %q, %v; want %q", dir, got, err, want)
+		if got, err = MainWorktreePath(paths[0], paths[1], paths[2], git); err != nil || got != folder {
+			t.Fatalf("MainWorktreePath(%s) = %q, %v; want %q", dir, got, err, folder)
 		}
 	}
 	main := filepath.Join(base, "checkout")
 	run(base, "init", "-q", main)
 	linked := filepath.Join(base, "linked")
 	run(main, "worktree", "add", "-q", "--orphan", "-b", "linked", linked)
-	check(main, main, false)
-	check(linked, main, false)
+	check(main, main, main, nil)
+	check(linked, main, main, nil)
 	metadata := filepath.Join(base, "metadata", "other")
 	if err := os.MkdirAll(filepath.Dir(metadata), 0755); err != nil {
 		t.Fatal(err)
 	}
 	separate := filepath.Join(base, "separate")
 	run(base, "init", "-q", "--separate-git-dir", metadata, separate)
-	check(separate, separate, false)
+	check(separate, separate, separate, nil)
 	separateLinked := filepath.Join(base, "separate-linked")
 	run(separate, "worktree", "add", "-q", "--orphan", "-b", "linked", separateLinked)
+	check(separateLinked, "", metadata, ErrNoMainCheckout)
 	run(separate, "config", "core.worktree", "../../separate")
-	check(separateLinked, separate, false)
+	check(separateLinked, separate, separate, nil)
 	bare := filepath.Join(base, "bare")
 	run(base, "init", "-q", "--bare", bare)
 	bareLinked := filepath.Join(base, "bare-linked")
 	run(bare, "worktree", "add", "-q", "--orphan", "-b", "linked", bareLinked)
-	check(bareLinked, "", true)
+	check(bareLinked, "", bare, ErrBareRepository)
 	git := func(args ...string) (string, error) { return run(bare, args...), nil }
 	got, err := MainWorktree("", bare, bare, git)
 	if got != "" || !errors.Is(err, ErrBareRepository) {
@@ -90,17 +98,18 @@ func TestMainWorktreeOutput(t *testing.T) {
 		name, list, config, gitDir, want string
 		listErr, configErr               error
 		bare                             bool
+		folder                           string // the answer of MainWorktreePath where want is empty; empty: an error
 	}{
 		{name: "normal", list: "worktree /main\nHEAD abc\n\nworktree /linked\n", gitDir: "/common", want: "/main"},
 		{name: "line ends of Windows", list: "worktree /main\r\nHEAD abc\r\n\r\n", gitDir: "/common", want: "/main"},
-		{name: "bare", list: "worktree /common\nbare\n", gitDir: "/common", bare: true},
+		{name: "bare", list: "worktree /common\nbare\n", gitDir: "/common", bare: true, folder: "/common"},
 		{name: "owner", list: "worktree /common\n", gitDir: "/common", want: "/root"},
 		{name: "owner, unclean paths", list: "worktree /common/\n", gitDir: "/x/../common", want: "/root"},
 		{name: "configured", list: "worktree /common\n", gitDir: "/other", config: "../main\n", want: "/main"},
 		{name: "absolute config", list: "worktree /common\n", gitDir: "/other", config: "/elsewhere\n", want: "/elsewhere"},
-		{name: "missing config", list: "worktree /common\n", gitDir: "/other", configErr: failure},
+		{name: "config not read", list: "worktree /common\n", gitDir: "/other", configErr: failure},
 		{name: "config error with output", list: "worktree /common\n", gitDir: "/other", config: "/elsewhere\n", configErr: failure},
-		{name: "empty config", list: "worktree /common\n", gitDir: "/other"},
+		{name: "no config", list: "worktree /common\n", gitDir: "/other", config: "\n", folder: "/common"},
 		{name: "empty list"}, {name: "malformed", list: "HEAD abc\n"}, {name: "failure", listErr: failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,6 +134,10 @@ func TestMainWorktreeOutput(t *testing.T) {
 			}
 			if tc.want != "" && err != nil {
 				t.Fatal(err)
+			}
+			folder := cmp.Or(tc.want, tc.folder)
+			if got, err = MainWorktreePath("/root", tc.gitDir, "/common", git); got != folder || (err == nil) != (folder != "") {
+				t.Fatalf("MainWorktreePath = %q, %v; want %q", got, err, folder)
 			}
 		})
 	}
