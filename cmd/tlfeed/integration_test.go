@@ -434,3 +434,54 @@ func TestLiveMigrationsGiveTheFreshLayout(t *testing.T) {
 		t.Fatalf("migrated columns differ from fresh ones\nmigrated:\n%s\nfresh:\n%s", a, b)
 	}
 }
+
+// Against a live server: a table made before the index of pairs gets it for the rows it had, a week at a time, and new
+// rows come while it is built.
+func TestLivePairsBuilt(t *testing.T) {
+	srv, db := liveServer(t)
+	exec := func(q string) {
+		t.Helper()
+		scalar(t, srv, q)
+	}
+	for _, s := range statements(db) {
+		exec(s)
+	}
+	exec("ALTER TABLE " + db + ".event_lines MODIFY COMMENT ''")
+	exec("ALTER TABLE " + db + ".event_lines DROP INDEX pair")
+	fill := func(raw string) {
+		exec(fmt.Sprintf("INSERT INTO %s.event_lines (ts, file_id, line, role, raw) SELECT now64(3) - toIntervalDay(number * 5), 1, number + 1, 'user', '%s' FROM numbers(12)", db, raw))
+	}
+	fill("git push")
+	fill("nopairs")
+	for _, s := range statements(db) {
+		exec(s)
+	}
+	fill("new push")
+	l := newLoader(config{db: db, home: t.TempDir()}, srv, make(chan struct{}), io.Discard, newStatus(""))
+	for range 600 {
+		if err := l.pairStep(); err != nil {
+			t.Fatal(err)
+		}
+		if l.pairs.done {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !l.pairs.done {
+		t.Fatal("the index is not built in a minute")
+	}
+	if got := scalar(t, srv, "SELECT sumIf(cardinality, token = 'it pu'), sumIf(cardinality, token = 'ew pu') FROM mergeTreeTextIndex("+db+", event_lines, pair)"); got != "12\t12" {
+		t.Errorf("lines with the tokens of the old and of the new rows: %q, want 12 and 12", got)
+	}
+	next := newLoader(l.cfg, srv, make(chan struct{}), io.Discard, newStatus(""))
+	if err := next.pairStep(); err != nil || !next.pairs.done || len(next.pairs.asked) != 0 {
+		t.Errorf("the next loader builds again: %v %+v", err, next.pairs)
+	}
+	exec("ALTER TABLE " + db + ".event_lines MATERIALIZE INDEX pair")
+	next = newLoader(l.cfg, srv, make(chan struct{}), io.Discard, newStatus(""))
+	exec("ALTER TABLE " + db + ".event_lines MODIFY COMMENT ''")
+	next.stopPairs()
+	if got := scalar(t, srv, "SELECT count() FROM system.mutations WHERE NOT is_done AND database = '"+db+"'"); got != "0" || next.pairs.building != "" {
+		t.Errorf("%s mutations go on, building %q", got, next.pairs.building)
+	}
+}

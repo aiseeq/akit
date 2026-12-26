@@ -54,6 +54,7 @@ type fakeCH struct {
 	// loader, which would send it again and again
 	unknown      chan struct{}
 	unknownOnce  sync.Once
+	pairs        fakePairs
 	allowUnknown bool              // a statement it does not know is only refused
 	statements   []string          // every statement as it came
 	onQuery      func(string) bool // called with every query; not any more after it gave true
@@ -279,6 +280,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.lose[table]--
 			http.Error(w, "Code: 999. answer lost", http.StatusInternalServerError)
 		}
+	case f.pairs.answer(w, q):
 	case strings.HasPrefix(q, "CREATE "), strings.HasPrefix(q, "ALTER TABLE "), strings.HasPrefix(q, "DROP TABLE "):
 	case strings.HasPrefix(q, "KILL QUERY "):
 		f.kills++

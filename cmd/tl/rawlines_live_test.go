@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/internal/dbtest"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // Against a live server: a search answers the same from event_lines as from raw, whether the loader wrote the rows with
@@ -29,6 +30,7 @@ func TestLiveEventLines(t *testing.T) {
 	var rows []string
 	for i, text := range []string{"kill-guard stops it", "Kill_Guard, KILL.GUARD", "skillguarded", `say "quoted":"text" and C:\new\table`, "Удалили старую модель", "модели удалены",
 		"straße STRASSE", "İstanbul istanbul ı", "ſtrange Kelvin", "tab\there", "a/usr/bin b", "100% _under_ x", "emoji 🙂 end", "Ёлка ёлка", "line\nnext line", "\x02", "git   push", "git push", "FİX", "FIX",
+		"коммит в git, не в main", "нив gitlab", "не важно", "step 42 of 7", "step 43 of 7", "a:b is it", "is this it", "git    push far",
 		`{"data":"` + strings.Repeat("/srv/longpath", 20) + `/end","n":1}`, "data:image/png;base64," + strings.Repeat("iVBO", 50)} {
 		rows = append(rows, workRecord(t, "user", at.Add(time.Duration(i)*24*time.Hour), text, ""))
 	}
@@ -55,7 +57,8 @@ func TestLiveEventLines(t *testing.T) {
 	e.connect = nil
 	patterns := []string{"kill-guard", "kill.guard", "KILL_guard", "illguar", `quoted\\":\\"text`, `\\\\new`, "модел", "Удал.*модел", "удал(или|ены)", "straße", "strasse", "istanbul", "İstanbul", "ı",
 		"ſtrange", "strange", "kelvin", `\\there`, "/usr/", "100%", "_under_", "%", "🙂", "ёлка", `line\\nnext`, "git push", `git\s+push`, "push|модел", `"name":"Bash".*python`, `"model": ?"model-[a-z]+`,
-		`"signature":"`, "weigh", "longpath/end", "longpath", "(?-i)Kill_Guard", "(?-i)KILL_GUARD", "(?-i)модел", "(?-i)МОДЕЛ", "fi", "(?-i)FI", "nowhere-at-all", "x", "."}
+		`"signature":"`, "weigh", "longpath/end", "longpath", "(?-i)Kill_Guard", "(?-i)KILL_GUARD", "(?-i)модел", "(?-i)МОДЕЛ", "fi", "(?-i)FI", "nowhere-at-all", "x", ".",
+		"в git", "не в", "не", "id", "is it", "в main", "step 42", "42 of", "git    push", "git   push", ": is", ":b is", "push far", "git push|не в", "коммит.*не в", "не вв", "(?-i)не в", "NO SUCH"}
 	want := map[string]string{}
 	answer := func(stage, asked string) {
 		t.Helper()
@@ -88,11 +91,40 @@ func TestLiveEventLines(t *testing.T) {
 	feed("--once")
 	answer("filled", "event-lines")
 	feed("--check")
+	liveQuery(t, base, "ALTER TABLE "+db+".event_lines MODIFY COMMENT ''")
+	liveQuery(t, base, "ALTER TABLE "+db+".event_lines DROP INDEX pair")
+	answer("before the index of pairs", "event-lines")
 	liveQuery(t, base, "DROP DATABASE "+db+" SYNC")
 	feed("--once")
 	answer("written with the lines", "event-lines")
 	feed("--check")
 	if got := liveQuery(t, base, "SELECT countIf(raw LIKE '%Qk9YQk9Y%'), countIf(raw LIKE '%weigh%') FROM "+db+".event_lines"); strings.TrimSpace(got) != "0\t1" {
 		t.Errorf("rows with base64 and with its line: %q, want 0 and 1", got)
+	}
+}
+
+// Against a live server: the tokens of the indexes are those that LineWords and LinePairs tell.
+func TestLiveLineTokens(t *testing.T) {
+	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
+		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
+	}
+	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	rnd := rand.New(rand.NewPCG(3, 4))
+	parts := []string{" ", " ", ", ", `"`, `":`, `\n`, `\"`, "'", "[", "/", "-", "_", ".", ":", "a", "b", "git", "Push", "42", "7", "в", "Не", "—", "é", "🙂", "S", "Q", "\x02", "\x7f", "{", "`", "@"}
+	var lines []string
+	for range 3000 {
+		var b strings.Builder
+		for range 1 + rnd.IntN(12) {
+			b.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		lines = append(lines, b.String())
+	}
+	got := liveQuery(t, base, fmt.Sprintf("SELECT toString(tokens(%s, 'splitByNonAlpha')), toString(%s) FROM (SELECT arrayJoin(range(length(%[3]s))) AS i, %[3]s[i + 1] AS raw) ORDER BY i FORMAT TabSeparatedRaw",
+		transcriptdb.LineWordsSQL, transcriptdb.LinePairsSQL, chStrings(lines)))
+	for i, row := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		want := chStrings(indexTokens(wordIndex, lines[i])) + "\t" + chStrings(indexTokens(pairIndex, lines[i]))
+		if row != want {
+			t.Fatalf("%q:\n got %s\nwant %s", lines[i], row, want)
+		}
 	}
 }

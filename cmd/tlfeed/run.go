@@ -247,6 +247,7 @@ func (l *loader) pass(full bool) error {
 	if err := l.fillEventLines(fillBudget); err != nil {
 		return err
 	}
+	l.buildPairs()
 	return l.sendBlobs(blobPass)
 }
 

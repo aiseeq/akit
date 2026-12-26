@@ -440,6 +440,7 @@ func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
 	if err := os.Rename(oldPath, newPath); err != nil {
 		t.Fatal(err)
 	}
+	l.buildPairs() // it asks its first question: that one is not to take the refusal
 	h.fake.set(func(f *fakeCH) { f.failAfterFiles = true })
 	h.stopOnFailure(t, stop)
 	if err := l.pass(false); err != errStopped {
@@ -1293,6 +1294,9 @@ func TestStatements(t *testing.T) {
 		t.Fatal("schema drops usage_mv during startup")
 	}
 	for _, statement := range got {
+		if strings.Contains(statement, ";\n") || strings.Contains(statement, "; ") {
+			t.Errorf("two statements in one: %s", statement)
+		}
 		if strings.Contains(statement, "CREATE MATERIALIZED VIEW IF NOT EXISTS tq.usage_mv") || strings.HasPrefix(statement, "ALTER TABLE tq.usage_mv MODIFY QUERY") {
 			// the whole column list: a view that drops a price column fills it with zeros in every new row
 			if !strings.Contains(statement, "SELECT "+usageSelect+"\n") {

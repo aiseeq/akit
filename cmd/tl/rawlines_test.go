@@ -14,50 +14,78 @@ import (
 )
 
 var (
-	wordLikeRe  = regexp.MustCompile(regexp.QuoteMeta(transcriptdb.LineWordsSQL) + ` LIKE \{(word\d+):String\}`)
-	wordTokenRe = regexp.MustCompile(`hasAnyTokens\(` + regexp.QuoteMeta(transcriptdb.LineWordsSQL) + `, words\.(\d+)\)`)
-	wordGroupRe = regexp.MustCompile(`\(\d(?: (?:AND|OR) \d)*\)`)
+	indexCondRe  = regexp.MustCompile(`(?:(has(?:Any|All)Tokens)\(([WP]), (\[(?:'(?:[^'\\]|\\.)*',?)*\])\)|(W) LIKE '%(\w+)%'|(W) LIKE '%([^%']+)%')`)
+	indexGroupRe = regexp.MustCompile(`\(\d(?: (?:AND|OR) \d)*\)`)
+	indexNames   = strings.NewReplacer(transcriptdb.LineWordsSQL, "W", transcriptdb.LinePairsSQL, "P")
 )
 
-// passesWords evaluates the conditions of a lineSearch on the words of the index, as the server would for a line.
-func passesWords(sql string, param func(string) string, raw string) bool {
-	words, _ := transcriptdb.LineWords(serverFold(strings.ReplaceAll(raw, "İ", "i\u0307")))
-	has := func(part string) string {
-		if slices.ContainsFunc(words, func(word string) bool { return strings.Contains(word, part) }) {
-			return "1"
-		}
-		return "0"
+// indexTokens are the tokens the index has of a line.
+func indexTokens(index lineIndex, raw string) []string {
+	raw = serverFold(strings.ReplaceAll(raw, "İ", "i\u0307"))
+	if index == wordIndex {
+		words, _ := transcriptdb.LineWords(raw)
+		return words
 	}
-	sql = wordLikeRe.ReplaceAllStringFunc(sql, func(cond string) string {
-		return has(strings.Trim(param(wordLikeRe.FindStringSubmatch(cond)[1]), "%"))
-	})
-	sql = wordTokenRe.ReplaceAllStringFunc(sql, func(cond string) string {
-		n, _ := strconv.Atoi(wordTokenRe.FindStringSubmatch(cond)[1])
-		return has(chArray(param("found"))[n-1])
-	})
-	sql = wordGroupRe.ReplaceAllStringFunc(sql, func(group string) string {
-		for text := range strings.SplitSeq(strings.Trim(group, "()"), " OR ") {
-			if !strings.Contains(text, "0") {
-				return "1"
-			}
+	var tokens []string
+	pairs, _ := transcriptdb.LinePairs(raw)
+	for _, pair := range pairs {
+		tokens = append(tokens, pair.Token)
+	}
+	return tokens
+}
+
+// passesIndex evaluates the conditions of a lineSearch on the index, as the server would for a line.
+func passesIndex(sql, raw string) bool {
+	bit := map[bool]string{true: "1", false: "0"}
+	sql = indexCondRe.ReplaceAllStringFunc(indexNames.Replace(sql), func(cond string) string {
+		m := indexCondRe.FindStringSubmatch(cond)
+		if m[1] == "" {
+			return bit[slices.ContainsFunc(indexTokens(wordIndex, raw), func(word string) bool { return strings.Contains(word, m[5]+m[7]) })]
 		}
-		return "0"
+		tokens := indexTokens(map[string]lineIndex{"W": wordIndex, "P": pairIndex}[m[2]], raw)
+		asked := chArray(m[3])
+		has := func(token string) bool { return slices.Contains(tokens, token) }
+		if m[1] == "hasAnyTokens" {
+			return bit[slices.ContainsFunc(asked, has)]
+		}
+		return bit[!slices.ContainsFunc(asked, func(token string) bool { return !has(token) })]
+	})
+	sql = indexGroupRe.ReplaceAllStringFunc(sql, func(group string) string {
+		return bit[slices.ContainsFunc(strings.Split(strings.Trim(group, "()"), " OR "), func(text string) bool { return !strings.Contains(text, "0") })]
 	})
 	return !slices.Contains(strings.Split(sql, " AND "), "0")
 }
 
+// lineTokens answers findTokens: the tokens of all lines that hold each part, or only their number when it is large.
+func (s *fakeCH) lineTokens(q url.Values, index lineIndex, row func(...any)) {
+	var fields []any
+	for _, part := range chArray(q.Get("param_found")) {
+		var list []string
+		for _, f := range s.files {
+			for _, raw := range f.raw {
+				for _, token := range indexTokens(index, raw) {
+					if strings.Contains(token, part) && !slices.Contains(list, token) {
+						list = append(list, token)
+					}
+				}
+			}
+		}
+		if len(list) > lineMaxFound {
+			fields = append(fields, lineMaxFound+1, "")
+			continue
+		}
+		fields = append(fields, len(list), chStrings(list))
+	}
+	row(fields...)
+}
+
 // eventLines answers readEventLines: the lines that have events.
 func (s *fakeCH) eventLines(q url.Values, sql string, row func(...any)) {
-	with, sql, found := strings.Cut(sql, "SELECT file_id, groupUniqArray(line) FROM event_lines WHERE file_id IN {files:Array(UInt64)} AND ")
-	if !found || strings.Contains(sql, "words.") != strings.Contains(with, "position(token, {found:Array(String)}[1]) > 0") {
-		s.t.Errorf("event-lines query: %s%s", with, sql)
+	sql, found := strings.CutPrefix(sql, "SELECT file_id, groupUniqArray(line) FROM event_lines WHERE file_id IN {files:Array(UInt64)} AND ")
+	if !found {
+		s.t.Errorf("event-lines query: %s", sql)
 	}
-	param := func(name string) string {
-		if name == "found" {
-			return q.Get("param_" + name)
-		}
-		return tsvUnescape(q.Get("param_" + name))
-	}
+	text := strings.ToLower(tsvUnescape(q.Get("param_text")))
 	ids := chArray(q.Get("param_files"))
 	for _, f := range s.files {
 		if !slices.Contains(ids, strconv.FormatUint(f.id, 10)) {
@@ -67,7 +95,8 @@ func (s *fakeCH) eventLines(q url.Values, sql string, row func(...any)) {
 		for _, e := range f.events {
 			line := strconv.Itoa(e.ev.Line)
 			raw := f.raw[e.ev.Line-1]
-			if slices.Contains(lines, line) || e.ev.Line > fakeLineLimit(q, f, "file_lines") || !passesWords(sql, param, raw) ||
+			if slices.Contains(lines, line) || e.ev.Line > fakeLineLimit(q, f, "file_lines") || !passesIndex(sql, raw) ||
+				strings.Contains(sql, "positionCaseInsensitiveUTF8(raw, ") && !strings.Contains(strings.ToLower(raw), text) ||
 				strings.Contains(sql, "match(raw, ") && !s.rawMatch(q, f, e.ev.Line) {
 				continue
 			}
@@ -86,9 +115,10 @@ func TestEventLinesAnswerAsRaw(t *testing.T) {
 	for _, pattern := range []string{"model", `"model":"`, `"type":"user"`, `"type": ?"user"`, "visible.*model", "nowhere-at-all", "x", ".", "user|assistant", "МОДЕЛЬ|model",
 		"(?-i)model", "(?-i)MODEL", "(?-i:MODEL)", "(?-i)MOD(?i)el", "[m]odel", "(?-i)[M]ODEL"} {
 		var want string
-		for _, unlined := range []bool{true, false} {
+		for _, state := range []string{"unlined", "without pairs", "with pairs"} {
+			unlined := state == "unlined"
 			ch := newFakeCH(t, paths, map[string]int{})
-			ch.unlined = unlined
+			ch.unlined, ch.paired = unlined, state == "with pairs"
 			e.serve(t, ch)
 			code, out, errOut := runTL(t, e, "--all", "--since", "30d", "--raw", pattern, "--max", "0")
 			got := strconv.Itoa(code) + "\n" + out + "\n" + errOut
@@ -97,7 +127,7 @@ func TestEventLinesAnswerAsRaw(t *testing.T) {
 				want, asked = got, "raw-lines"
 			}
 			if got != want {
-				t.Errorf("%s: from event_lines\n%s\nfrom raw\n%s", pattern, got, want)
+				t.Errorf("%s: from event_lines %s\n%s\nfrom raw\n%s", pattern, state, got, want)
 			}
 			if !slices.Contains(ch.requests(), asked) || slices.Contains(ch.requests(), "raw-lines") != unlined {
 				t.Errorf("%s: queries %v, want %s", pattern, ch.requests(), asked)
@@ -187,57 +217,96 @@ func TestInEventLines(t *testing.T) {
 	}
 }
 
+// answered gives a search the tokens of the lines, as the dictionaries would.
+func answered(t *testing.T, pattern string, pairs bool, lines ...string) *lineSearch {
+	t.Helper()
+	s, err := newLineSearch(pattern, pairs)
+	if err != nil {
+		t.Fatalf("%q: %v", pattern, err)
+	}
+	for index, parts := range s.asked {
+		s.found[index] = map[string]foundTokens{}
+		for _, part := range parts {
+			var list []string
+			for _, raw := range lines {
+				for _, token := range indexTokens(index, raw) {
+					if strings.Contains(token, part) {
+						list = append(list, token)
+					}
+				}
+			}
+			s.found[index][part] = foundTokens{count: len(list), list: chStrings(list)}
+		}
+	}
+	return s
+}
+
 func TestLineSearch(t *testing.T) {
-	const words = "W" // stands for LineWordsSQL
+	const match, text = rawMatchSQL, "positionCaseInsensitiveUTF8(raw, {text:String}) > 0"
+	line := "Модель удалили в git, не вижу 42"
 	for _, test := range []struct {
 		pattern string
-		conds   []string // of the index
-		params  []string
-		found   []string
-		exact   bool // the index tells the lines, match is not asked
+		pairs   bool
+		want    string // W and P stand for the texts of the indexes
 	}{
-		{`"name":"Agent"`, []string{"(W LIKE {word0:String})"}, []string{"%SnameSQSagentS%"}, nil, true},
-		{"kill-guard", []string{"(W LIKE {word0:String})"}, []string{"%killHguard%"}, nil, true},
-		{"Модел", []string{"(hasAnyTokens(W, words.1))"}, nil, []string{"модел"}, true},
-		{"удал.*модел", []string{"(hasAnyTokens(W, words.1))", "(hasAnyTokens(W, words.2))"}, nil, []string{"удал", "модел"}, false},
-		{`"name":"Bash".*python`, []string{"(W LIKE {word0:String})", "(W LIKE {word1:String})"}, []string{"%SnameSQSbashS%", "%python%"}, nil, false},
-		{"/usr", []string{"(W LIKE {word0:String})"}, []string{"%usr%"}, nil, false},
-		{"agent|удали", []string{"(W LIKE {word0:String} OR hasAnyTokens(W, words.1))"}, []string{"%agent%"}, []string{"удали"}, false},
-		{"git push|удали", []string{"(W LIKE {word0:String} AND W LIKE {word1:String} OR hasAnyTokens(W, words.1))"}, []string{"%push%", "%git%"}, []string{"удали"}, false},
-		{"git push|x", nil, nil, nil, false},
-		{"the six longest words are not all asked", []string{"(W LIKE {word0:String} AND W LIKE {word1:String} AND W LIKE {word2:String} AND W LIKE {word3:String})"},
-			[]string{"%longest%", "%asked%", "%words%", "%all%"}, nil, false},
-		{"(?-i)model", []string{"(W LIKE {word0:String})"}, []string{"%model%"}, nil, false},
-		{"(?-i:MODEL)", []string{"(W LIKE {word0:String})"}, []string{"%model%"}, nil, false},
-		{"(?-i)модел", []string{"(hasAnyTokens(W, words.1))"}, nil, []string{"модел"}, false},
-		{"wifi", []string{"(W LIKE {word0:String})"}, []string{"%wifi%"}, nil, false}, // WİFİ has wi and U+0307
-		{"^model", []string{"(W LIKE {word0:String})"}, []string{"%model%"}, nil, false},
-		{"straße", []string{"(W LIKE {word0:String})"}, []string{"%stra%"}, nil, false},
-		{"İstanbul", []string{"(W LIKE {word0:String})"}, []string{"%stanbul%"}, nil, false},
-		{"ſtra", nil, nil, nil, false}, // a letter of another case only (?i) knows
-		{"x", nil, nil, nil, false},
-		{".", nil, nil, nil, false},
+		{`"name":"Agent"`, true, "(W LIKE '%SnameSQSagentS%')"},
+		{"kill-guard", true, "(W LIKE '%killHguard%')"},
+		{"Модел", true, "(hasAnyTokens(W, ['модель']))"},
+		{"удал.*модел", true, "(hasAnyTokens(W, ['удалили'])) AND (hasAnyTokens(W, ['модель'])) AND " + match},
+		{"нет такого", false, "(0) AND " + match},
+		{"нетакого", true, "(0)"},
+		{`"name":"Bash".*python`, true, "(W LIKE '%SnameSQSbashS%') AND (W LIKE '%python%') AND " + match},
+		{"/usr", true, "(W LIKE '%usr%') AND " + match},
+		{"agent|удали", true, "(W LIKE '%agent%' OR hasAnyTokens(W, ['удалили'])) AND " + match},
+		{"git push", true, "(hasAllTokens(P, ['it pu'])) AND " + match},
+		{"git push", false, "(W LIKE '%push%' AND W LIKE '%git%') AND " + match},
+		{"git push --force", true, "(hasAllTokens(P, ['it pu','sh HH'])) AND " + match},
+		{"git push|удали", true, "(hasAllTokens(P, ['it pu']) OR hasAnyTokens(W, ['удалили'])) AND " + match},
+		{"git push|x", true, match},
+		{"в git", true, "(hasAnyTokens(P, ['в gi'])) AND " + match}, // of the word of one letter a line may have more,
+		{"не в", true, "(hasAnyTokens(P, ['не ви']))"},
+		{"на в", true, "(0)"},
+		{"вижу 42", true, "(hasAllTokens(P, ['жу 00'])) AND " + match},
+		{"в git удалили", true, "(hasAllTokens(P, ['it уд'])) AND " + match},
+		{"git    push", true, "(W LIKE '%push%' AND W LIKE '%git%') AND " + match}, // too far from each other
+		{"the six longest words are not all asked", false, "(W LIKE '%longest%' AND W LIKE '%asked%' AND W LIKE '%words%' AND W LIKE '%all%') AND " + match},
+		{"(?-i)model", true, "(W LIKE '%model%') AND " + match},
+		{"(?-i:MODEL)", true, "(W LIKE '%model%') AND " + match},
+		{"(?-i)модел", true, "(hasAnyTokens(W, ['модель'])) AND " + match},
+		{"(?-i)git push", true, "(hasAllTokens(P, ['it pu'])) AND " + match},
+		{"wifi", true, "(W LIKE '%wifi%') AND " + match}, // WİFİ has wi and U+0307
+		{"^model", true, "(W LIKE '%model%') AND " + match},
+		{"straße", true, "(W LIKE '%stra%') AND " + match},
+		{"İstanbul", true, "(W LIKE '%stanbul%') AND " + match},
+		{"ſtra", true, match}, // a letter of another case only (?i) knows
+		{"x", true, match},
+		{"go", true, text},
+		{"id", true, "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND " + match}, // İD
+		{".", true, match},
 	} {
-		s, err := newLineSearch(test.pattern)
-		if err != nil {
-			t.Fatal(err)
+		s := answered(t, test.pattern, test.pairs, line)
+		if got := indexNames.Replace(strings.Join(s.conds(), " AND ")); got != test.want {
+			t.Errorf("%s, pairs %t:\n got %s\nwant %s", test.pattern, test.pairs, got, test.want)
 		}
-		conds := slices.Clone(s.conds)
-		if !test.exact {
-			last := conds[len(conds)-1]
-			if conds = conds[:len(conds)-1]; !strings.HasSuffix(last, "match(raw, {raw:String})") {
-				t.Errorf("%s: no match among the conditions: %q", test.pattern, s.conds)
-			}
+	}
+}
+
+// A part of too many words is not asked of the index; one of a text whose other parts are is left out.
+func TestLineSearchTooMany(t *testing.T) {
+	for pattern, want := range map[string]string{
+		"не":           "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
+		"не.*git":      "(W LIKE '%git%') AND " + rawMatchSQL,
+		"не    модель": "(hasAnyTokens(W, ['модель'])) AND " + rawMatchSQL,
+		"не|git":       rawMatchSQL,
+	} {
+		s := answered(t, pattern, true, "модель")
+		s.found[wordIndex]["не"] = foundTokens{count: lineMaxFound + 1}
+		got := indexNames.Replace(strings.Join(s.conds(), " AND "))
+		if _, rest, all := strings.Cut(got, "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND "); all {
+			got = rest
 		}
-		for i := range conds {
-			conds[i] = strings.ReplaceAll(conds[i], transcriptdb.LineWordsSQL, words)
-		}
-		var params []string
-		for i := range test.params {
-			params = append(params, tsvUnescape(s.params["word"+strconv.Itoa(i)]))
-		}
-		if !slices.Equal(conds, test.conds) || !slices.Equal(params, test.params) || !slices.Equal(s.found, test.found) {
-			t.Errorf("%s:\n got %q %q %q\nwant %q %q %q", test.pattern, conds, params, s.found, test.conds, test.params, test.found)
+		if got != want {
+			t.Errorf("%s: got %s, want %s", pattern, got, want)
 		}
 	}
 }
@@ -271,23 +340,16 @@ func TestLineSearchAgreesWithMatch(t *testing.T) {
 		case 2:
 			pattern = "(?-i)" + pattern
 		}
-		s, err := newLineSearch(pattern)
-		if err != nil {
-			t.Fatalf("%q: %v", pattern, err)
-		}
-		passes := passesWords(strings.Join(s.conds, " AND "), func(name string) string {
-			if name == "found" {
-				return chStrings(s.found)
-			}
-			return tsvUnescape(s.params[name])
-		}, raw)
+		s := answered(t, pattern, rnd.IntN(4) > 0, raw)
+		conds := s.conds()
+		passes := passesIndex(strings.Join(conds, " AND "), raw)
 		matches := regexp.MustCompile("(?i)" + pattern).MatchString(raw)
-		_, asked := s.params["raw"]
+		asked := !s.exact
 		if matches && !passes {
-			t.Fatalf("%q matches %q, and the index has no such line: %q %v", pattern, raw, s.conds, s.params)
+			t.Fatalf("%q matches %q, and the index has no such line: %q", pattern, raw, conds)
 		}
 		if !asked && passes != matches {
-			t.Fatalf("%q does not match %q, and the index has it: %q %v", pattern, raw, s.conds, s.params)
+			t.Fatalf("%q does not match %q, and the index has it: %q", pattern, raw, conds)
 		}
 		if matches {
 			matched++

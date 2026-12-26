@@ -200,8 +200,8 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS account LowCardinality(String) 
 ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(ZSTD(1)) AFTER account;
 
 -- The lines of raw that have events, once each: a search of raw lines (tl --raw) shows no others. Base64 is cut out, a
--- byte JSON cannot hold (\x02) in its place. The index holds the words of a line: tl finds in its dictionary those that
--- hold a needle. A line is of the week of its events, so a week goes whole when it expires. role, the one of the first
+-- byte JSON cannot hold (\x02) in its place. The index tok holds the words of a line: tl finds in its dictionary those
+-- that hold a needle. The index pair holds the places where two words meet, for a needle of several words. A line is of the week of its events, so a week goes whole when it expires. role, the one of the first
 -- event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
 CREATE TABLE IF NOT EXISTS {db}.event_lines
 (
@@ -211,13 +211,16 @@ CREATE TABLE IF NOT EXISTS {db}.event_lines
     role Enum8('user' = 1, 'ask' = 2, 'peer' = 3, 'agent' = 4, 'think' = 5, 'cmd' = 6, 'out' = 7, 'attach' = 8, 'note' = 9),
     line_raw String EPHEMERAL,            -- the line as raw has it
     raw String DEFAULT {line_kept} CODEC(LZ4HC(9)), -- a search of common words reads most of it: ZSTD takes a third more CPU, a seventh less disk
-    INDEX tok {line_words} TYPE text(tokenizer = splitByNonAlpha)
+    INDEX tok {line_words} TYPE text(tokenizer = splitByNonAlpha),
+    INDEX pair {line_pairs} TYPE text(tokenizer = array)
 )
 ENGINE = MergeTree
 PARTITION BY toMonday(ts)
 ORDER BY (role, file_id, line)
 TTL {wait_ttl}
-SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1;
+SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1
+COMMENT '{pairs_built}';
+ALTER TABLE {db}.event_lines ADD INDEX IF NOT EXISTS pair {line_pairs} TYPE text(tokenizer = array);
 
 CREATE TABLE IF NOT EXISTS {db}.replies
 (
@@ -422,7 +425,8 @@ const usageSelect = "file_id, ts, usage_session AS session, project, model, repl
 func statements(db string) []string {
 	var out []string
 	ddl := strings.NewReplacer("{db}", db, "{event_ttl}", eventTTL(), "{wait_ttl}", waitTTL(), "{usage_select}", usageSelect,
-		"{line_kept}", lineKept("line_raw"), "{line_words}", transcriptdb.LineWordsSQL).Replace(schema)
+		"{line_kept}", lineKept("line_raw"), "{line_words}", transcriptdb.LineWordsSQL,
+		"{line_pairs}", transcriptdb.LinePairsSQL, "{pairs_built}", transcriptdb.LinePairsBuilt).Replace(schema)
 	for s := range strings.SplitSeq(ddl, ";\n") {
 		var kept []string
 		for l := range strings.SplitSeq(s, "\n") {

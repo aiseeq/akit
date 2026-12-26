@@ -61,6 +61,7 @@ type fakeCH struct {
 	// rows loaded before start_ts: noStarts — with 0 there, noStartColumn — the table has no such column yet
 	noStarts, noStartColumn bool
 	unlined                 bool // the loader has not filled event_lines
+	paired                  bool // event_lines has the index of pairs
 }
 
 type chFile struct {
@@ -384,6 +385,10 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "raw-lines":
 		s.rawLines(q, sql, row)
+	case "event-lines-index":
+		row(map[bool]int{true: 1}[s.paired])
+	case "event-lines-tok", "event-lines-pair":
+		s.lineTokens(q, lineIndex(strings.TrimPrefix(name, "event-lines-")), row)
 	case "event-lines":
 		s.eventLines(q, sql, row)
 	case "raw-json":
