@@ -387,8 +387,8 @@ Use `tk new --journal` or `tk set ID --journal` to mark a journal ticket; it sta
 until a wait deadline is due or a ticket named by its wait condition or blocker is closed. Queue gates use `open_by_root` in `gate.json`, keyed by absolute project
 roots; `crit_only` maps such a root to a reason (a day off, say) and closes all new work there but
 CRIT and question tickets (slug `q-…`); `tk next` names the reason when the queue is empty. `tk transfer ID --estimate TIME [--parent KEY]` passes the project name, ticket filename stem, parent
-key (empty without the flag) and time estimate as arguments, and the ticket text for people on standard input: the title, the sections above the journal and the journal notes that neither a service nor a master of the project wrote, to the executable `.tk-transfer` in the parent of the project under
-`$HOME/git` or `$HOME/work`. The command prints a JSON object with `key` and `url`, and may include an optional string `hint`. `tk transfer` prints a valid hint on its own line after the transfer confirmation; invalid hints are ignored and long hints are shortened. The command must make repeated transfers with the same stem idempotent; if tk stops after the transfer command ran,
+key (empty without the flag) and time estimate as arguments to the executable `.tk-transfer` in the parent of the project under
+`$HOME/git` or `$HOME/work`. Its standard input is the ticket text for people: the title, the sections above the journal and the journal notes that neither a service nor a master of the project wrote. The command prints a JSON object with `key` and `url`, and may include an optional string `hint`. `tk transfer` prints a valid hint on its own line after the transfer confirmation; invalid hints are ignored and long hints are shortened. The command must make repeated transfers with the same stem idempotent; if tk stops after the transfer command ran,
 the operator must decide whether to retry.
 
 `tk new` starts a ticket with `Что сделать`, `Приёмка` and `Журнал` sections. The optional

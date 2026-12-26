@@ -40,7 +40,7 @@ func captureDescendants(root string, tree processTree, failures *stopFailures) e
 // It goes down the tree at least twice. The children of a process that exits go to an ancestor whose list may have been
 // read already, and from outside the exit is not always seen: the process is gone before its turn, or has given its
 // children away and does not count as exited yet. The second walk finds them at the ancestor. An exit that was seen
-// starts one more.
+// in it starts one more.
 func captureByChildren(root string, tree processTree, failures *stopFailures) error {
 	for pass := range childrenPasses {
 		exited := false
@@ -102,9 +102,9 @@ func captureChild(root string, tree processTree, parent, child int) (bool, error
 //
 // The kernel does not promise a whole list while children exit: it finds the next child by its place when the one it
 // has just printed is reaped, and then skips a sibling. A list of threads can end early in the same way, and an exiting
-// thread hands its children over to another one, whose list may have been read already. In each case something listed is
-// gone afterwards, so a list is whole when all of it is still there on the next read. Until then the lists are read
-// again.
+// thread hands its children over to another one, whose list may have been read already. What was listed is
+// then gone, or the second read gives the child at its new place, so a list is whole when all of it is still there on
+// the next read. Until then the lists are read again.
 func childrenOf(root string, pid int) ([]int, error) {
 	found := map[int]bool{}
 	var before map[int]bool
