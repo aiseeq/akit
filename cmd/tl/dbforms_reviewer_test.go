@@ -238,7 +238,7 @@ func TestReviewerDBForms(t *testing.T) {
 		writeWorkFile(t, path, []string{workRecord(t, "user", start, "taſk", ""), workRecord(t, "agent", start.Add(time.Minute), "done", "")})
 		ch := newFakeCH(t, []string{path}, nil)
 		e.serve(t, ch)
-		dbCode, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "task")
+		dbCode, dbOut, dbErr := runTL(t, e, "--all", "--worktime", "--grep", "TAſK")
 		if dbCode != 0 || !strings.Contains(dbOut, "total\t15m") {
 			t.Fatalf("Unicode fold: exit=%d stdout=%q stderr=%q", dbCode, dbOut, dbErr)
 		}

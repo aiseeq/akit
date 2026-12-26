@@ -266,8 +266,22 @@ func TestRawSearchesLoseNothing(t *testing.T) {
 	}
 }
 
-// TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass as well. A
-// condition without match, of a pattern that is a text, holds just where the pattern matches.
+// asGrepSees is a text for a pattern: without other forms of a letter in the pattern, those of the text are letters that
+// nothing matches. The Kelvin sign is k in hay.
+func asGrepSees(text, pattern string) string {
+	if strings.ContainsAny(pattern, rawOtherForms) {
+		return text
+	}
+	return strings.Map(func(r rune) rune {
+		if r != '\u212a' && strings.ContainsRune(rawOtherForms, r) {
+			return 'ƻ'
+		}
+		return r
+	}, text)
+}
+
+// TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass for a pattern that
+// has one. A condition without match, of a pattern that is a text, holds just where the pattern matches.
 func TestGrepPrefilterLosesNothing(t *testing.T) {
 	g := patternGen{rand.New(rand.NewPCG(5, 6))}
 	matched, rejected, rare, exact := 0, 0, 0, 0
@@ -288,7 +302,7 @@ func TestGrepPrefilterLosesNothing(t *testing.T) {
 		for _, text := range g.lines(pattern, 8) {
 			text = " " + text // of an event without who
 			match, pass := re.MatchString(text), passes(lowerUTF8(text))
-			if match && !pass {
+			if pass != match && re.MatchString(asGrepSees(text, pattern)) {
 				t.Fatalf("lost: pattern %q, text %q, %s %q", pattern, text, cond, params)
 			}
 			if !strings.Contains(cond, "match(") {
@@ -337,7 +351,10 @@ func TestGrepConditionPrefersTheIndex(t *testing.T) {
 		`error.*:`:         {"(" + has + ")" + match, "err rro ror"},
 		`ab|error`:         {"(" + short(0) + " OR " + strings.Replace(has, "%d", "1", 1) + ")" + match, ""},
 		`x-(ab|abc|error)`: {"(" + has + " OR " + has + ")" + match, "x-a -ab"},
-		`(Астра|вода).*(мера|цена)`:   {"(" + has + " OR " + has + ")" + match, "мер ера"},
+		`task`:             {"(" + has + ") AND (hay LIKE {like:String})", "tas ask"},
+		`Тест`:             {"(" + has + ") AND (hay LIKE {like:String})", "тес ест"},
+		`Tſ`:               {"(hay LIKE {hay0_0:String})" + match, ""},
+		`(Астра|вода).*(мера|цена)`:   {"(" + has + " OR " + has + ") AND (" + strings.ReplaceAll(has+" OR "+has, "hay0", "hay1") + ")" + match, "аст стр тра"},
 		`paper.*tale-supper|zebra.*x`: {"(" + has + " OR " + has + ")" + match, "tal upp"}, // of two equal longest pieces the text with more trigrams
 	} {
 		cond, params, err := grepCondition(pattern, true)
@@ -345,8 +362,8 @@ func TestGrepConditionPrefersTheIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		whole := want[0]
-		for i := range 2 {
-			whole = strings.Replace(whole, "%d", strconv.Itoa(i), 1)
+		for i := range 4 {
+			whole = strings.Replace(whole, "%d", strconv.Itoa(i%2), 1)
 		}
 		if cond != whole {
 			t.Errorf("%q: %s, want %s", pattern, cond, whole)

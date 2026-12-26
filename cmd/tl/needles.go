@@ -17,7 +17,7 @@ const (
 )
 
 // rawOtherForms are the forms (?i) takes for s, k, в, д, о, с, т and ъ, and the case-insensitive search of the server
-// does not: --raw finds a word spelled with them only by a pattern that has them itself.
+// does not: --raw and --grep find a word spelled with them only by a pattern that has them itself.
 const rawOtherForms = "\u017f\u212a\u1c80\u1c81\u1c82\u1c83\u1c84\u1c85\u1c86"
 
 // rawSearches are the needles every raw line that matches the regexp has: one of each group. The pattern is matched

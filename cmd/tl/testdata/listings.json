@@ -28,7 +28,7 @@
   "--all --role all --grep wfor\\W --max 0": "0 e0c2f366f44ec2e7a4be13b1413a7331e22f71974d0b3daeaa11854b1cf1946b",
   "--all --role agent --grep ok$ --max 0": "0 a1fc81e75ea8329831b822e5763e8b0026f5d3657125bcf9dbd0f9ae61c1d4ce",
   "--all --role all --grep (?-i)PASS.ok --max 0": "0 61a2f0c3e0176be6c4bb0ab4350633f1ae06f747263f73210419aff20e24c8dc",
-  "--all --role all --grep secret|password|api[_-]?key --width 0 --max 0": "0 8a368a4026274222868ad40374c1a5dd375d48838d154a4409973ffbba203abf",
+  "--all --role all --grep secret|password|api[_-]?key --width 0 --max 0": "0 61fa10f5e71116e09018089924daac649f762ca5a93e4446631c3e867ca86917",
   "--all --role all --grep σοφος|İd --max 0": "0 b1f43edcaadcc51f12c806073e46314cb42351182568cd34028f25c27ab12b33",
   "--all --raw tool_use --role all --max 0": "0 f182df94bb7bc08203012fc78200127d4198d50517fe6713d90584bf6e1be57a",
   "--all --raw \"name\":\"Bash\"|exec_command --role all --codex --max 0": "0 44cf8cf9fa767e35165e057ed12a51f54f3f75264a20da4f35de5bd08f699a31",

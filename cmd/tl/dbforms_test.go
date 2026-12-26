@@ -73,7 +73,7 @@ func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
 		trigrams []string // of the one literal the index answers
 		short    string   // a literal too short for them, looked up in the dictionary
 	}{
-		{"TL_BACKEND", []string{"tl_", "l_b", "_ba", "bac", "end"}, ""},
+		{"TL_BACKEND", []string{"tl_", "l_b", "_ba", "bac", "ack", "cke", "ken", "end"}, ""},
 		{"100%", []string{"100", "00%"}, ""},
 		{"foo\"bar", []string{"foo", "oo\"", "o\"b", "\"ba", "bar"}, ""},
 		{"%_", nil, "%_"},

@@ -25,9 +25,14 @@ func grepCondition(pattern string, many bool) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, fmt.Errorf("--grep: %w", err)
 	}
+	plain, err := syntax.Parse(pattern, syntax.Perl) // without (?i) a rune keeps its form, and \x{…} becomes the rune
+	if err != nil {
+		return "", nil, fmt.Errorf("--grep: %w", err)
+	}
+	forms := strings.ContainsAny(plain.String(), rawOtherForms)
 	params := map[string]string{"grep": chString("(?-s)(?i)" + pattern)}
-	groups := hayPrefilter(needles.Required(parsed, hayLength))
-	literal := grepLiteral(parsed)
+	groups := hayPrefilter(needles.Required(parsed, func(text string) int { return hayLength(text, forms) }), forms)
+	literal := grepLiteral(parsed, forms)
 	if literal == "" || len(groups) != 1 || len(groups[0]) != 1 || groups[0][0].longest != literal {
 		literal, groups = "", hayIndexed(groups)
 	}
@@ -71,12 +76,12 @@ const hayShortSQL = "(file_id, line, seq) IN (SELECT file_id, line, seq FROM eve
 
 // grepLiteral is the text in lower case that the pattern is, in any case and nothing else, when hay has it just where the
 // pattern matches; else it is empty. A text that part of İ may be is no such one: hay has İ as i and U+0307.
-func grepLiteral(re *syntax.Regexp) string {
+func grepLiteral(re *syntax.Regexp, forms bool) string {
 	if re.Op != syntax.OpLiteral || re.Flags&syntax.FoldCase == 0 {
 		return ""
 	}
 	text := string(re.Rune)
-	pieces := hayPieces(text)
+	pieces := hayPieces(text, forms)
 	if len(pieces) != 1 || utf8.RuneCountInString(pieces[0]) != len(re.Rune) || strings.HasSuffix(pieces[0], "i") || strings.ContainsRune(pieces[0], 0x307) {
 		return ""
 	}
@@ -108,14 +113,15 @@ type hayChoice struct {
 
 // hayPrefilter is the texts over hay that every match passes: groups that all hold, each of choices one of
 // which holds. A text goes in lowered rune by rune; a rune whose case folding lowerUTF8 may not bring to one
-// rune — ſ and s, the Kelvin sign and k, σ and ς, İ — splits it, so a match with any of its forms passes. A group
-// with a choice of no kept rune is left out.
-func hayPrefilter(texts [][]string) [][]hayChoice {
+// rune — σ and ς, İ — splits it, so a match with any of its forms passes. ſ, which lowerUTF8 does not bring to s, splits
+// at every s only for a pattern with such forms (forms): else each s of a pattern would keep it from the index, for a
+// spelling that no one writes. A group with a choice of no kept rune is left out.
+func hayPrefilter(texts [][]string, forms bool) [][]hayChoice {
 	var out [][]hayChoice
 	for _, group := range texts {
 		pieces := make([][]string, len(group))
 		for i, text := range group {
-			pieces[i] = hayPieces(text)
+			pieces[i] = hayPieces(text, forms)
 		}
 		var choices []hayChoice
 		for _, p := range pieces {
@@ -154,11 +160,11 @@ func piecesWithin(pieces, whole []string) bool {
 
 // hayPieces is a text lowered as hay has it, split at the runes lowerUTF8 may not fold to one: the runs of
 // the rest, in order.
-func hayPieces(text string) []string {
+func hayPieces(text string, forms bool) []string {
 	var pieces []string
 	var b strings.Builder
 	for _, r := range text {
-		lower, ok := foldsToOneLower(r)
+		lower, ok := foldsToOneLower(r, forms)
 		if !ok {
 			if b.Len() > 0 {
 				pieces = append(pieces, b.String())
@@ -175,8 +181,8 @@ func hayPieces(text string) []string {
 }
 
 // hayLength compares texts by what the index and LIKE reject by: the longest piece, then the number of trigrams.
-func hayLength(text string) int {
-	longest, pieces := 0, hayPieces(text)
+func hayLength(text string, forms bool) int {
+	longest, pieces := 0, hayPieces(text, forms)
 	for _, piece := range pieces {
 		longest = max(longest, utf8.RuneCountInString(piece))
 	}
@@ -207,21 +213,19 @@ func trigrams(pieces []string) []string {
 	return out
 }
 
-// foldsToOneLower is the lower case of every rune case folding matches r with, when it is one rune: a rune
-// without case, or a pair of an upper and a lower case.
-func foldsToOneLower(r rune) (rune, bool) {
-	orbit := []rune{r}
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		orbit = append(orbit, f)
+// foldsToOneLower is the lower case of every rune case folding matches r with, when it is one rune. The other forms of a
+// letter (rawOtherForms) count only for a pattern that has one.
+func foldsToOneLower(r rune, forms bool) (rune, bool) {
+	lower, found := unicode.ToLower(r), false
+	for f := unicode.SimpleFold(r); ; f = unicode.SimpleFold(f) {
+		found = found || f == lower
+		if unicode.ToLower(f) != lower && (forms || !strings.ContainsRune(rawOtherForms, f)) {
+			return 0, false
+		}
+		if f == r {
+			return lower, found
+		}
 	}
-	lower := unicode.ToLower(r)
-	switch len(orbit) {
-	case 1:
-		return r, lower == r
-	case 2:
-		return lower, unicode.ToLower(orbit[0]) == lower && unicode.ToLower(orbit[1]) == lower && slices.Contains(orbit, lower)
-	}
-	return 0, false
 }
 
 // likeEscape escapes the LIKE wildcards of a literal.

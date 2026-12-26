@@ -160,7 +160,7 @@ func TestLiveGrepOverTheIndex(t *testing.T) {
 	}
 	rows := fmt.Sprintf("SELECT 1, i + 1, 0, %s[i + 1], %s[i + 1] FROM (SELECT number AS i FROM numbers(%d))", chStrings(whos), chStrings(texts), len(texts))
 	liveQuery(t, base, "INSERT INTO "+db+".events (file_id, line, seq, who, text) "+rows)
-	patterns := []string{"x", "б", "%", "_", `\\`, "'", "не", "id", " %", " x", "x ", "tk", "100%_", "маска", "error", "x|не", "id.*error", "ſ", "k", "İ", "i", "😀"}
+	patterns := []string{"x", "б", "%", "_", `\\`, "'", "не", "id", " %", " x", "x ", "tk", "100%_", "маска", "error", "x|не", "id.*error", "ſ", "k", "s", "task", "İ", "i", "😀"}
 	for range 60 {
 		patterns = append(patterns, regexp.QuoteMeta(piece(3)))
 	}
@@ -168,9 +168,13 @@ func TestLiveGrepOverTheIndex(t *testing.T) {
 	for _, pattern := range patterns {
 		re := regexp.MustCompile("(?i)" + pattern)
 		var want []string
+		either := map[string]bool{} // events that match by another form of a letter alone
 		for i, text := range texts {
-			if re.MatchString(whos[i] + " " + text) {
-				want = append(want, strconv.Itoa(i+1))
+			text, line := whos[i]+" "+text, strconv.Itoa(i+1)
+			if match := re.MatchString(text); match != re.MatchString(asGrepSees(text, pattern)) {
+				either[line] = true
+			} else if match {
+				want = append(want, line)
 			}
 		}
 		found += len(want)
@@ -184,8 +188,9 @@ func TestLiveGrepOverTheIndex(t *testing.T) {
 				q.Set("param_"+name, value)
 			}
 			got := liveQuery(t, base+"/?"+q.Encode(), "SELECT arrayStringConcat(arraySort(x -> toUInt32(x), groupArray(toString(line))), ' ') FROM events WHERE "+cond)
-			if got = strings.TrimSuffix(got, "\n"); got != strings.Join(want, " ") {
-				t.Errorf("%q, many %t: %s\n got %.300s\nwant %.300s", pattern, many, cond, got, strings.Join(want, " "))
+			lines := slices.DeleteFunc(strings.Fields(got), func(line string) bool { return either[line] })
+			if !slices.Equal(lines, want) {
+				t.Errorf("%q, many %t: %s\n got %.300q\nwant %.300q", pattern, many, cond, lines, want)
 			}
 		}
 	}

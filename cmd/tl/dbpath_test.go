@@ -2667,7 +2667,7 @@ func TestLiveGrepCondition(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := regexp.MustCompile("(?i)" + c2.pattern).MatchString(" " + c2.text)
+		want := regexp.MustCompile("(?i)" + c2.pattern).MatchString(asGrepSees(" "+c2.text, c2.pattern))
 		if len(rows) != 1 || (rows[0][0] == "1") != want {
 			t.Errorf("%q over %q: server %v, Go %v", c2.pattern, c2.text, rows, want)
 		}
@@ -2711,7 +2711,7 @@ var grepCases = []struct{ pattern, text string }{
 	{"[^e]rror", "an Error"}, {"[^e]rror", "an Xrror"}, {"[^e]rror", "terror"},
 	{`foo\S`, "foo\n"}, {`foo\S`, "foo\v"}, {`foo\S`, "fooы"}, {`wfor\W`, "wforы"}, {`wfor\W`, "wfor_"}, {`wfor\W`, "wfor"},
 	{"ok$", "all ok\n"}, {"ok$", "all ok"}, {"(?-i)PASS.ok", "PASS\nok"}, {"(?-i)PASS.ok", "PASS ok"}, {"(?-i)PASS.ok", "pass ok"},
-	{"secret", "ſecret"}, {"secret", "SECRET"}, {"api[_-]?key", "api_\u212Aey"}, {"σοφος", "ΣΟΦΟΣ"}, {"σοφοσ", "ΣΟΦΟΣ"},
+	{"secret", "ſecret"}, {"ſecret", "ſecret"}, {"ſecret", "SECRET"}, {"secret", "SECRET"}, {"api[_-]?key", "api_\u212Aey"}, {"σοφος", "ΣΟΦΟΣ"}, {"σοφοσ", "ΣΟΦΟΣ"},
 	{"İd", "İd"}, {"id", "İd"}, {"İd", "id"}, {"ı", "I"}, {"100%_", "100%_ x"}, {"100%_", "100x_"},
 }
 
@@ -2729,7 +2729,7 @@ func TestFakeGrepCondition(t *testing.T) {
 			q.Set("param_"+k, v)
 		}
 		e := chEvent{ev: transcript.Event{Role: transcript.User, Text: c2.text}}
-		want := regexp.MustCompile("(?i)" + c2.pattern).MatchString(" " + c2.text)
+		want := regexp.MustCompile("(?i)" + c2.pattern).MatchString(asGrepSees(" "+c2.text, c2.pattern))
 		if got := ch.match(q, cond, f, e); got != want {
 			t.Errorf("%q over %q: fake server %v, Go %v (%s)", c2.pattern, c2.text, got, want, cond)
 		}

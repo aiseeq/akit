@@ -74,7 +74,8 @@ func TestWorktimeKeyFound(t *testing.T) {
 		{"underscore in lower case", agent(`"TL_BACKEND set"`), "tl_backend"},
 		{"Kelvin sign", agent("\"work on \u212aEY-12 now\""), "KEY-12"},
 		{"Kelvin sign in the key", agent(`"work on KEY-12 now"`), "\u212aey-12"},
-		{"long s", agent(`"a taſk now"`), "TASK"},
+		{"long s", agent(`"a taſk now"`), "TAſK"},
+		{"long s in the key", agent(`"a TASK now"`), "taſk"},
 		{"dotted I", agent(`"an İ now"`), "İ"},
 		{"final sigma", agent(`"ΟΔΟΣ here"`), "οδος"},
 		{"lower Cyrillic", agent(`"Выкатка прошла"`), "выкатка"},
@@ -127,13 +128,11 @@ func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
 		if !utf8.ValidRune(r) {
 			continue
 		}
-		pieces := hayPieces(string(r))
+		pieces, forms := hayPieces(string(r), false), hayPieces(string(r), true)
 		for f := r; ; {
 			form := lowerUTF8(string(f))
-			for _, p := range pieces {
-				if p != form {
-					t.Errorf("%U: piece %q, lowerUTF8 of its form %U is %q", r, p, f, form)
-				}
+			if len(pieces) > 0 && pieces[0] != form && !strings.ContainsRune(rawOtherForms, f) || len(forms) > 0 && forms[0] != form {
+				t.Errorf("%U: pieces %q and %q, lowerUTF8 of its form %U is %q", r, pieces, forms, f, form)
 			}
 			if needles.Fold(f) != needles.Fold(r) {
 				t.Errorf("%U: its form %U has another key", r, f)
@@ -143,8 +142,15 @@ func TestWorktimePrefiltersKeepEveryFold(t *testing.T) {
 			}
 		}
 	}
-	if p := hayPieces("KEY-ΣİſK"); !slices.Equal(p, []string{"ey-"}) {
-		t.Errorf("runes with several lower cases are kept: %q", p)
+	for text, want := range map[string][2][]string{ // without and with the other forms of a letter in the pattern
+		"KEY-ΣİS\u212Aa": {{"key-", "ska"}, {"key-", "ka"}},
+		"Тест":           {{"тест"}, {"е"}},
+	} {
+		for i, forms := range []bool{false, true} {
+			if p := hayPieces(text, forms); !slices.Equal(p, want[i]) {
+				t.Errorf("%q, forms %t: pieces %q, want %q", text, forms, p, want[i])
+			}
+		}
 	}
 }
 
@@ -395,7 +401,7 @@ func worktimeKeyFile(t *testing.T, dir string, n int) (matches int32) {
 				matches++
 			}
 			got := prefilter(lowerUTF8(text)) && serverMatch(text)
-			if got != match {
+			if got != match && re.MatchString(asGrepSees(text, key)) == match { // else either answer is right
 				t.Errorf("key %q: database=%v for %q, regexp=%v (%s %v)", key, got, text, match, cond, params)
 			}
 		}
@@ -449,6 +455,9 @@ func worktimeCorpus(t *testing.T, n int) (found int32) {
 		key := keyOf(r, hays)
 		re := regexp.MustCompile("(?i)" + worktimePattern(key))
 		var matched []string
+		if slices.ContainsFunc(hays, func(hay string) bool { return re.MatchString(hay) != re.MatchString(asGrepSees(hay, key)) }) {
+			continue // the answer is either
+		}
 		for i, hay := range hays {
 			if re.MatchString(hay) {
 				matched = append(matched, days[i])
