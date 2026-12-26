@@ -58,6 +58,9 @@ var fillBudget = 500 * time.Millisecond
 // fillLimit is the time of one portion: the new lines wait for it, so it is less than a tick. A portion is 2–3 s of CPU.
 var fillLimit = 10 * time.Second
 
+// fillLineLimit is how many fillLimit a portion of one line gets: it has no halves, and one of 130 MiB is 12 s of CPU.
+const fillLineLimit = 12
+
 // fillPause — how long the fill rests after a portion the server did not make. A file whose portion failed on its own
 // waits twice as long each time, up to an hour, and the others go on.
 var fillPause = time.Minute
@@ -208,6 +211,8 @@ func (l *loader) fillEventLines(budget time.Duration) error {
 		limit := fillLimit
 		if budget <= 0 { // no new lines wait
 			limit = 10 * time.Minute
+		} else if len(files) == 1 && files[0].elFrom-from[0] == 1 {
+			limit *= fillLineLimit
 		}
 		if err := l.fillPortion(files, from, limit); errors.Is(err, errStopped) || err != nil && budget <= 0 {
 			return fmt.Errorf("fill event_lines: %w", err)

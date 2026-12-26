@@ -442,6 +442,27 @@ func TestSlowPortion(t *testing.T) {
 	}
 }
 
+// A line that takes longer than a portion may is made too.
+func TestSlowLine(t *testing.T) {
+	limit := fillLimit
+	fillLimit = 100 * time.Millisecond
+	defer func() { fillLimit = limit }()
+	h := newHarness(t)
+	path := claudePath(h.home)
+	text := says(time.Hour, "one")
+	write(t, path, []byte(text))
+	id := h.loader(h.stopOnUnknown()).files[path].id
+	h.unfilled()
+	l := h.loader(h.stopOnUnknown())
+	p := h.fake.pauseNext("event_lines")
+	time.AfterFunc(3*fillLimit, func() { close(p.release) })
+	passWithin(t, l, nil)
+	h.wantLines(id, text, 1)
+	if got := h.fake.elFrom(id); got != "0" {
+		t.Fatalf("el_from %s, want 0", got)
+	}
+}
+
 // A line the server never gets past keeps no other file from being filled, and of its own file only the lines before.
 func TestBadLineFillsAlone(t *testing.T) {
 	h := newHarness(t)
