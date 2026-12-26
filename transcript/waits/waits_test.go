@@ -113,10 +113,12 @@ func TestRunningMatchesPreviousMillionStructuredStrings(t *testing.T) {
 	differences := 0
 	for range 1_000_000 {
 		text := generatedRunningText(rng)
-		if _, ok := previousRunning(text); ok {
+		wantSession, wantOK := previousRunning(text)
+		if wantOK {
 			active++
 		}
-		if !runningMatchesPrevious(text) {
+		gotSession, gotOK := Running(text)
+		if gotSession != wantSession || gotOK != wantOK {
 			differences++
 			if firstDifference == "" {
 				firstDifference = text
@@ -190,12 +192,6 @@ func foldedWord(rng *rand.Rand, word string) string {
 		out.WriteRune(variants[rng.Intn(len(variants))])
 	}
 	return out.String()
-}
-
-func runningMatchesPrevious(text string) bool {
-	wantSession, wantOK := previousRunning(text)
-	gotSession, gotOK := Running(text)
-	return gotSession == wantSession && gotOK == wantOK
 }
 
 func BenchmarkRunningLongSessionIDSpaces(b *testing.B) {
