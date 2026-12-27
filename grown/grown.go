@@ -75,6 +75,9 @@ func Of(f *os.File, end int64) (Mark, error) {
 	if err != nil {
 		return Mark{}, err
 	}
+	if end < 0 {
+		return Mark{}, fmt.Errorf("mark %s: the end %d is below zero", f.Name(), end)
+	}
 	if !ok {
 		return Mark{}, fmt.Errorf("mark %s: shorter than the %d bytes read of it", f.Name(), end)
 	}
@@ -93,7 +96,8 @@ func (m Mark) Check(f *os.File) (State, error) {
 }
 
 // Check is the rule of Mark.Check for a reader that keeps a print of its own: holds tells whether the part of the file
-// before end still has it, nil when none was kept. An inode of 0 is not compared.
+// before end still has it, nil when none was kept. An inode of 0 is not compared. An end below zero comes from a broken
+// record: the answer is Rewritten.
 func Check(f *os.File, inode uint64, end int64, holds func(io.ReaderAt) (bool, error)) (State, error) {
 	st, err := f.Stat()
 	if err != nil {
@@ -102,7 +106,7 @@ func Check(f *os.File, inode uint64, end int64, holds func(io.ReaderAt) (bool, e
 	switch {
 	case inode != 0 && Inode(st) != inode:
 		return Another, nil
-	case st.Size() < end:
+	case end < 0, st.Size() < end:
 		return Rewritten, nil
 	case holds == nil:
 		return Unknown, nil
@@ -125,8 +129,12 @@ func Inode(st os.FileInfo) uint64 {
 	return 0
 }
 
-// Tail is the last n bytes before end, or all of them when there are fewer; ok is false when r is shorter than end.
+// Tail is the last n bytes before end, or all of them when there are fewer; ok is false when r is shorter than end or
+// end is below zero.
 func Tail(r io.ReaderAt, end, n int64) (tail []byte, ok bool, err error) {
+	if end < 0 {
+		return nil, false, nil
+	}
 	tail = make([]byte, min(n, end))
 	if len(tail) == 0 {
 		return nil, true, nil

@@ -159,3 +159,23 @@ func BenchmarkMaskCommandPasswordRepeat(b *testing.B) {
 		})
 	}
 }
+
+// TestMaskCommandAuthorIsNoName: author has auth in it and names no secret, authorization and a longer name do.
+func TestMaskCommandAuthorIsNoName(t *testing.T) {
+	for in, want := range map[string]string{
+		`git commit -m "x Co-Authored-By: Claude Opus"`: `git commit -m "x Co-Authored-By: Claude Opus"`,
+		"git log --author=Name -3":                      "git log --author=Name -3",
+		"tool authors list":                             "tool authors list",
+		"tool --author auth_token=qwe":                  "tool --author auth_token=[скрыто:token]",
+		"tool --author token qwe":                       "tool --author token [скрыто:token]",
+		"tool author: bearer qwe":                       "tool author: bearer [скрыто:token]",
+		"tool author_token=qwe":                         "tool author_token=[скрыто:token]",
+		"tool author-password qwe":                      "tool author-password [скрыто:password]",
+		"tool authorization qwe":                        "tool authorization [скрыто:token]",
+		"curl -H 'X-Auth-Key: qwe'":                     "curl -H 'X-Auth-Key: [скрыто:token]'",
+	} {
+		if got := MaskCommand(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

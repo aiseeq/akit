@@ -177,3 +177,24 @@ func TestSumIsStable(t *testing.T) {
 		t.Errorf("Sum: %x, %x", Sum(nil), Sum([]byte("a")))
 	}
 }
+
+// TestEndBelowZero: a broken record is a reason to read from the beginning and not a panic.
+func TestEndBelowZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	write(t, path, "read before\n")
+	f := open(t, path)
+	if tail, ok, err := Tail(f, -1, SumBytes); tail != nil || ok || err != nil {
+		t.Errorf("Tail: %q, %v, %v; want no tail and no error", tail, ok, err)
+	}
+	for _, sum := range []uint64{0, 7} {
+		if state, err := (Mark{End: -1, Sum: sum}).Check(f); state != Rewritten || err != nil {
+			t.Errorf("Mark.Check with the sum %d: %v, %v; want %v", sum, state, err, Rewritten)
+		}
+	}
+	if state, err := Check(f, 0, -1, nil); state != Rewritten || err != nil {
+		t.Errorf("Check: %v, %v; want %v", state, err, Rewritten)
+	}
+	if _, err := Of(f, -1); err == nil {
+		t.Error("Of an end below zero: no error")
+	}
+}

@@ -14,6 +14,22 @@ var commandValueRE = sync.OnceValue(func() *regexp.Regexp {
 		`(\\?"[^"]*|\\?'[^']*|\S+)`)
 })
 
+// commandAuthorRE is the word author and its forms, which have auth in them and name no secret; authorization does.
+var commandAuthorRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)author(i[sz])?`)
+})
+
+// namesSecret tells whether the names before a value still name a secret when the word author is put aside.
+func namesSecret(names string) bool {
+	rest := commandAuthorRE().ReplaceAllStringFunc(names, func(word string) string {
+		if len(word) > len("author") {
+			return word
+		}
+		return ""
+	})
+	return len(rest) == len(names) || commandValueRE().MatchString(rest+" value")
+}
+
 // commandNameRE is a value that reads as a name as well: what follows it is hidden too.
 var commandNameRE = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`(?i)[-_](?:passw(?:or)?d|token|secret|auth|key)$`)
@@ -47,6 +63,9 @@ func MaskCommand(line string) string {
 		}
 		names, start, end := line[at+match[2]:at+match[3]], at+match[4], at+match[5]
 		at = start
+		if !namesSecret(names) {
+			continue
+		}
 		start += len(line[start:end]) - len(strings.TrimLeft(line[start:end], `\'"`))
 		end = start + len(strings.TrimRight(line[start:end], `\'")};`))
 		if start == end || strings.HasPrefix(line[start:], "--") || strings.HasPrefix(line[start:], maskMarker) {
