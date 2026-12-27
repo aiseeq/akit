@@ -13,11 +13,12 @@
 // Parse reads one line, for a caller with its own rules of what a block is.
 //
 // The simplifications:
-//   - the text of a quote (">") is prose, its fences too;
+//   - the text of a quote (">") is prose, its code and headings too, and the line after it may go on with that prose;
+//   - HTML is a paragraph like others: it does not end a list item, an indented line right after it is prose, and a
+//     fence in it opens a block;
+//   - the definition of a link is a paragraph like others;
 //   - a block that nothing closes runs to the end of the text, also when the list item it stands in ends before, and a
-//     fence closes the block of an item from a lesser indent too;
-//   - a list marker with nothing after it opens no item;
-//   - prose at a lesser indent ends the item, also when it goes on with the paragraph of the item.
+//     fence closes the block of an item from a lesser indent too.
 package mdfence
 
 import (
@@ -25,6 +26,9 @@ import (
 	"regexp"
 	"strings"
 )
+
+// blanks are what Markdown takes for blank in a line, "\r" for the end of the line; a no-break space is text.
+const blanks = " \t\r\n"
 
 // Fence is a line that opens or closes a code block.
 type Fence struct {
@@ -36,12 +40,12 @@ type Fence struct {
 // Parse reads a line as a fence. A line with more backticks after a run of them is none: it is code within the line.
 // A deep indent, with which the line may be no fence where it stands, is for the caller to judge.
 func Parse(line string) (fence Fence, ok bool) {
-	text := strings.TrimSpace(line)
+	text := strings.Trim(line, blanks)
 	for _, char := range []string{"`", "~"} {
 		info := strings.TrimLeft(text, char)
 		if mark := text[:len(text)-len(info)]; len(mark) >= 3 && (char == "~" || !strings.Contains(info, char)) {
 			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-			return Fence{Mark: mark, Indent: indent, Info: strings.TrimSpace(info)}, true
+			return Fence{Mark: mark, Indent: indent, Info: strings.Trim(info, blanks)}, true
 		}
 	}
 	return Fence{}, false
@@ -66,7 +70,7 @@ const (
 // Line is a line of a text.
 type Line struct {
 	Raw  string // the line as it is
-	Text string // the line without its indent, list markers and spaces at the end; in code too
+	Text string // the line without its indent, list markers and spaces at the end; in code and in a paragraph too
 	Kind Kind
 	// Block is the number of the line that opened the block still open after this line, 0 without one: at a closing
 	// fence and at code by its indent. That of the last line tells whether the text leaves a block open.
@@ -92,74 +96,165 @@ const codeIndent = 4
 type Walker struct {
 	number int   // of the last line; what follows is what the lines up to it leave open
 	items  []int // the columns where the text of the open list items begins, the outer first
+	bare   bool  // the last item has a marker and no text yet
 	block  int   // the line of the fence that opened the block, 0 outside one
 	fence  Fence
+	open   paragraph
 }
+
+// paragraph tells what paragraph the next line may go on with.
+type paragraph int
+
+const (
+	noParagraph    paragraph = iota
+	itemParagraph            // in the last open item, or in the text outside of any
+	quoteParagraph           // in a quote there
+)
 
 // Next is the line after those given before; raw has no end of line.
 func (w *Walker) Next(raw string) Line {
 	w.number++
-	text := strings.TrimSpace(raw)
+	text := strings.Trim(raw, blanks)
 	if text == "" {
 		if w.block > 0 {
 			return Line{Raw: raw, Kind: CodeLine, Block: w.block}
 		}
+		if w.bare { // text after a blank line is not of this item
+			w.items = w.items[:len(w.items)-1]
+		}
+		w.bare, w.open = false, noParagraph
 		return Line{Raw: raw}
 	}
 	indent := column(0, raw[:strings.Index(raw, text)])
-	for w.block == 0 && len(w.items) > 0 && indent < w.items[len(w.items)-1] {
-		w.items = w.items[:len(w.items)-1]
+	tail := ruleTail(text)
+	cut := cutMarkers(text, indent, tail, false)
+	line := Line{Raw: raw, Text: cut.text}
+	if w.block == 0 {
+		return w.outside(line, text, indent, tail, cut)
 	}
 	base := 0
 	if len(w.items) > 0 {
 		base = w.items[len(w.items)-1]
 	}
-	deep := indent >= base+codeIndent
-	content, items, deepInItem := cutMarkers(text, indent)
-	line := Line{Raw: raw, Text: content}
-	if w.block > 0 {
-		if fence, ok := Parse(text); ok && !deep && fence.Closes(w.fence) {
-			w.block = 0
-			line.Kind = FenceLine
-			return line
+	if fence, ok := Parse(text); ok && indent < base+codeIndent && fence.Closes(w.fence) {
+		w.block = 0
+		line.Kind = FenceLine
+		return line
+	}
+	line.Kind, line.Block = CodeLine, w.block
+	return line
+}
+
+// outside goes on with a line that stands outside of any block; text is the line without its indent, cut is the line as
+// it is when it goes on with no paragraph.
+func (w *Walker) outside(line Line, text string, indent, tail int, cut cutLine) Line {
+	within, base := len(w.items), 0 // the items the line stands in by its indent, and where the last of them begins
+	for within > 0 && indent < w.items[within-1] {
+		within--
+	}
+	if within > 0 {
+		base = w.items[within-1]
+	}
+	if indent >= base+codeIndent {
+		if w.open == noParagraph { // code does not interrupt a paragraph
+			w.items, w.bare = w.items[:within], false
+			line.Kind = CodeLine
 		}
-		line.Kind, line.Block = CodeLine, w.block
 		return line
 	}
-	if deep {
-		line.Kind = CodeLine
+	goesOn := w.open == itemParagraph && within == len(w.items)
+	if goesOn && isUnderline(text) { // the paragraph was a heading
+		w.open = noParagraph
 		return line
 	}
-	w.items = append(w.items, items...)
-	if deepInItem {
+	if goesOn {
+		cut = cutMarkers(text, indent, tail, true)
+	}
+	starts := startsParagraph(cut.text, tail)
+	if w.open != noParagraph && len(cut.items) == 0 && starts == itemParagraph {
+		return line // also at a lesser indent than the paragraph
+	}
+	w.items, w.bare = append(w.items[:within], cut.items...), cut.text == ""
+	w.open = noParagraph
+	if cut.code {
 		line.Kind = CodeLine
-	} else if fence, ok := Parse(content); ok {
+	} else if fence, ok := Parse(cut.text); ok {
 		w.fence, w.block = fence, w.number
 		line.Kind, line.Block = FenceLine, w.number
+	} else {
+		w.open = starts
 	}
 	return line
 }
 
-var markerRE = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+`)
+var markerRE = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]+|$)`)
 
-// cutMarkers takes the markers of list items off text, which stands at column at: the columns where the text of each
-// item begins, and whether what is left stands so far from the last marker that it is code.
-func cutMarkers(text string, at int) (content string, items []int, code bool) {
-	rule := len(text) - len(strings.TrimRight(text, "-* \t")) // a row of marks alone is a rule across the page
-	for {
-		marker := markerRE.FindString(text)
-		if marker == "" || len(text) <= rule {
-			return text, items, false
+// isUnderline tells whether a line makes the paragraph above it a heading.
+func isUnderline(text string) bool {
+	return strings.Trim(text, "-") == "" || strings.Trim(text, "=") == ""
+}
+
+func isHeading(text string) bool {
+	words := strings.TrimLeft(text, "#")
+	level := len(text) - len(words)
+	return level >= 1 && level <= 6 && (words == "" || strings.Contains(blanks, words[:1]))
+}
+
+// ruleTail is how much of the end of a text is one of the marks of a rule and blanks. It is counted once for a line:
+// a line of many markers would be read from each of them to its end otherwise.
+func ruleTail(text string) int {
+	last := text[len(text)-1:]
+	if !strings.Contains("-*_", last) {
+		return 0
+	}
+	return len(text) - len(strings.TrimRight(text, last+blanks))
+}
+
+// isRule tells whether the end of a text is a rule, as "* * *"; tail is that of the whole.
+func isRule(end string, tail int) bool {
+	return end != "" && len(end) <= tail && strings.Count(end, end[:1]) >= 3
+}
+
+// startsParagraph tells what paragraph a line with this text leaves open when it goes on with none.
+func startsParagraph(text string, tail int) paragraph {
+	kind := itemParagraph
+	for strings.HasPrefix(text, ">") {
+		kind = quoteParagraph
+		text = cutMarkers(strings.TrimLeft(text[1:], blanks), 0, tail, false).text
+	}
+	if _, fence := Parse(text); fence || text == "" || isHeading(text) || isRule(text, tail) {
+		return noParagraph
+	}
+	return kind
+}
+
+// cutLine is a line without the markers of the list items it opens.
+type cutLine struct {
+	text  string
+	items []int // the columns where the text of each item begins
+	code  bool  // the text stands so far from the last marker that it is code
+}
+
+// cutMarkers takes the markers off text, which stands at column at. In a paragraph only some of them open an item.
+func cutMarkers(text string, at, tail int, inParagraph bool) cutLine {
+	cut := cutLine{text: text}
+	for !isRule(cut.text, tail) {
+		marker := markerRE.FindString(cut.text)
+		sign := strings.TrimRight(marker, blanks)
+		if marker == "" || inParagraph && (marker == cut.text || len(sign) > 1 && strings.TrimLeft(sign[:len(sign)-1], "0") != "1") {
+			break
 		}
-		text = text[len(marker):]
-		sign := strings.TrimRight(marker, " \t")
+		inParagraph = false
+		cut.text = cut.text[len(marker):]
 		end := column(at, sign)
 		at = column(end, marker[len(sign):])
-		if at > end+codeIndent { // the first space belongs to the marker
-			return text, append(items, end+1), true
+		if cut.text == "" || at > end+codeIndent { // the first space belongs to the marker
+			cut.items, cut.code = append(cut.items, end+1), cut.text != ""
+			break
 		}
-		items = append(items, at)
+		cut.items = append(cut.items, at)
 	}
+	return cut
 }
 
 // column is where text that begins at column from ends. A tab leads to the next multiple of four.
