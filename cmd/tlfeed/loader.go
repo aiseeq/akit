@@ -57,8 +57,8 @@ type loader struct {
 	lockFile      *os.File // the lock of the database, held for the life of the process
 	st            *status
 	batch         batch
-	blobs         blobs // files stored whole (blobs.go)
-	buf           []byte
+	blobs         blobs  // files stored whole (blobs.go)
+	buf           []byte // of pieces, shared by the files of one pass; let go after it
 	ver           uint64
 	sweep         int
 	run           string // id of this run in the query_id of its writes
@@ -225,7 +225,9 @@ func (l *loader) loadKnown() error {
 	var metadataPath string
 	var metadataErr error
 	metadataCount := 0
+	texts := map[string]string{}
 	for _, r := range rows {
+		ownTexts(r, texts)
 		f, ver, d, err := parseFileRow(l.cfg.home, r)
 		if err != nil {
 			return err

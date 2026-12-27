@@ -25,6 +25,26 @@ var fileCol = func() map[string]int {
 	return m
 }()
 
+// textColumns — the columns of a files row whose text the loader keeps for as long as it runs.
+var textColumns = []string{"path", "session", "parent", "name", "description", "cwd", "account", "agent_type", "parent_agent_id", "tool_use_id"}
+
+// ownTexts gives a files row its own copies of the texts it keeps, one of each: a field of tsvRows is a part of the
+// whole answer, and one kept would hold all of it, tens of megabytes, in memory.
+func ownTexts(r []string, seen map[string]string) {
+	for _, name := range textColumns {
+		c := fileCol[name]
+		if c >= len(r) {
+			continue // parseFileRow reports the short row
+		}
+		own, ok := seen[r[c]]
+		if !ok {
+			own = strings.Clone(r[c])
+			seen[own] = own
+		}
+		r[c] = own
+	}
+}
+
 // parseFileRow reads one row of the files table (columns in fileColumns order); dirty — rows past its lines may
 // be in the tables.
 func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err error) {
@@ -178,7 +198,7 @@ func (l *loader) follow() error {
 	defer l.startFilesMerge()()
 	defer l.startImageCut()()
 	err = l.visitAll(paths)
-	l.firstCWD = nil // the prefetch is for the first pass; later describes read the file
+	l.firstCWD, l.buf = nil, nil // the prefetch is for the first pass; later describes read the file
 	if err != nil {
 		return err
 	}
@@ -230,6 +250,7 @@ func (l *loader) pass(full bool) error {
 	if err := l.visitAll(slices.Sorted(maps.Keys(want))); err != nil {
 		return err
 	}
+	l.buf = nil // up to a whole batch, or a longer line; most passes read a few kilobytes
 	if err := l.refreshSubMetadata(); err != nil {
 		return err
 	}
