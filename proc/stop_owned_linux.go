@@ -144,7 +144,7 @@ func approvedOwnUnitCgroup(root string, self, uid int) (string, int, error) {
 		allowed, clPID = true, unit.PID
 	} else if strings.HasPrefix(leaf, "run-") && strings.HasSuffix(leaf, ".scope") && len(leaf) > len("run-.scope") && parts[len(parts)-2] == "app.slice" {
 		allowed = true
-	} else if (unit.Kind == UnitWorker || unit.Kind == UnitPCWorker || unit.Kind == UnitWorkerIO) && hasUserManager(parts[:len(parts)-1], uid) {
+	} else if (unit.Kind == UnitWorker || strings.HasPrefix(leaf, "worker-") && strings.HasSuffix(leaf, ".scope")) && hasUserManager(parts[:len(parts)-1], uid) {
 		allowed = true
 	}
 	if !allowed {

@@ -44,7 +44,8 @@ Exit: 0 stopped or already exited, 1 refused, failed or the answer not written, 
 
 --own-unit is for a reparented background process in your own unit after its
 parent process exited. Accepted cgroup leaves are agents.slice/agent-*.scope,
-app.slice/run-*.scope, and worker-* scope/service under your user@<uid>.service.
+app.slice/run-*.scope, and worker-*.scope or the service of a worker under your
+user@<uid>.service.
 It is a convenience guard, not a security boundary.
 `
 

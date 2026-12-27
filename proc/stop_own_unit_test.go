@@ -65,6 +65,7 @@ func TestStopOwnUnitEligibility(t *testing.T) {
 		{name: "worker scope", leaf: "worker-tree.0123456789abcdef.scope", target: 500, uid: 1000},
 		{name: "worker service", leaf: "worker-example.service", target: 500, uid: 1000},
 		{name: "worker I/O scope", leaf: "worker-io-99.scope", target: 500, uid: 1000},
+		{name: "scope of a command sent to a worker", leaf: "worker-ssh-0f3c.scope", target: 500, uid: 1000},
 		{name: "service that settles workers", leaf: "worker-settle.service", target: 500, uid: 1000, reason: "not an agent scope"},
 		{name: "different scope", leaf: "agent-demo-99.scope", targetCG: "/user.slice/user@1000.service/agents.slice/agent-other-12.scope", target: 500, uid: 1000, reason: "different cgroup"},
 		{name: "session scope", leaf: "session-1.scope", target: 500, uid: 1000, reason: "not an agent scope"},
