@@ -940,7 +940,7 @@ func (l *loader) newParser(f *file) error {
 	// the flags as of the end of line evLines, the last whose events are stored
 	var before [2]bool
 	lines := 0
-	if _, err := pieces(path, 0, f.size, l.cfg.batch, &l.buf, func(data []byte, _ int64) error {
+	if _, err := pieces(path, 0, f.size, min(l.cfg.batch, readPiece), &l.buf, func(data []byte, _ int64) error {
 		if left := f.evLines - lines; left > 0 {
 			cut, n := 0, 0
 			for n < left && cut < len(data) {
@@ -977,6 +977,10 @@ func (l *loader) newParser(f *file) error {
 	return nil
 }
 
+// readPiece — the most of a file read and parsed at once, a longer line apart. The parser starts a file again from its
+// first line, and pieces of a whole batch made half a gigabyte of garbage of one long session.
+const readPiece = 4 << 20
+
 func (l *loader) loadOnce(f *file) error {
 	path, size := f.src.Path, f.size
 	if f.follow == nil && f.evLines >= f.lines {
@@ -999,7 +1003,7 @@ func (l *loader) loadOnce(f *file) error {
 			return nil // unreadable now: the next pass tries again
 		}
 	}
-	end, err := pieces(path, f.parsed, size, l.cfg.batch, &l.buf, func(data []byte, at int64) error {
+	end, err := pieces(path, f.parsed, size, min(l.cfg.batch, readPiece), &l.buf, func(data []byte, at int64) error {
 		return l.feed(f, data, at)
 	})
 	if err != nil {
