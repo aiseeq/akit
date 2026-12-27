@@ -28,6 +28,13 @@ func (t *valueTimes) change(assigned bool, names ...string) {
 	}
 }
 
+// command notes what a command changes by itself.
+func (t *valueTimes) command(name string) {
+	if name == "cd" || name == "pushd" || name == "popd" {
+		t.change(false, "PWD", "OLDPWD")
+	}
+}
+
 // stale reports whether a name that the value of name takes may have changed since.
 func (w *callWalker) stale(name string, seen map[string]bool) (stale bool) {
 	seen[name] = true
@@ -42,17 +49,18 @@ func (w *callWalker) stale(name string, seen map[string]bool) (stale bool) {
 }
 
 // staleNames are the names of scripts with such a value.
-func (w *callWalker) staleNames(scripts map[string]string) (names []string) {
+func (w *callWalker) staleNames(scripts map[string]string) map[string]bool {
+	names := make(map[string]bool)
 	for name := range scripts {
 		if w.stale(name, make(map[string]bool)) {
-			names = append(names, name)
+			names[name] = true
 		}
 	}
 	return names
 }
 
 // staleCopy reports whether call is one of first with stale values, and no others, in the place of their names.
-func staleCopy(call Call, first []Call, names []string) bool {
+func staleCopy(call Call, first []Call, names map[string]bool) bool {
 	if len(names) == 0 || call.Offset < 0 {
 		return false
 	}
@@ -68,11 +76,11 @@ func staleCopy(call Call, first []Call, names []string) bool {
 
 // takesOnly reports whether text takes the value of a name and all the names it takes are in names. A current value
 // beside a stale one is worth a call: $root/$dir may show the folder that is removed.
-func takesOnly(text string, names []string) bool {
+func takesOnly(text string, names map[string]bool) bool {
 	found, only := false, true
 	nameWords(text, func(taken string, bare bool) {
 		if !bare {
-			found, only = true, only && slices.Contains(names, taken)
+			found, only = true, only && names[taken]
 		}
 	})
 	return found && only
