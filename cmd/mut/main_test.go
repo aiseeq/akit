@@ -138,7 +138,7 @@ func TestMutTellsTheWaitsOfGraft(t *testing.T) {
 	release := filepath.Join(f.dir, "release")
 	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\n"+
 		"if [ -n \"${GRAFT_ADMITTED-}\" ]; then echo 'graft: exec: heavy, admitted after 0.000s' >&2; exec \"$@\"; fi\n"+
-		"echo 'graft: waiting in the load.lock queue' >&2\nuntil [ -e '"+release+"' ]; do sleep 0.01; done\nexport GRAFT_ADMITTED=1\nexec \"$@\"\n")
+		"echo 'graft: waiting in the load.lock queue' >&2\nuntil [ -e '"+release+"' ] || [ ! -d '"+f.dir+"' ]; do sleep 0.01; done\nexport GRAFT_ADMITTED=1\nexec \"$@\"\n")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, mutBinary, "--local", "a + b", "a - b", "calc.go", "--", "./...")
