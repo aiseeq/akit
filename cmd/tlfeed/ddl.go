@@ -206,7 +206,8 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(
 -- needle of several words. A line is of the week of its events, so a week goes whole when it expires. role, the one of
 -- the first event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
 -- The merge cap of 512 MiB is for the mutation that takes deleted rows off the disk (APPLY DELETED MASK): it builds both
--- text indexes of a part anew in memory, about 1.8 times the size of the part, and the server has 3 GiB for everything.
+-- text indexes of a part anew in memory, two to three times the size of a part under the cap, and the server has 3 GiB
+-- for everything.
 CREATE TABLE IF NOT EXISTS {db}.event_lines
 (
     ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
