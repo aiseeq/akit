@@ -205,6 +205,8 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(
 -- that hold a needle. The index piece holds the pieces of Cyrillic words and the places where two words meet, for a
 -- needle of several words. A line is of the week of its events, so a week goes whole when it expires. role, the one of
 -- the first event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
+-- The merge cap of 512 MiB is for the mutation that takes deleted rows off the disk (APPLY DELETED MASK): it builds both
+-- text indexes of a part anew in memory, about 1.8 times the size of the part, and the server has 3 GiB for everything.
 CREATE TABLE IF NOT EXISTS {db}.event_lines
 (
     ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
@@ -220,8 +222,9 @@ ENGINE = MergeTree
 PARTITION BY toMonday(ts)
 ORDER BY (role, file_id, line)
 TTL {wait_ttl}
-SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1
+SETTINGS index_granularity = 1024, index_granularity_bytes = 131072, non_replicated_deduplication_window = 10000, ttl_only_drop_parts = 1, max_bytes_to_merge_at_max_space_in_pool = 536870912
 COMMENT '{pieces_built}';
+ALTER TABLE {db}.event_lines MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 536870912;
 ALTER TABLE {db}.event_lines ADD INDEX IF NOT EXISTS piece {line_pieces} TYPE text(tokenizer = array);
 
 CREATE TABLE IF NOT EXISTS {db}.replies

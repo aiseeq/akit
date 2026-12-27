@@ -1325,6 +1325,9 @@ func TestStatements(t *testing.T) {
 	if !slices.Contains(got, "ALTER TABLE tq.events ADD COLUMN IF NOT EXISTS seq UInt16 DEFAULT 0 AFTER line") {
 		t.Error("events schema lacks the sequence migration")
 	}
+	if !slices.Contains(got, "ALTER TABLE tq.event_lines MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 536870912") {
+		t.Error("the merge cap does not reach an event_lines table that is there already")
+	}
 	if !strings.Contains(eventColumns, "project, line, seq, role") {
 		t.Fatalf("event insert columns omit seq: %s", eventColumns)
 	}
@@ -1337,12 +1340,16 @@ func TestStatements(t *testing.T) {
 		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.usage\n") && !strings.Contains(s, "max_bytes_to_merge_at_max_space_in_pool = 524288") {
 			t.Fatalf("usage table lacks the merge cap: %q", s)
 		}
+		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.event_lines\n") && !strings.Contains(s, "max_bytes_to_merge_at_max_space_in_pool = 536870912") {
+			t.Fatalf("event_lines table lacks the merge cap: %q", s)
+		}
 		if strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS tq.events") && !strings.Contains(s, "index_granularity_bytes = 131072") {
 			t.Fatalf("events table without 128 KiB granules: %q", s)
 		}
 		// ALTER migrations run on every start and are idempotent.
 		idempotent := strings.Contains(s, "IF NOT EXISTS") || strings.Contains(s, "IF EXISTS") || s == "ALTER TABLE tq.files MODIFY COLUMN gen UInt64" || s == "ALTER TABLE tq.files MODIFY COLUMN mtime DateTime64(3, 'UTC')" ||
 			s == "ALTER TABLE tq.files MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288" ||
+			s == "ALTER TABLE tq.event_lines MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 536870912" ||
 			s == "ALTER TABLE tq.usage MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 524288" || strings.HasPrefix(s, "CREATE MATERIALIZED VIEW IF NOT EXISTS tq.usage_mv TO tq.usage AS") || strings.HasPrefix(s, "ALTER TABLE tq.usage_mv MODIFY QUERY") ||
 			strings.HasPrefix(s, "CREATE OR REPLACE VIEW tq.usage_hourly AS")
 		if strings.Contains(s, "{db}") || strings.Contains(s, "--") || !idempotent {
