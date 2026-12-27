@@ -19,6 +19,7 @@ type stateFile struct {
 	LastRowAt string `json:"last_row_at"` // when the loader last inserted a line, by its own clock; empty — never
 	LagBytes  int64  `json:"lag_bytes"`   // bytes of complete lines in known files the server has not confirmed
 	Files     int    `json:"files"`       // files followed
+	CutLines  int    `json:"cut_lines"`   // lines stored without the files inside them: too long
 	Error     string `json:"error"`       // the last error, empty when the last attempt succeeded
 	WaitError string `json:"wait_error"`  // the last refusal of an insert into wait_complete_files, empty when it goes in
 	BlobsLeft *int   `json:"blobs_left"`  // files stored whole that wait to be looked at or stored; null until they are listed
@@ -36,6 +37,7 @@ type status struct {
 	lastRow   time.Time
 	lag       int64
 	files     int
+	cutLines  int
 	err       string
 	waitErr   string
 	blobsLeft *int
@@ -103,9 +105,9 @@ func (s *status) rowsLoaded(at time.Time) {
 	s.mu.Unlock()
 }
 
-func (s *status) set(lag int64, files int) {
+func (s *status) set(lag int64, files, cutLines int) {
 	s.mu.Lock()
-	s.lag, s.files = lag, files
+	s.lag, s.files, s.cutLines = lag, files, cutLines
 	s.mu.Unlock()
 }
 
@@ -131,7 +133,7 @@ func (s *status) write(now time.Time) error {
 		return nil
 	}
 	s.mu.Lock()
-	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, Error: s.err, WaitError: s.waitErr,
+	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, CutLines: s.cutLines, Error: s.err, WaitError: s.waitErr,
 		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, PID: s.pid}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)

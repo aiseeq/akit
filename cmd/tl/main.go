@@ -129,6 +129,7 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
 restore writes a transcript the database holds to where it was, byte for byte, for --resume: a session with
 its tool-results, its subagents and their metadata, a subagent with its metadata, a codex rollout alone.
 Where tlfeed runs with --cut-images, small pictures that say so stand for old images tools returned.
+A line over 256 MiB comes without the pictures and files inside it, or as a record of its length: stderr says so.
 Nothing is written over: a transcript in place, or another file of the set with other content, is
 refused and nothing changes. The files get the current time, or Claude Code would delete them as old.
   --to DIR      the same tree below DIR, paths from the home folder

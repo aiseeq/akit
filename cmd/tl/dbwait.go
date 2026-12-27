@@ -115,6 +115,7 @@ func runWaitDB(ctx context.Context, c *chClient, opts options, e env, stdout, st
 		if err := d.warnDBOnlyDirty(files[i].row, files[i].src.ID); err != nil {
 			return 0, false, err
 		}
+		d.noteCut(d.files[files[i].src.Path], files[i].src.ID)
 	}
 	return reportWaitOutput(res, opts, stdout, stderr), false, nil
 }

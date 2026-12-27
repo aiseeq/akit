@@ -87,7 +87,7 @@ func restoreMain(args []string, e env, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	r := &restorer{c: c, ctx: ctx, e: e, to: o.to}
+	r := &restorer{c: c, ctx: ctx, e: e, to: o.to, stderr: stderr}
 	if err := r.find(o.id); err != nil {
 		if transcriptdb.IsSourceError(err) {
 			return fail(exitRead, err)
@@ -114,11 +114,14 @@ type restorer struct {
 	to    string
 	main  restoreFile
 	files []restoreFile // the others, by path
+
+	stderr io.Writer
 }
 
 type restoreFile struct {
 	path string // where it was
 	open func() (io.ReadCloser, error)
+	size int64 // of a transcript: the bytes loaded from it
 }
 
 // find collects the files of the transcript id names: of a session also its tool results and its subagents, with
@@ -144,7 +147,7 @@ func (r *restorer) find(id string) error {
 		if f.NeedsDiskRead() {
 			return readError{fmt.Errorf("transcript %s is loaded in part: %d of %d bytes", p, f.Ingested, f.Size)}
 		}
-		file := restoreFile{path: p, open: func() (io.ReadCloser, error) { return r.c.OpenRaw(r.ctx, *f) }}
+		file := restoreFile{path: p, open: func() (io.ReadCloser, error) { return r.c.OpenRaw(r.ctx, *f) }, size: int64(f.Ingested)}
 		if p == path {
 			r.main = file
 		} else {
@@ -221,6 +224,14 @@ func copyFile(f restoreFile, w io.Writer) (int64, string, error) {
 	return n, hex.EncodeToString(sum.Sum(nil)), nil
 }
 
+// noteCut says that a transcript of n bytes in the database is not the one that was loaded: a line over 256 MiB is
+// stored without the files inside it.
+func (r *restorer) noteCut(f restoreFile, n int64) {
+	if f.size > 0 && n != f.size {
+		fmt.Fprintf(r.stderr, "tl: restore: %s: в базе %d байт из %d: строки длиннее 256 МиБ хранятся без картинок и вложений (или без всего текста)\n", f.path, n, f.size)
+	}
+}
+
 // list prints path, size and sha256 of every file, the transcript first. The sums are of the bytes the database gives
 // now. All of them are read before the first is printed: a cut list is not printed.
 func (r *restorer) list(w io.Writer) error {
@@ -230,6 +241,7 @@ func (r *restorer) list(w io.Writer) error {
 		if err != nil {
 			return err
 		}
+		r.noteCut(f, n)
 		fmt.Fprintf(&out, "%s\t%d\t%s\n", tsvEscape(f.path), n, sum)
 	}
 	if _, err := io.WriteString(w, out.String()); err != nil {
@@ -297,6 +309,7 @@ func (r *restorer) restore(w io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
+		r.noteCut(f, n)
 		if s.there, err = sameContent(s.dest, sum); err != nil {
 			return err
 		}

@@ -136,7 +136,7 @@ const (
 		"prompt_id, account, limits"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
 		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd, ul_lines, ul_sweep, account, agent_id, agent_type, " +
-		"parent_agent_id, tool_use_id, is_fork, el_from"
+		"parent_agent_id, tool_use_id, is_fork, el_from, cut_lines"
 	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, " +
@@ -324,7 +324,8 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.str(a.ParentAgent)
 	r.str(a.ToolUseID)
 	r.flag(a.Fork)
-	r.b.WriteString(strconv.FormatUint(uint64(f.elFrom), 10))
+	r.num(uint64(f.elFrom))
+	r.b.WriteString(strconv.Itoa(f.cut))
 	r.end()
 }
 

@@ -73,6 +73,7 @@ type dbFile struct {
 	elFrom      int       // up to this line event_lines lacks the lines of the file
 	bad         int       // lines the loader could not parse
 	dirty       int       // the loader is still ingesting this transcript
+	cutLines    int       // lines stored without the pictures and other files inside them: too long
 }
 
 const (
@@ -80,6 +81,7 @@ const (
 	filesSizeField       = 17
 	filesStartLinesField = 19
 	filesElFromField     = 24
+	filesCutLinesField   = 25
 )
 
 type dbPath struct {
@@ -297,6 +299,7 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 	for _, src := range sources {
 		f := d.files[src.Path]
 		if f == nil || f.dirty == 0 {
+			d.noteCut(f, src.ID)
 			continue
 		}
 		if err := d.checkDBOnlyFile(f, src.ID); err != nil {
@@ -325,7 +328,34 @@ func (d *dbPath) checkDBOnlyFile(f *dbFile, id string) error {
 		return nil
 	}
 	row := newTranscriptDBFile(f.id, f.path, f.kind, f.session, f.parent, f.desc, f.lines, f.evLines, uint8(f.dirty), f.ingested, f.size)
-	return d.noteDBOnlyDirty(row, id)
+	if err := d.noteDBOnlyDirty(row, id); err != nil {
+		return err
+	}
+	d.noteCut(f, id)
+	return nil
+}
+
+// noteCut says that lines of the transcript a call is about are not whole in the database; a search in all of them is
+// not about one.
+func (d *dbPath) noteCut(f *dbFile, id string) {
+	if f != nil && f.cutLines > 0 && !d.opts.all {
+		d.noteOnce(f.path+" cut", "%s: урезанных строк %d: они длиннее 256 МиБ, картинок и вложений (а то и всего текста) в базе нет\n", id, f.cutLines)
+	}
+}
+
+// noteOnce prints a notice on stderr the first time key comes.
+func (d *dbPath) noteOnce(key, format string, args ...any) {
+	d.waitDirtyMu.Lock()
+	defer d.waitDirtyMu.Unlock()
+	if d.waitDirtySeen == nil {
+		d.waitDirtySeen = make(map[string]bool)
+	}
+	if !d.waitDirtySeen[key] {
+		d.waitDirtySeen[key] = true
+		if d.waitStderr != nil {
+			fmt.Fprintf(d.waitStderr, format, args...)
+		}
+	}
 }
 
 // fileSnapshot is the files FINAL row whose id a query reads. All database-only row limits come from this snapshot,
@@ -385,17 +415,7 @@ func (d *dbPath) warnDBOnlyDirty(row transcriptdb.File, id string) error {
 	if row.Dirty == 0 {
 		return nil
 	}
-	d.waitDirtyMu.Lock()
-	defer d.waitDirtyMu.Unlock()
-	if d.waitDirtySeen == nil {
-		d.waitDirtySeen = make(map[string]bool)
-	}
-	if !d.waitDirtySeen[row.Path] {
-		d.waitDirtySeen[row.Path] = true
-		if d.waitStderr != nil {
-			fmt.Fprintf(d.waitStderr, "%s: догружается, учтено строк %d\n", id, row.Lines)
-		}
-	}
+	d.noteOnce(row.Path, "%s: догружается, учтено строк %d\n", id, row.Lines)
 	return nil
 }
 
@@ -443,17 +463,18 @@ func (d *dbPath) loadFiles() error {
 		return err
 	}
 	from := filesFrom(where)
-	ask := func(starts, elFrom string) ([][]string, error) {
+	ask := func(starts, ofLines string) ([][]string, error) {
 		return d.queryIn(ctx, chQuery{Name: "files", SQL: "SELECT file_id, path, name, description, lines, ev_lines, " +
 			"intDiv(ver, 1000000), bad, toUnixTimestamp64Milli(toDateTime64(mtime, 3, 'UTC')), " +
 			"toUnixTimestamp64Milli(first_ts), session, parent, kind, project, cwd, dirty, ingested, size, " + starts +
-			", agent_type, parent_agent_id, tool_use_id, is_fork, " + elFrom + from,
+			", agent_type, parent_agent_id, tool_use_id, is_fork, " + ofLines + from,
 			Params: where.params})
 	}
-	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines", "el_from")
-	// a table the loader has not migrated yet: every row is one loaded before the start columns and event_lines
+	rows, err := ask("toUnixTimestamp64Milli(start_ts), start_lines", "el_from, cut_lines")
+	// a table the loader has not migrated yet: every row is one loaded before the start columns, event_lines
+	// and cut_lines
 	if server := (*chServerError)(nil); errors.As(err, &server) && server.UnknownColumn() {
-		rows, err = ask("0, 0", "1")
+		rows, err = ask("0, 0", "1, 0")
 	}
 	if err != nil {
 		return err
@@ -461,15 +482,16 @@ func (d *dbPath) loadFiles() error {
 	d.files = make(map[string]*dbFile, len(rows))
 	d.filesByID = make(map[uint64]*dbFile, len(rows))
 	for _, row := range rows {
-		if len(row) != 25 {
-			return fmt.Errorf("files: %d fields in a row, want 25", len(row))
+		if len(row) != 26 {
+			return fmt.Errorf("files: %d fields in a row, want 26", len(row))
 		}
 		p := fields{row: row}
 		f := &dbFile{id: p.uint(0), path: row[1], name: row[2], desc: row[3], lines: p.int(4), evLines: p.int(5),
 			loaded: time.UnixMilli(int64(p.uint(6))), bad: p.int(7), mtime: time.UnixMilli(int64(p.uint(8))),
 			session: row[10], parent: row[11], kind: row[12], project: row[13], cwd: row[14], dirty: p.int(15),
 			agent:    transcript.AgentMeta{Type: row[20], ParentAgent: row[21], ToolUseID: row[22], Fork: row[23] == "true"},
-			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField), elFrom: p.int(filesElFromField)}
+			ingested: p.uint(filesIngestedField), size: p.uint(filesSizeField), startLines: p.int(filesStartLinesField), elFrom: p.int(filesElFromField),
+			cutLines: p.int(filesCutLinesField)}
 		if first := p.uint(9); first != 0 {
 			f.first = time.UnixMilli(int64(first))
 		}

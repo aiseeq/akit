@@ -48,6 +48,7 @@ type file struct {
 	gen         uint64
 	name        string
 	bad         int
+	cut         int // lines in raw kept without the files inside them: too long (transcript.LineCutter)
 	metadataErr error
 	first, last time.Time
 	start       startScan
@@ -74,19 +75,20 @@ type stored struct {
 	ulSweep                 bool
 	ingested                int64
 	tail                    uint64
+	cut                     int
 	start                   startScan
 }
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, elFrom: f.elFrom, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, start: f.start}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, elFrom: f.elFrom, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, cut: f.cut, start: f.start}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
 	c.lines, c.evLines, c.ingested, c.tail, c.start = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail, f.ack.start
-	c.elFrom, c.ulLines, c.ulSweep = f.ack.elFrom, f.ack.ulLines, f.ack.ulSweep
+	c.elFrom, c.ulLines, c.ulSweep, c.cut = f.ack.elFrom, f.ack.ulLines, f.ack.ulSweep, f.ack.cut
 	return &c
 }
 
@@ -214,13 +216,16 @@ func bytesBefore(path string, end int64) ([]byte, bool, error) {
 	return b, ok, nil
 }
 
-// tailWith — the tail sum with data, read at byte at, loaded. The file may have been written anew since checkTail: its
+// tailWith — the tail sum with the piece loaded. The file may have been written anew since checkTail: its
 // rest would follow the lines of the old content, and a sum taken from the file would agree with it for good. So the
-// loaded bytes are compared once more, and the sum is of the bytes compared and of data.
-func (f *file) tailWith(data []byte, at int64) (uint64, error) {
-	before, ok, err := bytesBefore(f.src.Path, at)
+// loaded bytes are compared once more, and the sum is of the bytes compared and of the piece.
+func (f *file) tailWith(p piece) (uint64, error) {
+	before, ok, err := bytesBefore(f.src.Path, p.at)
 	sum := func(end int64) uint64 {
-		b := data[:end-at]
+		if p.cut && end == p.end {
+			return transcriptdb.TailSum(p.last)
+		}
+		b := p.data[:end-p.at]
 		if len(b) < tailBytes {
 			b = slices.Concat(before, b)
 		}
@@ -232,13 +237,23 @@ func (f *file) tailWith(data []byte, at int64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return sum(at + int64(len(data))), nil
+	return sum(p.end), nil
 }
 
+// piece — complete lines of a file read at once: the bytes of the file from at to end.
+type piece struct {
+	data    []byte
+	at, end int64
+	cut     bool   // data is one line that is longer in the file (transcript.LineCutter)
+	last    []byte // of a cut line: the last tailBytes bytes the file has for it
+}
+
+var maxLine = transcript.MaxLine // tests set it
+
 // pieces reads the file from off up to size in pieces of about n bytes, each ending at a line end, and gives
-// each to fn with its offset. A line longer than n makes its piece longer. Returns the end of the last complete
-// line; the incomplete rest is left for the next pass.
-func pieces(path string, off, size int64, n int, buf *[]byte, fn func(data []byte, at int64) error) (int64, error) {
+// each to fn. A line longer than n makes its piece longer, one longer than maxLine is a piece of its own, cut. Returns
+// the end of the last complete line; the incomplete rest is left for the next pass.
+func pieces(path string, off, size int64, n int, buf *[]byte, fn func(p piece) error) (int64, error) {
 	if size <= off {
 		return off, nil
 	}
@@ -249,7 +264,7 @@ func pieces(path string, off, size int64, n int, buf *[]byte, fn func(data []byt
 	defer f.Close()
 	for off < size {
 		want := min(int64(n), size-off)
-		var data []byte
+		p := piece{at: off}
 		for {
 			if int64(cap(*buf)) < want {
 				*buf = make([]byte, want)
@@ -261,18 +276,59 @@ func pieces(path string, off, size int64, n int, buf *[]byte, fn func(data []byt
 			}
 			b = b[:got]
 			if nl := bytes.LastIndexByte(b, '\n'); nl >= 0 {
-				data = b[:nl+1]
+				p.data, p.end = b[:nl+1], off+int64(nl+1)
 				break
 			}
 			if int64(got) < want || off+want >= size {
 				return off, nil // only an incomplete line is left
 			}
-			want = min(want*2, size-off)
+			if want > int64(maxLine) {
+				if p, err = cutLine(f, off, size, *buf); err != nil {
+					return off, fmt.Errorf("read %s: %w", path, err)
+				}
+				*buf = nil // grown to the longest line
+				break
+			}
+			want = min(want*2, size-off, int64(maxLine)+1)
 		}
-		if err := fn(data, off); err != nil {
+		if p.data == nil {
+			return off, nil // the long line is incomplete
+		}
+		if err := fn(p); err != nil {
 			return off, err
 		}
-		off += int64(len(data))
+		off = p.end
 	}
 	return off, nil
+}
+
+// cutLine reads the line at byte off that is longer than maxLine through buf; without data when it has no end before
+// size.
+func cutLine(f io.ReaderAt, off, size int64, buf []byte) (piece, error) {
+	p, line := piece{at: off, cut: true}, transcript.NewLineCutter(maxLine)
+	for at := off; at < size; {
+		b := buf[:min(int64(len(buf)), size-at)]
+		got, err := f.ReadAt(b, at)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return p, fmt.Errorf("a long line: %w", err)
+		}
+		if got == 0 {
+			break // the file is shorter now
+		}
+		b = b[:got]
+		nl := bytes.IndexByte(b, '\n')
+		if nl >= 0 {
+			b = b[:nl+1]
+		}
+		at += int64(len(b))
+		p.last = append(p.last, b[max(len(b)-tailBytes, 0):]...)
+		p.last = p.last[max(len(p.last)-tailBytes, 0):]
+		if nl >= 0 {
+			line.Add(b[:nl])
+			p.data, p.end = append(line.Line(), '\n'), at
+			break
+		}
+		line.Add(b)
+	}
+	return p, nil
 }

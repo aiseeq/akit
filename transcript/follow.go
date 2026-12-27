@@ -143,7 +143,7 @@ func (f *Follow) scan(data []byte, at int) (head []byte, user, agent bool, err e
 	for rest := data; len(rest) > 0; {
 		line, tail, _ := bytes.Cut(rest, []byte{'\n'})
 		if len(line) > maxLine {
-			return nil, false, false, fmt.Errorf("transcript: line %d longer than %d bytes", f.rd.lineNo+1, maxLine)
+			return nil, false, false, fmt.Errorf("transcript: a line longer than %d bytes", maxLine)
 		}
 		lh := line[:min(len(line), codexHead)]
 		user = user || bytes.Contains(lh, userMessageLine)

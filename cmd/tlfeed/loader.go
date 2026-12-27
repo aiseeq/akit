@@ -734,7 +734,7 @@ func (l *loader) rewind(f *file, why string) error {
 	if err := l.flush(); err != nil {
 		return err
 	}
-	f.lines, f.evLines, f.elFrom, f.ingested, f.complete, f.tail, f.start = 0, 0, 0, 0, 0, 0, startScan{}
+	f.lines, f.evLines, f.elFrom, f.ingested, f.complete, f.tail, f.cut, f.start = 0, 0, 0, 0, 0, 0, 0, startScan{}
 	f.reloaded()
 	f.first, f.last, f.bad, f.badBase, f.name, f.follow, f.parsed = time.Time{}, time.Time{}, 0, 0, "", nil, 0
 	return l.truncate(f, "rewind ("+why+")", true)
@@ -940,7 +940,8 @@ func (l *loader) newParser(f *file) error {
 	// the flags as of the end of line evLines, the last whose events are stored
 	var before [2]bool
 	lines := 0
-	if _, err := pieces(path, 0, f.size, min(l.cfg.batch, readPiece), &l.buf, func(data []byte, _ int64) error {
+	if _, err := pieces(path, 0, f.size, min(l.cfg.batch, readPiece), &l.buf, func(p piece) error {
+		data := p.data
 		if left := f.evLines - lines; left > 0 {
 			cut, n := 0, 0
 			for n < left && cut < len(data) {
@@ -1003,8 +1004,8 @@ func (l *loader) loadOnce(f *file) error {
 			return nil // unreadable now: the next pass tries again
 		}
 	}
-	end, err := pieces(path, f.parsed, size, min(l.cfg.batch, readPiece), &l.buf, func(data []byte, at int64) error {
-		return l.feed(f, data, at)
+	end, err := pieces(path, f.parsed, size, min(l.cfg.batch, readPiece), &l.buf, func(p piece) error {
+		return l.feed(f, p)
 	})
 	if err != nil {
 		if errors.Is(err, transcript.ErrFollowRestart) || errors.Is(err, errStopped) {
@@ -1019,13 +1020,13 @@ func (l *loader) loadOnce(f *file) error {
 	return nil
 }
 
-// feed parses one piece of complete lines that starts at byte at; raw rows go for lines past f.lines and event
+// feed parses one piece of complete lines; raw rows go for lines past f.lines and event
 // rows for lines past f.evLines, so a parser that reads the file again from the start sends nothing twice.
-func (l *loader) feed(f *file, data []byte, at int64) error {
-	end, tail := at+int64(len(data)), f.tail
+func (l *loader) feed(f *file, p piece) error {
+	data, end, tail := p.data, p.end, f.tail
 	if end > f.ingested {
 		var err error
-		if tail, err = f.tailWith(data, at); err != nil {
+		if tail, err = f.tailWith(p); err != nil {
 			return err
 		}
 	}
@@ -1055,7 +1056,7 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	}
 	b := &l.batch
 	b.touch(f)
-	line := b.lineRowsOf(f, data, at, first, evs, l.now())
+	line := b.lineRowsOf(f, data, p.at, first, evs, l.now())
 	var eventLine int
 	var eventSeq uint32
 	for i := range evs {
@@ -1076,6 +1077,10 @@ func (l *loader) feed(f *file, data []byte, at int64) error {
 	}
 	b.results(f)
 	if end > f.ingested {
+		if p.cut {
+			f.cut++
+			l.logf("%s: line %d has %d bytes, more than %d: %d stored, without the files inside it", f.src.Path, first, end-p.at, maxLine, len(data))
+		}
 		f.lines, f.ingested, f.tail = line-1, end, tail
 	}
 	f.evLines = max(f.evLines, line-1)
@@ -1377,21 +1382,21 @@ func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok
 	return nil
 }
 
-// lag — bytes of complete lines in known files that the server has not confirmed.
-func (l *loader) lag() (lag int64, n int) {
+// lag — bytes of complete lines in known files that the server has not confirmed, the files and their cut lines.
+func (l *loader) lag() (lag int64, n, cut int) {
 	for _, f := range l.all {
 		if f.gone {
 			continue
 		}
 		n++
 		lag += max(f.complete-f.ack.ingested, 0)
+		cut += f.ack.cut
 	}
-	return lag, n
+	return lag, n, cut
 }
 
 func (l *loader) report() {
-	lag, n := l.lag()
-	l.st.set(lag, n)
+	l.st.set(l.lag())
 }
 
 // visitAll visits paths in order and queues those of files stored whole; a stop request ends it between files.

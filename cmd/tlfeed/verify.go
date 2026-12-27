@@ -57,7 +57,7 @@ func (c *checker) rows(q string) ([][]string, error) {
 // ingested bytes, as a live file may have grown since. Their wait_calls rows are compared with what the same lines of
 // raw give (verifyWaits), also when the file is gone from disk.
 func (c *checker) verify(n int) (bool, error) {
-	q := fmt.Sprintf("SELECT file_id, path, ingested, kind, ev_lines, gen FROM %s.files FINAL WHERE ingested > 0 ORDER BY cityHash64(file_id, %d) LIMIT %d FORMAT TabSeparated",
+	q := fmt.Sprintf("SELECT file_id, path, ingested, kind, ev_lines, gen FROM %s.files FINAL WHERE ingested > 0 AND cut_lines = 0 ORDER BY cityHash64(file_id, %d) LIMIT %d FORMAT TabSeparated",
 		c.db, rand.Uint32(), n)
 	rows, err := c.rows(q)
 	if err != nil {

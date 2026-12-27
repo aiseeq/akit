@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -54,22 +56,23 @@ func CodexCommandResults(path string) ([]CodexCommandResult, error) {
 		return nil, fmt.Errorf("open transcript: %w", err)
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 256<<20)
+	r := bufio.NewReaderSize(f, 1<<20)
 	marker := []byte(`"CommandExecution"`)
 	var results []CodexCommandResult
-	for n := 1; sc.Scan(); n++ {
-		if !bytes.Contains(sc.Bytes(), marker) {
-			continue
+	for n := 1; ; n++ {
+		line, err := readLineView(r)
+		if bytes.Contains(line, marker) {
+			if result, ok := parseCodexCommandResult(line, n); ok {
+				results = append(results, result)
+			}
 		}
-		if result, ok := parseCodexCommandResult(sc.Bytes(), n); ok {
-			results = append(results, result)
+		if errors.Is(err, io.EOF) {
+			return results, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("scan transcript: %w", err)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan transcript: %w", err)
-	}
-	return results, nil
 }
 
 type codexCommandItem struct {

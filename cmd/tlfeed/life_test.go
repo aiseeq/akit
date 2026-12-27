@@ -55,7 +55,7 @@ func TestRemadeFileAfterRestart(t *testing.T) {
 				if got, dup := h.fake.rebuilt(oldID); got != old || dup {
 					t.Fatalf("raw of the deleted file is %q, want %q", got, old)
 				}
-				if lag, n := l.lag(); lag != 0 || n != 1 {
+				if lag, n, _ := l.lag(); lag != 0 || n != 1 {
 					t.Fatalf("lag %d of %d files, want 0 of 1", lag, n)
 				}
 			}
@@ -80,7 +80,7 @@ func TestRemadeFileHoldsNoLag(t *testing.T) {
 	h.pass(l)
 	l = h.loader(nil)
 	h.pass(l)
-	if lag, _ := l.lag(); lag != 0 {
+	if lag, _, _ := l.lag(); lag != 0 {
 		t.Fatalf("lag %d with every line of the disk loaded", lag)
 	}
 }

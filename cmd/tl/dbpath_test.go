@@ -80,6 +80,7 @@ type chFile struct {
 	events                      []chEvent
 	raw                         []string // the lines, from 1
 	bad                         int
+	cutLines                    int
 }
 
 type chEvent struct {
@@ -349,7 +350,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Code: 47. DB::Exception: Unknown expression identifier `start_ts`", http.StatusNotFound)
 			return
 		}
-		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork, 1 FROM") {
+		if !withStarts && !strings.Contains(sql, "cwd, dirty, ingested, size, 0, 0, agent_type, parent_agent_id, tool_use_id, is_fork, 1, 0 FROM") {
 			s.t.Errorf("files without the start columns: %s", sql)
 		}
 		if _, cond, ok := strings.Cut(strings.TrimSuffix(sql, " FORMAT TabSeparated"), " WHERE file_id IN (SELECT file_id FROM files WHERE "); ok {
@@ -371,7 +372,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			row(f.id, f.path, f.name, f.desc, f.lines, f.evLines, f.loaded.UnixMilli(), f.bad,
 				f.mtime.Unix()*1000, ms(f.first), f.session, f.parent, f.kind, f.project, f.cwd, f.dirty, f.ingested, f.size, start, startLines,
-				f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork, elFrom)
+				f.agent.Type, f.agent.ParentAgent, f.agent.ToolUseID, f.agent.Fork, elFrom, f.cutLines)
 		}
 	case "files-start-first", "files-start-rest":
 		ids := chArray(param("files"))

@@ -182,9 +182,6 @@ type Meta struct {
 	FirstBad error
 }
 
-// maxLine — потолок длины строки транскрипта: запись с вложениями бывает в мегабайты.
-const maxLine = 256 << 20
-
 // codexHead is the prefix length used to recognize a Codex rollout.
 const codexHead = 256
 
@@ -942,40 +939,6 @@ func (rd *reader) rememberTools(raw []byte) {
 	rd.claude.parse(&rec, raw)
 	for _, name := range rd.claude.tools {
 		rd.toolNames[name] = struct{}{}
-	}
-}
-
-// readLineView использует буфер читателя для короткой строки; длинную собирает как readLine.
-// Полученный срез действует до следующего чтения.
-func readLineView(r *bufio.Reader) ([]byte, error) {
-	chunk, prefix, err := r.ReadLine()
-	if !prefix || err != nil {
-		return chunk, err
-	}
-	buf := bytes.Clone(chunk)
-	for {
-		chunk, prefix, err = r.ReadLine()
-		buf = append(buf, chunk...)
-		if len(buf) > maxLine {
-			return nil, fmt.Errorf("line longer than %d bytes", maxLine)
-		}
-		if err != nil || !prefix {
-			return buf, err
-		}
-	}
-}
-
-func readLine(r *bufio.Reader) ([]byte, error) {
-	var buf []byte
-	for {
-		chunk, isPrefix, err := r.ReadLine()
-		buf = append(buf, chunk...)
-		if len(buf) > maxLine {
-			return nil, fmt.Errorf("line longer than %d bytes", maxLine)
-		}
-		if err != nil || !isPrefix {
-			return buf, err
-		}
 	}
 }
 

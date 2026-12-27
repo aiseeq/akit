@@ -60,7 +60,7 @@ func eventWithinRetentionAt(column string, at time.Time, days int) string {
 // applied when events is created; an existing table keeps its current TTL until explicitly altered.
 // Layout (role, kind, file_id, line) with a time-ordered file id and granule 1024 is the one measured as the best
 // on the corpus; raw keeps every line as is, so a file is rebuilt from it byte for byte, but for the
-// images cut out of old transcripts (images.go).
+// images cut out of old transcripts (images.go) and the lines of files.cut_lines.
 // files is rewritten for the newest file ids on every pass, so its newest part takes a merge per insert; the merge cap
 // bounds that part: once it passes 512 KiB it stays as is and a new small one starts. FINAL drops the old versions left
 // in capped parts, about a thousand rows a day and one for each file loaded anew; the merge at the start of a following
@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS {db}.files
     tool_use_id String DEFAULT '',        -- the call that started it
     is_fork Bool DEFAULT false,
     -- lines up to this one have no rows in event_lines yet; the default, all of them: a loader without the table wrote the row
-    el_from UInt32 DEFAULT 4294967295
+    el_from UInt32 DEFAULT 4294967295,
+    cut_lines UInt32 DEFAULT 0            -- lines too long for raw, there without the pictures and other files inside them
 )
 ENGINE = ReplacingMergeTree(ver)
 ORDER BY file_id
@@ -130,6 +131,7 @@ ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS parent_agent_id String DEFAULT '
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS tool_use_id String DEFAULT '' AFTER parent_agent_id;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS is_fork Bool DEFAULT false AFTER tool_use_id;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS el_from UInt32 DEFAULT 4294967295 AFTER is_fork;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS cut_lines UInt32 DEFAULT 0 AFTER el_from;
 
 CREATE TABLE IF NOT EXISTS {db}.raw
 (

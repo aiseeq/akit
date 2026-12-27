@@ -32,7 +32,8 @@ Usage:
   tlfeed [flags]                 follow: every --tick load the new complete lines (until SIGTERM)
   tlfeed --once [flags]          load everything there is, then exit
   tlfeed --materialize [flags]   build the text index of the events after a first load (--once)
-  tlfeed --verify N [flags]      rebuild N random files from raw, compare sha256 with the files, and their
+  tlfeed --verify N [flags]      rebuild N random files from raw, compare sha256 with the files (those with
+                                 cut_lines are left out), and their
                                  wait_calls rows with what the raw lines give; not seen: rows missing
                                  before the first one of a file, all of them too. Lines loaded meanwhile
                                  by a loader without the table count as problems until they expire
@@ -103,7 +104,8 @@ Flags:
 
 State file fields: heartbeat, db_through (start of the last successful pass with lag_bytes zero),
 home (transcript root), last_row_at (when a line was last inserted), lag_bytes (complete lines not yet
-confirmed by the server), files, error (last error or empty), pid, blobs_left (tool results and subagent
+confirmed by the server), files, cut_lines (lines longer than 256 MiB, stored without the pictures and
+other files inside them; files.cut_lines has them by transcript), error (last error or empty), pid, blobs_left (tool results and subagent
 metadata that wait to be looked at or stored; null until they are listed after a start), blob_error (those
 the last try did not store, or empty; each is tried again in 5 minutes; --once does not try again: it ends with
 an error, at once when an insert of them gets no answer), wait_error (the last refused insert into
@@ -368,7 +370,7 @@ func load(o options, srv *server, stderr io.Writer) int {
 	close(finished)
 	<-beatDone
 	if o.cfg.once && err == nil {
-		lag, n := l.lag()
+		lag, n, _ := l.lag()
 		l.logf("once: %d files, %d lines (%d bytes) and %d events inserted in %s; lag %d bytes; next: tlfeed --materialize",
 			n, l.rawRows, l.rawBytes, l.evRows, time.Since(start).Round(time.Second), lag)
 	}

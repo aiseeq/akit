@@ -882,7 +882,7 @@ func TestStateFile(t *testing.T) {
 	s := newStatus(path)
 	t0 := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	s.rowsLoaded(t0)
-	s.set(123, 4)
+	s.set(123, 4, 3)
 	s.setError("insert raw: down")
 	s.setWaitError("refused")
 	s.setBlobs(2, "too large")
@@ -895,7 +895,7 @@ func TestStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"heartbeat": "2026-11-22T12:00:01.000Z", "db_through": "", "home": "", "last_row_at": "2026-11-22T12:00:00.000Z", "lag_bytes": 123.0,
-		"files": 4.0, "error": "insert raw: down", "wait_error": "refused", "blobs_left": 2.0, "blob_error": "too large", "pid": float64(os.Getpid())}
+		"files": 4.0, "cut_lines": 3.0, "error": "insert raw: down", "wait_error": "refused", "blobs_left": 2.0, "blob_error": "too large", "pid": float64(os.Getpid())}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("state %v, want %v", got, want)
 	}
@@ -1243,7 +1243,7 @@ func TestStateOfLoader(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state.json")
 	l.st = newStatus(state)
 	l.report()
-	if lag, n := l.lag(); lag != 0 || n != 1 {
+	if lag, n, _ := l.lag(); lag != 0 || n != 1 {
 		t.Fatalf("lag %d files %d after a pass", lag, n)
 	}
 	stop, beatDone := make(chan struct{}), make(chan struct{})

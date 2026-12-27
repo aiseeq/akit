@@ -500,6 +500,9 @@ database, a read or write error. `tlfeed` stores the tool results and the metada
 256 MiB a file; `blobs_left` in its state file counts those still to be stored. With `tlfeed --cut-images 168h`,
 images that tools returned are cut out of transcripts a week after their last write, once they are gone from disk: the
 restored file then has the same size, and small pictures that say so in place of those images.
+A line longer than 256 MiB, a message with hundreds of pictures, is stored without the pictures and other files inside
+it, or as a record of its length when it is too long without them too; `cut_lines` in the state file counts such lines,
+`tl` says so in a call about the transcript, and a restored file differs from the original there.
 
     tl restore 1a2b3c4d --list             # what the database holds of it
     tl restore 1a2b3c4d                    # back to where it was
