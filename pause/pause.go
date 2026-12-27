@@ -6,12 +6,9 @@ import (
 	"time"
 )
 
-// For waits for d and returns nil, or ctx.Err() as soon as ctx is done. With ctx done already it does not wait: the
-// answer is its error, for any d.
+// For waits for d and returns nil, or ctx.Err() as soon as ctx is done. With ctx done already and no time to wait
+// either answer may come.
 func For(ctx context.Context, d time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
