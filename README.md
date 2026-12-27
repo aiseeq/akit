@@ -321,7 +321,7 @@ A root ticket is named `home/SLUG`, `git/SLUG` or `work/SLUG`. A ticket of anoth
 
 Repository task files live in `docs/tasks/`. `tk done` and `tk reject` move the tickets of the same project
 closed more than 35 days ago to `docs/tasks-archive/`; `tk archive` does it at once and for a shorter age.
-A project that keeps `docs/tasks/` out of git has to ignore `docs/tasks-archive/` too.
+Where `docs/tasks/` is an ignored directory, not a symlink, ignore `docs/tasks-archive/` too.
 
     tk new fix-login --prio HIGH --title 'Fix login' --by agent
     tk plan fix-login --add 'tests: go test ./...'

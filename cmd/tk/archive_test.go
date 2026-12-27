@@ -127,10 +127,16 @@ func TestArchiveTellsACommonFailureShortly(t *testing.T) {
 	q := newUnblockQueue(t)
 	for i := range 10 {
 		writeTestFile(t, filepath.Join(filepath.Dir(q.dir), "tasks-archive", closedTicket(t, q.dir, fmt.Sprintf("old-%d", i), "готово", 90)), "# Another\n")
-	}
-	moved, err := archiveFolder(q.dir, time.Now())
-	if err == nil || len(moved) != 0 || strings.Count(err.Error(), "\n") != toldFailures || !strings.HasSuffix(err.Error(), "and 7 more") {
-		t.Errorf("moved %v, %v", moved, err)
+		if i+1 != toldFailures && i+1 != 10 {
+			continue
+		}
+		moved, err := archiveFolder(q.dir, time.Now())
+		if err == nil || len(moved) != 0 {
+			t.Fatalf("moved %v, %v", moved, err)
+		}
+		if lines := strings.Split(err.Error(), "\n"); len(lines) != min(i+1, toldFailures+1) || i+1 == 10 && lines[toldFailures] != "and 7 more" {
+			t.Errorf("%d failures: %v", i+1, err)
+		}
 	}
 }
 
