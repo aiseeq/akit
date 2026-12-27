@@ -42,10 +42,11 @@ func CheckHealth(home string) (State, error) {
 	return st, nil
 }
 
-// CheckComplete tells, for one who is about to move or delete transcripts, that tlfeed has stored all of them: by the
-// state file at path the loader runs without errors, no line waits for the server and no file stored whole waits to be
-// stored. It is stricter than CheckHealth there: a field missing from the state is a refusal. Whose transcripts the loader
-// follows and how old db_through is, it does not check.
+// CheckComplete tells, for one who is about to move or delete transcripts, that tlfeed has nothing left to store: by the
+// state file at path the loader runs without errors, no complete line of the files it knows waits for the server and no
+// file stored whole waits to be stored. A file it has not met yet and a last line without its end are not in the state:
+// whether the database has a given transcript is asked of the database. It is stricter than CheckHealth: a field missing
+// from the state is a refusal. Whose transcripts the loader follows and how old db_through is, it does not check.
 func CheckComplete(path string, now time.Time) error {
 	var st struct {
 		Heartbeat string  `json:"heartbeat"`
