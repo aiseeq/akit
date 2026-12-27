@@ -13407,7 +13407,7 @@ var buildValueOptions = sync.OnceValue(func() map[string]map[string]bool {
 		"doas":             set("-u", "--user", "-a", "--auth-type", "-C", "--config"),
 		"watch":            set("-n", "--interval", "-q", "--equexit"),
 		"script":           set("-c", "--command", "-E", "--echo", "-I", "--log-in", "-O", "--log-out", "-T", "--log-timing", "-B", "--log-io", "-m", "--logging-format", "-o", "--output-limit"),
-		"parallel": set("-j", "--jobs", "-P", "--max-procs", "--maxprocs", "-n", "--max-args", "--maxargs", "-N", "--max-replace-args", "--maxreplaceargs", "-L", "--max-lines", "-s",
+		"parallel": set("-j", "--jobs", "-P", "--max-procs", "--maxprocs", "-n", "--max-args", "--maxargs", "-N", "--max-replace-args", "--maxreplaceargs", "-L", "-s",
 			"--max-chars", "--maxchars", "-d", "--delimiter", "-C", "--colsep", "--col-sep", "-I", "-E", "-a", "--arg-file", "--argfile", "--arg-sep", "--argsep",
 			"--arg-file-sep", "--argfilesep", "--header", "--match", "--trim", "-S", "--sshlogin", "--sshloginfile", "--slf", "--ssh", "--sshdelay", "--ssh-delay", "--basefile", "--bf",
 			"--return", "--trc", "--transferfile", "--transfer-file", "--transferfiles", "--transfer-files", "--tf", "--workdir", "--work-dir", "--wd", "--rsync-opts", "--rsyncopts", "--env", "-J",
@@ -13415,7 +13415,7 @@ var buildValueOptions = sync.OnceValue(func() map[string]map[string]bool {
 			"--template", "--tmpl", "--compress-program", "--use-compress-program", "--decompress-program", "--use-decompress-program", "--block", "--block-size", "--blocksize", "--block-timeout", "--blocktimeout", "--bt", "--recstart", "--recend",
 			"--group-by", "--groupby", "--shard", "--bin", "--halt", "--halt-on-error", "--haltonerror", "--timeout", "--delay", "--retries", "--termseq", "--term-seq", "--memfree", "--memsuspend",
 			"--load", "--nice", "--limit", "--filter", "--total-jobs", "--totaljobs", "--total", "--milestone", "--ms", "--process-slot-var", "--processslotvar", "--combineexec", "--combine-exec", "--combineexecutable",
-			"--combine-executable", "--semaphore-timeout", "--semaphoretimeout", "--st", "--semaphore-name", "--semaphorename", "--id", "--parens", "--extensionreplace", "--er", "--basenamereplace", "--bnr", "--dirnamereplace", "--dnr",
+			"--combine-executable", "--semaphore-timeout", "--semaphoretimeout", "--st", "--semaphore-name", "--semaphorename", "--id", "--rpl", "--parens", "--extensionreplace", "--er", "--basenamereplace", "--bnr", "--dirnamereplace", "--dnr",
 			"--basenameextensionreplace", "--bner", "--seqreplace", "--slotreplace", "--sql", "--sql-master", "--sqlmaster", "--sql-worker", "--sqlworker", "--sql-and-worker", "--sqlandworker"),
 		"tmux": set("-L", "-S", "-f", "-c", "-t", "-s", "-n", "-x", "-y", "-e", "-F", "-B", "-l", "-m", "-R", "-T", "-p"),
 	}
@@ -13443,15 +13443,15 @@ var buildFlagOptions = sync.OnceValue(func() map[string]map[string]bool {
 		"unshare": set("-r", "--map-root-user", "-c", "--map-current-user", "--map-subids", "-U", "--user", "-f", "--fork", "-m", "--mount", "-p", "--pid", "-n", "--net", "-i", "--ipc", "-u", "--uts", "-C", "--cgroup", "-T", "--time", "--mount-proc", "--mount-binfmt", "--kill-child", "--map-auto", "--keep-caps"),
 		"setpriv": set("--init-groups", "--clear-groups", "--no-new-privs", "--keep-caps", "--dump", "--list-caps"),
 		"watch":   set("-d", "--differences", "-t", "--no-title", "-c", "--color", "-g", "--chgexit", "-e", "--errexit", "-b", "--beep", "-p", "--precise", "-x", "--exec"),
-		// Left out are the options that run no command (--version, --number-of-cpus) and -i, -e, -l, --replace and
-		// --eof: whether these take the next word depends on what it is.
-		"parallel": set("-k", "--keep-order", "--keeporder", "--no-keep-order", "--nokeeporder", "--nok", "-q", "--quote", "--tag", "--ctag", "--color", "--colour", "--color-failed", "--colour-failed",
+		// Left out are the options that run no command (--version, --number-of-cpus) and -i, -e, -l, --replace,
+		// --eof and --max-lines: whether these take the next word depends on what it is.
+		"parallel": set("-k", "--keep-order", "--keeporder", "--no-keep-order", "--nokeeporder", "--nok", "-q", "--quote", "--tag", "--ctag", "--color", "--colour", "--color-failed", "--cf", "--colour-failed",
 			"-u", "--ungroup", "--group", "--ll", "--latest-line", "--latestline", "--lb", "--line-buffer", "--line-buffered", "--linebuffer", "--linebuffered", "--dry-run", "--dryrun", "--dr",
 			"--will-cite", "--willcite", "--nn", "--nonotice", "--no-notice", "--plain", "--gnu", "--bar", "--progress", "--eta", "-t", "--verbose", "-v", "--silent",
 			"-p", "--interactive", "-0", "--null", "-r", "--no-run-if-empty", "--norunifempty", "-m", "-X", "--xargs", "-x", "--exit", "--link", "--xapply",
 			"--plus", "--shuf", "--csv", "--skip-first-line", "--skipfirstline", "--pipe", "--spreadstdin", "--pipe-part", "--pipepart", "--round-robin", "--roundrobin", "--round", "--regexp", "--regex",
 			"--remove-rec-sep", "--removerecsep", "--rrs", "--tee", "--cat", "--fifo", "--files", "--output-as-files", "--outputasfiles", "--files0", "--output-as-files0", "--outputasfiles0", "--compress", "--tmux",
-			"--tmux-pane", "--tmuxpane", "-o", "--open-tty", "--tty", "--resume", "--resume-failed", "--resumefailed", "--retry-failed", "--retryfailed", "--noswap", "--unsafe", "--semaphore", "--fg",
+			"--tmux-pane", "--tmuxpane", "-o", "--open-tty", "--tty", "--resume", "--resume-failed", "--resumefailed", "--retry-failed", "--retryfailed", "--noswap", "--unsafe", "--fast", "--semaphore", "--fg",
 			"--bg", "--onall", "--nonall", "--transfer", "--cleanup", "--record-env", "--recordenv", "--filter-hosts", "--filterhosts", "--filter-host", "--controlmaster", "-M", "--hgrp", "--hostgrp",
 			"--hostgroup", "--hostgroups", "--use-sockets-instead-of-threads", "--use-cores-instead-of-threads", "--use-cpus-instead-of-cores"),
 		"flock":            set("-x", "--exclusive", "-e", "-s", "--shared", "-u", "--unlock", "-n", "--nonblocking", "--nb", "-o", "--close", "-F", "--no-fork", "--fcntl", "--verbose", "-h", "--help", "-V", "--version"),

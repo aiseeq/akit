@@ -296,7 +296,11 @@ func TestUnreadableHeadIsNotAForeignFolder(t *testing.T) {
 		t.Skip("root reads every file")
 	}
 	dir := t.TempDir()
-	for _, path := range []string{dir, filepath.Join(dir, "missing")} {
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, filepath.Join(dir, "missing"), file, filepath.Join(file, "below")} {
 		if err := CheckGitDir(path); !errors.Is(err, ErrNotGitDir) {
 			t.Errorf("%s: CheckGitDir = %v; want ErrNotGitDir", path, err)
 		}

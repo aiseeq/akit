@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ErrDanglingGitfile identifies a worktree whose .git file points to a missing git directory.
@@ -154,7 +155,7 @@ func repositoryAt(root, marker string, isDir bool) (Repository, error) {
 // CheckGitDir reports why path cannot be a Git directory: one with a HEAD that names a ref or a commit.
 func CheckGitDir(path string) error {
 	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return fmt.Errorf("%w: %w", ErrNotGitDir, err)
 	}
 	if err != nil {

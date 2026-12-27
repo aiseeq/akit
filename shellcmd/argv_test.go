@@ -281,18 +281,19 @@ func TestUnwrapParallelOptions(t *testing.T) {
 	}
 	for option := range strings.FieldsSeq(`-k -q --tag --dry-run --will-cite --bar --progress --eta --lb --linebuffer
 		--line-buffer -0 --null --pipe -X -m -u -t --verbose -r --no-run-if-empty --resume --shuf --plus --link
-		--cleanup --regexp --record-env --keep --dry -kq`) {
+		--cleanup --regexp --record-env --cf --fast --keep --dry -kq`) {
 		check("echo", option)
 		check("echo", "-j 4 "+option)
 		check("echo", option+" -j4")
 	}
 	for option := range strings.FieldsSeq(`-N -n -j -a -S -s --max-replace-args --tagstring --tag-string --joblog
-		--halt --colsep --work --wd -kN`) {
+		--halt --colsep --rpl --work --wd -kN`) {
 		check("echo", option+" 2")
 		check("echo", "-j 4 "+option+" 2")
 	}
 	check("echo", "-N2")
 	check("echo", "--max-replace-args=2")
+	check("parallel", "--max-lines") // its value may be left out
 	check("parallel", "--no-such-option")
 	check("parallel", "-j 4 --no-such-option")
 }
