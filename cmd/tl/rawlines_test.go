@@ -202,8 +202,8 @@ func TestRawListsLast(t *testing.T) {
 	}
 }
 
-// A common word of a long window: the listing is full of the last two weeks, and what is older is not read, only named.
-func TestCommonWordReadsTheLastWeeks(t *testing.T) {
+// A common word of a long window: the listing is full of the last days, and what is older is not read, only named.
+func TestCommonWordReadsTheLastDays(t *testing.T) {
 	found, many := commonFound, manyLines
 	t.Cleanup(func() { commonFound, manyLines = found, many })
 	manyLines = 1
@@ -228,8 +228,8 @@ func TestCommonWordReadsTheLastWeeks(t *testing.T) {
 		{"common", 5, 3, []string{"--since", "40d"}, "; 3 earlier not shown" + before},
 		{"not common", 11, 3, []string{"--since", "40d"}, "; 7 earlier not shown ("},
 		{"the listing takes older ones", 5, 8, []string{"--since", "40d"}, "; 2 earlier not shown ("},
-		{"a short window", 5, 3, []string{"--since", "20d"}, "; 3 earlier not shown ("},
-		{"until before the last ones", 1, 1, []string{"--since", "60d", "--until", "20d"}, "; 3 earlier not shown and those before "},
+		{"a short window", 5, 3, []string{"--since", "4d"}, "; 3 earlier not shown ("},
+		{"until before the last ones", 1, 1, []string{"--since", "60d", "--until", "30d"}, "; 3 earlier not shown and those before "},
 	} {
 		commonFound = tc.common
 		for _, form := range []string{"--raw", "--grep"} {
@@ -345,6 +345,25 @@ func TestLineSearch(t *testing.T) {
 		if got := indexNames.Replace(strings.Join(answered(t, pattern, false).conds(), " AND ")); got != want {
 			t.Errorf("%s, no index of pieces:\n got %s\nwant %s", pattern, got, want)
 		}
+	}
+}
+
+// A window of a few days asks no dictionary of words; what the index of pieces has is asked still.
+func TestLineSearchWithoutWords(t *testing.T) {
+	for pattern, want := range map[string]string{
+		"test":       "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
+		"push.*pull": "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND " + rawMatchSQL,
+	} {
+		s := answered(t, pattern, true)
+		s.withoutWords()
+		if got := strings.Join(s.conds(), " AND "); got != want {
+			t.Errorf("%s: got %s, want %s", pattern, got, want)
+		}
+	}
+	s := answered(t, "push.*модел", true)
+	s.withoutWords()
+	if got := strings.Join(s.conds(), " AND "); !strings.HasPrefix(got, "(hasAllTokens(") || strings.Contains(got, " LIKE ") {
+		t.Errorf("push.*модел: got %s, want the pieces alone", got)
 	}
 }
 

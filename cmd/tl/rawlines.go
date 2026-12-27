@@ -224,6 +224,14 @@ func (s *lineSearch) conds() []string {
 	return append(conds, rawMatchSQL) // the lines have the needles: a search of them before match costs more than match
 }
 
+// withoutWords leaves out the groups that ask the dictionary of words. The server looks through that of a whole week and
+// then marks the lines of every word found, which takes longer than reading the lines of a few days.
+func (s *lineSearch) withoutWords() {
+	s.groups = slices.DeleteFunc(s.groups, func(group []lineText) bool {
+		return slices.ContainsFunc(group, func(text lineText) bool { return len(text.words) > 0 })
+	})
+}
+
 // textCond is the condition that the index has what is asked of a text; empty when too many tokens hold its part.
 func (s *lineSearch) textCond(text lineText) string {
 	if len(text.pieces) > 0 {
@@ -337,6 +345,13 @@ func (d *dbPath) readEventLines(files []*dbFile, long bool) ([][]string, error) 
 		if err := d.findTokens(ctx, search, parts, hold); err != nil {
 			return nil, err
 		}
+	}
+	until := d.opts.until
+	if until.IsZero() {
+		until = d.e.now
+	}
+	if until.Sub(d.opts.since) <= recentWindow {
+		search.withoutWords()
 	}
 	maps.Copy(params, search.params)
 	ids := make([]uint64, len(files))

@@ -78,7 +78,7 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 part of the name; codex checks the
                 transcript path and working directory (worker task directory if
                 the session has no cwd)
-  --max N       last N events (default 100, 0 = all); a word common in the last two weeks is not counted further back
+  --max N       last N events (default 100, 0 = all); a word common in the last three days is not counted further back
   --width N     characters of text per event (default 300, 0 = whole)
   --usage       tokens, API cost, and subscription-week percentage instead of
                 events: a TSV row per session and the total (--role defaults to all); the

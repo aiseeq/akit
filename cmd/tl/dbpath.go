@@ -1129,16 +1129,16 @@ func (d *dbPath) linkIDs(res *result, sources []source, firstBad string) error {
 	return nil
 }
 
-const recentWindow = 14 * 24 * time.Hour
+const recentWindow = 3 * 24 * time.Hour
 
 // Variables for the tests.
 var (
-	commonFound        = 10_000    // events or lines found in recentWindow: older ones are left out of the count
+	commonFound        = 3_000     // events or lines found in recentWindow: older ones are left out of the count
 	manyLines   uint64 = 1_000_000 // of files, for manyEvents
 )
 
 // hitsAndRaw are the events of the sources and what --raw matched beyond them. The last events of a common word are in
-// the last days, and a search of months for it only counts the rest for ten seconds and more. So the last two weeks are
+// the last days, and a search of months for it only counts the rest for ten seconds and more. So the last three days are
 // read first, and the rest when they do not fill the listing or the word is not common.
 func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	lines := make([]uint64, len(inDB))
