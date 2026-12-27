@@ -55,7 +55,9 @@ func (l *loader) pieceStep() error {
 		}
 		return nil
 	}
-	p.building = ""
+	if err := l.checkBuilt(); err != nil {
+		return err
+	}
 	lacking, err := l.pieceQuery(fmt.Sprintf("SELECT DISTINCT partition_id FROM system.parts WHERE database = '%[1]s' AND table = 'event_lines' AND active AND rows > 0 AND "+
 		"name NOT IN (SELECT part_name FROM mergeTreeTextIndex(%[1]s, event_lines, piece)) ORDER BY partition_id DESC", l.cfg.db))
 	if err != nil {
@@ -79,6 +81,23 @@ func (l *loader) pieceStep() error {
 	}
 	p.done = true
 	l.logf("event_lines: index of pieces: built")
+	return nil
+}
+
+// checkBuilt forgets the week that was built unless the server says that it is: a build that somebody ended, this loader
+// with it when the answer to its KILL was lost, is not among the mutations any more, and the week is asked for again.
+func (l *loader) checkBuilt() error {
+	p := &l.pieces
+	if p.asked[p.building] {
+		done, err := l.pieceQuery(fmt.Sprintf("SELECT count() FROM system.mutations WHERE database = '%s' AND table = 'event_lines' AND is_done AND command LIKE '%%MATERIALIZE INDEX piece%%\\'%s\\'%%'", l.cfg.db, p.building))
+		if err != nil {
+			return err
+		}
+		if len(done) != 1 || done[0][0] == "0" {
+			delete(p.asked, p.building)
+		}
+	}
+	p.building = ""
 	return nil
 }
 

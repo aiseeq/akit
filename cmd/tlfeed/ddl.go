@@ -201,8 +201,9 @@ ALTER TABLE {db}.events ADD COLUMN IF NOT EXISTS limits String DEFAULT '' CODEC(
 
 -- The lines of raw that have events, once each: a search of raw lines (tl --raw) shows no others. Base64 is cut out, a
 -- byte JSON cannot hold (\x02) in its place. The index tok holds the words of a line: tl finds in its dictionary those
--- that hold a needle. The index pair holds the places where two words meet, for a needle of several words. A line is of the week of its events, so a week goes whole when it expires. role, the one of the first
--- event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
+-- that hold a needle. The index piece holds the pieces of Cyrillic words and the places where two words meet, for a
+-- needle of several words. A line is of the week of its events, so a week goes whole when it expires. role, the one of
+-- the first event, keeps like lines together. files.el_from tells from which line on the rows are there (lines.go).
 CREATE TABLE IF NOT EXISTS {db}.event_lines
 (
     ts DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),

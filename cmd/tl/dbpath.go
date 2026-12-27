@@ -1129,7 +1129,10 @@ func (d *dbPath) linkIDs(res *result, sources []source, firstBad string) error {
 	return nil
 }
 
-const recentWindow = 3 * 24 * time.Hour
+const (
+	recentWindow = 3 * 24 * time.Hour
+	countedWhole = 8 * 24 * time.Hour // a window up to this, the week of the default with it, is counted to the end
+)
 
 // Variables for the tests.
 var (
@@ -1138,7 +1141,7 @@ var (
 )
 
 // hitsAndRaw are the events of the sources and what --raw matched beyond them. The last events of a common word are in
-// the last days, and a search of months for it only counts the rest for ten seconds and more. So the last three days are
+// the last days, and a search of weeks for it only counts the rest for ten seconds and more. So the last three days are
 // read first, and the rest when they do not fill the listing or the word is not common.
 func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	lines := make([]uint64, len(inDB))
@@ -1150,7 +1153,7 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 		until = d.e.now
 	}
 	since, recent := d.opts.since, until.Add(-recentWindow)
-	if !d.listsLast() || d.opts.around > 0 || !manyEvents(d.opts, lines) || !since.Before(recent.Add(-recentWindow/2)) {
+	if !d.listsLast() || d.opts.around > 0 || !manyEvents(d.opts, lines) || !since.Before(until.Add(-countedWhole)) {
 		return d.windowHits(inDB)
 	}
 	d.opts.since = recent
@@ -1164,7 +1167,7 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 		found = max(found, strings.Count(d.rawLines.TSV, ",")) // lines of one file go with a comma between
 	}
 	if len(hits) >= d.opts.max && found >= commonFound {
-		d.countedFrom = recent
+		d.countedFrom, raw.since = recent, recent
 		return hits, raw, nil
 	}
 	d.rawLines, d.unlisted = nil, 0

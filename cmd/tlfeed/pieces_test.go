@@ -17,6 +17,8 @@ type fakePieces struct {
 	lacking []string // weeks with a part without the index, the newest first
 	empty   []string // of them those whose lines have no pairs: they stay
 	running string   // the week that is built
+	built   []string // the weeks whose builds came to their end
+	lost    bool     // the answer to the next KILL is lost
 	reason  string   // why the build fails
 	broken  bool     // the server refuses every statement
 	log     []string
@@ -24,7 +26,7 @@ type fakePieces struct {
 
 func (p *fakePieces) answer(w io.Writer, q string) bool {
 	const build, comment = "ALTER TABLE tq.event_lines MATERIALIZE INDEX piece IN PARTITION ID '", "ALTER TABLE tq.event_lines MODIFY COMMENT "
-	ours := []string{"SELECT comment = ", "SELECT mutation_id, latest_fail_reason FROM system.mutations ", "KILL MUTATION ", "SELECT DISTINCT partition_id FROM system.parts ", build, comment}
+	ours := []string{"SELECT comment = ", "SELECT mutation_id, latest_fail_reason FROM system.mutations ", "KILL MUTATION ", "SELECT DISTINCT partition_id FROM system.parts ", build, comment, "SELECT count() FROM system.mutations "}
 	i := slices.IndexFunc(ours, func(prefix string) bool { return strings.HasPrefix(q, prefix) })
 	if i < 0 {
 		return false
@@ -43,6 +45,10 @@ func (p *fakePieces) answer(w io.Writer, q string) bool {
 	case 2:
 		p.log = append(p.log, "kill "+p.running)
 		p.running = ""
+		if p.lost {
+			p.lost = false
+			http.Error(w.(http.ResponseWriter), "Code: 159. timeout", http.StatusInternalServerError)
+		}
 	case 3:
 		for _, week := range p.lacking {
 			fmt.Fprintln(w, week)
@@ -53,6 +59,8 @@ func (p *fakePieces) answer(w io.Writer, q string) bool {
 	case 5:
 		p.unbuilt = false
 		p.log = append(p.log, "built")
+	case 6:
+		fmt.Fprintln(w, len(slices.DeleteFunc(slices.Clone(p.built), func(week string) bool { return !strings.Contains(q, `\'`+week+`\'`) })))
 	}
 	return true
 }
@@ -62,6 +70,7 @@ func (p *fakePieces) finish() {
 	if !slices.Contains(p.empty, p.running) {
 		p.lacking = slices.DeleteFunc(p.lacking, func(week string) bool { return week == p.running })
 	}
+	p.built = append(p.built, p.running)
 	p.running = ""
 }
 
@@ -114,6 +123,27 @@ func TestBuildPiecesStopsForDelete(t *testing.T) {
 	next.stopPieces()
 	if last := f.pieces.log[len(f.pieces.log)-1]; last != "kill 20261221" {
 		t.Errorf("a build of an earlier run goes on: %v", f.pieces.log)
+	}
+}
+
+// A build that did not come to its end is asked for again: the index is not said to be built without a week.
+func TestBuildPiecesAsksAgain(t *testing.T) {
+	for name, end := range map[string]func(*fakeCH, *loader){
+		"the answer to KILL is lost": func(f *fakeCH, l *loader) { f.pieces.lost = true; l.stopPieces() },
+		"somebody ended it":          func(f *fakeCH, _ *loader) { f.pieces.running = "" },
+	} {
+		f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221"}})
+		pass(piecePoll)
+		end(f, l)
+		pass(piecePoll)
+		if !f.pieces.unbuilt || f.pieces.running != "20261221" {
+			t.Errorf("%s: %v", name, f.pieces.log)
+		}
+		f.pieces.finish()
+		pass(piecePoll)
+		if last := f.pieces.log[len(f.pieces.log)-1]; last != "built" || f.pieces.unbuilt {
+			t.Errorf("%s, then to the end: %v", name, f.pieces.log)
+		}
 	}
 }
 

@@ -85,24 +85,24 @@ func TestOwnerMarkerReadErrors(t *testing.T) {
 	}{
 		{name: "missing marker", make: func(*testing.T, string) {}, wantMissing: true},
 		{name: "symlink", make: func(t *testing.T, dir string) {
-			if err := os.Symlink("target", filepath.Join(dir, ownerMarkerName)); err != nil {
+			if err := os.Symlink("target", filepath.Join(dir, OwnerMarkerName)); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "fifo", make: func(t *testing.T, dir string) {
-			if err := syscall.Mkfifo(filepath.Join(dir, ownerMarkerName), 0o600); err != nil {
+			if err := syscall.Mkfifo(filepath.Join(dir, OwnerMarkerName), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "missing final newline", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, ownerMarkerName), "77\n/repo") }},
+		{name: "missing final newline", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, OwnerMarkerName), "77\n/repo") }},
 		{name: "wrong line count", make: func(t *testing.T, dir string) {
-			write(t, filepath.Join(dir, ownerMarkerName), "77\n/repo\n123\nextra\n")
+			write(t, filepath.Join(dir, OwnerMarkerName), "77\n/repo\n123\nextra\n")
 		}},
-		{name: "pid below one", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, ownerMarkerName), "0\n/repo\n") }},
-		{name: "nonnumeric pid", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, ownerMarkerName), "pid\n/repo\n") }},
-		{name: "invalid start", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, ownerMarkerName), "77\n/repo\nnope\n") }},
+		{name: "pid below one", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, OwnerMarkerName), "0\n/repo\n") }},
+		{name: "nonnumeric pid", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, OwnerMarkerName), "pid\n/repo\n") }},
+		{name: "invalid start", make: func(t *testing.T, dir string) { write(t, filepath.Join(dir, OwnerMarkerName), "77\n/repo\nnope\n") }},
 		{name: "oversized", make: func(t *testing.T, dir string) {
-			write(t, filepath.Join(dir, ownerMarkerName), "77\n"+string(make([]byte, maxOwnerMarkerSize))+"\n")
+			write(t, filepath.Join(dir, OwnerMarkerName), "77\n"+string(make([]byte, maxOwnerMarkerSize))+"\n")
 		}},
 	}
 	for _, tc := range cases {
@@ -132,7 +132,7 @@ func TestOwnerMarkerRoundTrip(t *testing.T) {
 	if err := WriteOwnerMarker(procRoot, dir, 77, "/repo with spaces"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ownerMarkerName))
+	data, err := os.ReadFile(filepath.Join(dir, OwnerMarkerName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestOwnerMarkerRoundTrip(t *testing.T) {
 
 func TestOwnerMarkerLegacyRead(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ownerMarkerName)
+	path := filepath.Join(dir, OwnerMarkerName)
 	write(t, path, "77\n/repo path\n")
 	stamp := time.Unix(2000, 0)
 	if err := os.Chtimes(path, stamp, stamp); err != nil {

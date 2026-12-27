@@ -110,6 +110,7 @@ func (f *filter) inTimeWindow(ev transcript.Event) bool {
 type rawSummary struct {
 	hidden int
 	roles  []transcript.Role
+	since  time.Time // from when it is counted when not from the start of the window
 	err    error
 }
 
@@ -122,7 +123,11 @@ func (s rawSummary) notes() string {
 	for i, role := range s.roles {
 		roles[i] = string(role)
 	}
-	return fmt.Sprintf("; %d line(s) matched --raw only in hidden roles (%s): --role all", s.hidden, strings.Join(roles, ", "))
+	since := ""
+	if !s.since.IsZero() {
+		since = " since " + s.since.Local().Format("02.01 15:04")
+	}
+	return fmt.Sprintf("; %d line(s)%s matched --raw only in hidden roles (%s): --role all", s.hidden, since, strings.Join(roles, ", "))
 }
 
 // problem is the part of the summary line about a count that failed.
@@ -318,7 +323,7 @@ func report(res result, opts options, e env, w io.Writer) int {
 	}
 	zone, _ := e.now.Zone()
 	summary := fmt.Sprintf("tl: %d event(s), times %s", len(hits), zone)
-	if skipped > 0 {
+	if skipped > 0 || !res.countedFrom.IsZero() {
 		before := ""
 		if !res.countedFrom.IsZero() {
 			before = " and those before " + res.countedFrom.Local().Format("02.01 15:04") + ", not counted"

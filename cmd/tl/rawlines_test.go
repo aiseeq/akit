@@ -228,7 +228,8 @@ func TestCommonWordReadsTheLastDays(t *testing.T) {
 		{"common", 5, 3, []string{"--since", "40d"}, "; 3 earlier not shown" + before},
 		{"not common", 11, 3, []string{"--since", "40d"}, "; 7 earlier not shown ("},
 		{"the listing takes older ones", 5, 8, []string{"--since", "40d"}, "; 2 earlier not shown ("},
-		{"a short window", 5, 3, []string{"--since", "4d"}, "; 3 earlier not shown ("},
+		{"a short window", 5, 3, []string{"--since", "7d"}, "; 3 earlier not shown ("},
+		{"as many as the listing takes", 5, 6, []string{"--since", "40d"}, "; 0 earlier not shown" + before},
 		{"until before the last ones", 1, 1, []string{"--since", "60d", "--until", "30d"}, "; 3 earlier not shown and those before "},
 	} {
 		commonFound = tc.common
@@ -239,6 +240,36 @@ func TestCommonWordReadsTheLastDays(t *testing.T) {
 			all := listed(whole)
 			if code != 0 || len(all) < tc.limit || !slices.Equal(listed(out), all[len(all)-tc.limit:]) || !strings.Contains(out, tc.note) {
 				t.Errorf("%s, %s: code %d, %s\n%s\nwant the last %d and %q of\n%s", tc.name, form, code, errOut, out, tc.limit, tc.note, whole)
+			}
+		}
+	}
+}
+
+// The count of the lines in hidden roles is of the days that were read, and says so.
+func TestCommonWordHiddenRoles(t *testing.T) {
+	found, many := commonFound, manyLines
+	t.Cleanup(func() { commonFound, manyLines = found, many })
+	commonFound, manyLines = 3, 1
+	e := fakeHome(t)
+	var rows []string
+	for i := range 6 {
+		at := e.now.Add(-time.Hour + time.Duration(i)*time.Minute)
+		if i < 2 {
+			at = at.AddDate(0, 0, -30)
+		}
+		rows = append(rows, workRecord(t, "user", at, "same "+strconv.Itoa(i), "human"),
+			`{"type":"assistant","timestamp":"`+at.Format(time.RFC3339Nano)+`","message":{"role":"assistant","model":"model-one","content":[{"type":"thinking","thinking":"same thought"}]}}`)
+	}
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000963", rows...)
+	e.serve(t, newFakeCH(t, []string{path}, map[string]int{}))
+	for since, want := range map[string]string{
+		"40d": "4 line(s) since " + e.now.Add(-recentWindow).Local().Format("02.01 15:04") + " matched --raw only in hidden roles (think)",
+		"7d":  "4 line(s) matched --raw only in hidden roles (think)",
+	} {
+		for _, form := range [][]string{nil, {"--json"}} {
+			code, out, errOut := runTL(t, e, append([]string{"--all", "--raw", "same", "--since", since, "--max", "2"}, form...)...)
+			if code != 0 || !strings.Contains(out+errOut, want) {
+				t.Errorf("--since %s %v: code %d, want %q: %s\n%s", since, form, code, want, out, errOut)
 			}
 		}
 	}

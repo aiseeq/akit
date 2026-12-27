@@ -12,8 +12,10 @@ import (
 	"time"
 )
 
+// OwnerMarkerName is the name of the file in the directory it marks.
+const OwnerMarkerName = ".graft-merge-owner"
+
 const (
-	ownerMarkerName       = ".graft-merge-owner"
 	maxOwnerMarkerSize    = 64 << 10
 	ownerMarkerClockSlack = time.Minute
 )
@@ -47,7 +49,7 @@ func WriteOwnerMarker(procRoot, dir string, pid int, gitDir string) error {
 		return fmt.Errorf("owner marker: parsing process start time: %w", err)
 	}
 	data := fmt.Sprintf("%d\n%s\n%d\n", pid, gitDir, start)
-	if err := os.WriteFile(filepath.Join(dir, ownerMarkerName), []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, OwnerMarkerName), []byte(data), 0o600); err != nil {
 		return fmt.Errorf("owner marker: writing: %w", err)
 	}
 	return nil
@@ -55,7 +57,7 @@ func WriteOwnerMarker(procRoot, dir string, pid int, gitDir string) error {
 
 // ReadOwnerMarker reads and validates the marker in dir. A missing marker wraps fs.ErrNotExist.
 func ReadOwnerMarker(dir string) (OwnerMarker, error) {
-	path := filepath.Join(dir, ownerMarkerName)
+	path := filepath.Join(dir, OwnerMarkerName)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return OwnerMarker{}, fmt.Errorf("owner marker: %w", err)
@@ -63,11 +65,10 @@ func ReadOwnerMarker(dir string) (OwnerMarker, error) {
 	if !info.Mode().IsRegular() {
 		return OwnerMarker{}, fmt.Errorf("owner marker: %s is not a regular file", path)
 	}
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return OwnerMarker{}, fmt.Errorf("owner marker: opening: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
