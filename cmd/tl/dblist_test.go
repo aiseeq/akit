@@ -205,11 +205,16 @@ func TestHeldOutput(t *testing.T) {
 
 // A listing of many events reads the last of them alone and counts the rest; one of few takes them with their texts.
 func TestLongWindowReadsTheLastEvents(t *testing.T) {
-	defer func(many uint64) { manyLines = many }(manyLines)
+	defer func(many uint64, common int) { manyLines, commonFound = many, common }(manyLines, commonFound)
+	commonFound = 1 // a search would leave the events before the last days uncounted
 	e := fakeHome(t)
 	var rows []string
 	for i := range 6 {
-		rows = append(rows, workRecord(t, "user", e.now.Add(time.Duration(i-40*24)*time.Hour), fmt.Sprintf("word %d", i), "human"))
+		at := e.now.Add(time.Duration(i-10) * time.Hour)
+		if i < 3 {
+			at = at.AddDate(0, 0, -40)
+		}
+		rows = append(rows, workRecord(t, "user", at, fmt.Sprintf("word %d", i), "human"))
 	}
 	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000971", rows...)
 	ch := newFakeCH(t, []string{path}, map[string]int{})
