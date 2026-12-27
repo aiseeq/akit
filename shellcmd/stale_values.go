@@ -13,6 +13,22 @@ const maxStaleNames = 64
 type valueTimes struct {
 	step              int
 	assigned, changed map[string]int
+	undo              []nameTimes
+}
+
+// nameTimes are the steps of one name before a change, for the end of a part that leaves this shell as it was.
+type nameTimes struct {
+	name              string
+	assigned, changed int
+}
+
+// back takes back the changes made since undo had mark entries: a cd in a subshell moves no folder outside it.
+func (t *valueTimes) back(mark int) {
+	for i := len(t.undo) - 1; i >= mark; i-- {
+		u := t.undo[i]
+		t.assigned[u.name], t.changed[u.name] = u.assigned, u.changed
+	}
+	t.undo = t.undo[:mark]
 }
 
 func (t *valueTimes) change(assigned bool, names ...string) {
@@ -21,6 +37,7 @@ func (t *valueTimes) change(assigned bool, names ...string) {
 	}
 	t.step++
 	for _, name := range names {
+		t.undo = append(t.undo, nameTimes{name, t.assigned[name], t.changed[name]})
 		t.changed[name] = t.step
 		if assigned {
 			t.assigned[name] = t.step

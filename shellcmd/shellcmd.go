@@ -4567,10 +4567,11 @@ func (w *callWalker) visitScope(node syntax.Node) bool {
 
 // inScope runs walk as the walk of a part whose writes leave the values of this shell as they were.
 func (w *callWalker) inScope(walk func()) {
-	mark := len(w.saved)
+	mark, times := len(w.saved), len(w.budget.possible.times.undo)
 	w.scopes++
 	w.enterRegion()
 	walk()
+	w.budget.possible.times.back(times)
 	w.scopes--
 	w.restore(mark)
 	w.leaveRegion()

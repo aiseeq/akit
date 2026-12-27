@@ -18,6 +18,12 @@ func TestStaleValueAddsNoCall(t *testing.T) {
 		{`root=$PWD; rootx=$HOME/etc; cd "$X"; bash -c "rm $rootx $root/a"`, "rm", "", "$HOME/etc"},
 		{`root=$PWD; rootx=$HOME/etc; cd "$X"; bash -c "cat $root; rm $rootx"`, "rm", "", "$HOME/etc"},
 		{`root=$PWD; dir=$HOME/etc; cd "$X"; bash -c "rm $root/$dir"`, "rm", "", "$PWD/$HOME/etc"},
+		{`root=$PWD; (cd sub); bash -c "rm $root/a"`, "rm", "", "$PWD/a"},
+		{`root=$PWD; d=$(cd /tmp && pwd); bash -c "rm $root/a"`, "rm", "", "$PWD/a"},
+		{`root=$PWD; cd /tmp | cat; bash -c "rm $root/a"`, "rm", "", "$PWD/a"},
+		{`root=$HOME/x; (export HOME=/tmp; make); bash -c "rm $root/a"`, "rm", "", "$HOME/x/a"},
+		{`root=$PWD; (cd sub; bash -c "rm $root/a")`, "rm", "$PWD/a", "$root/a"},
+		{`root=$PWD; cd /tmp; (cd sub); bash -c "rm $root/a"`, "rm", "$PWD/a", "$root/a"},
 		{`x="rm -rf $PWD/build"; cd "$X"; bash -c "$x"`, "rm", "", "$PWD/build"},
 		{`x="rm $b"; b=2; bash -c "$x"`, "rm", "", "$b"},
 	} {
