@@ -63,21 +63,21 @@ type fakeCH struct {
 	hold map[string]int
 	late []*http.Request
 	// pause: the next insert into the table waits until released
-	pause map[string]*pause
+	pause map[string]*heldInsert
 }
 
-type pause struct {
+type heldInsert struct {
 	arrived, release chan struct{}
 	early            bool // the condition of the insert is read when it comes, its rows are written when released
 }
 
 // pauseNext makes the next insert into table wait; arrived closes when it comes, release lets it go on.
-func (f *fakeCH) pauseNext(table string) *pause {
+func (f *fakeCH) pauseNext(table string) *heldInsert {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	p := &pause{arrived: make(chan struct{}), release: make(chan struct{})}
+	p := &heldInsert{arrived: make(chan struct{}), release: make(chan struct{})}
 	if f.pause == nil {
-		f.pause = map[string]*pause{}
+		f.pause = map[string]*heldInsert{}
 	}
 	f.pause[table] = p
 	return p

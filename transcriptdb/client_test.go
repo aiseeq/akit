@@ -240,6 +240,27 @@ func TestSelectAsksAgainForMemory(t *testing.T) {
 	}
 }
 
+// The caller ends the wait for the memory: the answer names both the refusal and the reason of the end.
+func TestSelectStopsWaitingForMemory(t *testing.T) {
+	stop := errors.New("enough")
+	ctx, reason := context.WithCancelCause(t.Context())
+	asked := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		time.AfterFunc(50*time.Millisecond, func() { reason(stop) }) // the first pause is half a second
+		w.Header().Set("X-ClickHouse-Exception-Code", "241")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "Code: 241. DB::Exception: (total) memory limit exceeded: would use 3.1 GiB")
+	}))
+	defer s.Close()
+	c, _ := New(s.URL, "tr")
+	_, err := c.SelectTSV(ctx, Query{Name: "n", SQL: "SELECT 1"})
+	var refused *ServerError
+	if asked != 1 || !errors.Is(err, stop) || !errors.As(err, &refused) {
+		t.Errorf("asked %d times, err %v", asked, err)
+	}
+}
+
 func TestSelectUnavailable(t *testing.T) {
 	c, err := New("http://127.0.0.1:9", "tr")
 	if err != nil {

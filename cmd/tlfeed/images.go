@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -99,15 +100,9 @@ func (l *loader) startImageCut() (stop func()) {
 }
 
 func (c *imageCutter) nightly(ctx context.Context) {
-	t := time.NewTicker(10 * time.Minute)
-	defer t.Stop()
-	for {
+	c.tick(ctx)
+	for pause.For(ctx, 10*time.Minute) == nil {
 		c.tick(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
 	}
 }
 
