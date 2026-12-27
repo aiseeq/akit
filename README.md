@@ -486,6 +486,10 @@ all flags.
 The `--usage` summary names the transcripts it read. Runs that write no transcript, such as
 `claude -p --no-session-persistence`, are not counted, and `--codex` and `--codex-ext` include
 token counts from Codex rollouts.
+The percent of a subscription week takes its rate from `~/.config/akit/rates.tsv`. A provider that
+charges its models by prices of its own, as ChatGPT does, has their weights in `weights.tsv` beside it:
+`valid_from`, `provider`, `model` (an exact id, `*` for the rest), `week_pct_per_usd`, `rough`.
+`price --model ID` converts by the same weights.
 
 `tl restore SESSION` writes a transcript that is gone from disk back from the database, byte for byte, so that the
 session can be resumed: a session with its tool results, subagents and their metadata, a subagent, or a codex

@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"path/filepath"
@@ -28,6 +30,7 @@ type tally struct {
 	pctWeek100                         map[string]float64
 	week100Replies                     map[string]int
 	noWeek100                          int
+	roughWeek                          int // replies counted by a weight not measured well
 	unpriced                           int // ответов, у модели или режима которых нет цены
 }
 
@@ -49,22 +52,31 @@ func (t *tally) add(model string, u *price.Usage) {
 	}
 }
 
-func (t *tally) addWeek100(model string, usd float64, priced bool, rates map[string]usageRate) {
+// addWeek100 adds a reply to the percent of its provider's $100 week: by the weight of its model, or by the one rate of
+// a provider that has no weights.
+func (t *tally) addWeek100(model string, usd float64, priced bool, limits *usageLimits) {
 	provider := models.Provider(model)
-	rate, ok := rates[provider]
-	if !ok || provider == "" || !rate.usable() {
-		t.noWeek100++
-		return
+	weight, weighed := limits.weights.Of(provider, model)
+	pct := usd * weight.Pct
+	if !weighed {
+		rate, ok := limits.rates[provider]
+		if !ok || provider == "" || !rate.usable() {
+			t.noWeek100++
+			return
+		}
+		pct = usd / (rate.apiWeek * 100 / rate.planMonth) * 100
 	}
 	if !priced {
 		return
 	}
-	week100 := rate.apiWeek * 100 / rate.planMonth
+	if weight.Rough {
+		t.roughWeek++
+	}
 	if t.pctWeek100 == nil {
 		t.pctWeek100 = map[string]float64{}
 		t.week100Replies = map[string]int{}
 	}
-	t.pctWeek100[provider] += usd / week100 * 100
+	t.pctWeek100[provider] += pct
 	t.week100Replies[provider]++
 }
 
@@ -84,6 +96,7 @@ func (t *tally) merge(o *tally) {
 		t.week100Replies[provider] += o.week100Replies[provider]
 	}
 	t.noWeek100 += o.noWeek100
+	t.roughWeek += o.roughWeek
 	t.unpriced += o.unpriced
 }
 
@@ -92,7 +105,9 @@ func (t *tally) merge(o *tally) {
 // записи, берётся запись с наибольшим Output.
 func reportUsage(res result, sources []source, opts options, e env, w io.Writer) int {
 	ratePath := usageRatesPath(e)
-	rates, rateErr := readUsageRates(ratePath, e.now)
+	limits := usageLimits{path: ratePath}
+	limits.rates, limits.rateErr = readUsageRates(ratePath, e.now)
+	limits.weights, limits.weightErr = readUsageWeights(ratePath, e.now)
 	replies := usageReplies(res.hits)
 	per := map[string]*tally{}
 	for _, rp := range replies {
@@ -103,7 +118,7 @@ func reportUsage(res result, sources []source, opts options, e env, w io.Writer)
 		}
 		t.add(rp.r.Model, rp.r.Usage)
 		usd, ok := price.Cost(rp.r.Model, *rp.r.Usage)
-		t.addWeek100(rp.r.Model, usd, ok, rates)
+		t.addWeek100(rp.r.Model, usd, ok, &limits)
 	}
 	if len(per) == 0 {
 		fmt.Fprintf(w, "tl: no model replies with usage in %d transcript(s)%s; %s%s\n", res.files, windowNote(opts, e),
@@ -114,8 +129,8 @@ func reportUsage(res result, sources []source, opts options, e env, w io.Writer)
 	for id := range per {
 		ids = append(ids, id)
 	}
-	providerSet := make(map[string]bool, len(rates))
-	for provider := range rates {
+	providerSet := make(map[string]bool, len(limits.rates))
+	for provider := range limits.rates {
 		providerSet[provider] = true
 	}
 	for _, rp := range replies {
@@ -151,7 +166,7 @@ func reportUsage(res result, sources []source, opts options, e env, w io.Writer)
 		fmt.Fprintln(w, usageRow(name, t, providers))
 	}
 	fmt.Fprintln(w, usageRow("total", &total, providers))
-	fmt.Fprintln(w, usageSummary(total, replies, len(ids), ratePath, rates, rateErr, sources, opts, e, res))
+	fmt.Fprintln(w, usageSummary(total, replies, len(ids), &limits, sources, opts, e, res))
 	return 0
 }
 
@@ -216,35 +231,49 @@ func keepLargestReply(replies []usageReply, index int, reply *transcript.Reply) 
 	}
 }
 
-func usageSummary(total tally, replies []usageReply, sessionCount int, ratePath string, rates map[string]usageRate, rateErr error, sources []source, opts options, e env, res result) string {
+func usageSummary(total tally, replies []usageReply, sessionCount int, limits *usageLimits, sources []source, opts options, e env, res result) string {
 	summary := fmt.Sprintf("tl: %d session(s), %d reply(ies); pct100_<provider> — %% of provider $100 subscription week; usd_api — API list price (price table %s); rates: %s",
-		sessionCount, total.replies, price.Checked, ratePath)
-	if rateErr != nil {
-		summary += "; no subscription rates (" + rateErr.Error() + "); configure XDG_CONFIG_HOME/akit/rates.tsv or ~/.config/akit/rates.tsv"
-	} else {
-		providers := map[string]bool{}
-		for provider := range rates {
+		sessionCount, total.replies, price.Checked, limits.path)
+	if limits.rateErr != nil {
+		summary += "; no subscription rates (" + limits.rateErr.Error() + "); configure XDG_CONFIG_HOME/akit/rates.tsv or ~/.config/akit/rates.tsv"
+	}
+	providers := map[string]bool{}
+	for provider := range limits.rates {
+		providers[provider] = true
+	}
+	for _, rp := range replies {
+		if provider := models.Provider(rp.r.Model); provider != "" {
 			providers[provider] = true
 		}
-		for _, rp := range replies {
-			if provider := models.Provider(rp.r.Model); provider != "" {
-				providers[provider] = true
-			}
+	}
+	var used, weighed []string
+	for _, provider := range slices.Sorted(maps.Keys(providers)) {
+		if measured, ok := limits.weights.Measured(provider); ok {
+			weighed = append(weighed, provider+"="+measured.Format(time.DateOnly))
+		} else if rate, ok := limits.rates[provider]; ok && !rate.validFrom.IsZero() {
+			used = append(used, provider+"="+rate.validFrom.Format(time.DateOnly))
+		} else {
+			used = append(used, provider+"=missing")
 		}
-		used := make([]string, 0, len(providers))
-		for provider := range providers {
-			if rate, ok := rates[provider]; ok && !rate.validFrom.IsZero() {
-				used = append(used, provider+"="+rate.validFrom.Format(time.DateOnly))
-			} else {
-				used = append(used, provider+"=missing")
-			}
-		}
-		slices.Sort(used)
+	}
+	if len(used) > 0 && limits.rateErr == nil {
 		summary += "; valid_from: " + strings.Join(used, ",")
 	}
+	if len(weighed) > 0 {
+		summary += "; by the weight of the model, newest row: " + strings.Join(weighed, ",") + " (" + limits.weights.Path + ")"
+		if total.roughWeek > 0 {
+			summary += fmt.Sprintf(", %d reply(ies) by a preliminary weight or the one for models not measured", total.roughWeek)
+		}
+	}
+	if limits.weightErr != nil {
+		summary += "; " + limits.weightErr.Error() + ", so one rate for all models of a provider"
+	}
 	var invalidRates strings.Builder
-	for _, provider := range slices.Sorted(maps.Keys(rates)) {
-		if rate := rates[provider]; rate.invalid != "" {
+	for _, provider := range slices.Sorted(maps.Keys(limits.rates)) {
+		if _, weighed := limits.weights.Measured(provider); weighed {
+			continue // its rate is not used
+		}
+		if rate := limits.rates[provider]; rate.invalid != "" {
 			invalidRates.WriteString("; invalid subscription rate: ")
 			invalidRates.WriteString(rate.invalid)
 		}
@@ -313,6 +342,15 @@ func usageMaxPct(t *tally, providers []string) float64 {
 	return max
 }
 
+// usageLimits is what turns API prices into parts of a subscription week.
+type usageLimits struct {
+	path      string // of the rates
+	rates     map[string]usageRate
+	rateErr   error
+	weights   rates.Weights
+	weightErr error
+}
+
 type usageRate struct {
 	apiWeek, planMonth float64
 	validFrom          time.Time
@@ -331,6 +369,16 @@ func usageRatesPath(e env) string {
 		base = filepath.Join(e.home, ".config")
 	}
 	return filepath.Join(base, "akit", "rates.tsv")
+}
+
+// readUsageWeights reads the weights of the models beside the rates. Without the file no provider has any, and the rates
+// hold for all.
+func readUsageWeights(ratePath string, now time.Time) (rates.Weights, error) {
+	weights, err := rates.ReadWeights(rates.WeightsPath(ratePath), now)
+	if errors.Is(err, fs.ErrNotExist) {
+		return rates.Weights{}, nil
+	}
+	return weights, err
 }
 
 func readUsageRates(path string, now time.Time) (map[string]usageRate, error) {

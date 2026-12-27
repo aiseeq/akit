@@ -126,13 +126,13 @@ func TestUsageWeek100(t *testing.T) {
 	}
 	var gotTally tally
 	// $10 / ($2000 × $100 / $200 = $1000 API per $100 week) × 100 = 1.00%.
-	gotTally.addWeek100("claude-example", 10, true, rates)
+	gotTally.addWeek100("claude-example", 10, true, &usageLimits{rates: rates})
 	if gotTally.pctWeek100["anthropic"] != 1 || gotTally.week100Replies["anthropic"] != 1 || gotTally.noWeek100 != 0 {
 		t.Fatalf("$10 with plan $200 and api_usd_week $2000 = %+v", gotTally)
 	}
 	// The illustrative $1000 weekly API limit yields $500 API per $100 week: $10 is 2.00%.
 	var example tally
-	example.addWeek100("claude-example", 10, true, map[string]usageRate{"anthropic": {apiWeek: 1000, planMonth: 200}})
+	example.addWeek100("claude-example", 10, true, &usageLimits{rates: map[string]usageRate{"anthropic": {apiWeek: 1000, planMonth: 200}}})
 	if example.pctWeek100["anthropic"] != 2 {
 		t.Fatalf("$10 with plan $200 and api_usd_week $1000 = %.2f%%, want 2.00%%", example.pctWeek100["anthropic"])
 	}
@@ -141,28 +141,103 @@ func TestUsageWeek100(t *testing.T) {
 		"openai":    {apiWeek: 500, planMonth: 100},
 	}
 	var mixed tally
-	mixed.addWeek100("claude-example", 10, true, mixedRates)
-	mixed.addWeek100("gpt-example", 5, true, mixedRates)
+	mixed.addWeek100("claude-example", 10, true, &usageLimits{rates: mixedRates})
+	mixed.addWeek100("gpt-example", 5, true, &usageLimits{rates: mixedRates})
 	if mixed.pctWeek100["anthropic"] != 2 || mixed.pctWeek100["openai"] != 1 || mixed.week100Replies["anthropic"] != 1 || mixed.week100Replies["openai"] != 1 {
 		t.Fatalf("mixed providers should calculate each reply using its provider rate: %+v", mixed)
 	}
 	var ollama tally
-	ollama.addWeek100("deepseek-example", 5, true, map[string]usageRate{"ollama": {apiWeek: 500, planMonth: 100}})
+	ollama.addWeek100("deepseek-example", 5, true, &usageLimits{rates: map[string]usageRate{"ollama": {apiWeek: 500, planMonth: 100}}})
 	if ollama.pctWeek100["ollama"] != 1 || ollama.noWeek100 != 0 {
 		t.Fatalf("a model served by ollama counts toward its subscription: %+v", ollama)
 	}
 	var unknown tally
-	unknown.addWeek100("mystery-model", 10, true, rates)
+	unknown.addWeek100("mystery-model", 10, true, &usageLimits{rates: rates})
 	if unknown.noWeek100 != 1 {
 		t.Fatalf("unknown model should have no rate: %+v", unknown)
 	}
 	var missingProvider tally
-	missingProvider.addWeek100("gpt-example", 10, true, rates)
+	missingProvider.addWeek100("gpt-example", 10, true, &usageLimits{rates: rates})
 	if missingProvider.noWeek100 != 1 {
 		t.Fatalf("provider without a course should be counted: %+v", missingProvider)
 	}
 	if _, err := readUsageRates(filepath.Join(t.TempDir(), "absent.tsv"), time.Now()); err == nil {
 		t.Fatal("missing rates file should be reported")
+	}
+}
+
+// ChatGPT takes its week by the model, not by the API price alone.
+func TestUsageWeighsModels(t *testing.T) {
+	t.Parallel()
+	e := fakeHome(t)
+	e.configHome = t.TempDir()
+	dir := filepath.Join(e.configHome, "akit")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, content string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write(usageRatesPath(e), "valid_from\tprovider\tplan_usd_month\tapi_usd_week\n2026-01-01\tanthropic\t200\t1000\n2026-01-01\topenai\t100\tNaN\n")
+	weightsPath := write(filepath.Join(dir, "weights.tsv"), "valid_from\tprovider\tmodel\tweek_pct_per_usd\trough\n"+
+		"2026-02-01\topenai\tgpt-1-a\t0.05\t\n2026-02-03\topenai\tgpt-1-b\t0.4\trough\n2026-02-01\topenai\t*\t0.3\t\n")
+	limits := usageLimits{}
+	var err error
+	if limits.rates, err = readUsageRates(usageRatesPath(e), e.now); err != nil {
+		t.Fatal(err)
+	}
+	if limits.weights, err = readUsageWeights(usageRatesPath(e), e.now); err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[string]string{"gpt-1-a": "5.00", "gpt-1-b": "40.00", "gpt-1-c": "30.00"} {
+		var got tally
+		got.addWeek100(model, 100, true, &limits)
+		if got.roughWeek != map[string]int{"gpt-1-b": 1, "gpt-1-c": 1}[model] {
+			t.Errorf("%s: %d replies of a rough weight", model, got.roughWeek)
+		}
+		if pct := fmt.Sprintf("%.2f", got.pctWeek100["openai"]); pct != want || got.noWeek100 != 0 {
+			t.Errorf("$100 of %s: %s%%, want %s%%", model, pct, want)
+		}
+	}
+
+	cost, _ := price.Cost("gpt-test-model", price.Usage{Input: 1_000_000})
+	path := write(filepath.Join(t.TempDir(), "s.jsonl"), usageRecord("o1", "gpt-test-model", "openai", 1_000_000, 0, 0, 0)+"\n")
+	_, out, _ := runFixture(t, e, "--usage", path)
+	rows := strings.Split(strings.TrimSpace(out), "\n")
+	if cell := strings.Split(rows[1], "\t")[7]; cell != fmt.Sprintf("%.2f", cost*0.3) {
+		t.Errorf("the percent of the row: %s for $%v", cell, cost)
+	}
+	summary := rows[len(rows)-1]
+	if !strings.Contains(summary, "; valid_from: anthropic=2026-01-01; by the weight of the model, newest row: openai=2026-02-03 ("+weightsPath+"), 1 reply(ies) by a preliminary weight or the one for models not measured;") ||
+		strings.Contains(summary, "invalid subscription rate") {
+		t.Errorf("summary: %s", summary)
+	}
+	ratesPath := usageRatesPath(e)
+	if err := os.Rename(ratesPath, ratesPath+".away"); err != nil {
+		t.Fatal(err)
+	}
+	both := write(filepath.Join(t.TempDir(), "both.jsonl"), usageRecord("o1", "gpt-test-model", "openai", 1_000_000, 0, 0, 0)+"\n"+
+		usageRecord("a1", "claude-test-opus", "anthropic", 1, 0, 0, 0)+"\n")
+	if _, out, _ = runFixture(t, e, "--usage", both); !strings.Contains(out, "no subscription rates") || strings.Contains(out, "valid_from") ||
+		strings.Split(strings.Split(out, "\n")[1], "\t")[7] != fmt.Sprintf("%.2f", cost*0.3) {
+		t.Errorf("weights without rates:\n%s", out)
+	}
+	if err := os.Rename(ratesPath+".away", ratesPath); err != nil {
+		t.Fatal(err)
+	}
+	write(weightsPath, "bad\n")
+	if _, out, _ = runFixture(t, e, "--usage", path); !strings.Contains(out, "; weights of models: "+weightsPath) || !strings.Contains(out, "openai=2026-01-01") {
+		t.Errorf("broken weights are not reported:\n%s", out)
+	}
+	if err := os.Remove(weightsPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ = runFixture(t, e, "--usage", path); strings.Contains(out, "weight") {
+		t.Errorf("no file of weights is no error:\n%s", out)
 	}
 }
 

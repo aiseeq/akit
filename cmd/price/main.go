@@ -2,9 +2,11 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/internal/cliout"
+	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/akit/v2/rates"
 )
 
@@ -21,13 +24,20 @@ const commandName = "price"
 var usage = fmt.Sprintf(`%s — convert an API dollar amount to subscription cost.
 
 Usage:
-  %s --usd AMOUNT --provider PROVIDER [--plan PLAN] [--unit week|usd] [--rates FILE]
+  %s --usd AMOUNT --provider PROVIDER [--model ID | --plan PLAN] [--unit week|usd] [--rates FILE]
 
 Default unit week: percent of one week of a $100 subscription, using
 AMOUNT / (api_usd_week × 100 / plan_usd_month) × 100. Without --plan the
 latest row for the provider across all plans is used. Equal dates use the
 last row in rates.tsv. The chosen plan and date are printed below the result;
 when several plans share the latest date, a note names them.
+
+With --model the percent goes by the weight of the model: AMOUNT × week_pct_per_usd
+of weights.tsv, in the folder of the rates file. ChatGPT counts its limit so: a dollar of
+one model takes several times the week a dollar of another does. The id is exact, as in
+the transcript, not a short name; a model without a row gets the weight of the row *,
+and the output says so. Convert each model on its own and add the percents up.
+Only for unit week and a provider that has weights.
 
 The result is rounded to three significant digits, without an exponent.
 
@@ -37,10 +47,12 @@ caution as the multiplier for the raw cents_per_api_usd rate; week percentages
 use api_usd_week directly and do not use caution.
 
 Rates file: $XDG_CONFIG_HOME/akit/rates.tsv, or ~/.config/akit/rates.tsv.
-Example: %s --usd 10 --provider anthropic
+Examples:
+  %s --usd 10 --provider anthropic
+  %s --usd 10 --provider openai --model gpt-6.3-astra
 
 Exit: 0 converted; 1 rates file/provider/plan/data or write error; 2 invalid invocation.
-`, commandName, commandName, commandName)
+`, commandName, commandName, commandName, commandName)
 
 const (
 	exitData  = 1
@@ -52,6 +64,7 @@ var errHelp = errors.New("help")
 type options struct {
 	amount                          float64
 	provider, plan, unit, ratesPath string
+	model                           string
 	amountSet, providerSet, unitSet bool
 }
 
@@ -103,6 +116,18 @@ func parseArgs(args []string) (options, error) {
 	if !opts.amountSet || !opts.providerSet {
 		return opts, errors.New("--usd and --provider are required")
 	}
+	if opts.model != "" {
+		switch {
+		case opts.unit != "week":
+			return opts, errors.New("--model is for --unit week: subscription dollars have one rate for all models")
+		case opts.plan != "":
+			return opts, errors.New("--model and --plan exclude each other: the weight of a model is the same in every plan")
+		case !strings.ContainsAny(opts.model, "0123456789"):
+			return opts, fmt.Errorf("--model %s is a short name: give the id with its version, as the transcript has it", opts.model)
+		case models.Provider(opts.model) != opts.provider:
+			return opts, fmt.Errorf("--model %s is not a model of --provider %s", opts.model, opts.provider)
+		}
+	}
 	return opts, nil
 }
 
@@ -123,10 +148,9 @@ func (opts *options) set(name, value string) error {
 		}
 		opts.provider, opts.providerSet = value, true
 	case "--plan":
-		if opts.plan != "" || value == "" {
-			return errors.New("--plan must be supplied at most once with a value")
-		}
-		opts.plan = value
+		return once(&opts.plan, name, value)
+	case "--model":
+		return once(&opts.model, name, value)
 	case "--unit":
 		if opts.unitSet {
 			return errors.New("--unit supplied more than once")
@@ -136,24 +160,25 @@ func (opts *options) set(name, value string) error {
 		}
 		opts.unit, opts.unitSet = value, true
 	case "--rates":
-		if opts.ratesPath != "" || value == "" {
-			return errors.New("--rates must be supplied at most once with a file")
-		}
-		opts.ratesPath = value
+		return once(&opts.ratesPath, name, value)
 	default:
 		return fmt.Errorf("unknown flag %q", name)
 	}
 	return nil
 }
 
+func once(field *string, name, value string) error {
+	if *field != "" || value == "" {
+		return fmt.Errorf("%s must be supplied at most once with a value", name)
+	}
+	*field = value
+	return nil
+}
+
 func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
-	path := opts.ratesPath
-	if path == "" {
-		base := e.configHome
-		if base == "" {
-			base = filepath.Join(e.home, ".config")
-		}
-		path = filepath.Join(base, "akit", "rates.tsv")
+	path := cmp.Or(opts.ratesPath, filepath.Join(cmp.Or(e.configHome, filepath.Join(e.home, ".config")), "akit", "rates.tsv"))
+	if opts.model != "" {
+		return byModel(opts, path, now, out, errOut)
 	}
 	table, err := rates.Read(path, now)
 	if err != nil {
@@ -191,6 +216,14 @@ func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
 		fmt.Fprintf(&text, "%s API = %s%% of one $100 %s subscription week\n", amount, formattedResult, opts.provider)
 	}
 	fmt.Fprintf(&text, "rate: provider=%s plan=%s valid_from=%s (%s:%d)\n", opts.provider, plan, row.ValidFrom.Format(time.DateOnly), path, row.Line)
+	if opts.unit == "week" {
+		weights, err := rates.ReadWeights(rates.WeightsPath(path), now)
+		if _, weighed := weights.Measured(opts.provider); weighed {
+			fmt.Fprintf(&text, "note: this is an average, the models of %s take the week by different weights; use --model ID\n", opts.provider)
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(&text, "note: whether its models have weights of their own is not known: %v\n", err)
+		}
+	}
 	if opts.plan == "" {
 		plans := table.PlansAtLatest(opts.provider)
 		if len(plans) > 1 {
@@ -203,6 +236,35 @@ func run(opts options, e env, now time.Time, out, errOut io.Writer) int {
 		}
 	}
 	if _, err := io.WriteString(out, text.String()); err != nil {
+		fmt.Fprintf(errOut, "%s: write result: %v\n", commandName, err)
+		return exitData
+	}
+	return 0
+}
+
+// byModel converts by the weight of the model.
+func byModel(opts options, ratesPath string, now time.Time, out, errOut io.Writer) int {
+	weights, err := rates.ReadWeights(rates.WeightsPath(ratesPath), now)
+	if err != nil {
+		fmt.Fprintf(errOut, "%s: %v\n", commandName, err)
+		return exitData
+	}
+	weight, ok := weights.Of(opts.provider, opts.model)
+	if !ok {
+		fmt.Fprintf(errOut, "%s: %s has no weights of models in %s: its rate holds for all models, leave out --model\n", commandName, opts.provider, weights.Path)
+		return exitUsage
+	}
+	kind := ""
+	switch {
+	case !weight.Own:
+		kind = ", the spare one: the model has no weight of its own"
+	case weight.Rough:
+		kind = ", preliminary"
+	}
+	percent := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	if _, err := fmt.Fprintf(out, "$%s API = %s%% of one $100 %s subscription week\nweight: model=%s %s%% for $1%s; measured %s (%s:%d)\n",
+		percent(opts.amount), significant(opts.amount*weight.Pct), opts.provider,
+		models.Normalize(opts.model), percent(weight.Pct), kind, weight.ValidFrom.Format(time.DateOnly), weights.Path, weight.Line); err != nil {
 		fmt.Fprintf(errOut, "%s: write result: %v\n", commandName, err)
 		return exitData
 	}
