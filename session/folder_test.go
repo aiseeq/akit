@@ -141,6 +141,7 @@ func TestProjectInPath(t *testing.T) {
 		{home + "/run/123/zeta/sub", "zeta", ""},
 		{home + "/run/worker-a.0123/tree/sub", "", ""},
 		{home + "/run/worker-a.0123/x/0", "", ""},
+		{home + "/run/worker-a.0123/use-1", "", ""},
 		{home + "/run/worker-move-0123abcd/game", "game", ""},
 		{home + "/git", "", ""},
 		{home + "/work", "", ""},

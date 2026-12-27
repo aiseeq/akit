@@ -200,11 +200,11 @@ func ProjectInPath(home, path string) (name, space string) {
 		if len(parts) <= r.part {
 			return "", ""
 		}
-		// a run copy of a worker keeps its tree in run/worker-<name>.<hash>/tree and the files beside it in x/<n>
-		if name = parts[r.part]; r.root == "run" && strings.HasPrefix(parts[0], "worker-") && (name == "tree" || name == "x") {
+		// run/worker-<name>.<hash> is a run copy of a worker: its folders are tree, x and the like
+		if r.root == "run" && strings.HasPrefix(parts[0], "worker-") && strings.Contains(parts[0], ".") {
 			return "", ""
 		}
-		return name, r.space
+		return parts[r.part], r.space
 	}
 	return "", ""
 }
