@@ -133,7 +133,7 @@ func sameCode(root, head string, gates map[string]gateRecord) ([]string, error) 
 	for commit := range gates {
 		fmt.Fprintf(&in, "%s %s\n", commit, head)
 	}
-	out, err := gitOutput(root, strings.NewReader(in.String()), "diff-tree", "--stdin", "--always", "-r", "--raw", "--", ".", ":(exclude)docs/tasks")
+	out, err := gitOutput(root, strings.NewReader(in.String()), "diff-tree", "--stdin", "--always", "-r", "--raw", "--", ".", ":(exclude)docs/tasks", ":(exclude)docs/tasks-archive")
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func cleanHead(root string) (string, error) {
 }
 
 func ticketPath(path string) bool {
-	return path == "docs/tasks" || strings.HasPrefix(path, "docs/tasks/")
+	return path == "docs/tasks" || strings.HasPrefix(path, "docs/tasks/") || strings.HasPrefix(path, "docs/tasks-archive/")
 }
 
 func gitOutput(root string, stdin io.Reader, args ...string) (string, error) {

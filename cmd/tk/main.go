@@ -108,7 +108,8 @@ Flags:
                  the failure and its output, $XDG_STATE_HOME/tk/gate/PROJECT-HASH-SLUG.log; the journal gets
                  "graft gate: fail". Ctrl+C or SIGTERM stops the gate's whole process group. The gate does not
                  run again for code that has passed: the last full gate of graft merge, install, release,
-                 deploy, gate or an earlier done on this code was green, and nothing but docs/tasks differs.
+                 deploy, gate or an earlier done on this code was green, and nothing but docs/tasks and
+                 docs/tasks-archive differs.
                  The done line gets the check that counted, or "graft gate: ok" and its time.
   --no-gate TEXT done: skip graft gate, only for a ticket without code edits (a question, an analysis);
                  TEXT is required and journaled as "гейт пропущен: TEXT".
@@ -134,7 +135,8 @@ Flags:
                  block it does not count
   --id ID        model: the model id for the provider, for callers that need more than the name
   --until TEXT   wait: time or condition to wait for (required)
-  --older D      archive: closed tickets older than D (default 14d; supports Go durations and d)
+  --older D      archive: closed tickets older than D (default 14d; supports Go durations and d);
+                 done and reject archive those of their own project older than 35d by themselves
   --timeout D    check, done: warn when each plan command has run this long, done: also graft gate (default 8m); keep waiting
                  Ctrl+C stops the current command and tk check/done.
 
@@ -1224,7 +1226,7 @@ const guideText = `Зависимости
   в том рабочем дереве, откуда вызван; по тикету другого проекта — в том проекте.
   Уже проверенный код гейт второй раз не проходит: tk done засчитывает любой зелёный гейт graft
   (merge, install, release, deploy, gate, прошлый tk done), если его коммит отличается от HEAD
-  только файлами docs/tasks, а более поздний гейт того же кода не упал. Коммит берётся из журнала
+  только файлами docs/tasks и docs/tasks-archive, а более поздний гейт того же кода не упал. Коммит берётся из журнала
   graft, трёх его последних файлов. Коммит с кодом после гейта, незакоммиченная правка и новый
   файл — гейт идёт.
   Очередь машины — не ошибка: tk done ждёт гейт так же без предела
@@ -1273,6 +1275,12 @@ const guideText = `Зависимости
   до tk set КЛЮЧ --unblocks.
   tk start ID снимает ожидание; закрытый тикет требует явного tk start ID --reopen.
   Переоткрытие записывается в журнал; остальные переходы по закрытому тикету отказывают.
+
+Архив
+  tk done и tk reject уводят в архив тикеты своего проекта, закрытые больше 35 дней назад:
+  docs/tasks-archive, а где docs/tasks — ссылка на хранилище, папка archive внутри него. Перенос
+  закоммить вместе с закрытием. Ссылки на тикет находят его и там, читает его
+  tk show git/ИМЯ/slug. Тикет, чьё имя в архиве уже занято, остаётся на месте, stderr его называет.
 
 Проверка черновика
   Идёт, когда есть настройка ~/.config/akit/draft-check.json, а tk вызван из сессии: команда
@@ -1604,6 +1612,7 @@ func finishLockedCommand(code int, dir string, t task, o options, out, errout, r
 	}
 	if code == 0 && (o.cmd == "done" || o.cmd == "reject") {
 		code = closeBlockRelations(t, o, out, errout, code)
+		archiveOld(dir, out, errout)
 	}
 	if code == 0 && (o.cmd == "done" || o.cmd == "review") {
 		logUncheckedWork(t, o, errout)
@@ -6632,56 +6641,18 @@ func archive(root, _ string, o options, out, errout io.Writer) int {
 	}
 	cut := time.Now().Add(-o.older)
 	var moved []string
+	var failed error
 	for _, repo := range repos {
-		got, err := archiveRepo(repo, base, cut)
+		got, err := archiveFolder(filepath.Join(repo, "docs/tasks"), cut)
 		moved = append(moved, got...)
-		if err != nil {
-			return fail(errout, err)
-		}
+		failed = errors.Join(failed, err)
 	}
 	fmt.Fprintf(out, "archived %d\n", len(moved))
 	for _, p := range moved {
-		fmt.Fprintln(out, p)
+		fmt.Fprintln(out, relative(base, p))
+	}
+	if failed != nil {
+		return fail(errout, failed)
 	}
 	return 0
-}
-
-// archiveRepo moves the closed tickets of one repository older than cut, under the folder lock: a note
-// racing the move then finds the ticket gone instead of writing it back at the old path.
-func archiveRepo(repo, base string, cut time.Time) ([]string, error) {
-	taskDir := filepath.Join(repo, "docs/tasks")
-	release, err := lockForCommand(taskDir, "archive")
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	ts, err := load(taskDir)
-	if err != nil {
-		return nil, err
-	}
-	dstDir, err := ticketref.ArchiveDir(repo)
-	if err != nil {
-		return nil, err
-	}
-	var moved []string
-	for i := range ts {
-		t := ts[i]
-		if (t.status != "готово" && t.status != "отклонён") || t.changed.After(cut) {
-			continue
-		}
-		if err = os.MkdirAll(dstDir, dirMode); err != nil {
-			return moved, fmt.Errorf("create archive folder: %w", err)
-		}
-		dst := filepath.Join(dstDir, filepath.Base(t.path))
-		if _, err = os.Stat(dst); err == nil {
-			return moved, fmt.Errorf("archive destination exists: %s", dst)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return moved, err
-		}
-		if err = os.Rename(t.path, dst); err != nil {
-			return moved, fmt.Errorf("archive %s: %w", filepath.Base(t.path), err)
-		}
-		moved = append(moved, relative(base, dst))
-	}
-	return moved, nil
 }
