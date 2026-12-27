@@ -32,6 +32,7 @@ type possibleValues struct {
 	// regions are the parts being walked that may not run, or run in a subshell, with what each name had before
 	// the part changed it.
 	regions []map[string]replacedValue
+	times   valueTimes
 }
 
 type replacedValue struct {
@@ -112,6 +113,7 @@ func (w *callWalker) setValue(name, value string) {
 	w.noteReplaced(name)
 	w.budget.possible.setOthers(name, nil)
 	w.vars[name] = value
+	w.budget.possible.times.change(true, name)
 }
 
 // assign records an assignment of a command made only of them. An array keeps the value its name had.
@@ -246,7 +248,7 @@ func (w *callWalker) visitOthers(call *syntax.CallExpr, scripts map[string]strin
 	if w.parseErr != nil {
 		return
 	}
-	end := len(*w.calls)
+	end, stale := len(*w.calls), w.staleNames(scripts)
 	if len(scripts) > 0 {
 		size := 0
 		for _, value := range scripts {
@@ -269,7 +271,7 @@ func (w *callWalker) visitOthers(call *syntax.CallExpr, scripts map[string]strin
 	var added []Call
 	for i := end; i < len(*w.calls); i++ {
 		call := (*w.calls)[i]
-		if call.Name != "" && !known.hasExact(call) { // an empty value alone is no program
+		if call.Name != "" && !known.hasExact(call) && !staleCopy(call, (*w.calls)[first:end], stale) { // an empty value alone is no program
 			call.again = true
 			added = append(added, call)
 		}

@@ -5401,6 +5401,7 @@ func (w *callWalker) drop(name string, save bool) {
 	w.noteReplaced(name)
 	delete(w.vars, name)
 	w.budget.possible.setOthers(name, []string{unknownValue})
+	w.budget.possible.times.change(false, name)
 }
 
 // forgetAll drops every value that may change.
@@ -5569,6 +5570,9 @@ func (w *callWalker) visitCall(call *syntax.CallExpr) (written map[string]bool, 
 	args, split, literals := wordValues(call.Args, w.src, w.vars, true)
 	resolveZshDashTarget(call, args, w.src, w.vars)
 	written, writesAll = w.callWrites(call, args, literals)
+	if name := commandName(args[0]); name == "cd" || name == "pushd" || name == "popd" {
+		w.budget.possible.times.change(false, "PWD", "OLDPWD")
+	}
 
 	start, end := int(call.Args[0].Pos().Offset()), int(call.Args[len(call.Args)-1].End().Offset())
 	if !validSpan(w.src, start, end) {
