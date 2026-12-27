@@ -39,10 +39,10 @@ type storedRow struct {
 	cut      bool // the text is in texts
 }
 
-const (
-	listChunk = 1 << 16
-	listBatch = 1 << 12 // texts cut at once, on all processors
-)
+const listChunk = 1 << 16
+
+// listBatch is how many texts are cut at once, on all processors; a variable for the tests.
+var listBatch = 1 << 12
 
 // listsAll tells that the listing takes every event the query finds, however many (storedList).
 func (d *dbPath) listsAll() bool {

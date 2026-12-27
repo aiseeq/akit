@@ -95,6 +95,7 @@ type dbPath struct {
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
 	unloaded       []string    // ids of the transcripts dropUnloaded left out
+	many           bool        // manyEvents of the files of the call
 	unlisted       int         // matched events before those the event query gave (listsLast)
 	countedFrom    time.Time   // the events before it are not in unlisted: they were not looked at (recentHits)
 	list           *storedList // the events of a listing without a limit (listsAll) go here
@@ -1218,7 +1219,8 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	if from.IsZero() && d.opts.all {
 		from = d.e.now.Add(-sinceDefault)
 	}
-	if !d.listsLast() || d.opts.around > 0 || d.opts.context > 0 || !manyEvents(d.opts, lines) || !from.Before(until.Add(-countedWhole)) {
+	d.many = manyEvents(d.opts, lines)
+	if d.opts.raw == "" && d.opts.grep == "" || !d.listsLast() || d.opts.around > 0 || d.opts.context > 0 || !d.many || !from.Before(until.Add(-countedWhole)) {
 		return d.windowHits(inDB)
 	}
 	d.opts.since = recent
@@ -1600,9 +1602,11 @@ type eventTextStart struct{ at, flat int }
 const maxLast = 100_000
 
 // listsLast tells that the event query gives the last --max events alone, without their texts, and how many there are: a
-// search over months matches millions of events to show a hundred.
+// search over months matches millions of events to show a hundred, and a listing of months (many) has as many. A listing
+// of fewer events takes them with their texts in one query.
 func (d *dbPath) listsLast() bool {
-	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= maxLast && !d.opts.usage
+	matches := d.opts.raw != "" || d.opts.grep != ""
+	return (matches || d.many && d.opts.around == 0 && d.opts.context == 0) && d.opts.max > 0 && d.opts.max <= maxLast && !d.opts.usage
 }
 
 // lastEvents are the column with the number of the events found and the order that keeps the last of them, both empty

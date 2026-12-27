@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // An answer of the database that breaks off must not pass for a listing: nothing on stdout, a nonzero code.
@@ -28,7 +33,8 @@ func TestDumpOfABrokenOffAnswer(t *testing.T) {
 // The texts of a dump that do not fit in memory go to a file: the listing is the same, and so is one whose limit is
 // larger than the events found.
 func TestDumpFromTheFile(t *testing.T) {
-	defer func(part int) { spillPart = part }(spillPart)
+	defer func(part, batch int) { spillPart, listBatch = part, batch }(spillPart, listBatch)
+	listBatch = 2
 	e, paths, unloaded := dbCorpus(t)
 	e.serve(t, newFakeCH(t, paths, unloaded))
 	form := []string{"--all", "--role", "all", "--max"}
@@ -42,6 +48,78 @@ func TestDumpFromTheFile(t *testing.T) {
 				t.Errorf("part %d, --max %s: %d %q %q, want %q", spillPart, limit, code, out, stderr, want)
 			}
 		}
+	}
+}
+
+// The list puts and prints the events as sortHits and report do with those held whole.
+func TestStoredListPrintsAsHits(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	list := storedList{byName: map[string]uint32{}}
+	res := result{files: 3, linkIDs: map[string]string{}}
+	for _, path := range []string{"/b.jsonl", "/c.jsonl", "/a.jsonl"} { // not in the order of the paths
+		list.sources = append(list.sources, source{Path: path, ID: path})
+		res.linkIDs[path] = strings.Trim(path, "/")
+	}
+	var hits []sortedHit
+	for i := range 3000 {
+		row := storedRow{ms: int64(rnd.IntN(4)) * 1000, seq: uint64(rnd.IntN(3)), off: uint64(rnd.IntN(3)), line: uint32(rnd.IntN(3)), source: uint32(rnd.IntN(3)),
+			role: list.name(string(transcript.Roles[rnd.IntN(len(transcript.Roles))])), who: list.name("who"), subtype: list.name(strconv.Itoa(rnd.IntN(2))),
+			part: list.name(strconv.Itoa(rnd.IntN(3)))}
+		list.add(row)
+		text := strconv.Itoa(i)
+		if err := list.setText(i, text); err != nil {
+			t.Fatal(err)
+		}
+		h := sortedHit{hit: list.hit(&row), seq: row.seq, off: row.off, part: list.names[row.part], rank: list.rank(&row)}
+		h.ev.Text = text
+		hits = append(hits, h)
+	}
+	list.sort()
+	sortHits(hits)
+	held := res
+	for _, h := range hits {
+		held.hits = append(held.hits, h.hit)
+	}
+	res.list = &list
+	for _, limit := range []int{0, 1, 2999, 5000} {
+		var got, want strings.Builder
+		opts := options{max: limit, width: 100}
+		if code, err := report(res, opts, env{}, &got); code != 0 || err != nil {
+			t.Fatal(code, err)
+		}
+		if code, err := report(held, opts, env{}, &want); code != 0 || err != nil {
+			t.Fatal(code, err)
+		}
+		if got.String() != want.String() {
+			t.Errorf("--max %d: the listings differ", limit)
+		}
+		if !slices.EqualFunc(slices.Collect(res.shownHits(opts)), slices.Collect(held.shownHits(opts)), func(a, b *hit) bool { return a.src == b.src && a.ev.Line == b.ev.Line }) {
+			t.Errorf("--max %d: the shown events differ", limit)
+		}
+	}
+}
+
+type countingWriter struct{ writes int }
+
+func (w *countingWriter) Write(p []byte) (int, error) { w.writes++; return len(p), nil }
+
+// A dump goes out in parts, not held whole a second time.
+func TestDumpGoesOutInParts(t *testing.T) {
+	defer func(part int) { heldPart = part }(heldPart)
+	heldPart = 1
+	e := fakeHome(t)
+	var rows []string
+	for i := range 2000 {
+		rows = append(rows, workRecord(t, "user", e.now.Add(time.Duration(i)*time.Second-time.Hour), strings.Repeat("word ", 20), "human"))
+	}
+	e.serve(t, newFakeCH(t, []string{writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000972", rows...)}, map[string]int{}))
+	opts, err := parseArgs([]string{"--all", "--max", "0"}, e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out countingWriter
+	if code := run(opts, e, &out, io.Discard); code != 0 || out.writes < 3 {
+		t.Errorf("code %d, %d writes", code, out.writes)
 	}
 }
 
@@ -124,5 +202,31 @@ func TestHeldOutput(t *testing.T) {
 	broken := heldOutput{w: pw, whole: true}
 	if _, err := broken.Write([]byte(text)); err == nil || broken.err == nil {
 		t.Error("a failed write is not told")
+	}
+}
+
+// A listing of many events reads the last of them alone and counts the rest; one of few takes them with their texts.
+func TestLongWindowReadsTheLastEvents(t *testing.T) {
+	defer func(many uint64) { manyLines = many }(manyLines)
+	e := fakeHome(t)
+	var rows []string
+	for i := range 6 {
+		rows = append(rows, workRecord(t, "user", e.now.Add(time.Duration(i-40*24)*time.Hour), fmt.Sprintf("word %d", i), "human"))
+	}
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000971", rows...)
+	ch := newFakeCH(t, []string{path}, map[string]int{})
+	e.serve(t, ch)
+	for _, minimum := range []uint64{1, 1000} {
+		manyLines = minimum
+		ch.eventSQL = nil
+		_, whole, _ := runTL(t, e, "--all", "--since", "60d", "--max", "0")
+		code, out, stderr := runTL(t, e, "--all", "--since", "60d", "--max", "2")
+		all := listed(whole)
+		if code != 0 || len(all) != 6 || !slices.Equal(listed(out), all[4:]) || !strings.Contains(out, "; 4 earlier not shown (") {
+			t.Errorf("%d %q %q of %q", code, out, stderr, whole)
+		}
+		if got := strings.Contains(ch.eventSQL[1], "LIMIT {last:UInt32}"); got != (minimum == 1) {
+			t.Errorf("many lines are %d: the last events alone: %t", minimum, got)
+		}
 	}
 }
