@@ -5,17 +5,22 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
-// revParse asks git about dir itself: the variables that tie the process to another repository are not passed on.
+// revParse asks git about dir itself: the variables that tie the process to another repository are not passed on. The
+// settings of the environment are: safe.directory among them lets git read the repository of another owner.
 func revParse(dir string, args ...string) (string, error) {
-	environ, err := CleanLocalEnv(os.Environ())
+	names, err := LocalEnvVars()
 	if err != nil {
 		return "", err
 	}
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS"
+	})
 	cmd := exec.Command("git", append([]string{"-C", dir, "rev-parse"}, args...)...)
-	cmd.Env = environ
+	cmd.Env = Without(os.Environ(), names)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse in %s: %w", dir, err)

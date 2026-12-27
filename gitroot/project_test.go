@@ -29,3 +29,22 @@ func TestProjectWithForeignGitDir(t *testing.T) {
 		}
 	}
 }
+
+// TestProjectOfAnotherOwner: safe.directory given in the environment holds, as a container or a CI job gives it.
+func TestProjectOfAnotherOwner(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repo, "init", "-q")
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "safe.directory")
+	t.Setenv("GIT_CONFIG_VALUE_0", "*")
+	if main, err := MainRoot(repo); main != repo || err != nil {
+		t.Errorf("MainRoot %q, %v; want %q", main, err, repo)
+	}
+	if is, err := Bare(repo); is || err != nil {
+		t.Errorf("Bare %v, %v; want false", is, err)
+	}
+}
