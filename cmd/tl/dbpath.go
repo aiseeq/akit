@@ -780,7 +780,7 @@ func projectFolder(project string) string {
 	if !strings.HasPrefix(project, "/") {
 		return project
 	}
-	return session.ProjectFolder(filepath.Clean(project))
+	return session.ProjectFolder(project)
 }
 
 func (d *dbPath) find(arg string) (string, error) {

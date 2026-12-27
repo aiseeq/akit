@@ -474,6 +474,7 @@ func TestUsageScopeAll(t *testing.T) {
 		{[]string{"--all", "--usage"}, "read: " + projects + "/*;", false, false},
 		{[]string{"--all", "--codex", "--usage"}, "read: " + projects + "/*;", true, false},
 		{[]string{"--all", "--project", "proj", "--usage"}, "read: " + projects + "/*proj*;", false, false},
+		{[]string{"--all", "--project", "/home/x/proj/", "--usage"}, "read: " + projects + "/*-home-x-proj*;", false, false},
 		{[]string{"--all", "--no-subagents", "--usage"}, "read: " + projects + "/* without subagents;", false, false},
 		// пустое окно: расхода нет, но охват и то, что не входит, всё равно названы
 		{[]string{"--all", "--since", "1m", "--usage"}, "read: " + projects + "/*;", false, true},

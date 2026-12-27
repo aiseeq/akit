@@ -268,7 +268,7 @@ func usageScope(sources []source, opts options, e env) string {
 	case opts.all:
 		read = filepath.Join(session.ProjectsDir(e.home), "*")
 		if opts.project != "" {
-			read += opts.project + "*"
+			read += projectFolder(opts.project) + "*"
 		}
 		if opts.noSubagents {
 			read += " without subagents"

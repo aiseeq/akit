@@ -152,7 +152,9 @@ func TestDBCodexProjectUsesRolloutCWD(t *testing.T) {
 		`{"timestamp":"2026-11-24T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"codex project match"}]}}`,
 	})
 	probeServe(t, &e, append(paths, rollout), unloaded)
-	checkDBOutput(t, e, 0, "codex project match", "", "--all", "--codex", "--project", "akit", "--role", "all", "--max", "0")
+	for _, project := range []string{"akit", "/work/akit", "/work/akit/"} {
+		checkDBOutput(t, e, 0, "codex project match", "", "--all", "--codex", "--project", project, "--role", "all", "--max", "0")
+	}
 }
 
 func TestDBFindUsesSharedEventResolver(t *testing.T) {

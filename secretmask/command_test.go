@@ -51,16 +51,49 @@ func TestMaskCommandHidesTicketForms(t *testing.T) {
 	}
 }
 
+// TestMaskCommandHidesTheWholeValue takes the names in a row, the quotes and the long names that a first word after the
+// name would miss.
+func TestMaskCommandHidesTheWholeValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"app auth bearer s3cr3tval x":                 "app auth bearer [скрыто:token] x",
+		"app token: bearer qwe":                       "app token: bearer [скрыто:token]",
+		"app AUTH=bearer qwe":                         "app AUTH=bearer [скрыто:token]",
+		"app password password hunter2":               "app password password [скрыто:password]",
+		"app auth: basic dXNlcjpw":                    "app auth: basic [скрыто:token]",
+		"app auth basic dXNlcjpw":                     "app auth basic [скрыто:token]",
+		"app auth client_secret qwe":                  "app auth [скрыто:token] [скрыто:token]",
+		`app password "hunter2"`:                      `app password "[скрыто:password]"`,
+		"app bearer 'secretvalue'":                    "app bearer '[скрыто:token]'",
+		`bash -c 'app password "hunter2 x"'`:          `bash -c 'app password "[скрыто:password]"'`,
+		`sh -c "app password \"hunter2 x\" y"`:        `sh -c "app password \"[скрыто:password]\" y"`,
+		`sh -c 'app password hunter2'`:                `sh -c 'app password [скрыто:password]'`,
+		"app password hunter;2&3|4 x":                 "app password [скрыто:password] x",
+		"app access_token qwe":                        "app access_token [скрыто:token]",
+		"DB_PASSWORD hunter2":                         "DB_PASSWORD [скрыто:password]",
+		"app private_token qwe":                       "app private_token [скрыто:token]",
+		"app secret_key qwe":                          "app secret_key [скрыто:token]",
+		"app token qwe secret zzz":                    "app token [скрыто:token] secret [скрыто:token]",
+		"app password [скрыто:password],my_token=qwe": "app password [скрыто:password],my_token=[скрыто:token]",
+	} {
+		if got := MaskCommand(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+		if again := MaskCommand(want); again != want {
+			t.Errorf("second masking changed %q to %q", want, again)
+		}
+	}
+}
+
 func TestMaskCommandLeavesOrdinaryCommandsAndIsIdempotent(t *testing.T) {
 	for _, in := range []string{
 		"bash -c 'while :; do :; done'",
 		"tar -cf a.tar dir",
 		"until grep -q DONE out.txt; do sleep 60; done",
-		"secret add x",
-		"kubectl get secret name",
 		"token --help",
+		"app auth --verbose run",
+		`app password ""`,
+		"app password [скрыто:password] x",
 		"password",
-		"password password password",
 	} {
 		if got := MaskCommand(in); got != in {
 			t.Errorf("%q changed to %q", in, got)

@@ -2,14 +2,21 @@ package secretmask
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 )
 
-// commandValueRE is a name of a secret with its value after a space, a colon or an equals sign.
+// commandValueRE is a name of a secret, alone or with bare names after it as in "auth bearer", and the value after a
+// space, a colon or an equals sign.
 var commandValueRE = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b(password|passwd|token|secret|auth|api[-_]?key|auth_token|bearer)(?:[ \t]*[:=][ \t]*|[ \t]+)([^\s'";|&]+)`)
+	const names = `(?:passw(?:or)?d|token|secret|auth|api[-_]?key)`
+	return regexp.MustCompile(`(?i)((?:[\w-]*` + names + `[\w-]*|\bbearer)[=: \t]+(?:(?:` + names + `|bearer|basic)[=: \t]+)*)` +
+		`(\\?"[^"]*|\\?'[^']*|\S+)`)
+})
+
+// commandNameRE is a value that reads as a name as well: what follows it is hidden too.
+var commandNameRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)[-_](?:passw(?:or)?d|token|secret|auth|key)$`)
 })
 
 // commandKeyRE is a key by its prefix alone, where the mask of a text also asks for a digit.
@@ -23,21 +30,31 @@ var commandKeyKinds = map[string]string{
 
 // MaskCommand is Mask for the command line of a process: it also hides what follows a bare name of a secret, as in
 // "tool password hunter2", and keys without a digit. In a text the same words are prose and stay. It hides too much
-// rather than too little: "gh auth login" loses its last word.
+// rather than too little: "gh auth login" loses its last word. An option after a name is not a value.
 func MaskCommand(line string) string {
 	m := masking{found: map[string]int{}}
 	line = m.mask(line)
 	var spans []contextSpan
-	for _, match := range commandValueRE().FindAllStringSubmatchIndex(line, -1) {
-		name, start, end := strings.ToLower(line[match[2]:match[3]]), match[4], match[5]
-		if withinMaskMarker(line, start) || !commandValue(line[:match[0]], name, line[start:end]) {
+	for at := 0; ; {
+		match := commandValueRE().FindStringSubmatchIndex(line[at:])
+		if match == nil {
+			break
+		}
+		names, start, end := line[at+match[2]:at+match[3]], at+match[4], at+match[5]
+		at = start
+		start += len(line[start:end]) - len(strings.TrimLeft(line[start:end], `\'"`))
+		end = start + len(strings.TrimRight(line[start:end], `\'")};`))
+		if start == end || strings.HasPrefix(line[start:], "--") || strings.HasPrefix(line[start:], maskMarker) {
 			continue
 		}
 		kind := "token"
-		if strings.HasPrefix(name, "passw") {
+		if strings.Contains(strings.ToLower(names), "passw") {
 			kind = "password"
 		}
 		spans = append(spans, contextSpan{start, end, kind})
+		if !commandNameRE().MatchString(line[start:end]) {
+			at = end
+		}
 	}
 	line = replaceSpans(line, spans, &m)
 	spans = nil
@@ -47,14 +64,4 @@ func MaskCommand(line string) string {
 		}
 	}
 	return replaceSpans(line, spans, &m)
-}
-
-// commandValue reports whether the word after a name of a secret may be its value: not an option, not another such
-// name, and not what "secret" is followed by in commands that name secrets without showing them.
-func commandValue(before, name, value string) bool {
-	value = strings.ToLower(value)
-	if strings.HasPrefix(value, "--") || slices.Contains([]string{"password", "passwd", "token", "secret", "auth", "bearer"}, value) {
-		return false
-	}
-	return name != "secret" || value != "add" && !strings.HasSuffix(strings.ToLower(before), "kubectl get ")
 }

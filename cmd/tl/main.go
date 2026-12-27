@@ -554,6 +554,9 @@ func setOtherFlag(opts *options, name, val string) error {
 		}
 	case "--project":
 		opts.project = val
+		if strings.HasPrefix(val, "/") {
+			opts.project = filepath.Clean(val) // a slash at the end is in no stored path
+		}
 	case "--wait":
 		fields := strings.Fields(val)
 		if len(fields) < 1 || len(fields) > 2 {
