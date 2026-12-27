@@ -138,60 +138,82 @@ func (c *Client) LineOffsets(ctx context.Context, f File) ([]int64, error) {
 	}
 }
 
-// rawReader turns the RowBinary answer (line UInt32, raw String) into the bytes of the file.
+// rawReader turns the RowBinary answer (line UInt32, raw String) into the bytes of the file. A line reaches hundreds
+// of megabytes and is given as it comes, never held whole; an answer cut inside a line gives the part that came, then
+// the error.
 type rawReader struct {
 	closeBody func() error
 	r         *bufio.Reader
 	file      File
 	last      uint32 // the number of the last line given
 	end       uint32 // the number of the last line asked for
-	buf       []byte // the current line with its '\n'
-	off       int
+	open      bool   // a line is being given: left bytes of it and its '\n'
+	left      uint64
 	err       error // the error, or io.EOF once the end is checked
 
 	short func(last uint32) error // the error of an answer that ended after line last
 }
 
 func (r *rawReader) Read(p []byte) (int, error) {
-	for r.off == len(r.buf) {
-		if r.err != nil {
-			return 0, r.err
-		}
-		r.buf, r.err = r.next()
-		r.off = 0
+	if len(p) == 0 {
+		return 0, nil
 	}
-	n := copy(p, r.buf[r.off:])
-	r.off += n
+	if r.err != nil {
+		return 0, r.err
+	}
+	if !r.open {
+		left, err := r.next()
+		if err != nil {
+			return 0, r.fail(err)
+		}
+		r.left, r.open = left, true
+	}
+	n := 0
+	if r.left > 0 {
+		var err error
+		n, err = r.r.Read(p[:min(uint64(len(p)), r.left)])
+		r.left -= uint64(n)
+		if err != nil && r.left > 0 { // the end may come with the last bytes of the line
+			return n, r.fail(r.truncated(err))
+		}
+	}
+	if r.left == 0 && n < len(p) {
+		p[n] = '\n'
+		n++
+		r.open = false
+		r.last++
+	}
 	return n, nil
 }
 
-func (r *rawReader) next() ([]byte, error) {
+// fail makes err the answer of every later Read.
+func (r *rawReader) fail(err error) error {
+	r.err = err
+	return err
+}
+
+// next reads the head of the next line and returns the length of its text.
+func (r *rawReader) next() (uint64, error) {
 	var head [4]byte
 	if _, err := io.ReadFull(r.r, head[:]); errors.Is(err, io.EOF) && r.last == r.end {
-		return nil, io.EOF
+		return 0, io.EOF
 	} else if errors.Is(err, io.EOF) {
-		return nil, r.short(r.last)
+		return 0, r.short(r.last)
 	} else if err != nil {
-		return nil, r.truncated(err)
+		return 0, r.truncated(err)
 	}
 	line := binary.LittleEndian.Uint32(head[:])
 	if line != r.last+1 || r.last == r.end {
-		return nil, orderErr(r.file, line, r.last, r.end)
+		return 0, orderErr(r.file, line, r.last, r.end)
 	}
 	n, err := binary.ReadUvarint(r.r)
 	if err != nil {
-		return nil, r.truncated(err)
+		return 0, r.truncated(err)
 	}
 	if n > maxRawLine {
-		return nil, sourceErr("transcript %s: line %d of %d bytes", r.file.Path, line, n)
+		return 0, sourceErr("transcript %s: line %d of %d bytes", r.file.Path, line, n)
 	}
-	buf := make([]byte, n+1)
-	if _, err := io.ReadFull(r.r, buf[:n]); err != nil {
-		return nil, r.truncated(err)
-	}
-	buf[n] = '\n'
-	r.last = line
-	return buf, nil
+	return n, nil
 }
 
 func (r *rawReader) truncated(err error) error { return cutErr(r.file, r.last, r.end, err) }
