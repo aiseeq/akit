@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,8 +58,10 @@ func buffered(fill func(io.Writer) error) func(io.Writer) error {
 
 func write(path string, perm fs.FileMode, sync bool, fill func(io.Writer) error) error {
 	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp-"
-	if err := sweep(dir, prefix); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+	if sweepDue(dir) {
+		if err := sweep(dir, prefix); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
 	}
 	tmp, err := os.CreateTemp(dir, prefix+"*")
 	if err != nil {
@@ -81,6 +84,22 @@ func write(path string, perm fs.FileMode, sync bool, fill func(io.Writer) error)
 		return fmt.Errorf("write %s: %w", path, errors.Join(err, os.Remove(tmp.Name())))
 	}
 	return nil
+}
+
+// Reading a folder of twenty thousand files costs hundreds of writes. A folder of up to alwaysSwept bytes is read at
+// every write, a bigger one now and then, so that the reading adds the same to a write on average at any size.
+const (
+	alwaysSwept = 4 << 10
+	sweptShare  = 512
+)
+
+// sweepDue tells whether this write looks for abandoned files. A folder it cannot see is left to the write itself.
+func sweepDue(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	return info.Size() <= alwaysSwept || rand.Int64N(info.Size()) < sweptShare
 }
 
 // sweep removes the temporary files that killed writers of the same path left. What it may not see or remove stays:

@@ -2,6 +2,7 @@ package atomicfile
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -161,5 +162,64 @@ func TestFailedFunctionKeepsTheOldFileAndLeavesNothing(t *testing.T) {
 		if got := names(t, dir); len(got) != 1 {
 			t.Errorf("%s left %q", name, got)
 		}
+	}
+}
+
+// fill makes n files with names as long as a hash.
+func fill(tb testing.TB, dir string, n int) {
+	tb.Helper()
+	for i := range n {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%064d", i)), nil, 0o600); err != nil {
+			tb.Fatal(err)
+		}
+	}
+}
+
+// In a big folder an abandoned file goes too, though not at the next write.
+func TestWriteSweepsABigFolderNowAndThen(t *testing.T) {
+	dir := t.TempDir()
+	fill(t, dir, 1000)
+	info, err := os.Stat(dir)
+	if err != nil || info.Size() <= alwaysSwept {
+		t.Fatalf("the folder takes %d bytes, %v", info.Size(), err)
+	}
+	abandoned := filepath.Join(dir, ".state.tmp-101")
+	const rounds = 10
+	writes := 0
+	for range rounds {
+		if err := os.WriteFile(abandoned, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(abandoned, time.Time{}, time.Now().Add(-2*staleAge)); err != nil {
+			t.Fatal(err)
+		}
+		for ; ; writes++ {
+			if _, err := os.Lstat(abandoned); errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if writes > 1000*rounds {
+				t.Fatal("the abandoned file stays")
+			}
+			if err := Write(filepath.Join(dir, "state"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if writes < 2*rounds {
+		t.Errorf("%d writes for %d abandoned files: the folder is read nearly every time", writes, rounds)
+	}
+}
+
+func BenchmarkWrite(b *testing.B) {
+	for _, files := range []int{0, 20_000} {
+		b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+			dir := b.TempDir()
+			fill(b, dir, files)
+			for b.Loop() {
+				if err := Write(filepath.Join(dir, "state"), []byte("small"), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
