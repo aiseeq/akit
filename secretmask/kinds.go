@@ -168,11 +168,12 @@ var (
 		exact:     `\b%s[A-Za-z0-9_-]{20,}`,
 		maskClass: tokenChars, maskBody: 16,
 	}
-	// The header and the claims are JSON objects: eyJ is {" in base64.
+	// The header and the claims are JSON objects: eyJ is {" in base64, and the claims may have white space after the
+	// brace, eyA, ewo, ew0 or ewk.
 	jwt = keyForm{
 		needles: []string{"eyJ"},
-		exact:   `['"]%s[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{20,}['"]`,
-		loose:   `%s[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*`,
+		exact:   `['"]%s[A-Za-z0-9_-]{20,}\.e(?:y[JA]|w[o0k])[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{20,}['"]`,
+		loose:   `%s[A-Za-z0-9_-]*\.e(?:y[JA]|w[o0k])[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*`,
 	}
 )
 

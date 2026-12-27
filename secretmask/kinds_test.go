@@ -88,7 +88,9 @@ func kindCases() map[string]kindCase {
 			ordinary: []string{"glpat-short", "glpat-<token of the project>", "the glpat- prefix"},
 		},
 		"jwt": {
-			keys: []string{"ey" + "J" + r("f7", 12) + ".ey" + "J" + r("g8", 12) + "." + r("h_9", 14)},
+			// the claims after the brace: a quote, a space, a line break, CRLF, a tab
+			keys: each(r("g8", 12)+"."+r("h_9", 14), "ey"+"J"+r("f7", 12)+".ey"+"J", "ey"+"J"+r("f7", 12)+".ey"+"A", "ey"+"J"+r("f7", 12)+".ew"+"o",
+				"ey"+"J"+r("f7", 12)+".ew"+"0", "ey"+"J"+r("f7", 12)+".ew"+"k"),
 			ordinary: []string{
 				`"eyJ"`, `"eyJ.eyJ."`, `"eyJ` + r("f7", 20) + `"`, `"eyJ` + r("f7", 12) + "." + r("g8", 12) + "." + r("h9", 12) + `"`,
 				"eyJ" + r("f7", 12) + ".eyJ" + r("g8", 12) + ".sig",
