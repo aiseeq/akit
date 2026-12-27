@@ -21,6 +21,8 @@ func TestSudoOfAnyVersion(t *testing.T) {
 		`sudo -nu -- X=1 kill 1`:  "X=1 kill 1; kill 1",
 		`sudo -g -- X=1 kill 1`:   "X=1 kill 1; kill 1",
 		`sudo -u -- kill 1`:       "kill 1",
+		`sudo -u -- -n kill 1`:    "kill 1",
+		`sudo -u -- -g -- X=1 id`: "X=1 id; id",
 		// the same in all
 		`sudo X=1 kill 1`:         "kill 1",
 		`sudo X_1=/a kill 1`:      "kill 1",

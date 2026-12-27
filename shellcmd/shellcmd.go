@@ -9358,13 +9358,22 @@ func emitSudoCompatRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 			failed = cmp.Or(failed, emitSudoProgram(c, args, start, lineBase, vars, calls, seen))
 		}
 	}
-	// 1.9 takes -- for the end of options even where it is the value of one: what stands next is the program.
-	for i := 0; i < len(args) && args[i] != "--" && wrapperOptionWord(name, args[i]); i = optionNext(name, args, i) {
-		if next := optionNext(name, args, i); args[next-1] == "--" {
-			return cmp.Or(failed, emitSudoProgram(c, args, next, lineBase, vars, calls, seen))
-		}
+	if start, ok := sudoValueDashDash(args); ok {
+		return cmp.Or(failed, emitSudoProgram(c, args, start, lineBase, vars, calls, seen))
 	}
 	return failed
+}
+
+// sudoValueDashDash is the number of an assignment that is the program for 1.9: it stands after a -- that is the value
+// of an option, and 1.9 looks only at the word before it.
+func sudoValueDashDash(args []string) (int, bool) {
+	for i := 0; i < len(args) && args[i] != "--" && wrapperOptionWord("sudo", args[i]); {
+		i = optionNext("sudo", args, i)
+		if args[i-1] == "--" && i < len(args) && sudoEnvWord("sudo", args[i]) {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // sudoProgram is the number of the word sudo runs if it takes for the environment the words env tells.

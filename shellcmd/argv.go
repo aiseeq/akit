@@ -12,7 +12,9 @@ import (
 // option Unwrap does not know, and one that takes its command as a script
 // (env -S, su -c, flock -c), whose calls Calls reads. The command word of
 // parallel may be a script too. A word that is not a literal stays in argv as
-// its source text or "". start is len(argv) only for an empty argv.
+// its source text or "". start is len(argv) only for an empty argv. Versions of
+// sudo differ in the assignments they take before the program: this is the one
+// 1.9 runs, X=1 of sudo -u -- X=1 kill, while Calls gives those of all.
 func Unwrap(argv []string) (start int, via []string) {
 	initShellTables()
 	for start < len(argv) {
@@ -23,6 +25,11 @@ func Unwrap(argv []string) (start int, via []string) {
 		next, ok := wrappedIndex(name, args)
 		if !ok {
 			break
+		}
+		if name == "sudo" {
+			if i, ok := sudoValueDashDash(args); ok {
+				next = i
+			}
 		}
 		via = append(via, name)
 		start += 1 + next
