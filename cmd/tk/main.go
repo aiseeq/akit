@@ -64,8 +64,8 @@ Usage:
   tk transfer ID --estimate TIME [--parent KEY] [--by NAME] [--despite 'NAME: WHY']
   tk wait ID --until TEXT [--by NAME]
   tk review ID [--by NAME] [--note TEXT]
-  tk done ID [--check TEXT] [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor
-  tk reject ID [--why TEXT] [--by NAME]
+  tk done ID [--check TEXT] [--by NAME] [--doer NAME] [--glint-debt SLUG] [--no-gate TEXT] [--timeout D]   ends with the next ticket, as tk next chooses it for the executor; archives the tickets of its project closed over 35 days ago
+  tk reject ID [--why TEXT] [--by NAME]   archives as tk done does
   tk release ID [--why TEXT] [--by NAME]
   tk show ID [--json] [--section NAME ... | --tail N | --head]
   tk archive [--older DURATION] [--root DIR]
@@ -135,8 +135,7 @@ Flags:
                  block it does not count
   --id ID        model: the model id for the provider, for callers that need more than the name
   --until TEXT   wait: time or condition to wait for (required)
-  --older D      archive: closed tickets older than D (default 14d; supports Go durations and d);
-                 done and reject archive those of their own project older than 35d by themselves
+  --older D      archive: closed tickets older than D (default 14d; supports Go durations and d)
   --timeout D    check, done: warn when each plan command has run this long, done: also graft gate (default 8m); keep waiting
                  Ctrl+C stops the current command and tk check/done.
 
@@ -1279,8 +1278,9 @@ const guideText = `Зависимости
 Архив
   tk done и tk reject уводят в архив тикеты своего проекта, закрытые больше 35 дней назад:
   docs/tasks-archive, а где docs/tasks — ссылка на хранилище, папка archive внутри него. Перенос
-  закоммить вместе с закрытием. Ссылки на тикет находят его и там, читает его
-  tk show git/ИМЯ/slug. Тикет, чьё имя в архиве уже занято, остаётся на месте, stderr его называет.
+  закоммить вместе с закрытием; если docs/tasks в .gitignore, впиши туда и docs/tasks-archive.
+  Ссылки на тикет находят его и там, читает его tk show git/ИМЯ/slug, а корневой открой по пути
+  из ответа tk show. Тикет, чьё имя в архиве уже занято, остаётся на месте, stderr его называет.
 
 Проверка черновика
   Идёт, когда есть настройка ~/.config/akit/draft-check.json, а tk вызван из сессии: команда

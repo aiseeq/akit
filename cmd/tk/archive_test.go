@@ -94,6 +94,46 @@ func TestArchiveGoesPastATakenName(t *testing.T) {
 	}
 }
 
+// A ticket reopened while the archiving waits for the folder stays in it.
+func TestArchiveReadsUnderTheLock(t *testing.T) {
+	q := newUnblockQueue(t)
+	name := closedTicket(t, q.dir, "old", "готово", 90)
+	release, err := lockTasks(q.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []string, 1)
+	go func() {
+		moved, err := archiveFolder(q.dir, time.Now())
+		if err != nil {
+			t.Error(err)
+		}
+		done <- moved
+	}()
+	select {
+	case moved := <-done:
+		t.Errorf("the archiving did not wait for the lock: %v", moved)
+		done <- moved
+	case <-time.After(100 * time.Millisecond):
+	}
+	closedTicket(t, q.dir, "old", "открыт", 0)
+	release()
+	if moved := <-done; len(moved) != 0 || !exists(t, filepath.Join(q.dir, name)) {
+		t.Errorf("a reopened ticket is archived: %v", moved)
+	}
+}
+
+func TestArchiveTellsACommonFailureShortly(t *testing.T) {
+	q := newUnblockQueue(t)
+	for i := range 10 {
+		writeTestFile(t, filepath.Join(filepath.Dir(q.dir), "tasks-archive", closedTicket(t, q.dir, fmt.Sprintf("old-%d", i), "готово", 90)), "# Another\n")
+	}
+	moved, err := archiveFolder(q.dir, time.Now())
+	if err == nil || len(moved) != 0 || strings.Count(err.Error(), "\n") != toldFailures || !strings.HasSuffix(err.Error(), "and 7 more") {
+		t.Errorf("moved %v, %v", moved, err)
+	}
+}
+
 // Moving tickets into docs/tasks-archive does not bring the gate back, before the commit of the move and after it.
 func TestArchivingKeepsThePassedGate(t *testing.T) {
 	r := newGateRepo(t, gateTicket, "exit 1\n")

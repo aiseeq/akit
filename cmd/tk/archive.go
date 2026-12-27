@@ -16,6 +16,8 @@ import (
 // there whole.
 const archiveAge = 35 * 24 * time.Hour
 
+const toldFailures = 3
+
 // archiveOld is the archiving every closing does for its own folder, so none needs a timer or a walk over the projects.
 // The ticket is closed already: a failure is told and changes nothing.
 func archiveOld(dir string, out, errout io.Writer) {
@@ -29,13 +31,9 @@ func archiveOld(dir string, out, errout io.Writer) {
 }
 
 // archiveFolder moves the closed tickets of a folder older than cut and returns their new paths. One that cannot be
-// moved is in the error, the others go on. The lock is taken only when there is something to move, and the folder is
-// read again under it: a note racing the move finds the ticket gone instead of writing it back at the old path.
+// moved is in the error, the others go on. The folder is read under its lock: a note racing the move finds the ticket
+// gone instead of writing it back at the old path, and one reopened meanwhile stays.
 func archiveFolder(dir string, cut time.Time) ([]string, error) {
-	old, err := closedBefore(dir, cut)
-	if err != nil || len(old) == 0 {
-		return nil, err
-	}
 	archive, err := ticketref.ArchiveDir(dirProject(dir))
 	if err != nil {
 		return nil, err
@@ -45,30 +43,34 @@ func archiveFolder(dir string, cut time.Time) ([]string, error) {
 		return nil, err
 	}
 	defer release()
-	if old, err = closedBefore(dir, cut); err != nil || len(old) == 0 {
+	old, err := closedBefore(dir, cut)
+	if err != nil || len(old) == 0 {
 		return nil, err
 	}
 	if err := os.MkdirAll(archive, dirMode); err != nil {
 		return nil, fmt.Errorf("create archive folder: %w", err)
 	}
 	var moved []string
-	var failed error
+	var failed []error
 	for _, path := range old {
 		dst := filepath.Join(archive, filepath.Base(path))
 		if _, err := os.Lstat(dst); err == nil {
-			failed = errors.Join(failed, fmt.Errorf("%s stays: the archive has a ticket of this name, %s", path, dst))
+			failed = append(failed, fmt.Errorf("%s stays: the archive has a ticket of this name, %s", path, dst))
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
-			failed = errors.Join(failed, err)
+			failed = append(failed, err)
 			continue
 		}
 		if err := os.Rename(path, dst); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("archive: %w", err))
+			failed = append(failed, fmt.Errorf("archive: %w", err))
 			continue
 		}
 		moved = append(moved, dst)
 	}
-	return moved, failed
+	if more := len(failed) - toldFailures; more > 0 { // one cause, such as a folder without rights, fails them all
+		failed = append(failed[:toldFailures], fmt.Errorf("and %d more", more))
+	}
+	return moved, errors.Join(failed...)
 }
 
 func closedBefore(dir string, cut time.Time) ([]string, error) {
