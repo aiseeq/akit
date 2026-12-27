@@ -49,6 +49,7 @@ type fakeCH struct {
 	cancelled      int      // inserts that a kill found waiting
 	logSeq         uint64   // what SELECT max(seq) FROM usage_log answers
 	maxURI         int      // a request URI longer than this is refused as the server does (http_max_uri_size); 0 — no limit
+	unindexed      int      // parts of files without the index of versions
 	maxQuery       int      // a query longer than this is refused as the server does (max_query_size)
 	// unknown closes at the first statement the fake does not know: the test fails then, and harness.started stops its
 	// loader, which would send it again and again
@@ -281,6 +282,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Code: 999. answer lost", http.StatusInternalServerError)
 		}
 	case f.pieces.answer(w, q):
+	case q == "ALTER TABLE tq.files MATERIALIZE INDEX ver_mm":
+		f.unindexed = 0
 	case strings.HasPrefix(q, "CREATE "), strings.HasPrefix(q, "ALTER TABLE "), strings.HasPrefix(q, "DROP TABLE "):
 	case strings.HasPrefix(q, "KILL QUERY "):
 		f.kills++
@@ -470,6 +473,8 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.rows[m[1]] = kept
+	case strings.HasPrefix(q, "SELECT count() FROM system.parts WHERE database = 'tq' AND table = 'files' "):
+		fmt.Fprintln(w, f.unindexed)
 	case q == "OPTIMIZE TABLE tq.files FINAL": // the versions stay: a reader takes the newest
 	case filesSelRe.MatchString(q):
 		rows := f.latestFiles()

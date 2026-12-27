@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -41,5 +42,28 @@ func (l *loader) mergeFiles(ctx context.Context) {
 		l.logf("merge of files failed, the next try is at the next start: %v", err)
 	default:
 		l.logf("files merged in %s", time.Since(started).Round(time.Millisecond))
+		l.indexFiles(ctx)
+	}
+}
+
+// indexFiles builds the index of versions in a table that was one merged part before it had the index: the merge
+// leaves such a part as it is, and any other part has the index from its insert or its merge. It is the only skip index
+// of files, so a part without bytes of one lacks it.
+func (l *loader) indexFiles(ctx context.Context) {
+	started := time.Now()
+	lacking, err := l.srv.query(ctx, "SELECT count() FROM system.parts WHERE database = '"+l.cfg.db+
+		"' AND table = 'files' AND active AND rows > 0 AND secondary_indices_compressed_bytes = 0", time.Minute)
+	if err == nil {
+		if strings.TrimSpace(string(lacking)) == "0" {
+			return
+		}
+		err = l.srv.post(ctx, "ALTER TABLE "+l.cfg.db+".files MATERIALIZE INDEX ver_mm", nil, url.Values{"mutations_sync": {"1"}}, nil, mergeTimeout)
+	}
+	switch {
+	case ctx.Err() != nil: // the loader stops; a build the server has goes on there
+	case err != nil:
+		l.logf("index of versions of files failed, the next try is at the next start: %v", err)
+	default:
+		l.logf("index of versions of files built in %s", time.Since(started).Round(time.Millisecond))
 	}
 }
