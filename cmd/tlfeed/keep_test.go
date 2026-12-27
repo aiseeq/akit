@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -69,4 +71,102 @@ func TestReadBufferEndsWithPass(t *testing.T) {
 	if l.buf != nil {
 		t.Errorf("%d bytes of the buffer kept after the pass", cap(l.buf))
 	}
+}
+
+// After a start the known files keep their own texts, equal ones once.
+func TestKnownFilesOwnTexts(t *testing.T) {
+	h := newHarness(t)
+	one := rolloutPath(h.home)
+	two := strings.Replace(one, ".jsonl", "2.jsonl", 1)
+	for _, p := range []string{one, two} {
+		write(t, p, extRollout("/work/akit"))
+	}
+	h.loader(nil)
+	l, _ := h.started(nil)
+	a, b := l.files[one], l.files[two]
+	if a == nil || b == nil || a.cwd == "" || a.cwd != b.cwd {
+		t.Fatalf("known files: %+v, %+v", a, b)
+	}
+	if unsafe.StringData(a.cwd) != unsafe.StringData(b.cwd) {
+		t.Error("the folder of two files is kept twice: the texts are parts of the answer")
+	}
+}
+
+// The rows do not depend on how much of a file is read at once: a line longer than a piece, a broken line, a rollout
+// whose message events begin past the first piece (its events are made again), a file that grows.
+func TestReadPieceKeepsRows(t *testing.T) {
+	keep := readPiece
+	defer func() { readPiece = keep }()
+	long := said("2026-11-20T10:00:00Z", "one") + said("2026-11-20T10:00:01Z", strings.Repeat("long ", 3000)) + said("2026-11-20T10:00:02Z", "three")
+	bad := said("2026-11-20T10:00:00Z", "one") + "{not json\n" + said("2026-11-20T10:00:01Z", "two") + "\n{again\n" + said("2026-11-20T09:00:00Z", "earlier")
+	user := `{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}` + "\n"
+	for name, c := range map[string]struct {
+		path func(string) string
+		data []byte
+	}{
+		"claude":         {claudePath, sample(t, "claude.jsonl")},
+		"long line":      {claudePath, []byte(long)},
+		"broken lines":   {claudePath, []byte(bad)},
+		"rollout":        {rolloutPath, sample(t, "codex.jsonl")},
+		"message events": {rolloutPath, append(waitRollout(waitBase), user...)},
+	} {
+		for _, mode := range []string{"whole", "grown", "restart"} {
+			load := func(piece int) map[string]string {
+				readPiece = piece
+				h := newHarness(t)
+				p := c.path(h.home)
+				first := len(c.data)
+				if mode != "whole" {
+					first = len(c.data) / 3
+				}
+				write(t, p, c.data[:first])
+				l := h.loader(nil)
+				if mode != "whole" {
+					appendTo(t, p, c.data[first:])
+					if mode == "restart" {
+						l = h.loader(nil)
+					}
+					h.pass(l)
+				}
+				return h.fileRows(h.same(l, p))
+			}
+			want := load(32 << 20)
+			if want["raw"] == "" || want["events"] == "" {
+				t.Fatalf("%s: no rows", name)
+			}
+			for _, piece := range []int{150, 5000} {
+				for table, rows := range load(piece) {
+					if rows != want[table] {
+						t.Errorf("%s, %s, by %d bytes: %s\n%s\nwant\n%s", name, mode, piece, table, rows, want[table])
+					}
+				}
+			}
+		}
+	}
+}
+
+// fileRows is every row of the only file of the harness by table, without what each load makes anew: the id, the
+// generation, the version and the times of the load.
+func (h *harness) fileRows(f *file) map[string]string {
+	h.fake.mu.Lock()
+	defer h.fake.mu.Unlock()
+	anew := strings.NewReplacer(strconv.FormatUint(f.id, 10), "ID", strconv.FormatUint(f.gen, 10), "GEN")
+	if f.gen == 0 {
+		anew = strings.NewReplacer(strconv.FormatUint(f.id, 10), "ID")
+	}
+	out := map[string]string{}
+	for _, table := range []string{"raw", "events", "event_lines", "wait_calls", "usage"} {
+		var rows []string
+		for _, r := range h.fake.rows[table] {
+			rows = append(rows, anew.Replace(strings.Join(r, "|")))
+		}
+		slices.Sort(rows)
+		out[table] = strings.Join(rows, "\n")
+	}
+	for _, r := range h.fake.latestFiles() {
+		for _, name := range []string{"name", "size", "ingested", "lines", "ev_lines", "first_ts", "last_ts", "bad", "tail", "ul_lines", "start_ts", "start_lines", "account", "el_from"} {
+			out["files"] += name + "=" + r[fileCol[name]] + " "
+		}
+	}
+	return out
 }

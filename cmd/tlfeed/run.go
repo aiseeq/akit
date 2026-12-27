@@ -250,7 +250,7 @@ func (l *loader) pass(full bool) error {
 	if err := l.visitAll(slices.Sorted(maps.Keys(want))); err != nil {
 		return err
 	}
-	l.buf = nil // up to a whole batch, or a longer line; most passes read a few kilobytes
+	l.buf = nil // readPiece, or a longer line; most passes read a few kilobytes
 	if err := l.refreshSubMetadata(); err != nil {
 		return err
 	}

@@ -113,8 +113,8 @@ func (l *loader) loadKnownBlobs() error {
 		if p.err != nil {
 			return fmt.Errorf("blobs row: %w", p.err)
 		}
-		l.blobs.known[r[0]] = seen
-		l.ver = max(l.ver, ver) // a clock set back must not make the next version older
+		l.blobs.known[strings.Clone(r[0])] = seen // r[0] is a part of the whole answer
+		l.ver = max(l.ver, ver)                   // a clock set back must not make the next version older
 	}
 	return nil
 }

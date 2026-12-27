@@ -979,7 +979,7 @@ func (l *loader) newParser(f *file) error {
 
 // readPiece — the most of a file read and parsed at once, a longer line apart. The parser starts a file again from its
 // first line, and pieces of a whole batch made half a gigabyte of garbage of one long session.
-const readPiece = 4 << 20
+var readPiece = 4 << 20 // tests set it
 
 func (l *loader) loadOnce(f *file) error {
 	path, size := f.src.Path, f.size
