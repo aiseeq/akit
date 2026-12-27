@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcript"
@@ -232,4 +234,23 @@ func TestLongWindowReadsTheLastEvents(t *testing.T) {
 			t.Errorf("many lines are %d: the last events alone: %t", minimum, got)
 		}
 	}
+}
+
+// The texts are cut while the answer is read, so a listing without a limit may take longer than another query.
+func TestDumpOutlastsAQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slotEnv(t, 1)
+		serveInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(dbQueryTimeout * 3 / 2)
+			fmt.Fprintln(w, "7\t1\t0\t1000\tuser\t\t\tword\t0\tall\t0")
+		}))
+		file := &dbFile{id: 7, path: "/a.jsonl", lines: 1, evLines: 1}
+		d := dbPath{c: slotClient(t), ctx: withDBTimeout(t.Context(), dbQueryTimeout), opts: options{width: 100},
+			files: map[string]*dbFile{file.path: file}, filesByID: map[uint64]*dbFile{7: file}}
+		var list storedList
+		err := d.listRows(&list, []uint64{7}, []string{"claude"}, map[uint64]stored{7: {src: source{Path: file.path}, file: file}})
+		if err != nil || list.total != 1 {
+			t.Fatalf("%d events, %v", list.total, err)
+		}
+	})
 }

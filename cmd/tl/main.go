@@ -650,7 +650,11 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 		output = stdout
 	}
 	code := runOutput(opts, e, output, &errs)
-	if err := errors.Join(out.err, writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
+	err := out.err
+	if err == nil {
+		err = writeMasked(stdout, out.String())
+	}
+	if err := errors.Join(err, writeMasked(stderr, errs.String())); err != nil {
 		fmt.Fprintf(stderr, "tl: write output: %v\n", err)
 		return exitRead
 	}

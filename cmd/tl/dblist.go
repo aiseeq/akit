@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +14,8 @@ import (
 )
 
 // storedList holds the events of a listing without a limit, a million and more of them. In memory it keeps what orders
-// and names an event, tens of bytes; the text goes to texts as it is printed, cut and masked. For --json there are no
-// texts.
+// and names an event, tens of bytes; the text goes to texts cut to the width, and is masked with its line like the rest of
+// the output (heldOutput). For --json there are no texts.
 type storedList struct {
 	sources []source
 	names   []string
@@ -40,6 +41,10 @@ type storedRow struct {
 }
 
 const listChunk = 1 << 16
+
+// listTimeout bounds the query of the events: they are cut while its answer is read, most of a minute for a million and
+// a half of them.
+const listTimeout = 5 * time.Minute
 
 // listBatch is how many texts are cut at once, on all processors; a variable for the tests.
 var listBatch = 1 << 12
@@ -70,7 +75,7 @@ func (d *dbPath) listRows(list *storedList, ids []uint64, kinds []string, byID m
 	}
 	batch := make([]textStart, 0, listBatch)
 	began := time.Now()
-	err = d.c.EachTSV(d.ctx, q, func(row []string) error {
+	err = d.c.EachTSV(context.WithValue(d.ctx, dbTimeoutKey{}, listTimeout), q, func(row []string) error {
 		if len(row) != 11 {
 			return fmt.Errorf("events: %d fields in a row, want 11", len(row))
 		}
