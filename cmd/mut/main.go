@@ -339,7 +339,7 @@ func run(o opts, stdin io.Reader, stdout io.Writer) int {
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigc)
-	r := runner{graft: append([]string{graftPath}, o.graftArgs()...), args: o.testArgs, sigc: sigc, stdout: stdout, many: len(edits) > 1, baselines: map[string]verdict{}}
+	r := runner{graft: append([]string{graftPath}, o.graftArgs()...), args: o.testArgs, sigc: sigc, stdout: stdout, stderr: os.Stderr, many: len(edits) > 1, baselines: map[string]verdict{}}
 	if o.group != "" {
 		return r.runInner(o.group)
 	}
@@ -360,6 +360,7 @@ type runner struct {
 	args   []string
 	sigc   <-chan os.Signal
 	stdout io.Writer
+	stderr io.Writer
 	many   bool // each verdict names its place
 	// baselines are the runs without a mutant by the file that a mutant was in.
 	baselines map[string]verdict
@@ -548,7 +549,7 @@ func (r *runner) runTests(path string, content []byte) verdict {
 		if json.Unmarshal(line, &ev) == nil {
 			events = append(events, ev)
 		}
-	})
+	}, r.stderr)
 	err = errors.Join(run.err, done())
 	if run.sig != nil {
 		return verdictOf(run.interrupted(), signalStatus(run.sig), false)
@@ -576,8 +577,8 @@ func (r relayed) interrupted() string {
 }
 
 // runRelayed runs cmd, gives take each line of its stdout, and passes the signals of sigc on to it. After a signal
-// it still waits for the command, which cleans up after itself.
-func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed {
+// it still waits for the command, which cleans up after itself. What graft says of its waits goes to told at once.
+func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte), told io.Writer) relayed {
 	select {
 	case sig := <-sigc:
 		return relayed{sig: sig}
@@ -587,7 +588,7 @@ func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed
 	if err != nil {
 		return relayed{err: err}
 	}
-	var stderr bytes.Buffer
+	stderr := graftStderr{told: told}
 	cmd.Stderr = &stderr
 	if err = cmd.Start(); err != nil {
 		return relayed{err: fmt.Errorf("start %s: %w", cmd.Args[0], err)}
@@ -605,6 +606,7 @@ func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed
 			scanErr = errors.Join(fmt.Errorf("read the output of graft: %w", scanErr), copyErr)
 		}
 		waitErr := cmd.Wait()
+		stderr.flush()
 		if _, exited := errors.AsType[*exec.ExitError](waitErr); exited { // the caller looks at the exit code
 			waitErr = nil
 		}
@@ -612,7 +614,7 @@ func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed
 	}()
 	select {
 	case err := <-done:
-		run := relayed{stderr: stderr.String(), err: err}
+		run := relayed{stderr: stderr.all.String(), err: err}
 		// A signal to the whole process group may end graft before mut has got its own.
 		if code := cmd.ProcessState.ExitCode(); code < 0 || code >= 125 {
 			select {
@@ -640,7 +642,46 @@ func runRelayed(cmd *exec.Cmd, sigc <-chan os.Signal, take func([]byte)) relayed
 				signalErr = errors.Join(signalErr, relaySignal(cmd.Process.Pid, sig))
 			}
 		}
-		return relayed{stderr: stderr.String(), sig: sig, signalErr: signalErr}
+		return relayed{stderr: stderr.all.String(), sig: sig, signalErr: signalErr}
+	}
+}
+
+// graftStderr keeps the stderr of graft for the verdict and passes the lines about its waits on to told as they come:
+// a run that waits for the machine and one whose test loops look the same without them.
+type graftStderr struct {
+	told io.Writer // nil: nobody
+	all  bytes.Buffer
+	line int // where in all the line that has not ended yet begins
+}
+
+func (g *graftStderr) Write(p []byte) (int, error) {
+	n, err := g.all.Write(p)
+	for {
+		end := bytes.IndexByte(g.all.Bytes()[g.line:], '\n')
+		if end < 0 {
+			return n, err
+		}
+		g.tell(string(g.all.Bytes()[g.line : g.line+end]))
+		g.line += end + 1
+	}
+}
+
+// flush tells the last line, which may have no end.
+func (g *graftStderr) flush() {
+	g.tell(string(g.all.Bytes()[g.line:]))
+	g.line = g.all.Len()
+}
+
+// graftWaitRE matches what graft says of its queues and limits, of the start after them, and of a step that takes long;
+// the last form is of the queue and the lock of the other machine.
+var graftWaitRE = regexp.MustCompile(`^graft: (.*\bwaiting\b|\S+: heavy, admitted after )|^ждёт (очереди|замка) `)
+
+// groupTextRE finds the group in a command that graft repeats: up to 100 000 characters without a space.
+var groupTextRE = regexp.MustCompile(groupFlag + ` \S+`)
+
+func (g *graftStderr) tell(line string) {
+	if g.told != nil && graftWaitRE.MatchString(line) {
+		fmt.Fprintln(g.told, groupTextRE.ReplaceAllLiteralString(line, groupFlag+" …"))
 	}
 }
 

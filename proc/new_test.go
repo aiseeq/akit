@@ -38,6 +38,59 @@ func TestScanStatFieldsAndAllocations(t *testing.T) {
 	}
 }
 
+func TestScanStatNumbers(t *testing.T) {
+	line := func(index int, field string) []byte {
+		head, fields, _ := strings.Cut(string(statFixture()), ") S")
+		words := strings.Fields("S" + fields)
+		words[index] = field
+		return []byte(head + ") " + strings.Join(words, " ") + "\n")
+	}
+	for _, test := range []struct {
+		index int
+		field string
+		err   string
+	}{
+		{11, "18446744073709551615", ""},
+		{11, "0000000000000000000000007", ""},
+		{11, "18446744073709551616", "stat: utime"},
+		{11, "99999999999999999999", "stat: utime"},
+		{11, "-1", "stat: utime"},
+		{11, "1x", "stat: utime"},
+		{13, "-9223372036854775808", ""},
+		{13, "9223372036854775807", ""},
+		{13, "9223372036854775808", "stat: cutime"},
+		{13, "-9223372036854775809", "stat: cutime"},
+		{13, "-", "stat: cutime"},
+		{5, "x", ""}, // tpgid is not read
+		{48, "x", "stat: env_end"},
+	} {
+		text := ""
+		if err := ScanStat(line(test.index, test.field), func(StatRecord) {}); err != nil {
+			text = err.Error()
+		}
+		if text != test.err {
+			t.Errorf("field %d %q: error %q, want %q", test.index, test.field, text, test.err)
+		}
+	}
+	two := []byte("1 (a) S x 1 1 y 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1\n")
+	if err := ScanStat(two, func(StatRecord) {}); err == nil || err.Error() != "stat: ppid" {
+		t.Errorf("the first bad field: %v", err)
+	}
+	if err := ScanStat([]byte("1 (a) S x 1\t1 \n"), func(StatRecord) {}); err == nil || err.Error() != "stat: fields 4, need 20" {
+		t.Errorf("a short line: %v", err)
+	}
+}
+
+func BenchmarkScanStat(b *testing.B) {
+	data := statFixture()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := ScanStat(data, func(StatRecord) {}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestEachKeyedAllocationAndValidation(t *testing.T) {
 	data := []byte("low 1\nhigh -2\n")
 	visit := func([]byte, int64) {}

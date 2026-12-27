@@ -18,7 +18,7 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `modelgrant` answers whether a ticket lets its work run on a model outside that list: `modelgrant.Find(text, model)` takes the text of the call, which names the ticket in one line `Тикет: PROJECT/SLUG` (simple Markdown around it is fine, a quote or a code block is not), and gives the grant (name, id, reference to the user's line) or a `*Refusal` with a `Reason`. `tk model` writes the grants. `ticketref` reads the references `PROJECT/SLUG`, `git/PROJECT/SLUG`, `work/PROJECT/SLUG`, `home/SLUG`, `git/SLUG` and `work/SLUG` from any folder.
 
-`mdfence` tells the code blocks of a Markdown text from its prose: `mdfence.Lines(text)` walks the lines with their numbers and says of each whether it is text, code or a fence, lists taken into account; `mdfence.Parse(line)` reads one fence, for a caller with its own rules of what a block is.
+`mdfence` tells the code blocks of a Markdown text from its prose: `mdfence.Lines(text)` walks the lines with their numbers and says of each whether it is text, code or a fence, lists taken into account; `mdfence.Walker` does the same line by line, for a caller whose next line depends on the last answer; `mdfence.Parse(line)` reads one fence, for a caller with its own rules of what a block is.
 
 `grown` tells whether a file that was read in part has only grown since: keep the `grown.Mark` of what was read (`grown.Of`), ask `mark.Check` before reading on, and get appended, rewritten, another file or unknown.
 

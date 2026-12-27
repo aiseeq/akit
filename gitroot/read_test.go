@@ -3,6 +3,7 @@ package gitroot
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -288,6 +289,41 @@ func TestHeadAsGitTakesIt(t *testing.T) {
 		if err := CheckGitDir(gitDir); !errors.Is(err, ErrNotGitDir) {
 			t.Errorf("%s: CheckGitDir = %v; want ErrNotGitDir", tc.name, err)
 		}
+	}
+}
+
+// Git itself says which contents of HEAD make a repository.
+func TestCheckGitDirAgreesWithGit(t *testing.T) {
+	repo := t.TempDir()
+	runGitTest(t, repo, "init", "-q", "-b", "main")
+	gitDir := filepath.Join(repo, ".git")
+	hash := strings.Repeat("0a1B", 10)
+	taken := 0
+	contents := []string{
+		" ref: refs/heads/main\n", "\nref: refs/heads/main\n", "ref:refs/heads/main", "ref:\trefs/heads/main\n", "ref:\r\n refs/heads/main\n",
+		"ref:\vrefs/heads/main\n", "ref:\u00a0refs/heads/main\n", "ref: refs/heads/main\nmore\n", "ref: refs/\n", "ref: refs", "ref:", "Ref: refs/heads/main\n",
+	}
+	for _, digits := range []string{hash, hash + hash[:24], hash[:39], hash[:39] + "g", hash + "g"} {
+		contents = append(contents, digits, " "+digits, "\t"+digits, digits+"\n", digits+"\nmore\n", digits+" more", digits+"\tmore", digits+"0")
+	}
+	for _, content := range contents {
+		writeHead(t, gitDir, content, "")
+		cmd := exec.Command("git", "rev-parse", "--git-dir")
+		cmd.Dir = gitDir
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+repo, "LC_ALL=C")
+		out, gitErr := cmd.CombinedOutput()
+		if gitErr != nil && !strings.Contains(string(out), "not a git repository") {
+			t.Fatalf("%q: git: %v: %s", content, gitErr, out)
+		}
+		if gitErr == nil {
+			taken++
+		}
+		if err := CheckGitDir(gitDir); (err == nil) != (gitErr == nil) || err != nil && !errors.Is(err, ErrNotGitDir) {
+			t.Errorf("%q: CheckGitDir = %v, git: %v %s", content, err, gitErr, out)
+		}
+	}
+	if taken == 0 || taken == len(contents) {
+		t.Errorf("git takes %d of %d contents", taken, len(contents))
 	}
 }
 

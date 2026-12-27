@@ -2,14 +2,8 @@ package proc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-)
-
-const (
-	statThreadCountIndex = 17
-	statStartCodeIndex   = 23
-	statEnvStartIndex    = 47
-	statEnvEndIndex      = 48
 )
 
 // StatRecord holds fields borrowed from a /proc/<pid>/stat byte slice.
@@ -28,120 +22,121 @@ type StatRecord struct {
 	StartCode, EnvStart, EnvEnd      uint64
 }
 
+const (
+	statFieldsLeast = 20 // through the start time: every kernel has these
+	statFieldsRead  = 49 // through env_end, the last one of StatRecord
+)
+
 // ScanStat parses /proc/<pid>/stat without allocating. It calls visit once
 // with a record whose Comm and Start slices borrow data.
 func ScanStat(data []byte, visit func(StatRecord)) error {
-	comm, values, n, err := splitStatFields(data)
-	if err != nil {
-		return err
+	left := bytes.IndexByte(data, '(')
+	right := bytes.LastIndexByte(data, ')')
+	if left < 0 || right < left || right+2 > len(data) {
+		return errors.New("stat: missing comm")
 	}
-	r, err := parseStatRecord(comm, values, n)
-	if err != nil {
-		return err
+	r := StatRecord{Comm: data[left+1 : right]}
+	rest := data[right+2:]
+	var bad badStatField
+	n, at := 0, 0
+	for ; n < statFieldsRead; n++ {
+		for at < len(rest) && statBlank(rest[at]) {
+			at++
+		}
+		if at == len(rest) {
+			break
+		}
+		begin := at
+		for at < len(rest) && !statBlank(rest[at]) {
+			at++
+		}
+		field := rest[begin:at]
+		switch n {
+		case 0:
+			r.State = field[0]
+		case 1:
+			r.Ppid = int(bad.signed("ppid", field))
+		case 2:
+			r.Pgid = int(bad.signed("pgid", field))
+		case 3:
+			r.Sid = int(bad.signed("sid", field))
+		case 4:
+			r.TTY = bad.signed("tty_nr", field)
+		case 6:
+			r.Flags = bad.unsigned("flags", field)
+		case 7:
+			r.MinFlt = bad.unsigned("minflt", field)
+		case 8:
+			r.CMinFlt = bad.unsigned("cminflt", field)
+		case 9:
+			r.MajFlt = bad.unsigned("majflt", field)
+		case 10:
+			r.CMajFlt = bad.unsigned("cmajflt", field)
+		case 11:
+			r.UTime = bad.unsigned("utime", field)
+		case 12:
+			r.STime = bad.unsigned("stime", field)
+		case 13:
+			r.CUTime = bad.signed("cutime", field)
+		case 14:
+			r.CSTime = bad.signed("cstime", field)
+		case 17:
+			r.Threads = int(bad.signed("num_threads", field))
+		case 19:
+			r.Start = field
+		case 23:
+			r.StartCode = bad.unsigned("startcode", field)
+		case 47:
+			r.EnvStart = bad.unsigned("env_start", field)
+		case 48:
+			r.EnvEnd = bad.unsigned("env_end", field)
+		}
+	}
+	if n < statFieldsLeast {
+		return fmt.Errorf("stat: fields %d, need %d", n, statFieldsLeast)
+	}
+	if bad != "" {
+		return fmt.Errorf("stat: %s", string(bad))
 	}
 	visit(r)
 	return nil
 }
 
-func splitStatFields(data []byte) ([]byte, [49][]byte, int, error) {
-	left := bytes.IndexByte(data, '(')
-	right := bytes.LastIndexByte(data, ')')
-	if left < 0 || right < left || right+2 > len(data) {
-		return nil, [49][]byte{}, 0, fmt.Errorf("stat: missing comm")
-	}
-	fields := data[right+2:]
-	var values [49][]byte
-	n := 0
-	for len(fields) > 0 {
-		for len(fields) > 0 && (fields[0] == ' ' || fields[0] == '\t' || fields[0] == '\n') {
-			fields = fields[1:]
-		}
-		if len(fields) == 0 {
-			break
-		}
-		end := bytes.IndexAny(fields, " \t\n")
-		if end < 0 {
-			end = len(fields)
-		}
-		if n < len(values) {
-			values[n] = fields[:end]
-		}
-		n++
-		fields = fields[end:]
-	}
-	if n < 20 {
-		return nil, [49][]byte{}, 0, fmt.Errorf("stat: fields %d, need 20", n)
-	}
-	return data[left+1 : right], values, n, nil
-}
+func statBlank(c byte) bool { return c <= ' ' && (c == ' ' || c == '\t' || c == '\n') }
 
-func parseStatRecord(comm []byte, values [49][]byte, n int) (StatRecord, error) {
-	fields := statNumberFields{values: values, count: n}
-	var r StatRecord
-	r.Comm = comm
-	r.State = values[0][0]
-	r.Ppid = int(fields.signed(1, "ppid"))
-	r.Pgid = int(fields.signed(2, "pgid"))
-	r.Sid = int(fields.signed(3, "sid"))
-	r.TTY = fields.signed(4, "tty_nr")
-	r.Flags = fields.unsigned(6, "flags")
-	r.MinFlt = fields.unsigned(7, "minflt")
-	r.CMinFlt = fields.unsigned(8, "cminflt")
-	r.MajFlt = fields.unsigned(9, "majflt")
-	r.CMajFlt = fields.unsigned(10, "cmajflt")
-	r.UTime = fields.unsigned(11, "utime")
-	r.STime = fields.unsigned(12, "stime")
-	r.CUTime = fields.signed(13, "cutime")
-	r.CSTime = fields.signed(14, "cstime")
-	r.Threads = int(fields.signed(statThreadCountIndex, "num_threads"))
-	r.Start = values[19]
-	r.StartCode = fields.unsigned(statStartCodeIndex, "startcode")
-	r.EnvStart = fields.unsigned(statEnvStartIndex, "env_start")
-	r.EnvEnd = fields.unsigned(statEnvEndIndex, "env_end")
-	if fields.err != nil {
-		return StatRecord{}, fields.err
-	}
-	return r, nil
-}
+// badStatField is the name of the first field that is not its number.
+type badStatField string
 
-type statNumberFields struct {
-	values [49][]byte
-	count  int
-	err    error
-}
-
-func (p *statNumberFields) signed(index int, name string) int64 {
-	if index >= p.count {
-		return 0
-	}
-	n, ok := signed64(p.values[index])
-	if !ok && p.err == nil {
-		p.err = fmt.Errorf("stat: %s", name)
+func (b *badStatField) signed(name string, field []byte) int64 {
+	n, ok := signed64(field)
+	if !ok && *b == "" {
+		*b = badStatField(name)
 	}
 	return n
 }
 
-func (p *statNumberFields) unsigned(index int, name string) uint64 {
-	if index >= p.count {
-		return 0
-	}
-	n, ok := unsigned64(p.values[index])
-	if !ok && p.err == nil {
-		p.err = fmt.Errorf("stat: %s", name)
+func (b *badStatField) unsigned(name string, field []byte) uint64 {
+	n, ok := unsigned64(field)
+	if !ok && *b == "" {
+		*b = badStatField(name)
 	}
 	return n
 }
+
+// sureDigits is how many digits always fit into uint64: the check for more divides, which is slow.
+const sureDigits = 19
 
 func unsigned64(b []byte) (uint64, bool) {
 	if len(b) == 0 {
 		return 0, false
 	}
 	var n uint64
-	for _, c := range b {
-		if c < '0' || c > '9' || n > (^uint64(0)-uint64(c-'0'))/10 {
+	for i, c := range b {
+		digit := uint64(c - '0')
+		if digit > 9 || i >= sureDigits && n > (^uint64(0)-digit)/10 {
 			return 0, false
 		}
-		n = n*10 + uint64(c-'0')
+		n = n*10 + digit
 	}
 	return n, true
 }

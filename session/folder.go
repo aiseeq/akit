@@ -170,3 +170,41 @@ func isID(s string) bool {
 	}
 	return true
 }
+
+// projectRoots are the folders of the home whose parts are named for projects: the part of the path below root that is
+// the name, and the space the project lives in, when root is one.
+var projectRoots = []struct {
+	root  string
+	part  int
+	space string
+}{
+	{"git", 0, "git"},
+	{"work", 0, "work"},
+	{".cache/worktrees", 0, ""},
+	{"agent-data/ticket", 0, ""},
+	{"agent-data/month", 0, ""},
+	{".claude/data", 0, ""},
+	{"run", 1, ""}, // a copy of the tree for one run on another machine
+}
+
+// ProjectInPath is the project a path below home names, by its text alone: the disk is not read, so the path may be of
+// another machine. space is "git" or "work" for a path in that folder and empty for the others: worktrees, run copies
+// and the folders of data by project. Both are empty when the path names no project.
+func ProjectInPath(home, path string) (name, space string) {
+	for _, r := range projectRoots {
+		rel, ok := strings.CutPrefix(filepath.Clean(path), filepath.Join(home, r.root)+"/")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rel, "/")
+		if len(parts) <= r.part {
+			return "", ""
+		}
+		// a run copy of a worker keeps its tree in run/worker-<name>.<hash>/tree and the files beside it in x/<n>
+		if name = parts[r.part]; r.root == "run" && strings.HasPrefix(parts[0], "worker-") && (name == "tree" || name == "x") {
+			return "", ""
+		}
+		return name, r.space
+	}
+	return "", ""
+}

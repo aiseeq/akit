@@ -197,17 +197,18 @@ func HeadRef(gitDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read HEAD: %w", err)
 	}
-	line := strings.TrimSpace(string(head))
+	line := string(head)
 	if ref, ok := strings.CutPrefix(line, "ref:"); ok {
-		if ref = strings.TrimSpace(ref); strings.HasPrefix(ref, "refs/") {
+		if ref = strings.Trim(ref, " \t\r\n"); strings.HasPrefix(ref, "refs/") {
 			return ref, nil
 		}
 		return "", fmt.Errorf("%w: invalid HEAD", ErrNotGitDir)
 	}
-	if len(line) != 40 && len(line) != 64 {
+	// Git reads the hash and nothing after it; a hash of 64 digits begins with 40 as well.
+	if len(line) < 40 {
 		return "", fmt.Errorf("%w: invalid HEAD", ErrNotGitDir)
 	}
-	if _, err := hex.DecodeString(line); err != nil {
+	if _, err := hex.DecodeString(line[:40]); err != nil {
 		return "", fmt.Errorf("%w: invalid detached HEAD: %w", ErrNotGitDir, err)
 	}
 	return "", nil

@@ -8,6 +8,8 @@
 //		}
 //	}
 //
+// Walker gives the same line by line, for a caller whose next line depends on the answer to the last one.
+//
 // Parse reads one line, for a caller with its own rules of what a block is.
 //
 // The simplifications:
@@ -74,11 +76,9 @@ type Line struct {
 // Lines gives the lines of text, as strings.Split cuts them, with their numbers from 1.
 func Lines(text string) iter.Seq2[int, Line] {
 	return func(yield func(int, Line) bool) {
-		var w walk
-		number := 0
+		var w Walker
 		for raw := range strings.SplitSeq(text, "\n") {
-			number++
-			if !yield(number, w.next(raw, number)) {
+			if line := w.Next(raw); !yield(w.number, line) {
 				return
 			}
 		}
@@ -88,14 +88,17 @@ func Lines(text string) iter.Seq2[int, Line] {
 // codeIndent is how much deeper than the text around it a line has to stand to be code.
 const codeIndent = 4
 
-// walk is what the lines above leave open.
-type walk struct {
-	items []int // the columns where the text of the open list items begins, the outer first
-	block int   // the line of the fence that opened the block, 0 outside one
-	fence Fence
+// Walker walks a text whose lines come one at a time. The zero value stands before the first line.
+type Walker struct {
+	number int   // of the last line; what follows is what the lines up to it leave open
+	items  []int // the columns where the text of the open list items begins, the outer first
+	block  int   // the line of the fence that opened the block, 0 outside one
+	fence  Fence
 }
 
-func (w *walk) next(raw string, number int) Line {
+// Next is the line after those given before; raw has no end of line.
+func (w *Walker) Next(raw string) Line {
+	w.number++
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		if w.block > 0 {
@@ -131,8 +134,8 @@ func (w *walk) next(raw string, number int) Line {
 	if deepInItem {
 		line.Kind = CodeLine
 	} else if fence, ok := Parse(content); ok {
-		w.fence, w.block = fence, number
-		line.Kind, line.Block = FenceLine, number
+		w.fence, w.block = fence, w.number
+		line.Kind, line.Block = FenceLine, w.number
 	}
 	return line
 }
