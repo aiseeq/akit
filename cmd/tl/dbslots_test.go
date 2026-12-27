@@ -50,13 +50,13 @@ func TestMain(m *testing.M) {
 		err = errors.Join(os.Setenv(shared, dir), os.Setenv("HOME", dir), os.Unsetenv("XDG_STATE_HOME"))
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
+		fmt.Fprintln(os.Stderr, "set the tests up:", err)
 		os.Exit(1)
 	}
 	dbProcRoot = dir
 	code := m.Run()
 	if err := os.RemoveAll(dir); err != nil {
-		fmt.Fprintln(os.Stderr, "idle load average for tests:", err)
+		fmt.Fprintln(os.Stderr, "set the tests up:", err)
 	}
 	os.Exit(code)
 }

@@ -23,13 +23,13 @@ func Unwrap(argv []string) (start int, via []string) {
 			break
 		}
 		next, ok := wrappedIndex(name, args)
+		if name == "sudo" {
+			if i, found := sudoValueDashDash(args); found && !sudoRunsNothing(args[:i]) {
+				next, ok = i, true
+			}
+		}
 		if !ok {
 			break
-		}
-		if name == "sudo" {
-			if i, ok := sudoValueDashDash(args); ok {
-				next = i
-			}
 		}
 		via = append(via, name)
 		start += 1 + next
