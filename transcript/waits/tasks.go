@@ -104,6 +104,7 @@ func (s *Tasks) FeedLine(line []byte) error {
 	if s.Version != 1 || s.Calls == nil || s.Items == nil || s.Closed == nil {
 		return errors.New("uninitialized tasks tracker")
 	}
+	line = cutBlobs(line)
 	if !bytes.Contains(line, []byte(`"tool_use"`)) && !bytes.Contains(line, []byte(`"tool_result"`)) && !bytes.Contains(line, []byte("task-notification")) {
 		return nil
 	}
@@ -148,6 +149,53 @@ func (s *Tasks) FeedLine(line []byte) error {
 		return fmt.Errorf("decode task blocks: %w", err)
 	}
 	return s.consumeTaskBlocks(rec.Type, rec.Timestamp, rec.Result, blocks)
+}
+
+const (
+	blobMin  = 4096 // a string value of base64 at least this long is a picture or a file
+	blobKept = 64   // more than shortTaskDescription shows
+)
+
+// cutBlobs returns the JSON record with every long string value of base64 alone cut to its beginning. The
+// pictures are nearly all of a big transcript, and decoding goes over each of them several times. Nothing the
+// tracker takes is lost: a notice has "<" in it, an answer of a tool has spaces, a description keeps its beginning.
+func cutBlobs(line []byte) []byte {
+	if len(line) < blobMin {
+		return line
+	}
+	var out []byte
+	copied := 0
+	for i := bytes.IndexByte(line, '"'); i >= 0; {
+		size := bytes.IndexByte(line[i+1:], '"')
+		if size < 0 {
+			break
+		}
+		if size >= blobMin && (i == 0 || line[i-1] != '\\') && onlyBase64(line[i+1:i+1+size]) {
+			out = append(out, line[copied:i+1+blobKept]...)
+			copied = i + 1 + size
+		}
+		i += 1 + size
+	}
+	if copied == 0 {
+		return line
+	}
+	return append(out, line[copied:]...)
+}
+
+var base64Digit = func() (digit [256]bool) {
+	for _, c := range []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") {
+		digit[c] = true
+	}
+	return digit
+}()
+
+func onlyBase64(text []byte) bool {
+	for _, c := range text {
+		if !base64Digit[c] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Tasks) consumeTaskBlocks(recordType string, at time.Time, result json.RawMessage, blocks []taskBlock) error {
