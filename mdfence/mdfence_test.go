@@ -85,7 +85,11 @@ func TestLines(t *testing.T) {
 		var kinds strings.Builder
 		var raw []string
 		last := 0
+		var w Walker
 		for number, line := range Lines(test.text) {
+			if got := w.Next(line.Raw); got != line {
+				t.Errorf("%s: Walker gives %+v for line %d, want %+v", name, got, number, line)
+			}
 			raw = append(raw, line.Raw)
 			if number != len(raw) {
 				t.Errorf("%s: line %d has number %d", name, len(raw), number)
