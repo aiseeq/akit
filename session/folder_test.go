@@ -119,3 +119,44 @@ func TestScratchpads(t *testing.T) {
 		t.Error("no error without the projects folder")
 	}
 }
+
+func TestProjectInPath(t *testing.T) {
+	const home = "/fake/home"
+	for _, tc := range []struct {
+		path, name, space string
+	}{
+		{home + "/git/alpha", "alpha", "git"},
+		{home + "/git/alpha/sub", "alpha", "git"},
+		{home + "/work/beta", "beta", "work"},
+		{home + "/work/beta/sub", "beta", "work"},
+		{home + "/.cache/worktrees/gamma", "gamma", ""},
+		{home + "/.cache/worktrees/gamma/sub", "gamma", ""},
+		{home + "/agent-data/ticket/lead", "lead", ""},
+		{home + "/agent-data/ticket/lead/sub", "lead", ""},
+		{home + "/agent-data/month/delta", "delta", ""},
+		{home + "/agent-data/month/delta/sub", "delta", ""},
+		{home + "/.claude/data/epsilon", "epsilon", ""},
+		{home + "/.claude/data/epsilon/sub", "epsilon", ""},
+		{home + "/run/123/zeta", "zeta", ""},
+		{home + "/run/123/zeta/sub", "zeta", ""},
+		{home + "/run/worker-a.0123/tree/sub", "", ""},
+		{home + "/run/worker-a.0123/x/0", "", ""},
+		{home + "/run/worker-move-0123abcd/game", "game", ""},
+		{home + "/git", "", ""},
+		{home + "/work", "", ""},
+		{home + "/.cache/worktrees", "", ""},
+		{home + "/agent-data/ticket", "", ""},
+		{home + "/agent-data/month", "", ""},
+		{home + "/.claude/data", "", ""},
+		{home + "/run", "", ""},
+		{home + "/run/123", "", ""},
+		{home + "/git-old/x", "", ""},
+		{"/other/git/alpha", "", ""},
+		{"relative/git/alpha", "", ""},
+		{home + "/work/../git/theta", "theta", "git"},
+	} {
+		if gotName, gotSpace := ProjectInPath(home, tc.path); gotName != tc.name || gotSpace != tc.space {
+			t.Errorf("ProjectInPath(%q) = (%q, %q), want (%q, %q)", tc.path, gotName, gotSpace, tc.name, tc.space)
+		}
+	}
+}
