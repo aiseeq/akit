@@ -295,7 +295,7 @@ func TestUnwrapParallelOptions(t *testing.T) {
 	check("echo", "--max-replace-args=2")
 	// The value may be left out; the answers are those of parallel --dry-run.
 	for options := range strings.SplitSeq("-i {}|-i -k|-i{}|-ki {}|-i -|--replace {}|--replace --|--replace={}|-e X|--eof X|"+
-		"-l|-l 2|-l2|-l 1.5|-l +2|-l -1|-l2k|-kl 2|--max-lines|--max-lines 2|--max-lines=2|-j 4 -l", "|") {
+		"-l|-l 2|-l2|-l 1.5|-l +2|-l -1|-l2k|-kl 2|-lj 4|-lN 2|-l2j 4|-li {}|-lkj4|--max-lines|--max-lines 2|--max-lines=2|-j 4 -l", "|") {
 		check("echo", options)
 	}
 	check("{}", "-i") // echo is the string to replace

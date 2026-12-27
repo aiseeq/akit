@@ -10028,10 +10028,15 @@ func parallelOptionalOption(args []string, i int) (next int, ok bool) {
 				return i, false
 			}
 		}
+		letter = arg[at]
+		if rest := strings.TrimLeft(arg[at+1:], "+-.0123456789"); letter == 'l' && rest != "" {
+			// The letters after the number are options: -l2k, -lj 4.
+			after, unknown := wrapperOptionStep("parallel", append([]string{"-" + rest}, args[i+1:]...), 0)
+			return i + after, !unknown
+		}
 		if at < len(arg)-1 {
 			return i + 1, true
 		}
-		letter = arg[at]
 	}
 	if i+1 == len(args) {
 		return i + 1, true
