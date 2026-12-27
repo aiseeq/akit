@@ -16,6 +16,10 @@ var ErrDanglingGitfile = errors.New("worktree git directory does not exist")
 // metadata is another error.
 var ErrNotRepository = errors.New("not inside a git repository")
 
+// ErrNotGitDir means that a path is no Git directory: none is there, or its HEAD names neither a ref nor a commit. A
+// failure to read it is another error.
+var ErrNotGitDir = errors.New("not a git directory")
+
 // DanglingGitfileError reports the worktree root and unresolved path from its .git file.
 type DanglingGitfileError struct {
 	Root string
@@ -43,7 +47,6 @@ type Repository struct {
 // Read differs from Git in these cases:
 //   - a .git directory with files but no HEAD is an error, while Git looks further up;
 //   - Root is where .git was found, even if core.worktree names another working tree;
-//   - a HEAD without the blank, "ref:refs/...", is an error, while Git takes it;
 //   - inside a bare repository or a .git directory there is no .git to find: the
 //     answer is that of the directories above, ErrNotRepository without one.
 func Read(target string) (Repository, error) {
@@ -151,27 +154,62 @@ func repositoryAt(root, marker string, isDir bool) (Repository, error) {
 // CheckGitDir reports why path cannot be a Git directory: one with a HEAD that names a ref or a commit.
 func CheckGitDir(path string) error {
 	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrNotGitDir, err)
+	}
 	if err != nil {
 		return fmt.Errorf("stat: %w", err)
 	}
 	if !info.IsDir() {
-		return errors.New("not a directory")
+		return fmt.Errorf("%w: not a directory", ErrNotGitDir)
 	}
-	head, err := os.ReadFile(filepath.Join(path, "HEAD"))
+	_, err = HeadRef(path)
+	return err
+}
+
+// HeadRef returns the ref that HEAD of the Git directory names, such as refs/heads/main, empty when HEAD is detached.
+// It takes what Git takes: a line "ref:" with any blanks after it, or a symbolic link to refs/..., whose file is
+// missing when the ref is packed. With the reftable format HEAD names the stub refs/heads/.invalid.
+func HeadRef(gitDir string) (string, error) {
+	path := filepath.Join(gitDir, "HEAD")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: %w", ErrNotGitDir, err)
+	}
 	if err != nil {
-		return fmt.Errorf("read HEAD: %w", err)
+		return "", fmt.Errorf("inspect HEAD: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", fmt.Errorf("read HEAD: %w", err)
+		}
+		if !strings.HasPrefix(target, "refs/") {
+			return "", fmt.Errorf("%w: HEAD is a link to %s", ErrNotGitDir, target)
+		}
+		return target, nil
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: HEAD is not a file", ErrNotGitDir)
+	}
+	head, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read HEAD: %w", err)
 	}
 	line := strings.TrimSpace(string(head))
-	if strings.HasPrefix(line, "ref: refs/") {
-		return nil
+	if ref, ok := strings.CutPrefix(line, "ref:"); ok {
+		if ref = strings.TrimSpace(ref); strings.HasPrefix(ref, "refs/") {
+			return ref, nil
+		}
+		return "", fmt.Errorf("%w: invalid HEAD", ErrNotGitDir)
 	}
 	if len(line) != 40 && len(line) != 64 {
-		return errors.New("invalid HEAD")
+		return "", fmt.Errorf("%w: invalid HEAD", ErrNotGitDir)
 	}
 	if _, err := hex.DecodeString(line); err != nil {
-		return fmt.Errorf("invalid detached HEAD: %w", err)
+		return "", fmt.Errorf("%w: invalid detached HEAD: %w", ErrNotGitDir, err)
 	}
-	return nil
+	return "", nil
 }
 
 // checkCommonDir is CheckGitDir for the directory worktrees share: it also holds the objects and the refs.

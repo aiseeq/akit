@@ -104,11 +104,11 @@ func (r Rush) covers(dir string, branchOf func(repository) (string, error)) (boo
 
 // headBranch is the current branch of a work tree, empty with a detached HEAD.
 func headBranch(repo repository) (string, error) {
-	head, err := os.ReadFile(filepath.Join(repo.gitDir, "HEAD"))
+	ref, err := gitroot.HeadRef(repo.gitDir)
 	if err != nil {
-		return "", fmt.Errorf("read HEAD: %w", err)
+		return "", fmt.Errorf("branch of %s: %w", repo.tree, err)
 	}
-	branch, ok := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
 	if !ok {
 		return "", nil
 	}

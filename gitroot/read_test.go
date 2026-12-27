@@ -180,16 +180,6 @@ func TestReadDiffersFromGit(t *testing.T) {
 		t.Errorf("core.worktree: Read = %+v, %v; want the root %s", got, err, repo)
 	}
 
-	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref:refs/heads/main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := runGitTest(t, repo, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
-		t.Errorf("HEAD without the blank: git says %s", got)
-	}
-	if _, err := Read(repo); err == nil || errors.Is(err, ErrNotRepository) {
-		t.Errorf("HEAD without the blank: Read = %v; want an error of the metadata", err)
-	}
-
 	bare := filepath.Join(base, "bare")
 	runGitTest(t, base, "init", "-q", "--bare", bare)
 	if got := runGitTest(t, bare, "rev-parse", "--absolute-git-dir"); got != bare {
@@ -232,5 +222,89 @@ func TestReadNamesTheMissingDirectory(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "resolve directory "+missing+": ") {
 		t.Errorf("error %q does not name the directory", err)
+	}
+}
+
+// writeHead replaces HEAD of the Git directory with a file or, with a target, with a symbolic link.
+func writeHead(t *testing.T, gitDir, content, target string) {
+	t.Helper()
+	head := filepath.Join(gitDir, "HEAD")
+	if err := os.Remove(head); err != nil {
+		t.Fatal(err)
+	}
+	err := os.WriteFile(head, []byte(content), 0o644)
+	if target != "" {
+		err = errors.Join(os.Remove(head), os.Symlink(target, head))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeadAsGitTakesIt(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repo, "init", "-q", "-b", "main")
+	runGitTest(t, repo, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "one")
+	runGitTest(t, repo, "pack-refs", "--all")
+	gitDir := filepath.Join(repo, ".git")
+	want, err := Read(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := runGitTest(t, repo, "rev-parse", "HEAD")
+	for _, tc := range []struct{ name, content, target, ref string }{
+		{"as written by git", "ref: refs/heads/main\n", "", "refs/heads/main"},
+		{"no blank", "ref:refs/heads/main\n", "", "refs/heads/main"},
+		{"blanks", "ref: \t  refs/heads/main\n", "", "refs/heads/main"},
+		{"link to a packed ref", "", "refs/heads/main", "refs/heads/main"},
+		{"detached", commit + "\n", "", ""},
+	} {
+		writeHead(t, gitDir, tc.content, tc.target)
+		if got := runGitTest(t, repo, "rev-parse", "HEAD"); got != commit {
+			t.Errorf("%s: git reads commit %s, want %s", tc.name, got, commit)
+		}
+		if ref, err := HeadRef(gitDir); err != nil || ref != tc.ref {
+			t.Errorf("%s: HeadRef = %q, %v; want %q", tc.name, ref, err, tc.ref)
+		}
+		if err := CheckGitDir(gitDir); err != nil {
+			t.Errorf("%s: CheckGitDir = %v", tc.name, err)
+		}
+		if got, err := Read(repo); err != nil || got != want {
+			t.Errorf("%s: Read = %+v, %v; want %+v", tc.name, got, err, want)
+		}
+	}
+	for _, tc := range []struct{ name, content, target string }{
+		{"text", "garbage\n", ""},
+		{"ref outside refs", "ref: heads/main\n", ""},
+		{"empty", "", ""},
+		{"not hex", strings.Repeat("z", 40), ""},
+		{"link outside refs", "", "config"},
+		{"dangling link", "", "nothing"},
+	} {
+		writeHead(t, gitDir, tc.content, tc.target)
+		if err := CheckGitDir(gitDir); !errors.Is(err, ErrNotGitDir) {
+			t.Errorf("%s: CheckGitDir = %v; want ErrNotGitDir", tc.name, err)
+		}
+	}
+}
+
+func TestUnreadableHeadIsNotAForeignFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	dir := t.TempDir()
+	for _, path := range []string{dir, filepath.Join(dir, "missing")} {
+		if err := CheckGitDir(path); !errors.Is(err, ErrNotGitDir) {
+			t.Errorf("%s: CheckGitDir = %v; want ErrNotGitDir", path, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckGitDir(dir); !errors.Is(err, os.ErrPermission) || errors.Is(err, ErrNotGitDir) {
+		t.Errorf("no right to read HEAD: CheckGitDir = %v", err)
 	}
 }

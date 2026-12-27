@@ -730,3 +730,27 @@ func TestRushBranchOfReftableIsAnError(t *testing.T) {
 		t.Fatalf("covers the named branch = %v, %v", covered, err)
 	}
 }
+
+// HEAD may have no blank after "ref:" or be a symbolic link to a ref that is packed: git takes both.
+func TestRushBranchOfUncommonHead(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "repo")
+	initRepo(t, project)
+	commitRepo(t, project)
+	git(t, project, "checkout", "-q", "-b", "hotfix/x")
+	git(t, project, "pack-refs", "--all")
+	head := filepath.Join(project, ".git", "HEAD")
+	for name, write := range map[string]func() error{
+		"no blank": func() error { return os.WriteFile(head, []byte("ref:refs/heads/hotfix/x\n"), 0o644) },
+		"link":     func() error { return os.Symlink("refs/heads/hotfix/x", head) },
+	} {
+		if err := errors.Join(os.Remove(head), write()); err != nil {
+			t.Fatal(err)
+		}
+		for pattern, want := range map[string]bool{"hotfix/*": true, "main": false} {
+			rush := Rush{Project: mustCommonDir(t, project), Branches: []string{pattern}}
+			if covered, err := rush.Covers(project); err != nil || covered != want {
+				t.Errorf("%s, branches %s: covers = %v, %v; want %v", name, pattern, covered, err, want)
+			}
+		}
+	}
+}

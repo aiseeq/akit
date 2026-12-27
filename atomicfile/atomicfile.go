@@ -58,7 +58,11 @@ func buffered(fill func(io.Writer) error) func(io.Writer) error {
 
 func write(path string, perm fs.FileMode, sync bool, fill func(io.Writer) error) error {
 	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp-"
-	if sweepDue(dir) {
+	folder, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if sweepDue(folder.Size()) {
 		if err := sweep(dir, prefix); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
@@ -93,14 +97,8 @@ const (
 	sweptShare  = 512
 )
 
-// sweepDue tells whether this write looks for abandoned files. A folder it cannot see is left to the write itself.
-func sweepDue(dir string) bool {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return false
-	}
-	return info.Size() <= alwaysSwept || rand.Int64N(info.Size()) < sweptShare
-}
+// sweepDue tells whether this write into a folder of so many bytes looks for abandoned files.
+func sweepDue(size int64) bool { return size <= alwaysSwept || rand.Int64N(size) < sweptShare }
 
 // sweep removes the temporary files that killed writers of the same path left. What it may not see or remove stays:
 // that is no reason to refuse the write.
