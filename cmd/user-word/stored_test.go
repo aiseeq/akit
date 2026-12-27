@@ -254,6 +254,29 @@ func TestStoredUnorderedBrief(t *testing.T) {
 	mustHave(t, "контекст", out, "Удалить ветку?")
 }
 
+// tlfeed --cut-images заменил в базе картинку инструмента короткой и добил строку пробелами: ответы те же.
+func TestStoredCutImages(t *testing.T) {
+	e := testEnv(t)
+	image := func(data string) string {
+		return `{"type":"user","timestamp":"2026-10-31T09:59:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[` +
+			`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}}]}]}}`
+	}
+	was, cut := image("iVBORw0KGgo"+strings.Repeat("A", 9000)), image("iVBORw0KGgo=")
+	p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T09:00:00Z", "начни"), agent("2026-10-31T09:58:00Z", "Удалить старую копию?"), was,
+		human("2026-10-31T10:00:00Z", "оставь кэш сборки"))
+	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»).\n")
+	inBase := func(c *fakeCorpus) {
+		c.raw[[2]uint64{c.ids[p], 3}] = cut + strings.Repeat(" ", len(was)-len(cut))
+	}
+	for _, args := range [][]string{{"--search", "кэш"}, {p, "кэш"}, {"--brief", b, "--until", untilNoon}} {
+		out := noFileRead(t, e, inBase, []string{p}, args...)
+		mustHave(t, "реплика", out, "оставь кэш сборки")
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // events отстают от raw: недостающее даёт raw.
 func TestStoredEventsBehindRaw(t *testing.T) {
 	for _, evLines := range []int{0, 1, 3} {

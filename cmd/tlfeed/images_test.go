@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,11 +80,179 @@ func TestPurgeEndsImageCut(t *testing.T) {
 	}
 }
 
+// cutServer answers an imageCutter: two transcripts, too big for one look, and a line to cut in the second.
+type cutServer struct {
+	mu   sync.Mutex
+	asks []string
+	fail func(q string) bool
+}
+
+func (c *cutServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	q := r.URL.Query().Get("query")
+	if q == "" {
+		q = string(body)
+	} else {
+		q += "\n" + string(body)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asks = append(c.asks, q)
+	switch {
+	case c.fail != nil && c.fail(q):
+		http.Error(w, "Code: 241. DB::Exception: memory limit exceeded", http.StatusInternalServerError)
+	case strings.HasPrefix(q, "SELECT file_id, path"):
+		fmt.Fprintf(w, "1\t/gone/1\t%d\n2\t/gone/2\t%[1]d\n", cutLookBytes)
+	case strings.HasPrefix(q, "SELECT file_id, line") && strings.Contains(q, "IN (2)"):
+		fmt.Fprint(w, "2\t7\t9000\t100\n")
+	case strings.HasPrefix(q, "SELECT f.file_id"):
+		fmt.Fprintf(w, "2\t/gone/2\t%d\t%d\n", cutLookBytes, cutLeast)
+	}
+}
+
+// count tells how many statements began with start since the last call.
+func (c *cutServer) count(starts ...string) []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]int, len(starts))
+	for _, q := range c.asks {
+		for i, start := range starts {
+			if strings.HasPrefix(q, start) {
+				out[i]++
+			}
+		}
+	}
+	c.asks = nil
+	return out
+}
+
+func newCutter(t *testing.T) (*cutServer, *imageCutter, *strings.Builder) {
+	t.Helper()
+	f := &cutServer{}
+	ts := httptest.NewServer(f)
+	t.Cleanup(ts.Close)
+	srv, err := newServer(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &strings.Builder{}
+	return f, &imageCutter{srv: srv, db: "tq", home: t.TempDir(), after: time.Hour, logf: func(format string, args ...any) { fmt.Fprintf(log, format+"\n", args...) }}, log
+}
+
+// One run a night, from two to six; one that failed is tried again in an hour.
+func TestImageCutNights(t *testing.T) {
+	f, c, log := newCutter(t)
+	night := time.Date(2026, 12, 30, 0, 0, 0, 0, time.Local)
+	for _, step := range []struct {
+		at    time.Duration
+		fails bool
+		runs  int
+	}{
+		{at: 1*time.Hour + 59*time.Minute},
+		{at: 2 * time.Hour, runs: 1},
+		{at: 2*time.Hour + 10*time.Minute},
+		{at: 5*time.Hour + 59*time.Minute},
+		{at: 26 * time.Hour, runs: 1, fails: true},
+		{at: 26*time.Hour + 50*time.Minute},
+		{at: 27 * time.Hour, runs: 1},
+		{at: 28 * time.Hour},
+		{at: 54 * time.Hour},
+		{at: 77 * time.Hour, runs: 1},
+	} {
+		f.fail = func(string) bool { return step.fails }
+		c.now = func() time.Time { return night.Add(step.at) }
+		c.tick(t.Context())
+		if got := f.count("SELECT f.file_id")[0]; got != step.runs {
+			t.Errorf("at %s: %d runs, want %d", step.at, got, step.runs)
+		}
+	}
+	if got := log.String(); strings.Count(got, "memory limit exceeded") != 2 || strings.Count(got, "cut images: 1 transcripts") != 3 {
+		t.Errorf("the log:\n%s", got)
+	}
+}
+
+// A look the server has no memory for does not keep the others, nor the cut, for another night; and a mutation it cannot
+// do is ended.
+func TestImageCutFailures(t *testing.T) {
+	starts := []string{"SELECT file_id, line", "INSERT INTO tq.image_cuts (", "ALTER TABLE tq.raw UPDATE", "INSERT INTO tq.image_cuts SELECT", "KILL MUTATION"}
+	for name, test := range map[string]struct {
+		fail string
+		want []int
+		says string
+	}{
+		"none":     {"nothing", []int{2, 2, 1, 1, 0}, ""},
+		"a look":   {"raw WHERE file_id IN (1)", []int{2, 1, 1, 1, 0}, "look for them: 1 of 2 failed, the first: "},
+		"the cut":  {"ALTER TABLE", []int{2, 2, 1, 0, 1}, "memory limit exceeded"},
+		"the list": {"SELECT file_id, path", []int{0, 0, 1, 1, 0}, "look for them: "},
+	} {
+		f, c, _ := newCutter(t)
+		c.now = time.Now
+		f.fail = func(q string) bool { return strings.Contains(q, test.fail) }
+		err := c.run(t.Context())
+		if (err == nil) != (test.says == "") || err != nil && !strings.Contains(err.Error(), test.says) {
+			t.Errorf("%s: error %v, want %q", name, err, test.says)
+		}
+		if got := f.count(starts...); !slices.Equal(got, test.want) {
+			t.Errorf("%s: %v statements, want %v of %q", name, got, test.want, starts)
+		}
+	}
+}
+
+// The loader starts it beside its passes and ends it when it stops.
+func TestFollowCutsImages(t *testing.T) {
+	h := newHarness(t)
+	f := &cutServer{}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("query"), "image_cuts") {
+			f.ServeHTTP(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "image_cuts") {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			f.ServeHTTP(w, r)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.fake.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	srv, err := newServer(front.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, after := range []time.Duration{0, time.Hour} {
+		h.fake.set(func(f *fakeCH) { f.allowUnknown = true }) // the look into raw
+		stop := make(chan struct{})
+		l := newLoader(config{home: h.home, db: "tq", tick: time.Millisecond, idle: time.Hour, sweep: time.Hour, rescan: time.Hour, batch: 32 << 20, cutImages: after},
+			srv, stop, &lockedLog{}, newStatus(""))
+		l.dirs.w = noWatch{}
+		l.now = func() time.Time { return time.Date(2026, 12, 30, 3, 0, 0, 0, time.Local) }
+		done := make(chan error, 1)
+		go func() { done <- l.follow() }()
+		if after > 0 {
+			waitFor(t, "a cut", func() bool { return f.count("SELECT f.file_id")[0] > 0 })
+		}
+		close(stop)
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, errStopped) {
+				t.Fatal(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the loader does not stop")
+		}
+		if got := f.count("SELECT")[0]; after == 0 && got > 0 {
+			t.Errorf("%d statements without --cut-images", got)
+		}
+	}
+}
+
 // Against a live server: which images are cut, when, and that a transcript is as good after it.
 func TestLiveImageCut(t *testing.T) {
 	srv, db := liveServer(t)
-	defer func(least int64) { cutLeast = least }(cutLeast)
-	cutLeast = 1
+	defer func(least int64, files int) { cutLeast, cutLookFiles = least, files }(cutLeast, cutLookFiles)
+	cutLeast, cutLookFiles = 1, 1
 	h := &harness{t: t, home: t.TempDir()}
 	now := time.Now().UTC().Truncate(time.Second)
 	stamp := now.Add(-20 * 24 * time.Hour).Format(time.RFC3339)
@@ -98,13 +271,17 @@ func TestLiveImageCut(t *testing.T) {
 		line("user", 3, `{"role":"user","content":[{"type":"text","text":"look"},`+source("png", png)+`]}}`),
 		line("user", 4, `{"role":"user","content":[`+source("png", png)+`,{"type":"tool_result","tool_use_id":"t2","content":[`+source("png", png)+`]}]}}`),
 		line("assistant", 5, `{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"`+strings.Repeat("iVBORw0KGgo", 200)+`"}]}}`),
-		line("user", 6, result(source("png", png))+`}`), // the last one: the loader knows the file by it
+		line("user", 6, `{"role":"user","content":"look"},"file":{"base64":"`+png+`"}}`),
+		line("user", 7, result(source("png", png))+`}`),
+		line("user", 8, `{"role":"user","content":"ok"}}`), // so short that the loader knows the file by the line before too
 	}
 	cutLines := []int{0, 1}
 	codex := []string{
 		`{"timestamp":"` + stamp + `","type":"session_meta","payload":{"id":"01a172ac-0000-7000-8000-000000000001","cwd":"/x"}}`,
 		`{"timestamp":"` + stamp + `","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_image","image_url":"data:image/png;base64,` + png + `"}]}}`,
-		`{"timestamp":"` + stamp + `","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"the end"}]}}`,
+		`{"timestamp":"` + stamp + `","ordinal":9,"type":"compacted","payload":{"replacement_history":[{"type":"input_image","image_url":"data:image/jpeg;base64,` + jpeg + `"}]}}`,
+		`{"timestamp":"` + stamp + `","type":"other","kept":["` + png + `"]}`,
+		`{"timestamp":"` + stamp + `","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"the end` + strings.Repeat(".", transcriptdb.TailBytes) + `"}]}}`,
 	}
 	path := claudePath(h.home)
 	name := filepath.Join("sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-00000000000")
@@ -198,7 +375,7 @@ func TestLiveImageCut(t *testing.T) {
 		}
 	}
 	check(path, lines, cutLines...)
-	check(rollout, codex, 1)
+	check(rollout, codex, 1, 2)
 	check(external, codex)
 	if got := run(); got != "2" {
 		t.Fatalf("%s cuts after a run with nothing new", got)
@@ -218,24 +395,67 @@ func TestLiveImageCut(t *testing.T) {
 		t.Fatalf("files, lines and events %s, then %s", before, after)
 	}
 	verifyAll(t, srv, db, h.home)
-	more := append(slices.Clone(back), line("user", 7, result(source("png", png))+`}`), line("user", 8, `{"role":"user","content":"go on"}}`))
+	last := line("user", 10, `{"role":"user","content":"go on`+strings.Repeat(".", transcriptdb.TailBytes)+`"}}`)
+	more := append(slices.Clone(back), line("user", 9, result(source("png", png))+`}`), last)
 	put(path, more)
 	h.liveLoader(srv, db)
 	remove(path)
 	if got := run(); got != "3" {
 		t.Fatalf("%s cuts after the session went on", got)
 	}
-	check(path, more, len(lines)-1, len(lines))
+	check(path, more, len(lines)-2, len(lines))
 	if got := scalar(t, srv, "SELECT countIf(length(raw) + off + 1 != next) FROM (SELECT raw, off, leadInFrame(off, 1, off + length(raw) + 1) OVER "+
 		"(PARTITION BY file_id ORDER BY line ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS next FROM "+db+".raw)"); got != "0" {
 		t.Errorf("%s lines do not end where the next one begins", got)
 	}
 
 	cutLeast = 1 << 40
-	put(path, append(more, line("user", 9, result(source("png", png))+`}`), line("user", 10, `{"role":"user","content":"end"}}`)))
+	more = append(stored(path), line("user", 11, result(source("png", png))+`}`), last)
+	put(path, more)
 	h.liveLoader(srv, db)
 	remove(path)
 	if got := run(); got != "3" {
 		t.Errorf("%s cuts, the last one of too few lines", got)
 	}
+	cutLeast = 1
+	more = append(more, last)
+	put(path, more)
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	h.liveLoader(srv, db)
+	remove(path)
+	if got := run(); got != "3" {
+		t.Errorf("%s cuts, the last one of a transcript that has grown since the look at it", got)
+	}
+	check(path, more)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if err := srv.post(t.Context(), fmt.Sprintf(q, args...), nil, url.Values{"async_insert": {"0"}}, nil, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A line that is not to be cut stays, whatever the table says: the mutation looks again.
+	exec("INSERT INTO %s.image_cuts SELECT file_id, ingested, [3, 6], 9999, 0, %d FROM %[1]s.files FINAL WHERE path = %[3]s", db, now.Add(time.Hour).UnixMilli(), transcriptdb.Quote(path))
+	if got := run(); got != "4" {
+		t.Errorf("%s cuts, the last one of lines the table names", got)
+	}
+	check(path, more)
+	// A transcript being loaded is not looked at.
+	exec("INSERT INTO %s.files SELECT * REPLACE (1 AS dirty, ver + 1 AS ver) FROM %[1]s.files FINAL WHERE path = %s", db, transcriptdb.Quote(path))
+	exec("TRUNCATE TABLE %s.image_cuts", db)
+	remove(rollout)
+	c.after = -time.Hour
+	if got := run(); got != "4" || scalar(t, srv, "SELECT groupArray(path) FROM "+db+".files FINAL WHERE file_id IN (SELECT file_id FROM "+db+".image_cuts)") != "['"+rollout+"']" {
+		t.Errorf("%s cuts; a transcript being loaded was looked at, or the other one was not", got)
+	}
+
+	exec("ALTER TABLE %s.raw UPDATE raw = toString(throwIf(length(raw) > 0)) WHERE 1", db)
+	exec("ALTER TABLE %s.raw UPDATE raw = toString(throwIf(length(raw) > 0)) WHERE file_id IN (SELECT file_id FROM %[1]s.image_cuts)", db)
+	exec("%s", stopImageCut(db))
+	if got := scalar(t, srv, "SELECT count(), countIf(command LIKE '%image_cuts%') FROM system.mutations WHERE NOT is_done AND database = '"+db+"'"); got != "1\t0" {
+		t.Errorf("mutations left, and those of images: %s", got)
+	}
+	exec("KILL MUTATION WHERE database = '%s' SYNC", db)
 }

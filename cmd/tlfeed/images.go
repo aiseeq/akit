@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,15 +23,17 @@ import (
 // The table image_cuts has the lines to cut of every transcript looked at.
 
 const (
-	cutLookFiles = 2000    // transcripts of one look for images,
-	cutLookBytes = 1 << 30 // and their size
+	cutLookBytes = 1 << 30 // the size of the transcripts of one look for images
 	cutFiles     = 5000    // transcripts of one mutation: the statement lists them, up to max_query_size
 	cutTimeout   = 3 * time.Hour
 	cutMemory    = 1536 << 20 // bytes the server may take for a look at lines
 )
 
-// cutLeast is the size of the lines worth a mutation: it writes the column raw of each part it touches anew.
-var cutLeast int64 = 2 << 30
+var (
+	cutLookFiles = 2000 // transcripts of one look
+	// cutLeast is the size of the lines worth a mutation: it writes the column raw of each part it touches anew.
+	cutLeast int64 = 2 << 30
+)
 
 // The pictures that stand for a cut image, 208×48, say "Old image, deleted from the log to save space": a model that
 // goes on with the session sees them, and one that saw a blank picture took its own words about the image for a mistake.
@@ -54,13 +57,17 @@ func cutSQL(line string) string {
 		replace(replace(line, pngImage, notePNG), jpegImage, noteJPEG), line)
 }
 
+// codexRecord is how a record of Codex begins. Its lines reach hundreds of megabytes, and the server takes six times
+// the length of a line to read it as JSON.
+const codexRecord = `^\{"timestamp":"[^"]*",("ordinal":[0-9]+,)?"type":"[a-z_]+","payload":`
+
 // cutWhere is the SQL condition of a line with images to cut: a record of Codex, whose sessions here are those of
 // worker tasks, or one of Claude Code with the result of a tool and no image of the user beside it.
 func cutWhere(line string) string {
 	return fmt.Sprintf(`length(%[1]s) > 1000 AND multiSearchAny(%[1]s, ['"iVBORw0KGgo', '"/9j/', ';base64,']) AND match(%[1]s, %[2]s) AND `+
-		`if(JSONExtractString(%[1]s, 'type') IN ('user', 'api-request-blob'), position(%[1]s, '"tool_result"') > 0 AND `+
-		`NOT arrayExists(x -> JSONExtractString(x, 'type') = 'image', JSONExtractArrayRaw(%[1]s, 'message', 'content')), JSONHas(%[1]s, 'payload'))`,
-		line, transcriptdb.Quote(pngImage+"|"+jpegImage))
+		`if(match(%[1]s, %[3]s), 1, position(%[1]s, '"tool_result"') > 0 AND JSONExtractString(%[1]s, 'type') IN ('user', 'api-request-blob') AND `+
+		`NOT arrayExists(x -> JSONExtractString(x, 'type') = 'image', JSONExtractArrayRaw(%[1]s, 'message', 'content')))`,
+		line, transcriptdb.Quote(pngImage+"|"+jpegImage), transcriptdb.Quote(codexRecord))
 }
 
 type imageCutter struct {
@@ -70,6 +77,7 @@ type imageCutter struct {
 	held     string        // a folder with copies that may come back: <held>/<any>/<path from home>
 	now      func() time.Time
 	logf     func(string, ...any)
+	next     time.Time // no run before it
 }
 
 // startImageCut cuts images beside the passes, once a night, until the returned stop is called.
@@ -93,14 +101,8 @@ func (l *loader) startImageCut() (stop func()) {
 func (c *imageCutter) nightly(ctx context.Context) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
-	last := 0
 	for {
-		if now := c.now(); now.Hour() >= 2 && now.Hour() < 6 && now.YearDay() != last {
-			last = now.YearDay()
-			if err := c.run(ctx); err != nil && ctx.Err() == nil {
-				c.logf("cut images: %v; the next try is tomorrow", err)
-			}
-		}
+		c.tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -109,24 +111,42 @@ func (c *imageCutter) nightly(ctx context.Context) {
 	}
 }
 
-// run looks for images in the transcripts not looked at yet and cuts those found, when there are enough of them.
-func (c *imageCutter) run(ctx context.Context) error {
-	if err := c.look(ctx); err != nil {
-		return fmt.Errorf("look for them: %w", err)
+// tick is one run a night, tried again in an hour when it fails: the server may have been short of memory.
+func (c *imageCutter) tick(ctx context.Context) {
+	now := c.now()
+	if now.Hour() < 2 || now.Hour() >= 6 || now.Before(c.next) {
+		return
 	}
-	return c.cut(ctx)
+	c.next = now.Add(12 * time.Hour)
+	if err := c.run(ctx); err != nil && ctx.Err() == nil {
+		c.next = now.Add(time.Hour)
+		c.logf("cut images: %v", err)
+	}
+}
+
+// run looks for images in the transcripts not looked at yet and cuts those found, when there are enough of them; also
+// when a look failed.
+func (c *imageCutter) run(ctx context.Context) error {
+	err := c.look(ctx)
+	if err != nil {
+		err = fmt.Errorf("look for them: %w", err)
+	}
+	if ctx.Err() != nil {
+		return err
+	}
+	return errors.Join(err, c.cut(ctx))
 }
 
 // cutFile is a transcript of the table files.
 type cutFile struct {
-	id, path        string
-	ingested, lines uint64
-	found           []string // the lines with images to cut
-	bytes           uint64   // of these lines
+	id, path string
+	ingested uint64
+	found    []string // the lines with images to cut
+	bytes    uint64   // of these lines
 }
 
 func (c *imageCutter) look(ctx context.Context) error {
-	rows, err := c.rows(ctx, fmt.Sprintf("SELECT file_id, path, ingested, lines FROM %[1]s.files FINAL WHERE kind != %[2]s AND dirty = 0 AND ingested > 0 AND mtime < toDateTime(%[3]d) "+
+	rows, err := c.rows(ctx, 1000, fmt.Sprintf("SELECT file_id, path, ingested FROM %[1]s.files FINAL WHERE kind != %[2]s AND dirty = 0 AND ingested > 0 AND mtime < toDateTime(%[3]d) "+
 		"AND (file_id, ingested) NOT IN (SELECT file_id, ingested FROM %[1]s.image_cuts FINAL) ORDER BY file_id", c.db, transcriptdb.Quote(transcriptdb.KindCodexExt), c.now().Add(-c.after).Unix()))
 	if err != nil {
 		return err
@@ -135,38 +155,50 @@ func (c *imageCutter) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	looks, failed := 0, 0
 	for len(gone) > 0 {
 		n, size := 0, uint64(0)
 		for n < min(len(gone), cutLookFiles) && (n == 0 || size+gone[n].ingested <= cutLookBytes) {
 			size += gone[n].ingested
 			n++
 		}
-		if err := c.lookIn(ctx, gone[:n]); err != nil {
-			return err
+		if e := c.lookIn(ctx, gone[:n]); e != nil {
+			if ctx.Err() != nil {
+				return e
+			}
+			failed++
+			if err == nil {
+				err = e
+			}
 		}
+		looks++
 		gone = gone[n:]
+	}
+	if err != nil {
+		return fmt.Errorf("%d of %d failed, the first: %w", failed, looks, err)
 	}
 	return nil
 }
 
+// lookIn takes the lines one by one: a few of the longest at once are more than the server has memory for.
 func (c *imageCutter) lookIn(ctx context.Context, files []cutFile) error {
 	byID := make(map[string]*cutFile, len(files))
 	for i := range files {
 		byID[files[i].id] = &files[i]
 	}
-	rows, err := c.rows(ctx, fmt.Sprintf("SELECT file_id, line, length(raw) FROM %s.raw WHERE file_id IN (%s) AND %s ORDER BY file_id, line",
+	rows, err := c.rows(ctx, 1, fmt.Sprintf("SELECT file_id, line, length(raw), off FROM %s.raw WHERE file_id IN (%s) AND %s ORDER BY file_id, line",
 		c.db, ids(files), cutWhere("raw")))
 	if err != nil {
 		return err
 	}
 	for _, r := range rows {
 		p := &fields{row: r}
-		f, line, size := byID[r[0]], p.uint(1), p.uint(2)
+		f, size, off := byID[r[0]], p.uint(2), p.uint(3)
 		if p.err != nil || f == nil {
 			return fmt.Errorf("line %q: %w", r, errors.Join(p.err, errors.New("not asked for")))
 		}
-		// The loader knows a file by its end, so its last line stays.
-		if line < f.lines {
+		// The loader knows a file by the sum of its end, so the lines there stay.
+		if off+size+tailBytes <= f.ingested {
 			f.found, f.bytes = append(f.found, r[1]), f.bytes+size
 		}
 	}
@@ -183,7 +215,7 @@ func (c *imageCutter) lookIn(ctx context.Context, files []cutFile) error {
 }
 
 func (c *imageCutter) cut(ctx context.Context) error {
-	rows, err := c.rows(ctx, fmt.Sprintf("SELECT f.file_id, f.path, f.ingested, f.lines, c.bytes FROM (SELECT * FROM %[1]s.files FINAL) AS f "+
+	rows, err := c.rows(ctx, 1000, fmt.Sprintf("SELECT f.file_id, f.path, f.ingested, c.bytes FROM (SELECT * FROM %[1]s.files FINAL) AS f "+
 		"INNER JOIN (SELECT * FROM %[1]s.image_cuts FINAL WHERE done = 0) AS c ON f.file_id = c.file_id AND f.ingested = c.ingested ORDER BY f.file_id", c.db))
 	if err != nil {
 		return err
@@ -212,10 +244,10 @@ func (c *imageCutter) cut(ctx context.Context) error {
 }
 
 // cutIn cuts the images of transcripts. A mutation the server cannot do would be tried again for ever and hold every
-// later one, so it is ended; one that runs when the loader stops goes on.
+// later one, so it is ended; one that runs when the loader stops goes on, and the next finds nothing left to write.
 func (c *imageCutter) cutIn(ctx context.Context, ids string) error {
 	pending := fmt.Sprintf("%s.image_cuts FINAL WHERE done = 0 AND file_id IN (%s)", c.db, ids)
-	err := c.srv.post(ctx, fmt.Sprintf("ALTER TABLE %s.raw UPDATE raw = %s WHERE (file_id, line) IN (SELECT file_id, arrayJoin(lines) FROM %s)", c.db, cutSQL("raw"), pending),
+	err := c.srv.post(ctx, fmt.Sprintf("ALTER TABLE %s.raw UPDATE raw = %s WHERE (file_id, line) IN (SELECT file_id, arrayJoin(lines) FROM %s) AND %s", c.db, cutSQL("raw"), pending, cutWhere("raw")),
 		nil, url.Values{"mutations_sync": {"1"}}, nil, cutTimeout)
 	if err != nil && ctx.Err() == nil {
 		_, kerr := c.srv.query(ctx, stopImageCut(c.db), time.Minute)
@@ -236,25 +268,26 @@ func stopImageCut(db string) string {
 
 // gone keeps the transcripts that are not on the disk and will not come back to it as they were.
 func (c *imageCutter) gone(rows [][]string) ([]cutFile, error) {
-	held, err := c.heldPaths()
-	if err != nil {
-		return nil, err
-	}
 	var out []cutFile
 	for _, r := range rows {
 		p := &fields{row: r}
-		f := cutFile{id: r[0], path: r[1], ingested: p.uint(2), lines: p.uint(3)}
-		if len(r) > 4 {
-			f.bytes = p.uint(4)
+		f := cutFile{id: r[0], path: r[1], ingested: p.uint(2)}
+		if len(r) > 3 {
+			f.bytes = p.uint(3)
 		}
 		if p.err != nil {
 			return nil, fmt.Errorf("files: %w", p.err)
 		}
-		if !held[f.path] && !exists(f.path) {
+		if !exists(f.path) {
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	held, err := c.heldPaths()
+	if err != nil {
+		return nil, err
+	}
+	// looked at before and after the walk: a file may go from the disk to held meanwhile, or back
+	return slices.DeleteFunc(out, func(f cutFile) bool { return held[f.path] || exists(f.path) }), nil
 }
 
 // heldPaths is where the files below held came from. What disappears during the walk went back there or is deleted.
@@ -296,11 +329,11 @@ func ids(files []cutFile) string {
 	return strings.Join(out, ",")
 }
 
-// rows runs a SELECT with the blocks of a few lines: a line reaches hundreds of megabytes.
-func (c *imageCutter) rows(ctx context.Context, q string) ([][]string, error) {
+// rows runs a SELECT that reads so many rows at once.
+func (c *imageCutter) rows(ctx context.Context, block int, q string) ([][]string, error) {
 	var b strings.Builder
 	err := c.srv.post(ctx, q+" FORMAT TabSeparated", nil,
-		url.Values{"max_threads": {"1"}, "max_block_size": {"16"}, "max_memory_usage": {strconv.Itoa(cutMemory)}}, &b, 30*time.Minute)
+		url.Values{"max_threads": {"1"}, "max_block_size": {strconv.Itoa(block)}, "max_memory_usage": {strconv.Itoa(cutMemory)}}, &b, 30*time.Minute)
 	if err != nil {
 		return nil, err
 	}
