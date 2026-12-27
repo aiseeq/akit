@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiseeq/akit/v2/pause"
 )
 
 // Defaults of the database the transcript loader fills; TL_CLICKHOUSE_URL and TL_CLICKHOUSE_DB change them.
@@ -424,14 +426,12 @@ func ParseSummary(h http.Header) (map[string]string, error) {
 // other status is a ServerError with the first line of the message, no answer — ErrUnavailable. A query refused for the
 // memory other queries hold is asked again: they end in seconds.
 func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
-	for _, pause := range memoryPauses {
+	for _, wait := range memoryPauses {
 		resp, err := c.postOnce(ctx, q)
 		if server := (*ServerError)(nil); !errors.As(err, &server) || !server.outOfTotalMemory() {
 			return resp, err
 		}
-		select {
-		case <-time.After(pause):
-		case <-ctx.Done():
+		if pause.For(ctx, wait) != nil {
 			return nil, errors.Join(err, context.Cause(ctx))
 		}
 	}

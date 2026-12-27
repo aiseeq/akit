@@ -17,6 +17,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/aiseeq/akit/v2/pause"
 )
 
 // Mode is how a lock is shared.
@@ -85,15 +87,13 @@ func LockFile(ctx context.Context, f *os.File, mode Mode) error {
 	if ctx.Done() == nil {
 		return flock(f, int(mode)) // nothing ends the wait: the kernel wakes it at once
 	}
-	for pause := firstPause; ; pause = min(2*pause, maxPause) {
+	for wait := firstPause; ; wait = min(2*wait, maxPause) {
 		err := TryLockFile(f, mode)
 		if !errors.Is(err, ErrBusy) {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for the lock of %s: %w", f.Name(), ctx.Err())
-		case <-time.After(pause):
+		if err := pause.For(ctx, wait); err != nil {
+			return fmt.Errorf("wait for the lock of %s: %w", f.Name(), err)
 		}
 	}
 }

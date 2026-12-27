@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
@@ -117,10 +118,8 @@ func (s *dbSlots) acquire(ctx context.Context) (*os.File, error) {
 				fmt.Fprintf(os.Stderr, "tl: ждёт места SQL: %d заняты из %d, ожидание %s%s\n", busy, s.count, time.Since(start).Round(time.Second), reason)
 			})
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(180*time.Millisecond + rand.N(40*time.Millisecond)):
+		if err := pause.For(ctx, 180*time.Millisecond+rand.N(40*time.Millisecond)); err != nil {
+			return nil, err
 		}
 	}
 }
