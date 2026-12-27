@@ -23,20 +23,12 @@ func CheckHealth(home string) (State, error) {
 	if base == "" {
 		base = filepath.Join(home, ".local", "state")
 	}
-	data, err := os.ReadFile(filepath.Join(base, "akit", "tlfeed", "state.json"))
-	if err != nil {
-		return State{}, fmt.Errorf("read tlfeed state: %w", err)
-	}
 	var st State
-	if err := json.Unmarshal(data, &st); err != nil {
-		return State{}, fmt.Errorf("read tlfeed state: %w", err)
+	if err := readState(filepath.Join(base, "akit", "tlfeed", "state.json"), &st); err != nil {
+		return State{}, err
 	}
-	heartbeat, err := time.Parse(time.RFC3339Nano, st.Heartbeat)
-	if err != nil || time.Since(heartbeat) > 10*time.Minute || heartbeat.After(time.Now().Add(time.Minute)) {
-		return State{}, errors.New("tlfeed heartbeat is stale or invalid")
-	}
-	if st.Error != "" {
-		return State{}, fmt.Errorf("tlfeed reports an error: %s", st.Error)
+	if err := checkRunning(st.Heartbeat, st.Error, time.Now()); err != nil {
+		return State{}, err
 	}
 	if filepath.Clean(st.Home) != filepath.Clean(home) {
 		return State{}, errors.New("tlfeed home does not match this home")
@@ -48,6 +40,74 @@ func CheckHealth(home string) (State, error) {
 		return State{}, errors.New("tlfeed db_through is stale")
 	}
 	return st, nil
+}
+
+// CheckComplete tells, for one who is about to move or delete transcripts, that tlfeed has stored all of them: by the
+// state file at path the loader runs without errors, no line waits for the server and no file stored whole waits to be
+// stored. It is stricter than CheckHealth there: a field missing from the state is a refusal. Whose transcripts the loader
+// follows and how old db_through is, it does not check.
+func CheckComplete(path string, now time.Time) error {
+	var st struct {
+		Heartbeat string  `json:"heartbeat"`
+		Error     *string `json:"error"`
+		LagBytes  *int64  `json:"lag_bytes"`
+		BlobsLeft *int64  `json:"blobs_left"` // null until the files are listed
+		BlobError *string `json:"blob_error"`
+	}
+	if err := readState(path, &st); err != nil {
+		return err
+	}
+	switch {
+	case st.Error == nil:
+		return errors.New("tlfeed state has no error field")
+	case st.LagBytes == nil:
+		return errors.New("tlfeed state has no lag_bytes")
+	case st.BlobError == nil:
+		return errors.New("tlfeed state has no blob_error")
+	case st.BlobsLeft == nil:
+		return errors.New("tlfeed has not counted blobs_left yet")
+	}
+	err := checkRunning(st.Heartbeat, *st.Error, now)
+	if errors.Is(err, errHeartbeat) {
+		return fmt.Errorf("%w: %q", err, st.Heartbeat)
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case *st.BlobError != "":
+		return fmt.Errorf("tlfeed reports a blob_error: %s", *st.BlobError)
+	case *st.LagBytes != 0:
+		return fmt.Errorf("tlfeed has lines to store: lag_bytes is %d", *st.LagBytes)
+	case *st.BlobsLeft != 0:
+		return fmt.Errorf("tlfeed has whole files to store: blobs_left is %d", *st.BlobsLeft)
+	}
+	return nil
+}
+
+func readState(path string, st any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read tlfeed state: %w", err)
+	}
+	if err := json.Unmarshal(data, st); err != nil {
+		return fmt.Errorf("read tlfeed state: %w", err)
+	}
+	return nil
+}
+
+var errHeartbeat = errors.New("tlfeed heartbeat is stale or invalid")
+
+// checkRunning tells that the loader wrote its state in the last minutes and its last attempt succeeded.
+func checkRunning(heartbeat, failure string, now time.Time) error {
+	at, err := time.Parse(time.RFC3339Nano, heartbeat)
+	if err != nil || now.Sub(at) > 10*time.Minute || at.After(now.Add(time.Minute)) {
+		return errHeartbeat
+	}
+	if failure != "" {
+		return fmt.Errorf("tlfeed reports an error: %s", failure)
+	}
+	return nil
 }
 
 // FreshnessLine formats the status line emitted after a successful database answer.
