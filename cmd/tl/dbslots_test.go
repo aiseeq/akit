@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
@@ -39,6 +40,9 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	dir, err := os.MkdirTemp("", "tl-idle-proc-")
+	if err == nil {
+		err = dbtest.PinGo()
+	}
 	if err == nil {
 		err = os.WriteFile(filepath.Join(dir, "loadavg"), []byte("0.10 0.10 0.10 0/99 1"), 0o600)
 	}

@@ -7,11 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/internal/proctest"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,7 +30,7 @@ func TestSignalChildRejectsLiveGrandchildWithoutProcessDone(t *testing.T) {
 		}
 	})
 	waitReady(t, pidFile)
-	grandchild := readSignalChildTestPID(t, pidFile)
+	grandchild := proctest.ReadPID(t, pidFile)
 
 	realSignal := signalProcess
 	var signals int
@@ -127,17 +126,4 @@ func TestSignalChildChecksZombieAfterPidfdOpen(t *testing.T) {
 			t.Fatalf("reap test child: %v", err)
 		}
 	}
-}
-
-func readSignalChildTestPID(t *testing.T, path string) int {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 1 {
-		t.Fatalf("invalid PID in %s: %q (%v)", path, b, err)
-	}
-	return pid
 }

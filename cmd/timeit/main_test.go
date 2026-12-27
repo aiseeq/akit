@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/proctest"
 	"github.com/aiseeq/akit/v2/proc"
 )
 
@@ -301,26 +302,13 @@ func TestSignalDuringCommandPublication(t *testing.T) {
 	if cmd.ProcessState == nil {
 		t.Error("test command was not reaped by runCommand")
 	}
-	member := readTimeitPID(t, pidFile)
+	member := proctest.ReadPID(t, pidFile)
 	if !timeitProcessGone(member, time.Second) {
 		t.Errorf("command group member %d survived signal", member)
 		if _, err := proc.StopChildGroup(cmd, 0, syscall.SIGKILL); err != nil {
 			t.Errorf("clean surviving test group: %v", err)
 		}
 	}
-}
-
-func readTimeitPID(t *testing.T, path string) int {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 1 {
-		t.Fatalf("invalid PID in %s: %q (%v)", path, b, err)
-	}
-	return pid
 }
 
 func waitTimeitFile(t *testing.T, path string) {
