@@ -24,6 +24,11 @@ var commandKeyRE = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`\b(ghp_|gho_|xoxb-|xoxp-|sk[-_]|glpat-)[A-Za-z0-9_-]{16,}`)
 })
 
+// commandTailRE is what stands right after a hidden value: Mask ends the value at a sign that a password may have in it.
+var commandTailRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(` + regexp.QuoteMeta(maskMarker) + `[^\]]*\])[|&;)}][^\s'"]+`)
+})
+
 var commandKeyKinds = map[string]string{
 	"ghp_": "github", "gho_": "github", "xoxb-": "slack", "xoxp-": "slack", "sk-": "sk", "sk_": "sk", "glpat-": "gitlab",
 }
@@ -63,5 +68,5 @@ func MaskCommand(line string) string {
 			spans = append(spans, contextSpan{match[0], match[1], commandKeyKinds[line[match[2]:match[3]]]})
 		}
 	}
-	return replaceSpans(line, spans, &m)
+	return commandTailRE().ReplaceAllString(replaceSpans(line, spans, &m), "$1")
 }
