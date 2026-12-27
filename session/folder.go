@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // ProjectFolder is the name of the folder in ProjectsDir where Claude Code keeps the sessions started in cwd: every
@@ -200,8 +202,8 @@ func ProjectInPath(home, path string) (name, space string) {
 		if len(parts) <= r.part {
 			return "", ""
 		}
-		// run/worker-<name>.<hash> is a run copy of a worker: its folders are tree, x and the like
-		if r.root == "run" && strings.HasPrefix(parts[0], "worker-") && strings.Contains(parts[0], ".") {
+		// a run copy of a worker is named as its scope: its folders are tree, x and the like
+		if r.root == "run" && proc.ParseUnitName(parts[0]+".scope").Kind == proc.UnitPCWorker {
 			return "", ""
 		}
 		return parts[r.part], r.space
