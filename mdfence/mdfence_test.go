@@ -122,6 +122,15 @@ func TestLines(t *testing.T) {
 		"a paragraph in a quote in a quote":          {">> a\n    b", ".."},
 		"and in a list in a quote":                   {"> - a\n    b", ".."},
 		"a quote with nothing in it":                 {"> -\n    b", ".i"},
+		"a bare marker is left once":                 {"-\n\n\n    a", "...i"},
+		"text under a bare marker is of its item":    {"-\n      a\n\n    a", ".i.."},
+		"code out of an item ends it":                {"1234567. a\n\n    b\n\n          c", "..i.i"},
+		"a quote does not go on under a marker":      {"> a\n-\n    a", "..."},
+		"nor when it goes on without the sign":       {"> a\na\n-\n    a", "...."},
+		"code in an item ends the paragraph":         {"a\n-     a\n      a", ".ii"},
+		"two markers after a paragraph":              {"a\n- 2. a\n\n      a", "...."},
+		"an item of a bare marker begins after it":   {"-\n a\n\n    a", "...i"},
+		"a plus is a marker with its indent":         {"+ a\n\n    a", "..."},
 		"carriage returns":                           {"```\r\nx\r\n```\r\ntext\r\n\r\n    x\r", "fxf..i"},
 	} {
 		var kinds strings.Builder

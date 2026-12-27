@@ -194,10 +194,10 @@ func isUnderline(text string) bool {
 	return strings.Trim(text, "-") == "" || strings.Trim(text, "=") == ""
 }
 
+// isHeading is asked about a text without blanks around it.
 func isHeading(text string) bool {
 	words := strings.TrimLeft(text, "#")
-	level := len(text) - len(words)
-	return level >= 1 && level <= 6 && (words == "" || strings.Contains(blanks, words[:1]))
+	return len(text)-len(words) <= 6 && (words == "" || strings.Contains(blanks, words[:1]))
 }
 
 // ruleTail is how much of the end of a text is one of the marks of a rule and blanks. It is counted once for a line:
