@@ -91,19 +91,20 @@ func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 // What graft says of its waits comes out while it runs: the script goes on once the test has seen it.
 func TestGraftWaitsAreToldAtOnce(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
-	group := strings.Repeat(`{"new":"x has not finished in time"}`, 2000)
+	group := strings.Repeat("SGVsbG8+", 9000)
 	lines := []string{
 		"graft: exec: heavy, on other",
 		"graft: waiting in the load.lock queue behind graft test (starting a heavy task), pid 7 (2 ahead)",
 		"graft: waiting in the load.lock queue: exec has not started; tasks ahead: 2",
 		"graft: exec: runnable 40 above 24, waiting",
 		"ждёт очереди PC 1 мин",
+		"ждёт замка PC 2 мин",
 		"graft: exec: heavy, admitted after 12.345s",
 		"# example.com/m [build failed] waiting",
 		"graft: exec: /bin/mut --group " + group + " -- ./... on other has not finished in 30m0s, still waiting for it (its waits included)",
 		"graft: exec: the tests wrote files there: a.txt",
 	}
-	want := slices.Concat(lines[1:6], []string{"graft: exec: /bin/mut --group … has not finished in 30m0s, still waiting for it (its waits included)"})
+	want := slices.Concat(lines[1:7], []string{"graft: exec: /bin/mut --group … -- ./... on other has not finished in 30m0s, still waiting for it (its waits included)"})
 	last := "graft: gate: heavy, admitted after 0.000s" // no end of line
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
@@ -127,6 +128,30 @@ func TestGraftWaitsAreToldAtOnce(t *testing.T) {
 	}
 	if got := strings.Join(told, ""); got != strings.Join(append(want, last), "\n")+"\n" {
 		t.Errorf("told %.2000q", got)
+	}
+}
+
+// mut itself tells the waits of both its graft runs, that of the group and that of the tests in it.
+func TestMutTellsTheWaitsOfGraft(t *testing.T) {
+	f := newFixture(t, goodTest)
+	f.fakeGo(t, sumsRight)
+	release := filepath.Join(f.dir, "release")
+	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\n"+
+		"if [ -n \"${GRAFT_ADMITTED-}\" ]; then echo 'graft: exec: heavy, admitted after 0.000s' >&2; exec \"$@\"; fi\n"+
+		"echo 'graft: waiting in the load.lock queue' >&2\nuntil [ -e '"+release+"' ]; do sleep 0.01; done\nexport GRAFT_ADMITTED=1\nexec \"$@\"\n")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, mutBinary, "--local", "a + b", "a - b", "calc.go", "--", "./...")
+	cmd.Dir, cmd.Env = f.dir, mutEnv(t, f.bin)
+	var stderr bytes.Buffer
+	cmd.Stderr = writerFunc(func(p []byte) (int, error) { // graft goes on after its first line is here
+		_, _ = stderr.Write(p)
+		return len(p), os.WriteFile(release, nil, 0o600)
+	})
+	out, err := cmd.Output()
+	want := "graft: waiting in the load.lock queue\n" + strings.Repeat("graft: exec: heavy, admitted after 0.000s\n", 2)
+	if err != nil || stderr.String() != want || !strings.Contains(string(out), "killed: FAIL TestAdd") {
+		t.Errorf("%v %v: stderr %q, stdout %q", err, ctx.Err(), stderr.String(), out)
 	}
 }
 

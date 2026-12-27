@@ -191,9 +191,6 @@ var projectRoots = []struct {
 // another machine. space is "git" or "work" for a path in that folder and empty for the others: worktrees, run copies
 // and the folders of data by project. Both are empty when the path names no project.
 func ProjectInPath(home, path string) (name, space string) {
-	if !filepath.IsAbs(path) {
-		return "", ""
-	}
 	for _, r := range projectRoots {
 		rel, ok := strings.CutPrefix(filepath.Clean(path), filepath.Join(home, r.root)+"/")
 		if !ok {

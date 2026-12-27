@@ -673,20 +673,16 @@ func (g *graftStderr) flush() {
 }
 
 // graftWaitRE matches what graft says of its queues and limits, of the start after them, and of a step that takes long;
-// the last form is of the queue of the other machine.
-var graftWaitRE = regexp.MustCompile(`^graft: (.*\bwaiting\b|\S+: heavy, admitted after )|^ждёт очереди `)
+// the last form is of the queue and the lock of the other machine.
+var graftWaitRE = regexp.MustCompile(`^graft: (.*\bwaiting\b|\S+: heavy, admitted after )|^ждёт (очереди|замка) `)
 
-const longStep = " has not finished in "
+// groupTextRE finds the group in a command that graft repeats: up to 100 000 characters without a space.
+var groupTextRE = regexp.MustCompile(groupFlag + ` \S+`)
 
 func (g *graftStderr) tell(line string) {
-	if g.told == nil || !graftWaitRE.MatchString(line) {
-		return
+	if g.told != nil && graftWaitRE.MatchString(line) {
+		fmt.Fprintln(g.told, groupTextRE.ReplaceAllLiteralString(line, groupFlag+" …"))
 	}
-	// The line of a long step has the whole command, and the group is up to 100 000 characters of it.
-	if from, to := strings.Index(line, groupFlag+" "), strings.LastIndex(line, longStep); from >= 0 && from < to {
-		line = line[:from] + groupFlag + " …" + line[to:]
-	}
-	fmt.Fprintln(g.told, line)
 }
 
 // signalLag is how long after the command a signal that ended it may reach mut.
