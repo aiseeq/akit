@@ -169,6 +169,9 @@ func TestMaskCommandAuthorIsNoName(t *testing.T) {
 		"tool --author auth_token=qwe":                  "tool --author auth_token=[скрыто:token]",
 		"tool --author token qwe":                       "tool --author token [скрыто:token]",
 		"tool author: bearer qwe":                       "tool author: bearer [скрыто:token]",
+		"tool AUTHOR_KEY=qwe":                           "tool AUTHOR_KEY=[скрыто:token]",
+		"tool --authority-key qwe":                      "tool --authority-key [скрыто:token]",
+		"tool authOrgKey=qwe":                           "tool authOrgKey=[скрыто:token]",
 		"tool author_token=qwe":                         "tool author_token=[скрыто:token]",
 		"tool author-password qwe":                      "tool author-password [скрыто:password]",
 		"tool authorization qwe":                        "tool authorization [скрыто:token]",
@@ -178,4 +181,33 @@ func TestMaskCommandAuthorIsNoName(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
+}
+
+// TestMaskCommandValueWithNamesInQuotes: a value that ends in a name was read again from its beginning, and the two
+// readings of it overlapped.
+func TestMaskCommandValueWithNamesInQuotes(t *testing.T) {
+	for in, want := range map[string]string{
+		`prior auth "token api-key"`:               `prior auth "[скрыто:token]"`,
+		`grep -rn secret "password reset-token" .`: `grep -rn secret "[скрыто:token]" .`,
+		`tool auth "a reset-token" x`:              `tool auth "[скрыто:token]" x`,
+		`tool auth a:reset-token qwe x`:            `tool auth [скрыто:token] [скрыто:token] x`,
+	} {
+		if got := MaskCommand(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// FuzzMaskCommand: names and signs in any order hide something or nothing, and never break the line.
+func FuzzMaskCommand(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
+	words := []string{"token", "reset-token", "api-key", "auth", "author", "authored-by", "password", "secret", "bearer", "basic",
+		"qwe", " ", " ", "=", ":", `"`, "'", `\`, "-", "--", "_", "|", ")", maskMarker, "]", "я"}
+	f.Fuzz(func(t *testing.T, picks []byte) {
+		var line strings.Builder
+		for _, pick := range picks {
+			line.WriteString(words[int(pick)%len(words)])
+		}
+		MaskCommand(line.String())
+	})
 }

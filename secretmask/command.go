@@ -14,20 +14,17 @@ var commandValueRE = sync.OnceValue(func() *regexp.Regexp {
 		`(\\?"[^"]*|\\?'[^']*|\S+)`)
 })
 
-// commandAuthorRE is the word author and its forms, which have auth in them and name no secret; authorization does.
+// commandAuthorRE is a name that ends in author, authors or authored-by: it has auth in it and names no secret.
 var commandAuthorRE = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`(?i)author(i[sz])?`)
+	return regexp.MustCompile(`(?i)author(?:s|ed(?:[-_]by)?)?[=: \t]`)
 })
 
-// namesSecret tells whether the names before a value still name a secret when the word author is put aside.
-func namesSecret(names string) bool {
-	rest := commandAuthorRE().ReplaceAllStringFunc(names, func(word string) string {
-		if len(word) > len("author") {
-			return word
-		}
-		return ""
+// withoutAuthor is the line, byte for byte as long, with other letters in place of the word author, so that the names
+// of a secret are not found in it.
+func withoutAuthor(line string) string {
+	return commandAuthorRE().ReplaceAllStringFunc(line, func(name string) string {
+		return strings.Repeat("x", len(name)-1) + name[len(name)-1:]
 	})
-	return len(rest) == len(names) || commandValueRE().MatchString(rest+" value")
 }
 
 // commandNameRE is a value that reads as a name as well: what follows it is hidden too.
@@ -49,6 +46,10 @@ var commandKeyKinds = map[string]string{
 	"ghp_": "github", "gho_": "github", "xoxb-": "slack", "xoxp-": "slack", "sk-": "sk", "sk_": "sk", "glpat-": "gitlab",
 }
 
+func isNameSign(r rune) bool {
+	return r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+}
+
 // MaskCommand is Mask for the command line of a process: it also hides what follows a bare name of a secret, as in
 // "tool password hunter2", and keys without a digit. In a text the same words are prose and stay. It hides too much
 // rather than too little: "gh auth login" loses its last word. An option after a name is not a value.
@@ -56,28 +57,27 @@ func MaskCommand(line string) string {
 	m := masking{found: map[string]int{}}
 	line = m.mask(line)
 	var spans []contextSpan
+	names := withoutAuthor(line)
 	for at := 0; ; {
-		match := commandValueRE().FindStringSubmatchIndex(line[at:])
+		match := commandValueRE().FindStringSubmatchIndex(names[at:])
 		if match == nil {
 			break
 		}
-		names, start, end := line[at+match[2]:at+match[3]], at+match[4], at+match[5]
+		name, start, end := names[at+match[2]:at+match[3]], at+match[4], at+match[5]
 		at = start
-		if !namesSecret(names) {
-			continue
-		}
 		start += len(line[start:end]) - len(strings.TrimLeft(line[start:end], `\'"`))
 		end = start + len(strings.TrimRight(line[start:end], `\'")};`))
 		if start == end || strings.HasPrefix(line[start:], "--") || strings.HasPrefix(line[start:], maskMarker) {
 			continue
 		}
 		kind := "token"
-		if strings.Contains(strings.ToLower(names), "passw") {
+		if strings.Contains(strings.ToLower(name), "passw") {
 			kind = "password"
 		}
 		spans = append(spans, contextSpan{start, end, kind})
-		if !commandNameRE().MatchString(line[start:end]) {
-			at = end
+		at = end
+		if commandNameRE().MatchString(line[start:end]) { // the last word alone is the name, the rest is hidden already
+			at = start + len(strings.TrimRightFunc(line[start:end], isNameSign))
 		}
 	}
 	line = replaceSpans(line, spans, &m)
