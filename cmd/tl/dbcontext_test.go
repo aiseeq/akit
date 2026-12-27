@@ -90,7 +90,23 @@ func TestContextGivesTheNeighbours(t *testing.T) {
 	checkContext(t, e, start, 40)
 }
 
-// The same against a server, which runs the SQL.
+// TestLongListingReadsTheShownTextsAlone: a --max of thousands is still a listing of the last events, not of them all.
+func TestLongListingReadsTheShownTextsAlone(t *testing.T) {
+	t.Parallel()
+	e, _, _ := dbCorpus(t)
+	start := e.now.Add(-time.Hour).Truncate(time.Second).UTC()
+	ch := newFakeCH(t, contextCorpus(t, e, start, 40, contextMarks...), map[string]int{})
+	e.serve(t, ch)
+	code, out, errOut := runTL(t, e, "--all", "--project", "-home-x-near", "--since", start.Add(-time.Minute).Format(time.RFC3339), "--grep", "needle", "--max", "50000")
+	if code != 0 || !strings.Contains(out, "tl: 5 event(s)") {
+		t.Fatalf("exit %d %q %q", code, out, errOut)
+	}
+	if slices.ContainsFunc(ch.eventRunes, func(n int) bool { return n > 0 }) || len(ch.eventRunes) != 5 || len(ch.textPairs) != 1 {
+		t.Errorf("the event query brought texts of %v characters, texts were read %d times", ch.eventRunes, len(ch.textPairs))
+	}
+}
+
+// The same as TestContextGivesTheNeighbours against a server, which runs the SQL.
 func TestLiveContextGivesTheNeighbours(t *testing.T) {
 	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
 		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")

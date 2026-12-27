@@ -1525,10 +1525,13 @@ const spaceClass = `[\t\n\v\f\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{
 
 type eventTextStart struct{ at, flat int }
 
+// maxLast is the largest --max whose events are read this way: the second query names each of them.
+const maxLast = 100_000
+
 // listsLast tells that the event query gives the last --max events alone, without their texts, and how many there are: a
 // search over months matches millions of events to show a hundred.
 func (d *dbPath) listsLast() bool {
-	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage
+	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= maxLast && !d.opts.usage
 }
 
 // lastEvents are the column with the number of the events found and the order that keeps the last of them, both empty
