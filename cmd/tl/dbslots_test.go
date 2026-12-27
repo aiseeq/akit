@@ -254,6 +254,22 @@ func TestDBSlotLoad(t *testing.T) {
 	}
 }
 
+// A call that takes slot 0 again and again must not keep the others waiting on a loaded machine.
+func TestDBSlotLoadLeavesASecondSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slotEnv(t, defaultDBSlots)
+		setLoad(t, "99 99 99 99/99 1")
+		holdSlot(t, 0)
+		serveInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, 1) }))
+		c := slotClient(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := c.Select(ctx, "second", "SELECT 1", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestDBSlotQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slotEnv(t, 1)

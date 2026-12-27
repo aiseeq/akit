@@ -114,8 +114,8 @@ func TestReportKeepsDatabaseCutInParallelListing(t *testing.T) {
 	hits[0].cut = &cut
 	res := result{hits: hits, files: 1, linkIDs: map[string]string{path: "session"}}
 	var out strings.Builder
-	if code := report(res, options{width: 80}, env{now: time.Now()}, &out); code != 0 {
-		t.Fatalf("report code = %d", code)
+	if code, err := report(res, options{width: 80}, env{now: time.Now()}, &out); code != 0 || err != nil {
+		t.Fatalf("report code = %d, err %v", code, err)
 	}
 	if !strings.Contains(out.String(), "database supplied cut") || strings.Contains(out.String(), "full text 0") {
 		t.Fatalf("parallel report overwrote the database cut: %q", out.String()[:min(300, out.Len())])

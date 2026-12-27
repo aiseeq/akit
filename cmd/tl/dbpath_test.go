@@ -54,6 +54,7 @@ type fakeCH struct {
 	gateName     string
 	eventStarted chan struct{}
 	fail         map[string]bool
+	breakOff     string // the answer to this query ends in the middle of its rows
 	legacyUsage  bool
 	gone         bool // the rows the listing saw are gone by the query of whole texts or raw lines
 	noFlatLen    bool // the events table has rows loaded before flat_len, with 0 there
@@ -264,6 +265,14 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for name := range rawSettings {
 			if q.Get(name) != rawSettings.Get(name) {
 				s.t.Errorf("a query of --raw without %s=%s: %s", name, rawSettings.Get(name), sql)
+			}
+		}
+	}
+	// so does a query of --grep over the events
+	if name := q.Get("log_comment"); (name == "tl:events" || name == "tl:events-context") && q.Has("param_grep") {
+		for name := range rawSettings {
+			if q.Get(name) != rawSettings.Get(name) {
+				s.t.Errorf("a query of --grep without %s=%s: %s", name, rawSettings.Get(name), sql)
 			}
 		}
 	}
@@ -592,7 +601,12 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Code: 62. DB::Exception: unknown", http.StatusBadRequest)
 		return
 	}
-	_, _ = w.Write(out.Bytes())
+	answer := out.Bytes()
+	if name == s.breakOff {
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+		answer = answer[:len(answer)*2/3]
+	}
+	_, _ = w.Write(answer)
 }
 
 // tableRequest is the statement of a multipart request; the rows of its table go to q as raw_lines_rows.
@@ -1486,7 +1500,7 @@ func TestRawMatchesFollowEventOrderOnce(t *testing.T) {
 		{src: source{Path: "p"}, ev: transcript.Event{Line: 1}},
 		{src: source{Path: "p"}, ev: transcript.Event{Line: 2}},
 	}
-	got := rawRefsForHits(hits, map[string]*dbFile{"p": file})
+	got := rawRefsForHits(eachHit(hits), map[string]*dbFile{"p": file})
 	want := []rawRef{{fileID: 7, line: 2}, {fileID: 7, line: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("raw match order = %#v, want %#v", got, want)

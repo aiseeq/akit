@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"iter"
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
@@ -31,6 +32,7 @@ type hit struct {
 
 type result struct {
 	hits        []hit
+	list        *storedList     // the events in place of hits, for a listing without a limit
 	unlisted    int             // matched events before hits that the query left out
 	countedFrom time.Time       // unlisted has none before it; zero: it has them all
 	raw         rawSummary      // --raw: what matched beyond the listed events
@@ -40,7 +42,8 @@ type result struct {
 	linkIDs     map[string]string // path → id of its links, for the transcripts the answer names (linkedSources)
 	liveErr     error             // registry records not read: links may coincide with their names
 	files       int
-	bad         int // строк, которые не разобрать, по всем файлам
+	unloaded    []string // ids of the transcripts left out: the database has no line of them yet
+	bad         int      // строк, которые не разобрать, по всем файлам
 	// firstBad — первая из них с id файла, чтобы было куда смотреть.
 	firstBad error
 }
@@ -183,6 +186,9 @@ func (res result) problems() string {
 	if res.bad > 0 {
 		s += fmt.Sprintf("; %d unparsable line(s) skipped, first: %v", res.bad, res.firstBad)
 	}
+	if len(res.unloaded) > 0 {
+		s += fmt.Sprintf("; %d transcript(s) without lines in the database yet left out: %s", len(res.unloaded), strings.Join(res.unloaded, " "))
+	}
 	if res.liveErr != nil {
 		s += fmt.Sprintf("; live session names partly read: %v", res.liveErr)
 	}
@@ -197,6 +203,50 @@ func listedHits(hits []hit, opts options) []hit {
 	return hits[len(hits)-opts.max:]
 }
 
+// found is the number of the events the answer has, shown or not.
+func (r result) found() int {
+	if r.list != nil {
+		return r.list.total
+	}
+	return len(r.hits)
+}
+
+// shown is the number of the events the answer shows, the last of those found.
+func (r result) shown(opts options) int {
+	if r.list == nil {
+		return len(listedHits(r.hits, opts))
+	}
+	if opts.max == 0 {
+		return r.list.total
+	}
+	return min(opts.max, r.list.total)
+}
+
+// shownHits are the events the answer shows, without the texts when they are not in memory.
+func (r result) shownHits(opts options) iter.Seq[*hit] {
+	if r.list == nil {
+		return eachHit(listedHits(r.hits, opts))
+	}
+	return func(yield func(*hit) bool) {
+		for _, i := range r.list.order[r.list.total-r.shown(opts):] {
+			h := r.list.hit(r.list.row(int(i)))
+			if !yield(&h) {
+				return
+			}
+		}
+	}
+}
+
+func eachHit(hits []hit) iter.Seq[*hit] {
+	return func(yield func(*hit) bool) {
+		for i := range hits {
+			if !yield(&hits[i]) {
+				return
+			}
+		}
+	}
+}
+
 // listedParentPath is the transcript the header of a subagent names as its parent.
 func listedParentPath(src source) string {
 	return strings.TrimSuffix(filepath.Dir(src.Path), string(filepath.Separator)+"subagents") + ".jsonl"
@@ -204,7 +254,7 @@ func listedParentPath(src source) string {
 
 // linkedSources are the transcripts the answer names by a link id: those of the shown events, the parents of the
 // subagents among them and firstBad, the path of the first unparsable line, empty when there is none. --json names none.
-func linkedSources(hits []hit, firstBad string, opts options) []source {
+func linkedSources(shown iter.Seq[*hit], firstBad string, opts options) []source {
 	if opts.json {
 		return nil
 	}
@@ -216,9 +266,8 @@ func linkedSources(hits []hit, firstBad string, opts options) []source {
 			linked = append(linked, src)
 		}
 	}
-	shown := listedHits(hits, opts)
-	for i := range shown {
-		src := shown[i].src
+	for h := range shown {
+		src := h.src
 		add(src)
 		if src.ParentID != "" && !opts.usage {
 			parent := listedParentPath(src)
@@ -233,7 +282,7 @@ func linkedSources(hits []hit, firstBad string, opts options) []source {
 
 // earlier is the part of the summary line about the events before the shown ones.
 func (r result) earlier(shown int) string {
-	skipped := r.unlisted + len(r.hits) - shown
+	skipped := r.unlisted + r.found() - shown
 	if skipped == 0 && r.countedFrom.IsZero() {
 		return ""
 	}
@@ -247,16 +296,18 @@ func (r result) earlier(shown int) string {
 // report prints the events, one line each; the id of a session or subagent stands before its first event, so that the
 // first lines of the output hold events and not a list of ids. The path of a transcript is printed for the sessions
 // that were named; a search over all of them leaves it out: tl ID prints it.
-func report(res result, opts options, e env, w io.Writer) int {
+func report(res result, opts options, e env, w io.Writer) (int, error) {
+	if held, ok := w.(*heldOutput); ok && res.list != nil {
+		held.whole = true // nothing of the answer is asked of the database any more
+	}
 	buffered := bufio.NewWriterSize(w, 64<<10)
 	defer buffered.Flush()
 	w = buffered
-	hits := res.hits
-	if len(hits) == 0 {
+	total := res.shown(opts)
+	if total == 0 {
 		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(), res.problems())
-		return exitNone
+		return exitNone, nil
 	}
-	hits = listedHits(hits, opts)
 	seen := map[string]bool{}
 	header := func(h *hit) {
 		if seen[h.src.Path] {
@@ -289,20 +340,26 @@ func report(res result, opts options, e env, w io.Writer) int {
 			fmt.Fprintf(w, "== %s%s%s\n", id, name, path)
 		}
 	}
+	hits := listedHits(res.hits, opts)
 	cuts := maskedShorts(hits, opts.width)
-	for i := range hits {
-		header(&hits[i])
-		displayHit := hits[i]
-		displayHit.src.ID = res.linkIDs[displayHit.src.Path]
-		if displayHit.cut == nil && cuts != nil {
-			displayHit.cut = &cuts[i]
+	for i := range total {
+		var h hit
+		if res.list != nil {
+			var err error
+			if h, err = res.list.printed(res.list.total - total + i); err != nil {
+				return 0, err
+			}
+		} else if h = hits[i]; h.cut == nil && cuts != nil {
+			h.cut = &cuts[i]
 		}
-		writeHitLine(w, &displayHit, opts.width)
+		header(&h)
+		h.src.ID = res.linkIDs[h.src.Path]
+		writeHitLine(w, &h, opts.width)
 	}
 	zone, _ := e.now.Zone()
-	summary := fmt.Sprintf("tl: %d event(s), times %s", len(hits), zone)
-	fmt.Fprintln(w, summary+res.earlier(len(hits))+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
-	return 0
+	summary := fmt.Sprintf("tl: %d event(s), times %s", total, zone)
+	fmt.Fprintln(w, summary+res.earlier(total)+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
+	return 0, nil
 }
 
 func writeHitLine(w io.Writer, h *hit, width int) {

@@ -411,11 +411,7 @@ func waitCompletedRawSQL(covered string) string {
 }
 
 func (d *dbPath) waitTellRaw(path, why string) {
-	if d.trace != nil {
-		d.traceMu.Lock()
-		defer d.traceMu.Unlock()
-		fmt.Fprintf(d.trace, "tl: db wait lines of %s: %s\n", path, why)
-	}
+	d.trace.printf("wait lines of %s: %s", path, why)
 }
 
 // waitStored is what the trackers find in the records of the transcripts, and the transcripts whose records came not as

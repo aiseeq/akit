@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"net/url"
 	"os"
@@ -93,17 +94,31 @@ type dbPath struct {
 	namedSources []source
 	// rawLines are the lines --raw matched, read once a call: the queries over the events get them as a table.
 	rawLines       *transcriptdb.Table
-	unlisted       int       // matched events before those the event query gave (listsLast)
-	countedFrom    time.Time // the events before it are not in unlisted: they were not looked at (recentHits)
-	trace          io.Writer
+	unloaded       []string    // ids of the transcripts dropUnloaded left out
+	unlisted       int         // matched events before those the event query gave (listsLast)
+	countedFrom    time.Time   // the events before it are not in unlisted: they were not looked at (recentHits)
+	list           *storedList // the events of a listing without a limit (listsAll) go here
+	trace          traceLog
 	waitQueryTest  func(chQuery) ([][]string, error)
 	waitReadAll    bool // a failed completion comparison requires the lines, including transcripts the event index missed
 	waitStderr     io.Writer
 	waitDirtyMu    sync.Mutex
 	waitDirtySeen  map[string]bool
 	dirtyValidated map[uint64]dirtyValidationResult
-	// traceMu keeps the trace lines of the queries that run at once whole.
-	traceMu sync.Mutex
+}
+
+// traceLog is where TL_DB_TRACE lines go; without w there are none. mu keeps the lines of queries that run at once whole.
+type traceLog struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *traceLog) printf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.w != nil {
+		fmt.Fprintf(l.w, "tl: db "+format+"\n", args...)
+	}
 }
 
 type rawRef struct {
@@ -164,7 +179,7 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 		}()
 	}
 	ctx = withDBTimeout(ctx, dbQueryTimeout)
-	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, trace: e.dbTrace, waitStderr: stderr}
+	d := &dbPath{c: c, ctx: ctx, opts: opts, e: e, trace: traceLog{w: e.dbTrace}, waitStderr: stderr}
 	f, err := newFilter(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "tl: %v\n", err)
@@ -205,31 +220,38 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 		return d.openQuestions(sources, stdout, stderr)
 	}
 	d.tracef("sources", start, len(sources))
-	start = time.Now()
+	return d.listing(sources, stdout, stderr)
+}
+
+// listing prints the events of the sources in the form of the call.
+func (d *dbPath) listing(sources []source, stdout, stderr io.Writer) (code int, err error) {
+	start := time.Now()
 	res, err := d.result(sources)
+	if d.list != nil {
+		defer func() { err = errors.Join(err, d.list.texts.close()) }()
+	}
 	if err != nil {
 		return 0, err
 	}
-	d.tracef("result", start, len(res.hits))
+	d.tracef("result", start, res.found())
 	start = time.Now()
-	defer d.tracef("report", start, len(res.hits))
-	if opts.json {
+	defer d.tracef("report", start, res.found())
+	if d.opts.json {
 		return d.reportJSON(res, stdout, stderr)
 	}
-	if opts.usage {
-		return reportUsage(res, sources, opts, e, stdout), nil
+	if d.opts.usage {
+		return reportUsage(res, sources, d.opts, d.e, stdout), nil
 	}
-	return report(res, opts, e, stdout), nil
+	return report(res, d.opts, d.e, stdout)
 }
 
 // reportJSON prints the lines of the shown events. stdout is for programs, so what the summary of the listing says of the
 // events left out goes to stderr.
 func (d *dbPath) reportJSON(res result, stdout, stderr io.Writer) (int, error) {
-	shown := listedHits(res.hits, d.opts)
-	if note := strings.TrimPrefix(res.earlier(len(shown))+res.raw.notes()+res.raw.problem(), "; "); note != "" {
+	if note := strings.TrimPrefix(res.earlier(res.shown(d.opts))+res.raw.notes()+res.raw.problem(), "; "); note != "" {
 		fmt.Fprintln(stderr, "tl: "+note)
 	}
-	return d.writeRawJSON(rawRefsForHits(shown, d.files), stdout, stderr)
+	return d.writeRawJSON(rawRefsForHits(res.shownHits(d.opts), d.files), stdout, stderr)
 }
 
 func dbFormRetentionOptions(opts options) options {
@@ -266,11 +288,7 @@ func dbRetentionExceeded(opts options, sources []source, files map[string]*dbFil
 }
 
 func (d *dbPath) tracef(what string, start time.Time, n int) {
-	if d.trace != nil {
-		d.traceMu.Lock()
-		defer d.traceMu.Unlock()
-		fmt.Fprintf(d.trace, "tl: db %s: %d ms, %d\n", what, time.Since(start).Milliseconds(), n)
-	}
+	d.trace.printf("%s: %d ms, %d", what, time.Since(start).Milliseconds(), n)
 }
 
 // checkDBOnlyDirty applies the same loaded boundary and warning as the wait reader to every ordinary DB-only form.
@@ -287,15 +305,16 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 	return nil
 }
 
-// dropUnloaded leaves out of a search in all transcripts those whose load has begun and has no line yet, and names them:
-// one new session must not refuse the answer about the rest.
+// dropUnloaded leaves out of a search in all transcripts those the database has no line of yet, new or read again from
+// the start, and names them: one such transcript must not refuse the answer about the rest.
 func (d *dbPath) dropUnloaded(sources []source, stderr io.Writer) []source {
 	return slices.DeleteFunc(sources, func(src source) bool {
 		f := d.files[src.Path]
 		if f == nil || f.dirty == 0 || f.lines > 0 {
 			return false
 		}
-		fmt.Fprintf(stderr, "%s: загрузка только началась, в ответ не вошёл\n", src.ID)
+		fmt.Fprintf(stderr, "%s: строк в базе пока нет, в ответ не вошёл\n", src.ID)
+		d.unloaded = append(d.unloaded, src.ID)
 		return true
 	})
 }
@@ -395,11 +414,7 @@ func (d *dbPath) query(q chQuery) ([][]string, error) { return d.queryIn(d.ctx, 
 func (d *dbPath) queryIn(ctx context.Context, q chQuery) ([][]string, error) {
 	start := time.Now()
 	rows, err := d.c.SelectTSV(ctx, q)
-	if d.trace != nil {
-		d.traceMu.Lock()
-		defer d.traceMu.Unlock()
-		fmt.Fprintf(d.trace, "tl: db %s %d ms, %d rows, err %v\n", q.Name, time.Since(start).Milliseconds(), len(rows), err)
-	}
+	d.trace.printf("%s %d ms, %d rows, err %v", q.Name, time.Since(start).Milliseconds(), len(rows), err)
 	return rows, err
 }
 
@@ -622,8 +637,8 @@ func (d *dbPath) sessionFilePredicate() (where, error) {
 	if aliveErr != nil && len(alive) == 0 {
 		return where{}, fmt.Errorf("read live session names: %w", aliveErr)
 	}
-	if aliveErr != nil && d.trace != nil {
-		fmt.Fprintf(d.trace, "tl: db live session registry: %v\n", aliveErr)
+	if aliveErr != nil {
+		d.trace.printf("live session registry: %v", aliveErr)
 	}
 	var find string
 	var params map[string]string
@@ -1086,7 +1101,7 @@ type stored struct {
 
 // result combines the matching events with link IDs and diagnostics.
 func (d *dbPath) result(sources []source) (result, error) {
-	res := result{names: map[string]string{}, files: len(sources)}
+	res := result{names: map[string]string{}, files: len(sources), unloaded: d.unloaded}
 	for path, f := range d.files {
 		if f.name != "" {
 			res.names[path] = f.name
@@ -1101,6 +1116,10 @@ func (d *dbPath) result(sources []source) (result, error) {
 		inDB = append(inDB, stored{src: src, file: f})
 	}
 	var all []sortedHit
+	if d.listsAll() {
+		d.list = &storedList{}
+		res.list = d.list
+	}
 	if len(inDB) > 0 {
 		var err error
 		if all, res.raw, err = d.hitsAndRaw(inDB); err != nil {
@@ -1119,18 +1138,8 @@ func (d *dbPath) result(sources []source) (result, error) {
 			firstBad = src.Path
 		}
 	}
-	start := time.Now()
-	sortHits(all)
-	d.tracef("sort", start, len(all))
-	switch {
-	case d.opts.around > 0:
-		if err := d.aroundTexts(all); err != nil {
-			return result{}, err
-		}
-	case (d.listsLast() || d.opts.context > 0) && !d.opts.json:
-		if err := d.listedTexts(all); err != nil {
-			return result{}, err
-		}
+	if err := d.order(all); err != nil {
+		return result{}, err
 	}
 	res.hits, res.unlisted, res.countedFrom = make([]hit, len(all)), d.unlisted, d.countedFrom
 	for i := range all {
@@ -1145,10 +1154,29 @@ func (d *dbPath) result(sources []source) (result, error) {
 	return res, nil
 }
 
+// order sorts the events and reads the texts of those shown when their query gave none.
+func (d *dbPath) order(all []sortedHit) error {
+	start := time.Now()
+	if d.list != nil {
+		d.list.sort()
+		d.tracef("sort", start, d.list.total)
+		return nil
+	}
+	sortHits(all)
+	d.tracef("sort", start, len(all))
+	switch {
+	case d.opts.around > 0:
+		return d.aroundTexts(all)
+	case (d.listsLast() || d.opts.context > 0) && !d.opts.json:
+		return d.listedTexts(all)
+	}
+	return nil
+}
+
 // linkIDs gives res the link ids of the transcripts its answer names.
 func (d *dbPath) linkIDs(res *result, sources []source, firstBad string) error {
 	start := time.Now()
-	linked := linkedSources(res.hits, firstBad, d.opts)
+	linked := linkedSources(res.shownHits(d.opts), firstBad, d.opts)
 	names, err := d.linkNames(linked)
 	if err != nil {
 		return err
@@ -1521,9 +1549,12 @@ func (d *dbPath) storedHits(inDB []stored) ([]sortedHit, error) {
 		hits []sortedHit
 		err  error
 	)
-	if d.opts.usage {
+	switch {
+	case d.opts.usage:
 		hits, err = d.usageHits(ids, kinds, byID)
-	} else {
+	case d.list != nil:
+		err = d.listRows(d.list, ids, kinds, byID)
+	default:
 		hits, err = d.eventRows(ids, kinds, byID)
 	}
 	if err != nil {
@@ -1854,9 +1885,7 @@ func (d *dbPath) refs(refs []eventRef, stdout, stderr io.Writer) (int, error) {
 		}
 		byLine, err := d.groupEvents(refs, indexes)
 		if err != nil {
-			if d.trace != nil {
-				fmt.Fprintf(d.trace, "tl: db grouped REF failed, retrying individual lines: %v\n", err)
-			}
+			d.trace.printf("grouped REF failed, retrying individual lines: %v", err)
 			continue
 		}
 		for _, i := range indexes {
@@ -1925,14 +1954,13 @@ func (d *dbPath) rawJSONRefs(refs []eventRef, stdout, stderr io.Writer) (int, er
 			selected = append(selected, hits[i].hit)
 		}
 	}
-	return d.writeRawJSON(rawRefsForHits(selected, d.files), stdout, stderr)
+	return d.writeRawJSON(rawRefsForHits(eachHit(selected), d.files), stdout, stderr)
 }
 
-func rawRefsForHits(hits []hit, files map[string]*dbFile) []rawRef {
-	seen := make(map[[2]uint64]bool, len(hits))
-	ordered := make([]rawRef, 0, len(hits))
-	for i := range hits {
-		hit := &hits[i]
+func rawRefsForHits(hits iter.Seq[*hit], files map[string]*dbFile) []rawRef {
+	seen := map[[2]uint64]bool{}
+	var ordered []rawRef
+	for hit := range hits {
 		file := files[hit.src.Path]
 		if file == nil {
 			continue

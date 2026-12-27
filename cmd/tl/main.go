@@ -640,7 +640,8 @@ func setRoles(opts *options, list string) error {
 // user pasted, and tl output goes on to other agents and models. Event text that is printed across
 // lines is masked as one event; the one-line listing is masked one line at a time.
 func run(opts options, e env, stdout, stderr io.Writer) int {
-	var out, errs bytes.Buffer
+	var errs bytes.Buffer
+	out := heldOutput{w: stdout}
 	if e.dbTrace == nil && os.Getenv("TL_DB_TRACE") != "" {
 		e.dbTrace = &errs
 	}
@@ -649,11 +650,38 @@ func run(opts options, e env, stdout, stderr io.Writer) int {
 		output = stdout
 	}
 	code := runOutput(opts, e, output, &errs)
-	if err := errors.Join(writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
+	if err := errors.Join(out.err, writeMasked(stdout, out.String()), writeMasked(stderr, errs.String())); err != nil {
 		fmt.Fprintf(stderr, "tl: write output: %v\n", err)
 		return exitRead
 	}
 	return code
+}
+
+// heldOutput holds the output until the call ends, so that a refusal of the database leaves stdout empty. A long answer
+// sets whole when nothing more can refuse it: from then on its lines go to w, masked, as they come.
+type heldOutput struct {
+	bytes.Buffer
+	w     io.Writer
+	whole bool
+	err   error
+}
+
+// heldPart is how much of a whole answer is masked and written at once; a variable for the tests.
+var heldPart = 4 << 20
+
+func (o *heldOutput) Write(p []byte) (int, error) {
+	if o.err != nil {
+		return 0, o.err
+	}
+	_, _ = o.Buffer.Write(p) // it does not fail
+	if !o.whole || o.Len() < heldPart {
+		return len(p), nil
+	}
+	lines := o.Next(bytes.LastIndexByte(o.Bytes(), '\n') + 1)
+	if o.err = writeMasked(o.w, string(lines)); o.err != nil {
+		return 0, o.err
+	}
+	return len(p), nil
 }
 
 // parallelMask is the shortest output masked in pieces of whole lines on all processors: each line is masked on
@@ -764,7 +792,7 @@ func runOutput(opts options, e env, stdout io.Writer, stderr *bytes.Buffer) int 
 	code, err := runOutputDB(opts, e, refs, stdout, stderr)
 	if err != nil {
 		// Buffered output is discarded on error; streamed JSON may already have been written.
-		if out, ok := stdout.(*bytes.Buffer); ok && !opts.json {
+		if out, ok := stdout.(interface{ Reset() }); ok && !opts.json {
 			out.Reset()
 		}
 		stderr.Reset()

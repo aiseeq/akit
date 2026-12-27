@@ -351,15 +351,25 @@ func TestDBOnlyOrdinaryFormsRefuseDirtyWithoutLoadedLines(t *testing.T) {
 func TestAllLeavesOutUnloadedTranscript(t *testing.T) {
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)
-	ch.files[1].dirty, ch.files[1].lines, ch.files[1].evLines = 1, 0, 0
+	f := ch.files[1]
+	f.dirty, f.lines, f.evLines = 1, 0, 0
 	srv := httptest.NewServer(ch)
 	t.Cleanup(srv.Close)
 	dbOnlyEnvironment(t, e, srv.URL)
-	var out, stderr bytes.Buffer
-	code := start([]string{"--all", "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z"}, e.now, &out, &stderr)
-	if code != 0 || strings.Contains(out.String(), dbOtherSession[:8]+":") || !strings.Contains(out.String(), "привет, сделай sub") ||
-		strings.Count(stderr.String(), dbOtherSession[:8]) != 1 || !strings.Contains(stderr.String(), "в ответ не вошёл") {
-		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	for name, sizes := range map[string][2]uint64{"new": {0, 500}, "read again from the start": {123, 0}} {
+		f.ingested, f.size = sizes[0], sizes[1]
+		for pattern, want := range map[string]struct {
+			code int
+			text string
+		}{"привет": {0, "привет, сделай sub"}, "нет такого слова": {exitNone, "tl: no events"}} {
+			var out, stderr bytes.Buffer
+			code := start([]string{"--all", "--grep", pattern, "--since", "2026-10-25T00:00:00Z", "--until", "2026-10-26T00:00:00Z"}, e.now, &out, &stderr)
+			if code != want.code || strings.Contains(out.String(), dbOtherSession[:8]+":") || !strings.Contains(out.String(), want.text) ||
+				strings.Count(stderr.String(), dbOtherSession[:8]) != 1 || !strings.Contains(stderr.String(), "в ответ не вошёл") ||
+				!strings.Contains(out.String(), "; 1 transcript(s) without lines in the database yet left out: "+dbOtherSession[:8]) {
+				t.Errorf("%s, %s: exit=%d stdout=%q stderr=%q", name, pattern, code, out.String(), stderr.String())
+			}
+		}
 	}
 }
 

@@ -253,11 +253,7 @@ func (d *dbPath) worktimeRows(ids []uint64, byID map[uint64]source, keys bool) (
 	for path := range result {
 		sort.Slice(result[path], func(i, j int) bool { return result[path][i].Before(result[path][j]) })
 	}
-	if d.trace != nil {
-		d.traceMu.Lock()
-		fmt.Fprintf(d.trace, "tl: db worktime %d ms, %d rows, err %v\n", time.Since(start).Milliseconds(), count, err)
-		d.traceMu.Unlock()
-	}
+	d.trace.printf("worktime %d ms, %d rows, err %v", time.Since(start).Milliseconds(), count, err)
 	return result, nil
 }
 
