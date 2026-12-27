@@ -71,7 +71,7 @@ func TestStoredListPrintsAsHits(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := sortedHit{hit: list.hit(&row), seq: row.seq, off: row.off, part: list.names[row.part], rank: list.rank(&row)}
-		h.ev.Text = text
+		h.ev.Text, h.ev.Subtype = text, list.names[row.subtype]
 		hits = append(hits, h)
 	}
 	list.sort()
@@ -99,27 +99,25 @@ func TestStoredListPrintsAsHits(t *testing.T) {
 	}
 }
 
-type countingWriter struct{ writes int }
-
-func (w *countingWriter) Write(p []byte) (int, error) { w.writes++; return len(p), nil }
-
 // A dump goes out in parts, not held whole a second time.
 func TestDumpGoesOutInParts(t *testing.T) {
 	defer func(part int) { heldPart = part }(heldPart)
 	heldPart = 1
-	e := fakeHome(t)
-	var rows []string
-	for i := range 2000 {
-		rows = append(rows, workRecord(t, "user", e.now.Add(time.Duration(i)*time.Second-time.Hour), strings.Repeat("word ", 20), "human"))
+	list := storedList{byName: map[string]uint32{}, sources: []source{{Path: "/a.jsonl", ID: "a"}}}
+	for i := range 5 {
+		list.add(storedRow{ms: int64(i), role: list.name("user"), who: list.name(""), subtype: list.name("")})
+		if err := list.setText(i, "word"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	e.serve(t, newFakeCH(t, []string{writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000972", rows...)}, map[string]int{}))
-	opts, err := parseArgs([]string{"--all", "--max", "0"}, e.now)
-	if err != nil {
-		t.Fatal(err)
+	list.sort()
+	var out bytes.Buffer
+	held := heldOutput{w: &out}
+	if code, err := report(result{list: &list}, options{width: 100}, env{}, &held); code != 0 || err != nil {
+		t.Fatal(code, err)
 	}
-	var out countingWriter
-	if code := run(opts, e, &out, io.Discard); code != 0 || out.writes < 3 {
-		t.Errorf("code %d, %d writes", code, out.writes)
+	if held.Len() > 0 || strings.Count(out.String(), " word\n") != 5 {
+		t.Errorf("%d bytes held, written %q", held.Len(), out.String())
 	}
 }
 
