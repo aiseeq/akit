@@ -193,7 +193,7 @@ func (r *runner) runGroup(cmd *exec.Cmd) (done int, wrote bool) {
 		case strings.TrimSpace(text) != "":
 			reason = text
 		}
-	})
+	}, r.stderr)
 	exit := ""
 	if run.err != nil {
 		exit = run.err.Error()

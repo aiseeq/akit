@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -81,6 +82,52 @@ func hasTestFlag(args []string) bool {
 		}
 	}
 	return false
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
+
+// What graft says of its waits comes out while it runs: the script goes on once the test has seen it.
+func TestGraftWaitsAreToldAtOnce(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	group := strings.Repeat(`{"new":"x has not finished in time"}`, 2000)
+	lines := []string{
+		"graft: exec: heavy, on other",
+		"graft: waiting in the load.lock queue behind graft test (starting a heavy task), pid 7 (2 ahead)",
+		"graft: waiting in the load.lock queue: exec has not started; tasks ahead: 2",
+		"graft: exec: runnable 40 above 24, waiting",
+		"ждёт очереди PC 1 мин",
+		"graft: exec: heavy, admitted after 12.345s",
+		"# example.com/m [build failed] waiting",
+		"graft: exec: /bin/mut --group " + group + " -- ./... on other has not finished in 30m0s, still waiting for it (its waits included)",
+		"graft: exec: the tests wrote files there: a.txt",
+	}
+	want := slices.Concat(lines[1:6], []string{"graft: exec: /bin/mut --group … has not finished in 30m0s, still waiting for it (its waits included)"})
+	last := "graft: gate: heavy, admitted after 0.000s" // no end of line
+	in := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(in, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", `cat "$1" >&2; printf 'graft: gate: hea' >&2; echo verdict; until [ -e "$2" ]; do sleep 0.01; done; printf 'vy, admitted after 0.000s' >&2`, "sh", in, release)
+	var told []string
+	run := runRelayed(cmd, nil, func([]byte) {}, writerFunc(func(p []byte) (int, error) {
+		told = append(told, string(p))
+		if len(told) == len(want) {
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		return len(p), nil
+	}))
+	if all := strings.Join(lines, "\n") + "\n" + last; run.err != nil || ctx.Err() != nil || run.stderr != all {
+		t.Errorf("%v %v: %d bytes of stderr, want %d", run.err, ctx.Err(), len(run.stderr), len(all))
+	}
+	if got := strings.Join(told, ""); got != strings.Join(append(want, last), "\n")+"\n" {
+		t.Errorf("told %.2000q", got)
+	}
 }
 
 type fixture struct {
