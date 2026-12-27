@@ -1,5 +1,5 @@
 // tlfeed — loads transcripts into ClickHouse as they are written: every complete line of every file tl --all
-// --codex --codex-ext reads goes to raw as it is (a file is rebuilt from it byte for byte), its events as tl parses them to
+// --codex --codex-ext reads goes to raw as it is (a file is rebuilt from it byte for byte; --cut-images changes old ones), its events as tl parses them to
 // events, and how far each file is loaded to files. It runs until stopped: every --tick (5s) it loads the new complete
 // lines; a line still being written waits. A server that is down is waited for. --once loads what there is and
 // exits; --verify and --check compare the tables with the files.
@@ -91,6 +91,12 @@ Flags:
                    (with --no-inotify, folders are polled instead, and old worker tasks still wait for the sweep)
   --rescan D       full listing of the transcripts (default 1h)
   --beat D         state file period, at most 60s (default 10s)
+  --cut-images D   cut the images tools returned out of raw, at night, once a transcript is gone from the disk and was
+                   last written to more than D ago (default 0: never). A small picture that says so stands in place of
+                   each, the line stays JSON of the same length, and the session can still be restored and resumed. Images
+                   of the user stay, and those of codex-ext. Starts at 2 GiB of such lines: raw is written anew where
+                   they are. The table image_cuts has the transcripts looked at
+  --held DIR       with --cut-images: a transcript also at DIR/<any>/<its path from --home> is not gone yet
   --no-inotify     find changes by polling only
   -h, --help       this help
 
@@ -151,6 +157,8 @@ func parse(args []string) (options, error) {
 	fs.DurationVar(&o.cfg.sweep, "sweep", 5*time.Minute, "")
 	fs.DurationVar(&o.cfg.rescan, "rescan", time.Hour, "")
 	fs.DurationVar(&o.beat, "beat", 10*time.Second, "")
+	fs.DurationVar(&o.cfg.cutImages, "cut-images", 0, "")
+	fs.StringVar(&o.cfg.held, "held", "", "")
 	noInotify := fs.Bool("no-inotify", false, "")
 	if err := fs.Parse(args); err != nil {
 		return o, fmt.Errorf("arguments: %w", err)
@@ -166,14 +174,13 @@ func parse(args []string) (options, error) {
 		return o, fmt.Errorf("bad --db %q: letters, digits and _", o.cfg.db)
 	case o.cfg.home == "":
 		return o, fmt.Errorf("no --home and no home folder: %w", homeErr)
-	case o.cfg.tick <= 0 || o.cfg.idle <= 0 || o.cfg.sweep <= 0 || o.cfg.rescan <= 0:
-		return o, fmt.Errorf("--tick, --idle, --sweep and --rescan must be above 0")
-	case o.beat <= 0 || o.beat > time.Minute:
-		return o, fmt.Errorf("--beat must be above 0 and at most 60s")
 	case o.verify < 0:
 		return o, fmt.Errorf("--verify N: N must be above 0")
 	case o.fillRate <= 0:
 		return o, fmt.Errorf("--fill-rate N: N must be above 0")
+	}
+	if err := o.checkTimes(); err != nil {
+		return o, err
 	}
 	modes := 0
 	for _, on := range []bool{o.cfg.once, o.materialize, o.verify > 0, o.check, o.fillStarts, o.fillLog} {
@@ -192,6 +199,20 @@ func parse(args []string) (options, error) {
 	}
 	o.cfg.lock = lockDir()
 	return o, nil
+}
+
+func (o *options) checkTimes() error {
+	switch {
+	case o.cfg.tick <= 0 || o.cfg.idle <= 0 || o.cfg.sweep <= 0 || o.cfg.rescan <= 0:
+		return errors.New("--tick, --idle, --sweep and --rescan must be above 0")
+	case o.beat <= 0 || o.beat > time.Minute:
+		return errors.New("--beat must be above 0 and at most 60s")
+	case o.cfg.cutImages < 0:
+		return errors.New("--cut-images must not be below 0")
+	case o.cfg.held != "" && o.cfg.cutImages == 0:
+		return errors.New("--held goes with --cut-images")
+	}
+	return nil
 }
 
 func main() {

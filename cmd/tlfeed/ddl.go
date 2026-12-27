@@ -59,7 +59,8 @@ func eventWithinRetentionAt(column string, at time.Time, days int) string {
 // schema creates the tables of one database; every statement is idempotent, so it runs at every start. TTL is
 // applied when events is created; an existing table keeps its current TTL until explicitly altered.
 // Layout (role, kind, file_id, line) with a time-ordered file id and granule 1024 is the one measured as the best
-// on the corpus; raw keeps every line as is, so a file is rebuilt from it byte for byte.
+// on the corpus; raw keeps every line as is, so a file is rebuilt from it byte for byte, but for the
+// images cut out of old transcripts (images.go).
 // files is rewritten for the newest file ids on every pass, so its newest part takes a merge per insert; the merge cap
 // bounds that part: once it passes 512 KiB it stays as is and a new small one starts. FINAL drops the old versions left
 // in capped parts, about a thousand rows a day and one for each file loaded anew; the merge at the start of a following
@@ -410,6 +411,19 @@ CREATE TABLE IF NOT EXISTS {db}.blobs
 )
 ENGINE = ReplacingMergeTree(ver)
 ORDER BY (path, sha256);
+
+-- Transcripts whose lines were looked through for images to cut (images.go): one that has grown since is looked at again.
+CREATE TABLE IF NOT EXISTS {db}.image_cuts
+(
+    file_id UInt64,
+    ingested UInt64,                      -- files.ingested then
+    lines Array(UInt32),                  -- the lines of raw with images to cut
+    bytes UInt64,                         -- their size
+    done UInt8,                           -- 1: cut, or none to cut
+    ver UInt64
+)
+ENGINE = ReplacingMergeTree(ver)
+ORDER BY file_id;
 
 CREATE OR REPLACE VIEW {db}.usage_hourly AS
 SELECT toStartOfHour(ts) AS hour, file_id, session, cwd, model, fast, geo, account, prompt_id,

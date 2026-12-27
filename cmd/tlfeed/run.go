@@ -176,6 +176,7 @@ func (l *loader) follow() error {
 	}
 	l.logf("following %d files (%d known in %s.files), inotify %t", len(paths), len(l.all), l.cfg.db, l.dirs.w.active())
 	defer l.startFilesMerge()()
+	defer l.startImageCut()()
 	err = l.visitAll(paths)
 	l.firstCWD = nil // the prefetch is for the first pass; later describes read the file
 	if err != nil {

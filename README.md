@@ -492,7 +492,9 @@ session can be resumed: a session with its tool results, subagents and their met
 rollout. It writes nothing over a transcript in place or a file with other content. `--to DIR` writes the tree below
 DIR, `--list` only prints path, size and sha256. Exit 0 done, 2 usage or no such session, 4 refused, no answer of the
 database, a read or write error. `tlfeed` stores the tool results and the metadata beside the transcripts, up to
-256 MiB a file; `blobs_left` in its state file counts those still to be stored.
+256 MiB a file; `blobs_left` in its state file counts those still to be stored. With `tlfeed --cut-images 168h`,
+images that tools returned are cut out of transcripts a week after their last write, once they are gone from disk: the
+restored file then has the same size, and small pictures that say so in place of those images.
 
     tl restore 1a2b3c4d --list             # what the database holds of it
     tl restore 1a2b3c4d                    # back to where it was

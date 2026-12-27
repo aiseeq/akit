@@ -36,6 +36,8 @@ type config struct {
 	inotify         bool
 	lock            string        // folder of the lock files; "" — no lock (tests)
 	logEvery        time.Duration // least time between two reconciles of usage_log (usagelog.go)
+	cutImages       time.Duration // images of transcripts not written to for so long are cut (images.go); 0 — kept
+	held            string        // folder with copies of transcripts that may come back
 }
 
 // loader keeps the files in the tables in step with the files on disk.
@@ -781,6 +783,9 @@ func (l *loader) purge(f *file, why string, clearUsage bool) error {
 		usageDelete = fmt.Sprintf("DELETE FROM %s.usage WHERE file_id = %d AND %s", db, f.id, gen)
 	}
 	l.stopPieces()
+	if err := l.write("end the cut of images", stopImageCut(db), nil); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		fmt.Sprintf("DELETE FROM %s.events WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
 		fmt.Sprintf("DELETE FROM %s.event_lines WHERE file_id = %d AND line > %d AND %s", db, f.id, f.evLines, gen),
