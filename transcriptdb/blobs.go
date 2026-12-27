@@ -43,6 +43,7 @@ func (c *Client) Blobs(ctx context.Context, prefix string) ([]Blob, error) {
 // OpenBlob is the content of a file of Blobs. The stream checks it: other bytes than those of SHA256 end it with a
 // SourceError, not EOF.
 func (c *Client) OpenBlob(ctx context.Context, b Blob) (io.ReadCloser, error) {
+	//nolint:http-body-close // glint#http-body-close-owner-struct-1227: blobReader.Close closes the body
 	resp, err := c.post(ctx, Query{Name: "blob", SQL: "SELECT data FROM " + c.db +
 		".blobs WHERE path = {path:String} AND sha256 = {sum:String} LIMIT 1 FORMAT RawBLOB",
 		Params: map[string]string{"path": String(b.Path), "sum": String(b.SHA256)}})
