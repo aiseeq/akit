@@ -22,10 +22,8 @@ type StatRecord struct {
 	StartCode, EnvStart, EnvEnd      uint64
 }
 
-const (
-	statFieldsLeast = 20 // through the start time: every kernel has these
-	statFieldsRead  = 49 // through env_end, the last one of StatRecord
-)
+// statFieldsLeast is through the start time: every kernel has these.
+const statFieldsLeast = 20
 
 // ScanStat parses /proc/<pid>/stat without allocating. It calls visit once
 // with a record whose Comm and Start slices borrow data.
@@ -35,93 +33,93 @@ func ScanStat(data []byte, visit func(StatRecord)) error {
 	if left < 0 || right < left || right+2 > len(data) {
 		return errors.New("stat: missing comm")
 	}
+	f := statFields{data: data, at: right + 2}
 	r := StatRecord{Comm: data[left+1 : right]}
-	rest := data[right+2:]
-	var bad badStatField
-	n, at := 0, 0
-	for ; n < statFieldsRead; n++ {
-		for at < len(rest) && statBlank(rest[at]) {
-			at++
-		}
-		if at == len(rest) {
-			break
-		}
-		begin := at
-		for at < len(rest) && !statBlank(rest[at]) {
-			at++
-		}
-		field := rest[begin:at]
-		switch n {
-		case 0:
-			r.State = field[0]
-		case 1:
-			r.Ppid = int(bad.signed("ppid", field))
-		case 2:
-			r.Pgid = int(bad.signed("pgid", field))
-		case 3:
-			r.Sid = int(bad.signed("sid", field))
-		case 4:
-			r.TTY = bad.signed("tty_nr", field)
-		case 6:
-			r.Flags = bad.unsigned("flags", field)
-		case 7:
-			r.MinFlt = bad.unsigned("minflt", field)
-		case 8:
-			r.CMinFlt = bad.unsigned("cminflt", field)
-		case 9:
-			r.MajFlt = bad.unsigned("majflt", field)
-		case 10:
-			r.CMajFlt = bad.unsigned("cmajflt", field)
-		case 11:
-			r.UTime = bad.unsigned("utime", field)
-		case 12:
-			r.STime = bad.unsigned("stime", field)
-		case 13:
-			r.CUTime = bad.signed("cutime", field)
-		case 14:
-			r.CSTime = bad.signed("cstime", field)
-		case 17:
-			r.Threads = int(bad.signed("num_threads", field))
-		case 19:
-			r.Start = field
-		case 23:
-			r.StartCode = bad.unsigned("startcode", field)
-		case 47:
-			r.EnvStart = bad.unsigned("env_start", field)
-		case 48:
-			r.EnvEnd = bad.unsigned("env_end", field)
-		}
+	if state := f.next(); len(state) > 0 {
+		r.State = state[0]
 	}
-	if n < statFieldsLeast {
-		return fmt.Errorf("stat: fields %d, need %d", n, statFieldsLeast)
+	r.Ppid = int(f.signed("ppid"))
+	r.Pgid = int(f.signed("pgid"))
+	r.Sid = int(f.signed("sid"))
+	r.TTY = f.signed("tty_nr")
+	f.skip(1) // tpgid
+	r.Flags = f.unsigned("flags")
+	r.MinFlt = f.unsigned("minflt")
+	r.CMinFlt = f.unsigned("cminflt")
+	r.MajFlt = f.unsigned("majflt")
+	r.CMajFlt = f.unsigned("cmajflt")
+	r.UTime = f.unsigned("utime")
+	r.STime = f.unsigned("stime")
+	r.CUTime = f.signed("cutime")
+	r.CSTime = f.signed("cstime")
+	f.skip(2) // priority, nice
+	r.Threads = int(f.signed("num_threads"))
+	f.skip(1) // itrealvalue
+	r.Start = f.next()
+	f.skip(3) // vsize, rss, rsslim
+	r.StartCode = f.unsigned("startcode")
+	f.skip(23) // endcode to arg_end
+	r.EnvStart = f.unsigned("env_start")
+	r.EnvEnd = f.unsigned("env_end")
+	if f.count < statFieldsLeast {
+		return fmt.Errorf("stat: fields %d, need %d", f.count, statFieldsLeast)
 	}
-	if bad != "" {
-		return fmt.Errorf("stat: %s", string(bad))
+	if f.bad != "" {
+		return fmt.Errorf("stat: %s", f.bad)
 	}
 	visit(r)
 	return nil
 }
 
-func statBlank(c byte) bool { return c <= ' ' && (c == ' ' || c == '\t' || c == '\n') }
+// statFields gives the fields one after another. Those after the last one are empty and read as zero.
+type statFields struct {
+	data  []byte
+	at    int
+	count int
+	bad   string // the first field that is not its number
+}
 
-// badStatField is the name of the first field that is not its number.
-type badStatField string
+func (f *statFields) next() []byte {
+	begin := f.at
+	for begin < len(f.data) && statBlank(f.data[begin]) {
+		begin++
+	}
+	end := begin
+	for end < len(f.data) && !statBlank(f.data[end]) {
+		end++
+	}
+	f.at = end
+	if end > begin {
+		f.count++
+	}
+	return f.data[begin:end]
+}
 
-func (b *badStatField) signed(name string, field []byte) int64 {
+func (f *statFields) skip(n int) {
+	for range n {
+		f.next()
+	}
+}
+
+func (f *statFields) signed(name string) int64 {
+	field := f.next()
 	n, ok := signed64(field)
-	if !ok && *b == "" {
-		*b = badStatField(name)
+	if !ok && len(field) > 0 && f.bad == "" {
+		f.bad = name
 	}
 	return n
 }
 
-func (b *badStatField) unsigned(name string, field []byte) uint64 {
+func (f *statFields) unsigned(name string) uint64 {
+	field := f.next()
 	n, ok := unsigned64(field)
-	if !ok && *b == "" {
-		*b = badStatField(name)
+	if !ok && len(field) > 0 && f.bad == "" {
+		f.bad = name
 	}
 	return n
 }
+
+func statBlank(c byte) bool { return c <= ' ' && (c == ' ' || c == '\t' || c == '\n') }
 
 // sureDigits is how many digits always fit into uint64: the check for more divides, which is slow.
 const sureDigits = 19

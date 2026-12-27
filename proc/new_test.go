@@ -56,6 +56,7 @@ func TestScanStatNumbers(t *testing.T) {
 		{11, "99999999999999999999", "stat: utime"},
 		{11, "-1", "stat: utime"},
 		{11, "1x", "stat: utime"},
+		{11, "1:", "stat: utime"},
 		{13, "-9223372036854775808", ""},
 		{13, "9223372036854775807", ""},
 		{13, "9223372036854775808", "stat: cutime"},
@@ -75,6 +76,17 @@ func TestScanStatNumbers(t *testing.T) {
 	two := []byte("1 (a) S x 1 1 y 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1\n")
 	if err := ScanStat(two, func(StatRecord) {}); err == nil || err.Error() != "stat: ppid" {
 		t.Errorf("the first bad field: %v", err)
+	}
+	if err := ScanStat([]byte("1 (a) "), func(StatRecord) {}); err == nil || err.Error() != "stat: fields 0, need 20" {
+		t.Errorf("no fields: %v", err)
+	}
+	old := []byte("1 (a) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 7 77\n")
+	if err := ScanStat(old, func(r StatRecord) {
+		if string(r.Start) != "77" || r.StartCode != 0 || r.EnvStart != 0 || r.EnvEnd != 0 {
+			t.Errorf("a line that ends with the start time: %+v", r)
+		}
+	}); err != nil {
+		t.Error(err)
 	}
 	if err := ScanStat([]byte("1 (a) S x 1\t1 \n"), func(StatRecord) {}); err == nil || err.Error() != "stat: fields 4, need 20" {
 		t.Errorf("a short line: %v", err)
