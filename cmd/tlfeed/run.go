@@ -198,7 +198,7 @@ func (l *loader) follow() error {
 	defer l.startFilesMerge()()
 	defer l.startImageCut()()
 	err = l.visitAll(paths)
-	l.firstCWD, l.buf = nil, nil // the prefetch is for the first pass; later describes read the file
+	l.firstCWD = nil // the prefetch is for the first pass; later describes read the file
 	if err != nil {
 		return err
 	}

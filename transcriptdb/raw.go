@@ -17,7 +17,7 @@ import (
 // answers as it should; every other error of a raw stream is a failed answer.
 var ErrRawGap = errors.New("raw lacks lines")
 
-// maxRawLine bounds the length the stream may announce for one line, so a damaged answer does not allocate it.
+// maxRawLine bounds the length the stream may announce for one line, so the rest of a damaged answer is not taken for it.
 const maxRawLine = 1 << 30
 
 // Open gives the lines of the transcript: from raw, and for a file the database holds only in part
@@ -47,7 +47,8 @@ func (c *Client) OpenRaw(ctx context.Context, f File) (io.ReadCloser, error) {
 // OpenLoaded is the stream of the lines the database has loaded, 1 to f.Lines, also when the file has grown past
 // them or a send is in progress: the first f.Ingested bytes of the file. The stream checks completeness: the lines
 // come in a row from 1 and end exactly at f.Lines, nothing follows the last one; otherwise Read returns a
-// SourceError, not EOF.
+// SourceError, not EOF. The start of a cut line may come before the error, so a reader checks the error before it takes
+// the last line without '\n' for a whole one.
 func (c *Client) OpenLoaded(ctx context.Context, f File) (io.ReadCloser, error) {
 	return c.OpenLines(ctx, f, 1, f.Lines)
 }

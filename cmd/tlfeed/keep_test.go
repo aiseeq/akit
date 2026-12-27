@@ -121,6 +121,9 @@ func TestReadPieceKeepsRows(t *testing.T) {
 				}
 				write(t, p, c.data[:first])
 				l := h.loader(nil)
+				if name == "claude" && piece == 150 && cap(l.buf) >= first {
+					t.Errorf("%s: %d bytes read at once, a piece is %d", mode, cap(l.buf), piece)
+				}
 				if mode != "whole" {
 					appendTo(t, p, c.data[first:])
 					if mode == "restart" {

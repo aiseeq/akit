@@ -360,7 +360,9 @@ func load(o options, srv *server, stderr io.Writer) int {
 	} else {
 		// most of the heap is the list of the files, known for good: half as much beside it is enough for the garbage
 		// of the passes, and the collector still takes a small part of their time
-		debug.SetGCPercent(50)
+		if os.Getenv("GOGC") == "" {
+			debug.SetGCPercent(50)
+		}
 		err = l.follow()
 	}
 	close(finished)
