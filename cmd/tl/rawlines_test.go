@@ -231,15 +231,42 @@ func TestCommonWordReadsTheLastDays(t *testing.T) {
 		{"a short window", 5, 3, []string{"--since", "7d"}, "; 3 earlier not shown ("},
 		{"as many as the listing takes", 5, 6, []string{"--since", "40d"}, "; 0 earlier not shown" + before},
 		{"until before the last ones", 1, 1, []string{"--since", "60d", "--until", "30d"}, "; 3 earlier not shown and those before "},
+		{"the window by default", 5, 3, nil, "; 7 earlier not shown ("},
+		{"not common, a regular expression", 11, 3, []string{"--since", "40d", "sam."}, "; 3 earlier not shown" + before},
+		{"a regular expression, older ones", 11, 8, []string{"--since", "40d", "sam."}, "; 2 earlier not shown ("},
 	} {
 		commonFound = tc.common
+		pattern := "same"
+		if n := len(tc.args); n%2 == 1 { // the pattern comes last, after the pairs
+			pattern, tc.args = tc.args[n-1], tc.args[:n-1]
+		}
 		for _, form := range []string{"--raw", "--grep"} {
-			args := append([]string{"--all", form, "same"}, tc.args...)
+			args := append([]string{"--all", form, pattern}, tc.args...)
 			_, whole, _ := runTL(t, e, append(slices.Clone(args), "--max", "0")...)
 			code, out, errOut := runTL(t, e, append(slices.Clone(args), "--max", strconv.Itoa(tc.limit))...)
 			all := listed(whole)
 			if code != 0 || len(all) < tc.limit || !slices.Equal(listed(out), all[len(all)-tc.limit:]) || !strings.Contains(out, tc.note) {
 				t.Errorf("%s, %s: code %d, %s\n%s\nwant the last %d and %q of\n%s", tc.name, form, code, errOut, out, tc.limit, tc.note, whole)
+			}
+		}
+	}
+}
+
+// --json prints no summary, so what it left out is told beside it.
+func TestJSONTellsWhatItLeftOut(t *testing.T) {
+	t.Parallel()
+	e := fakeHome(t)
+	var rows []string
+	for i := range 5 {
+		rows = append(rows, workRecord(t, "user", e.now.Add(-time.Hour+time.Duration(i)*time.Minute), "same "+strconv.Itoa(i), "human"))
+	}
+	path := writeReviewClaude(t, e, "-home-x-proj", "6a7b8c9d-0000-4000-8000-000000000964", rows...)
+	e.serve(t, newFakeCH(t, []string{path}, map[string]int{}))
+	for limit, want := range map[string]string{"2": "tl: 3 earlier not shown (--since, --grep or --max 0)\n", "5": ""} {
+		for _, form := range []string{"--raw", "--grep"} {
+			code, out, errOut := runTL(t, e, "--all", form, "same", "--json", "--max", limit)
+			if code != 0 || strings.Count(out, "\n") != int(limit[0]-'0') || strings.Contains(errOut, "not shown") != (want != "") || !strings.Contains(errOut, want) {
+				t.Errorf("%s --max %s: code %d, want %q: %q\n%s", form, limit, code, want, errOut, out)
 			}
 		}
 	}

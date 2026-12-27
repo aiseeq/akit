@@ -55,7 +55,11 @@ func TestGrepJSON(t *testing.T) {
 		if test.want == "" {
 			wantCode = exitNone
 		}
-		if code != wantCode || out != test.want || errOut != "" {
+		note := map[string]string{"max counts events": "1", "max": "2"}[test.name]
+		if note != "" {
+			note = "tl: " + note + " earlier not shown (--since, --grep or --max 0)\n"
+		}
+		if code != wantCode || out != test.want || errOut != note {
 			t.Errorf("%s: exit %d, stderr %q\n got %s\nwant %s", test.name, code, errOut, out, test.want)
 		}
 	}

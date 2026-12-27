@@ -231,6 +231,19 @@ func linkedSources(hits []hit, firstBad string, opts options) []source {
 	return linked
 }
 
+// earlier is the part of the summary line about the events before the shown ones.
+func (r result) earlier(shown int) string {
+	skipped := r.unlisted + len(r.hits) - shown
+	if skipped == 0 && r.countedFrom.IsZero() {
+		return ""
+	}
+	before := ""
+	if !r.countedFrom.IsZero() {
+		before = " and those before " + r.countedFrom.Local().Format("02.01 15:04") + ", not counted"
+	}
+	return fmt.Sprintf("; %d earlier not shown%s (--since, --grep or --max 0)", skipped, before)
+}
+
 // report prints the events, one line each; the id of a session or subagent stands before its first event, so that the
 // first lines of the output hold events and not a list of ids. The path of a transcript is printed for the sessions
 // that were named; a search over all of them leaves it out: tl ID prints it.
@@ -244,7 +257,6 @@ func report(res result, opts options, e env, w io.Writer) int {
 		return exitNone
 	}
 	hits = listedHits(hits, opts)
-	skipped := res.unlisted + len(res.hits) - len(hits)
 	seen := map[string]bool{}
 	header := func(h *hit) {
 		if seen[h.src.Path] {
@@ -289,14 +301,7 @@ func report(res result, opts options, e env, w io.Writer) int {
 	}
 	zone, _ := e.now.Zone()
 	summary := fmt.Sprintf("tl: %d event(s), times %s", len(hits), zone)
-	if skipped > 0 || !res.countedFrom.IsZero() {
-		before := ""
-		if !res.countedFrom.IsZero() {
-			before = " and those before " + res.countedFrom.Local().Format("02.01 15:04") + ", not counted"
-		}
-		summary += fmt.Sprintf("; %d earlier not shown%s (--since, --grep or --max 0)", skipped, before)
-	}
-	fmt.Fprintln(w, summary+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
+	fmt.Fprintln(w, summary+res.earlier(len(hits))+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
 	return 0
 }
 

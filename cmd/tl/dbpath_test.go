@@ -231,6 +231,21 @@ func (s *fakeCH) requests() []string {
 	return slices.Clone(s.names)
 }
 
+// cutText is what wantEventTextSQL gives for a text whose row has flatLen.
+func (s *fakeCH) cutText(text string, flatLen int, param func(string) string) (string, int) {
+	cut, _ := strconv.Atoi(param("cut"))
+	whole, _ := strconv.Atoi(param("whole"))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noFlatLen {
+		flatLen = 0
+	}
+	if flatLen == 0 && utf8.RuneCountInString(text) > cut && utf8.RuneCountInString(text) > whole {
+		s.eventFlatLen++
+	}
+	return eventText(text, flatLen, cut, whole)
+}
+
 func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	body, _ := io.ReadAll(r.Body)
@@ -449,18 +464,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				ev := e.ev
 				text, flat := ev.Shown(), 0
 				if strings.Contains(sql, wantEventTextSQL) {
-					cut, _ := strconv.Atoi(param("cut"))
-					whole, _ := strconv.Atoi(param("whole"))
-					stored := e.flatLen
-					if s.noFlatLen {
-						stored = 0
-					}
-					if stored == 0 && utf8.RuneCountInString(text) > cut && utf8.RuneCountInString(text) > whole {
-						s.mu.Lock()
-						s.eventFlatLen++
-						s.mu.Unlock()
-					}
-					text, flat = eventText(text, stored, cut, whole)
+					text, flat = s.cutText(text, e.flatLen, param)
 				} else if strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, '', 0, ") {
 					text = ""
 				} else if !strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, text, 0, _part") {
@@ -550,7 +554,11 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, f := range s.files {
 			for _, e := range f.events {
 				if !s.gone && pairs[[2]uint64{f.id, uint64(e.ev.Line)}] {
-					row(f.id, e.ev.Line, e.ev.Role, e.seq, e.ev.Shown())
+					text, flat := e.ev.Shown(), 0
+					if strings.Contains(sql, wantEventTextSQL) {
+						text, flat = s.cutText(text, e.flatLen, param)
+					}
+					row(f.id, e.ev.Line, e.ev.Role, e.seq, text, flat)
 				}
 			}
 		}

@@ -15,9 +15,9 @@ func (d *dbPath) aroundTexts(hits []sortedHit) error {
 	if err != nil {
 		return fmt.Errorf("--grep: %w", err)
 	}
-	return d.eachText(hits, shownIndexes(len(hits), d.opts.max), func(h *sortedHit, text string) {
-		cut := textAround(h.ev.Who, text, re, d.opts.around, d.opts.width)
-		h.cut = &cut
+	return d.eachText(hits, shownIndexes(len(hits), d.opts.max), false, func(at int, text string, _ int) {
+		cut := textAround(hits[at].ev.Who, text, re, d.opts.around, d.opts.width)
+		hits[at].cut = &cut
 	})
 }
 

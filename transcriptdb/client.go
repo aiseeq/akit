@@ -235,13 +235,20 @@ func (e *ServerError) Code() string { return e.code }
 // Busy reports whether the server refused the query because too many ran at once.
 func (e *ServerError) Busy() bool { return e.code == tooManyQueries }
 
+// outOfTotalMemory reports whether the limit of the whole server refused the query, not the limit of one query.
+func (e *ServerError) outOfTotalMemory() bool {
+	return e.code == memoryLimit && strings.Contains(e.msg, "(total) memory limit exceeded")
+}
+
 // UnknownColumn reports whether the query names a column the table does not have.
 func (e *ServerError) UnknownColumn() bool { return e.code == unknownIdentifier }
 
-// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES, unknownIdentifier UNKNOWN_IDENTIFIER.
+// tooManyQueries is TOO_MANY_SIMULTANEOUS_QUERIES, unknownIdentifier UNKNOWN_IDENTIFIER, memoryLimit
+// MEMORY_LIMIT_EXCEEDED.
 const (
 	tooManyQueries    = "202"
 	unknownIdentifier = "47"
+	memoryLimit       = "241"
 )
 
 // Query is one read: the statement with typed parameters, their values and the settings of this query.
@@ -414,8 +421,27 @@ func ParseSummary(h http.Header) (map[string]string, error) {
 }
 
 // post sends the statement of q as it is, its format clause included, and returns the answer of status 200; any
-// other status is a ServerError with the first line of the message, no answer — ErrUnavailable.
+// other status is a ServerError with the first line of the message, no answer — ErrUnavailable. A query refused for the
+// memory other queries hold is asked again: they end in seconds.
 func (c *Client) post(ctx context.Context, q Query) (*http.Response, error) {
+	for _, pause := range memoryPauses {
+		resp, err := c.postOnce(ctx, q)
+		if server := (*ServerError)(nil); !errors.As(err, &server) || !server.outOfTotalMemory() {
+			return resp, err
+		}
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return nil, errors.Join(err, context.Cause(ctx))
+		}
+	}
+	return c.postOnce(ctx, q)
+}
+
+// memoryPauses are the waits before a query refused for the memory of the whole server is asked again.
+var memoryPauses = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+
+func (c *Client) postOnce(ctx context.Context, q Query) (*http.Response, error) {
 	resp, err := c.postResponse(ctx, q)
 	if err != nil {
 		return nil, err

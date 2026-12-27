@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/pprof"
 	"slices"
 	"sort"
@@ -187,6 +188,9 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	if err := d.checkDBOnlyDirty(d.namedSources); err != nil {
 		return 0, err
 	}
+	if opts.all && !opts.worktime && !opts.openQuestions {
+		sources = d.dropUnloaded(sources, stderr)
+	}
 	if err := d.checkDBOnlyDirty(sources); err != nil {
 		return 0, err
 	}
@@ -210,16 +214,22 @@ func runDB(ctx context.Context, c *chClient, opts options, e env, refs []eventRe
 	start = time.Now()
 	defer d.tracef("report", start, len(res.hits))
 	if opts.json {
-		// stdout is for programs, so what the listing says of the hidden roles in its summary goes to stderr
-		if note := strings.TrimPrefix(res.raw.notes()+res.raw.problem(), "; "); note != "" {
-			fmt.Fprintln(stderr, "tl: "+note)
-		}
-		return d.writeRawJSON(rawRefsForHits(listedHits(res.hits, opts), d.files), stdout, stderr)
+		return d.reportJSON(res, stdout, stderr)
 	}
 	if opts.usage {
 		return reportUsage(res, sources, opts, e, stdout), nil
 	}
 	return report(res, opts, e, stdout), nil
+}
+
+// reportJSON prints the lines of the shown events. stdout is for programs, so what the summary of the listing says of the
+// events left out goes to stderr.
+func (d *dbPath) reportJSON(res result, stdout, stderr io.Writer) (int, error) {
+	shown := listedHits(res.hits, d.opts)
+	if note := strings.TrimPrefix(res.earlier(len(shown))+res.raw.notes()+res.raw.problem(), "; "); note != "" {
+		fmt.Fprintln(stderr, "tl: "+note)
+	}
+	return d.writeRawJSON(rawRefsForHits(shown, d.files), stdout, stderr)
 }
 
 func dbFormRetentionOptions(opts options) options {
@@ -275,6 +285,19 @@ func (d *dbPath) checkDBOnlyDirty(sources []source) error {
 		}
 	}
 	return nil
+}
+
+// dropUnloaded leaves out of a search in all transcripts those whose load has begun and has no line yet, and names them:
+// one new session must not refuse the answer about the rest.
+func (d *dbPath) dropUnloaded(sources []source, stderr io.Writer) []source {
+	return slices.DeleteFunc(sources, func(src source) bool {
+		f := d.files[src.Path]
+		if f == nil || f.dirty == 0 || f.lines > 0 {
+			return false
+		}
+		fmt.Fprintf(stderr, "%s: загрузка только началась, в ответ не вошёл\n", src.ID)
+		return true
+	})
 }
 
 func (d *dbPath) checkDBOnlyFile(f *dbFile, id string) error {
@@ -863,6 +886,10 @@ func (d *dbPath) where(ids []uint64, kinds []string) (where, error) {
 
 func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where, error) {
 	w := where{params: map[string]string{}, settings: url.Values{}}
+	if opts.raw != "" || opts.grep != "" {
+		// the texts a search reads are long: small blocks keep the memory all queries of the server share
+		maps.Copy(w.settings, rawSettings)
+	}
 	roles := make([]string, 0, len(opts.roles))
 	for _, r := range transcript.Roles {
 		if opts.roles[r] {
@@ -884,10 +911,8 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	}
 	conds = append(conds, filter...)
 	if opts.raw != "" {
-		// the events of the matched lines are read with the same small blocks as the raw lines: their texts are long
 		conds = append(conds, rawLinesSQL)
 		w.table = d.rawLines
-		maps.Copy(w.settings, rawSettings)
 	}
 	w.sql = strings.Join(conds, " AND ")
 	return w, nil
@@ -1103,10 +1128,7 @@ func (d *dbPath) result(sources []source) (result, error) {
 			return result{}, err
 		}
 	case (d.listsLast() || d.opts.context > 0) && !d.opts.json:
-		if err := d.eachText(all, shownIndexes(len(all), d.opts.max), func(h *sortedHit, text string) {
-			cut := maskedShort(text, d.opts.width)
-			h.cut = &cut
-		}); err != nil {
+		if err := d.listedTexts(all); err != nil {
 			return result{}, err
 		}
 	}
@@ -1145,13 +1167,14 @@ const (
 
 // Variables for the tests.
 var (
-	commonFound        = 3_000     // events or lines found in recentWindow: older ones are left out of the count
+	commonFound        = 3_000     // events or lines of a text found in recentWindow: older ones are left out of the count
 	manyLines   uint64 = 1_000_000 // of files, for manyEvents
 )
 
 // hitsAndRaw are the events of the sources and what --raw matched beyond them. The last events of a common word are in
 // the last days, and a search of weeks for it only counts the rest for ten seconds and more. So the last three days are
-// read first, and the rest when they do not fill the listing or the word is not common. With -C all of it is read: an old
+// read first, and the rest when they do not fill the listing or the word is not common. A regular expression is matched
+// against every text the indexes leave, so its older events are not counted whenever the listing is full. With -C all of it is read: an old
 // match has neighbours in the last days when its session went on.
 func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	lines := make([]uint64, len(inDB))
@@ -1163,7 +1186,11 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 		until = d.e.now
 	}
 	since, recent := d.opts.since, until.Add(-recentWindow)
-	if !d.listsLast() || d.opts.around > 0 || d.opts.context > 0 || !manyEvents(d.opts, lines) || !since.Before(until.Add(-countedWhole)) {
+	from := since
+	if from.IsZero() && d.opts.all {
+		from = d.e.now.Add(-sinceDefault)
+	}
+	if !d.listsLast() || d.opts.around > 0 || d.opts.context > 0 || !manyEvents(d.opts, lines) || !from.Before(until.Add(-countedWhole)) {
 		return d.windowHits(inDB)
 	}
 	d.opts.since = recent
@@ -1176,7 +1203,11 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	if d.rawLines != nil {
 		found = max(found, strings.Count(d.rawLines.TSV, ",")) // lines of one file go with a comma between
 	}
-	if len(hits) >= d.opts.max && found >= commonFound {
+	common := commonFound
+	if pattern := cmp.Or(d.opts.raw, d.opts.grep); regexp.QuoteMeta(pattern) != pattern {
+		common = 0
+	}
+	if len(hits) >= d.opts.max && found >= common {
 		d.countedFrom, raw.since = recent, recent
 		return hits, raw, nil
 	}
@@ -1523,6 +1554,15 @@ const flatLenSQL = `lengthUTF8(arrayStringConcat(arrayFilter(x -> x != '', split
 
 const spaceClass = `[\t\n\v\f\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]`
 
+// eventTextProjection is eventTextSQL for a listing of this width; its parameters go to params.
+func eventTextProjection(width int, params map[string]string) string {
+	params["cut"] = strconv.Itoa(textCut(width))
+	params["whole"] = strconv.Itoa(max(wholeText, textCut(width)))
+	params["ws"] = chString(spaceClass + "+")
+	params["trim"] = chString("^" + spaceClass + "+|" + spaceClass + "+$")
+	return eventTextSQL
+}
+
 type eventTextStart struct{ at, flat int }
 
 // maxLast is the largest --max whose events are read this way: the second query names each of them.
@@ -1576,11 +1616,7 @@ func (d *dbPath) eventQuery(width int) func(where) chQuery {
 		if d.opts.json || d.opts.around > 0 || d.listsLast() { // the texts of the shown events are read after the sort
 			projection = "'', 0"
 		} else if width > 0 {
-			projection = eventTextSQL
-			w.params["cut"] = strconv.Itoa(textCut(width))
-			w.params["whole"] = strconv.Itoa(max(wholeText, textCut(width)))
-			w.params["ws"] = chString(spaceClass + "+")
-			w.params["trim"] = chString("^" + spaceClass + "+|" + spaceClass + "+$")
+			projection = eventTextProjection(width, w.params)
 		}
 		count, order := d.lastEvents(w)
 		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + count + " FROM events WHERE " + w.sql + order,
@@ -1651,14 +1687,29 @@ func (d *dbPath) cutEventTexts(hits []sortedHit, starts []eventTextStart, width 
 	return d.wholeTexts(hits, long)
 }
 
-// wholeTexts reads the whole text of the events at idx: masking shrank their start below the cut.
-func (d *dbPath) wholeTexts(hits []sortedHit, idx []int) error {
-	return d.eachText(hits, idx, func(h *sortedHit, text string) { h.ev.Text, h.cut = text, nil })
+// listedTexts reads the texts of the shown events when their query gave none.
+func (d *dbPath) listedTexts(hits []sortedHit) error {
+	var starts []eventTextStart
+	if err := d.eachText(hits, shownIndexes(len(hits), d.opts.max), d.opts.width > 0, func(at int, text string, flat int) {
+		hits[at].ev.Text = text
+		if flat > 0 {
+			starts = append(starts, eventTextStart{at: at, flat: flat})
+		}
+	}); err != nil {
+		return err
+	}
+	return d.cutEventTexts(hits, starts, d.opts.width)
 }
 
-// eachText reads the whole text of the events at idx and gives them to fn one by one: they are not held together.
+// wholeTexts reads the whole text of the events at idx: masking shrank their start below the cut.
+func (d *dbPath) wholeTexts(hits []sortedHit, idx []int) error {
+	return d.eachText(hits, idx, false, func(at int, text string, _ int) { hits[at].ev.Text, hits[at].cut = text, nil })
+}
+
+// eachText reads the texts of the events at idx and gives them to fn one by one, with the index of the event: they are
+// not held together. They are whole and flat is 0, or, with cut, as the event query gives them (eventTextSQL).
 // seq tells the events of one line apart: a part of the table does not, a merge between two reads moves its rows.
-func (d *dbPath) eachText(hits []sortedHit, idx []int, fn func(h *sortedHit, text string)) error {
+func (d *dbPath) eachText(hits []sortedHit, idx []int, cut bool, fn func(at int, text string, flat int)) error {
 	type rowKey struct {
 		file uint64
 		line int
@@ -1671,7 +1722,7 @@ func (d *dbPath) eachText(hits []sortedHit, idx []int, fn func(h *sortedHit, tex
 	var pairs strings.Builder
 	pairs.WriteByte('[')
 	ids := map[uint64]bool{}
-	wanted := make(map[rowKey][]*sortedHit, len(idx)) // a record loaded twice gives two equal events
+	wanted := make(map[rowKey][]int, len(idx)) // a record loaded twice gives two equal events
 	for i, j := range idx {
 		h := &hits[j]
 		if i > 0 {
@@ -1680,23 +1731,28 @@ func (d *dbPath) eachText(hits []sortedHit, idx []int, fn func(h *sortedHit, tex
 		fmt.Fprintf(&pairs, "(%d,%d)", h.fileID, h.ev.Line)
 		ids[h.fileID] = true
 		k := rowKey{file: h.fileID, line: h.ev.Line, role: h.ev.Role, seq: h.seq}
-		wanted[k] = append(wanted[k], h)
+		wanted[k] = append(wanted[k], j)
 	}
 	pairs.WriteByte(']')
 	start := time.Now()
-	err := d.c.EachTSV(d.ctx, chQuery{Name: "texts", SQL: "SELECT file_id, line, role, seq, text FROM events WHERE file_id IN {files:Array(UInt64)} " +
-		"AND (file_id, line) IN {pairs:Array(Tuple(UInt64, UInt32))}", Params: map[string]string{
-		"files": chUints(slices.Sorted(maps.Keys(ids))), "pairs": pairs.String()}}, func(row []string) error {
-		if len(row) != 5 {
-			return fmt.Errorf("texts: %d fields in a row, want 5", len(row))
+	params := map[string]string{"files": chUints(slices.Sorted(maps.Keys(ids))), "pairs": pairs.String()}
+	projection := "text, 0"
+	if cut {
+		projection = eventTextProjection(d.opts.width, params)
+	}
+	err := d.c.EachTSV(d.ctx, chQuery{Name: "texts", SQL: "SELECT file_id, line, role, seq, " + projection + " FROM events WHERE file_id IN {files:Array(UInt64)} " +
+		"AND (file_id, line) IN {pairs:Array(Tuple(UInt64, UInt32))}", Params: params}, func(row []string) error {
+		if len(row) != 6 {
+			return fmt.Errorf("texts: %d fields in a row, want 6", len(row))
 		}
 		p := fields{row: row}
+		flat := p.int(5)
 		k := rowKey{file: p.uint(0), line: p.int(1), role: transcript.Role(row[2]), seq: p.uint(3)}
 		if p.err != nil {
 			return fmt.Errorf("texts: %w", p.err)
 		}
-		for _, h := range wanted[k] {
-			fn(h, row[4])
+		for _, at := range wanted[k] {
+			fn(at, row[4], flat)
 		}
 		delete(wanted, k)
 		return nil
@@ -1706,7 +1762,7 @@ func (d *dbPath) eachText(hits []sortedHit, idx []int, fn func(h *sortedHit, tex
 	}
 	d.tracef("texts", start, len(idx))
 	for _, lost := range wanted {
-		return fmt.Errorf("texts: the event %s:%d is gone between two reads", lost[0].src.ID, lost[0].ev.Line)
+		return fmt.Errorf("texts: the event %s:%d is gone between two reads", hits[lost[0]].src.ID, hits[lost[0]].ev.Line)
 	}
 	return nil
 }

@@ -207,6 +207,39 @@ func TestSelectExceptionInsideAnswer(t *testing.T) {
 	}
 }
 
+// The memory of the whole server is held by other queries, which end; the limit of the query itself is not passed later.
+func TestSelectAsksAgainForMemory(t *testing.T) {
+	pauses := memoryPauses
+	t.Cleanup(func() { memoryPauses = pauses })
+	memoryPauses = []time.Duration{time.Millisecond, time.Millisecond}
+	for _, tc := range []struct {
+		name, message string
+		refusals, ask int
+		answered      bool
+	}{
+		{"passes", "(total) memory limit exceeded: would use 3.1 GiB", 2, 3, true},
+		{"stays", "(total) memory limit exceeded: would use 3.1 GiB", 9, 3, false},
+		{"the query itself", "Query memory limit exceeded: would use 2.1 GiB", 1, 1, false},
+	} {
+		asked := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if asked++; asked <= tc.refusals {
+				w.Header().Set("X-ClickHouse-Exception-Code", "241")
+				w.WriteHeader(http.StatusInternalServerError)
+				io.WriteString(w, "Code: 241. DB::Exception: "+tc.message)
+				return
+			}
+			io.WriteString(w, "1\n")
+		}))
+		c, _ := New(s.URL, "tr")
+		rows, err := c.SelectTSV(t.Context(), Query{Name: "n", SQL: "SELECT 1"})
+		s.Close()
+		if asked != tc.ask || (err == nil) != tc.answered || tc.answered != (len(rows) == 1) {
+			t.Errorf("%s: asked %d times, rows %v, err %v", tc.name, asked, rows, err)
+		}
+	}
+}
+
 func TestSelectUnavailable(t *testing.T) {
 	c, err := New("http://127.0.0.1:9", "tr")
 	if err != nil {

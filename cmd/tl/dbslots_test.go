@@ -93,7 +93,14 @@ func setLoad(t *testing.T, s string) {
 // probeSlot takes slot 0 with a plain flock, as a tl of an earlier version does.
 func probeSlot(t *testing.T, wantFree bool) *os.File {
 	t.Helper()
-	path := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "db-slots", "0")
+	return flockSlot(t, 0, wantFree)
+}
+
+func holdSlot(t *testing.T, slot int) { t.Helper(); flockSlot(t, slot, true) }
+
+func flockSlot(t *testing.T, slot int, wantFree bool) *os.File {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "db-slots", strconv.Itoa(slot))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +108,7 @@ func probeSlot(t *testing.T, wantFree bool) *os.File {
 	t.Cleanup(func() { f.Close() })
 	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if wantFree && err != nil || !wantFree && !errors.Is(err, syscall.EWOULDBLOCK) {
-		t.Fatalf("slot 0: want free=%v, flock error %v", wantFree, err)
+		t.Fatalf("slot %d: want free=%v, flock error %v", slot, wantFree, err)
 	}
 	return f
 }
@@ -221,18 +228,20 @@ func TestDBSlotLoad(t *testing.T) {
 	for _, load := range []string{"7 1 1 1/99 1", "1 1 1 7/99 1", "broken"} {
 		t.Run(load, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				slotEnv(t, 2)
+				slotEnv(t, loadedSlots+1)
 				setLoad(t, load)
 				serveInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, 1) }))
 				c := slotClient(t)
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				if _, err := c.Select(ctx, "first", "SELECT 1", nil); err != nil {
-					t.Fatal(err)
+				for i := range loadedSlots {
+					if _, err := c.Select(ctx, "first", "SELECT 1", nil); err != nil {
+						t.Fatal(err)
+					}
+					holdSlot(t, i)
 				}
-				probeSlot(t, true)
-				if _, err := c.Select(ctx, "second", "SELECT 1", nil); !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("second slot admitted: %v", err)
+				if _, err := c.Select(ctx, "one more", "SELECT 1", nil); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("a slot past loadedSlots admitted: %v", err)
 				}
 				setLoad(t, "6.99 8 9 6/99 1")
 				next, stop := context.WithTimeout(t.Context(), time.Second)

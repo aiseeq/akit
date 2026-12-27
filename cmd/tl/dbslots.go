@@ -20,6 +20,10 @@ import (
 
 const defaultDBSlots = 4
 
+// loadedSlots are the slots of a loaded machine. With one, a call that sends hundreds of short queries in a row takes it
+// again before the others look, and a search waits for the end of that call.
+const loadedSlots = 2
+
 var dbProcRoot = "/proc"
 
 // One pool per user on this machine. All participating processes must use
@@ -55,7 +59,7 @@ func newDBSlots() (*dbSlots, error) {
 	return &dbSlots{dir: dir, count: n, limits: limits}, nil
 }
 
-// Only slot zero is available without a successful, below-limit CPU sample.
+// Only loadedSlots are available without a successful, below-limit CPU sample.
 func (s *dbSlots) spareCPU() (bool, error) {
 	la, err := pressure.ReadLoadAvg(dbProcRoot)
 	if err != nil {
@@ -86,7 +90,7 @@ func (s *dbSlots) acquire(ctx context.Context) (*os.File, error) {
 		var sampleErr error
 		busy := 0
 		for i := range s.count {
-			if i == 1 {
+			if i == loadedSlots {
 				var spare bool
 				spare, sampleErr = s.spareCPU()
 				if sampleErr != nil || !spare {
