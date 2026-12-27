@@ -293,7 +293,23 @@ func TestUnwrapParallelOptions(t *testing.T) {
 	}
 	check("echo", "-N2")
 	check("echo", "--max-replace-args=2")
-	check("parallel", "--max-lines") // its value may be left out
+	// The value may be left out; the answers are those of parallel --dry-run.
+	for options := range strings.SplitSeq("-i {}|-i -k|-i{}|-ki {}|-i -|--replace {}|--replace --|--replace={}|-e X|--eof X|"+
+		"-l|-l 2|-l2|-l 1.5|-l +2|-l -1|-l2k|-kl 2|--max-lines|--max-lines 2|--max-lines=2|-j 4 -l", "|") {
+		check("echo", options)
+	}
+	check("{}", "-i") // echo is the string to replace
+	check("{}", "--eof")
+	check("2x", "-l 2x")
 	check("parallel", "--no-such-option")
 	check("parallel", "-j 4 --no-such-option")
+}
+
+func TestCallsBehindOptionalValueOfParallel(t *testing.T) {
+	for _, options := range []string{"--max-lines", "--max-lines 2", "-l", "-l 2", "-i {}", "--rpl '{x} s/a//'"} {
+		calls, err := Calls("parallel " + options + " rm {} ::: a")
+		if err != nil || !slices.ContainsFunc(calls, func(c Call) bool { return c.Name == "rm" }) {
+			t.Errorf("%s: calls %+v, %v; want rm among them", options, calls, err)
+		}
+	}
 }

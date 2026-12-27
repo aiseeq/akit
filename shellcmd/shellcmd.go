@@ -9964,6 +9964,11 @@ func wrapperOptionStep(name string, args []string, i int) (int, bool) {
 	if name == "xargs" && xargsOptionalOption(arg) {
 		return i + 1, false
 	}
+	if name == "parallel" {
+		if next, ok := parallelOptionalOption(args, i); ok {
+			return next, false
+		}
+	}
 	if arg == "--" {
 		return len(args), false
 	}
@@ -9994,6 +9999,53 @@ func niceOldAdjustment(arg string) bool {
 	}
 	_, err := strconv.Atoi(arg[1:])
 	return err == nil
+}
+
+// parallelOptionalOption returns the index after an option of GNU parallel whose value may be left out, or false for
+// another word. The next word is the value of -l when it is a number, of -i and -e when it is no option.
+func parallelOptionalOption(args []string, i int) (next int, ok bool) {
+	arg, letter := args[i], byte(0)
+	if strings.HasPrefix(arg, "--") {
+		key, _, attached := strings.Cut(arg, "=")
+		switch key {
+		case "--replace", "--eof":
+			letter = 'i'
+		case "--max-lines", "--maxlines":
+			letter = 'l'
+		default:
+			return i, false
+		}
+		if attached {
+			return i + 1, true
+		}
+	} else {
+		at := strings.IndexAny(arg, "iel")
+		if at < 0 {
+			return i, false
+		}
+		for j := 1; j < at; j++ {
+			if !flagOptionSet["parallel"]["-"+arg[j:j+1]] {
+				return i, false
+			}
+		}
+		if at < len(arg)-1 {
+			return i + 1, true
+		}
+		letter = arg[at]
+	}
+	if i+1 == len(args) {
+		return i + 1, true
+	}
+	value := args[i+1]
+	taken := value == "-" || !strings.HasPrefix(value, "-")
+	if letter == 'l' {
+		_, err := strconv.ParseFloat(value, 64)
+		taken = err == nil && strings.ContainsAny(value[:1], "+-.0123456789")
+	}
+	if taken {
+		return i + 2, true
+	}
+	return i + 1, true
 }
 
 func xargsOptionalOption(arg string) bool {
@@ -12819,6 +12871,11 @@ func optionNext(name string, args []string, i int) int {
 	if name == "xargs" && xargsOptionalOption(arg) {
 		return i + 1
 	}
+	if name == "parallel" {
+		if next, ok := parallelOptionalOption(args, i); ok {
+			return next
+		}
+	}
 	if strings.HasPrefix(arg, "--") {
 		key, _, hasValue := strings.Cut(arg, "=")
 		key = wrapperLongOption(name, key)
@@ -13443,8 +13500,8 @@ var buildFlagOptions = sync.OnceValue(func() map[string]map[string]bool {
 		"unshare": set("-r", "--map-root-user", "-c", "--map-current-user", "--map-subids", "-U", "--user", "-f", "--fork", "-m", "--mount", "-p", "--pid", "-n", "--net", "-i", "--ipc", "-u", "--uts", "-C", "--cgroup", "-T", "--time", "--mount-proc", "--mount-binfmt", "--kill-child", "--map-auto", "--keep-caps"),
 		"setpriv": set("--init-groups", "--clear-groups", "--no-new-privs", "--keep-caps", "--dump", "--list-caps"),
 		"watch":   set("-d", "--differences", "-t", "--no-title", "-c", "--color", "-g", "--chgexit", "-e", "--errexit", "-b", "--beep", "-p", "--precise", "-x", "--exec"),
-		// Left out are the options that run no command (--version, --number-of-cpus) and -i, -e, -l, --replace,
-		// --eof and --max-lines: whether these take the next word depends on what it is.
+		// Left out are the options that run no command (--version, --number-of-cpus) and those of
+		// parallelOptionalOption.
 		"parallel": set("-k", "--keep-order", "--keeporder", "--no-keep-order", "--nokeeporder", "--nok", "-q", "--quote", "--tag", "--ctag", "--color", "--colour", "--color-failed", "--cf", "--colour-failed",
 			"-u", "--ungroup", "--group", "--ll", "--latest-line", "--latestline", "--lb", "--line-buffer", "--line-buffered", "--linebuffer", "--linebuffered", "--dry-run", "--dryrun", "--dr",
 			"--will-cite", "--willcite", "--nn", "--nonotice", "--no-notice", "--plain", "--gnu", "--bar", "--progress", "--eta", "-t", "--verbose", "-v", "--silent",
