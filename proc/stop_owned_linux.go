@@ -139,11 +139,12 @@ func approvedOwnUnitCgroup(root string, self, uid int) (string, int, error) {
 	leaf := parts[len(parts)-1]
 	allowed := false
 	clPID := 0
-	if _, pid, ok := ScopeName(leaf); ok && parts[len(parts)-2] == "agents.slice" {
-		allowed, clPID = true, pid
+	unit := ParseUnitName(leaf)
+	if unit.Kind == UnitAgentSession && parts[len(parts)-2] == "agents.slice" {
+		allowed, clPID = true, unit.PID
 	} else if strings.HasPrefix(leaf, "run-") && strings.HasSuffix(leaf, ".scope") && len(leaf) > len("run-.scope") && parts[len(parts)-2] == "app.slice" {
 		allowed = true
-	} else if strings.HasPrefix(leaf, "worker-") && len(leaf) > len("worker-.scope") && (strings.HasSuffix(leaf, ".scope") || strings.HasSuffix(leaf, ".service")) && hasUserManager(parts[:len(parts)-1], uid) {
+	} else if (unit.Kind == UnitWorker || unit.Kind == UnitPCWorker || unit.Kind == UnitWorkerIO) && hasUserManager(parts[:len(parts)-1], uid) {
 		allowed = true
 	}
 	if !allowed {
