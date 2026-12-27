@@ -201,6 +201,8 @@ func TestImageCutFailures(t *testing.T) {
 // The loader starts it beside its passes and ends it when it stops.
 func TestFollowCutsImages(t *testing.T) {
 	h := newHarness(t)
+	path := claudePath(h.home)
+	write(t, path, sample(t, "claude.jsonl"))
 	f := &cutServer{}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Query().Get("query"), "image_cuts") {
@@ -232,6 +234,12 @@ func TestFollowCutsImages(t *testing.T) {
 		go func() { done <- l.follow() }()
 		if after > 0 {
 			waitFor(t, "a cut", func() bool { return f.count("SELECT f.file_id")[0] > 0 })
+		} else {
+			for range 2 { // passes, begun after it would have
+				before := len(h.fake.sentTo("raw"))
+				appendTo(t, path, sample(t, "claude.jsonl"))
+				waitFor(t, "a pass", func() bool { return len(h.fake.sentTo("raw")) > before })
+			}
 		}
 		close(stop)
 		select {
