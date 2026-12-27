@@ -142,40 +142,6 @@ func (s rawSummary) problem() string {
 	return "; raw summary unavailable: " + problem
 }
 
-// contextWindow marks events within n positions of any match in the already-filtered file order.
-func contextWindow(matches []bool, n int) []bool {
-	keep := make([]bool, len(matches))
-	if n >= len(matches) {
-		for _, matched := range matches {
-			if matched {
-				clear(keep)
-				for i := range keep {
-					keep[i] = true
-				}
-				return keep
-			}
-		}
-		return keep
-	}
-	last := -1
-	for pos, matched := range matches {
-		if !matched {
-			continue
-		}
-		lo, hi := contextWindowBounds(pos, n, len(matches))
-		for i := max(lo, last+1); i <= hi; i++ {
-			keep[i] = true
-		}
-		last = max(last, hi)
-	}
-	return keep
-}
-
-// contextWindowBounds uses the remaining distance to the file edge before adding n, avoiding integer overflow.
-func contextWindowBounds(pos, n, length int) (int, int) {
-	return max(0, pos-n), pos + min(n, length-1-pos)
-}
-
 // trackWaits is what the tracker finds in the wait events of one file.
 func (f *filter) trackWaits(events []cachedWaitEvent, wt *waitTracker) ([]time.Duration, []waitSample) {
 	for i := range events {

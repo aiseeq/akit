@@ -47,7 +47,6 @@ type fakeCH struct {
 	eventSQL     []string // event projections, for the text-preservation contract
 	eventRunes   []int    // the characters of each event text the listing answers carried, in order
 	eventFlatLen int      // rows for which the event listing computes flat_len
-	contextFiles [][]string
 	textPairs    []string // the lines each query of whole texts asked for
 	usageSQL     []string
 	linkIDs      []string      // the ids each link_names query asked for, in order
@@ -282,9 +281,6 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if name == "raw" {
 		s.rawQueries = append(s.rawQueries, sql+"\nlines="+q.Get("param_lines"))
 	}
-	if name == "events-context-events" {
-		s.contextFiles = append(s.contextFiles, chArray(q.Get("param_files")))
-	}
 	if name == "texts" {
 		s.textPairs = append(s.textPairs, q.Get("param_pairs"))
 	}
@@ -421,12 +417,16 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				row(u.file.id, u.legacy, u.model, u.reply, u.request, u.Input, u.Output, u.CacheRead, u.CacheWrite, u.Write5m, u.Write1h, u.Fast, u.Geo, u.at, u.line)
 			}
 		}
-	case "events", "context-matches", "events-context-events":
-		matchedFiles := map[uint64]bool{}
+	case "events", "events-context":
+		matches := func(f *chFile, i int) bool { return s.match(q, sql, f, f.events[i]) }
+		if name == "events-context" {
+			near := s.near(q, sql)
+			matches = func(f *chFile, i int) bool { return near[f][i] }
+		}
 		var times []time.Time // of the matched events, for the query that gives the last ones or their count
 		for _, f := range s.files {
-			for _, e := range f.events {
-				if e.ev.Line <= fakeLineLimit(q, f, "ev_lines") && s.match(q, sql, f, e) {
+			for i, e := range f.events {
+				if e.ev.Line <= fakeLineLimit(q, f, "ev_lines") && matches(f, i) {
 					times = append(times, e.ev.Time)
 				}
 			}
@@ -439,18 +439,11 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, f := range s.files {
-			for _, e := range f.events {
+			for i, e := range f.events {
 				if strings.Contains(sql, "transform(file_id, {files:Array(UInt64)}, {ev_lines:Array(UInt64)}") && e.ev.Line > fakeLineLimit(q, f, "ev_lines") {
 					continue
 				}
-				if !s.match(q, sql, f, e) || e.ev.Time.Before(last) {
-					continue
-				}
-				if name == "context-matches" {
-					if !matchedFiles[f.id] {
-						row(f.id)
-						matchedFiles[f.id] = true
-					}
+				if !matches(f, i) || e.ev.Time.Before(last) {
 					continue
 				}
 				ev := e.ev
@@ -468,7 +461,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						s.mu.Unlock()
 					}
 					text, flat = eventText(text, stored, cut, whole)
-				} else if strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, '', 0, _part") {
+				} else if strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, '', 0, ") {
 					text = ""
 				} else if !strings.Contains(sql, "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, text, 0, _part") {
 					s.t.Errorf("an event projection the fake does not know: %s", sql)
@@ -477,14 +470,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.eventRunes = append(s.eventRunes, utf8.RuneCountInString(text))
 				s.mu.Unlock()
 				values := []any{f.id, ev.Line, e.seq, ms(ev.Time), ev.Role, ev.Who, ev.Subtype, text, flat, "all_1_1_0", e.off}
-				if name == "events-context-events" {
-					matched := "0"
-					if re2Match(tsvUnescape(param("grep")), ev.Who+" "+ev.Shown()) {
-						matched = "1"
-					}
-					values = append(values, matched)
-				}
-				if strings.Contains(sql, ", count() OVER () FROM events") {
+				if strings.Contains(sql, ", count() OVER () FROM ") {
 					values = append(values, len(times))
 				}
 				row(values...)
@@ -976,6 +962,47 @@ func (s *fakeCH) match(q url.Values, sql string, f *chFile, e chEvent) bool {
 		return false
 	}
 	return !q.Has("raw_lines_rows") || rawSent(q, f, ev.Line)
+}
+
+// contextSQL are the parts of the query of -C: the condition of a match, the radius on both sides and the condition of
+// the events the neighbours are taken from.
+var contextSQL = regexp.MustCompile(`max\(\(file_id, line, seq, role\) IN \(SELECT file_id, line, seq, role FROM events WHERE (.*)\)\) ` +
+	`OVER \(PARTITION BY file_id ORDER BY line, seq ROWS BETWEEN (\d+) PRECEDING AND (\d+) FOLLOWING\) AS near( FROM events WHERE .*)\) WHERE near`)
+
+// near tells of each event of each file whether the query of -C gives it.
+func (s *fakeCH) near(q url.Values, sql string) map[*chFile][]bool {
+	parts := contextSQL.FindStringSubmatch(sql)
+	if parts == nil || parts[2] != parts[3] {
+		s.t.Errorf("a query of -C the fake does not know: %s", sql)
+		return nil
+	}
+	radius, err := strconv.Atoi(parts[2])
+	if err != nil {
+		s.t.Error(err)
+	}
+	near := make(map[*chFile][]bool, len(s.files))
+	for _, f := range s.files {
+		near[f] = make([]bool, len(f.events))
+		var order []int
+		for i, e := range f.events {
+			if s.match(q, parts[4], f, e) {
+				order = append(order, i)
+			}
+		}
+		slices.SortStableFunc(order, func(i, j int) int {
+			a, b := f.events[i], f.events[j]
+			return cmp.Or(cmp.Compare(a.ev.Line, b.ev.Line), cmp.Compare(a.seq, b.seq))
+		})
+		for at, i := range order {
+			if !s.match(q, " FROM events WHERE "+parts[1], f, f.events[i]) {
+				continue
+			}
+			for _, j := range order[max(0, at-radius):min(len(order), at+radius+1)] {
+				near[f][j] = true
+			}
+		}
+	}
+	return near
 }
 
 // lowerUTF8 is the server's lowerUTF8: full lower case, where İ is i with a combining dot and a final Σ is ς.
@@ -1503,7 +1530,7 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 		{"listing of all roles", []string{"--all", "--raw", "model", "--max", "0", "--role", "all"}, "", []string{"event-lines", "events"}},
 		{"usage", []string{"--all", "--raw", "model", "--usage"}, "", []string{"event-lines", "usage"}},
 		{"context", []string{"--all", "--raw", "model", "--grep", "visible", "-C", "1", "--max", "0"}, "",
-			[]string{"context-matches", "event-lines", "events-context-events", "raw-hidden"}},
+			[]string{"event-lines", "events-context", "raw-hidden"}},
 		{"no match", []string{"--all", "--raw", "nowhere-at-all", "--max", "0"}, "", []string{"event-lines"}},
 		{"failed pass", []string{"--all", "--raw", "model", "--max", "0"}, "event-lines", []string{"event-lines"}},
 		{"failed listing", []string{"--all", "--raw", "model", "--max", "0"}, "events", nil},
@@ -1521,7 +1548,7 @@ func TestRawLinesReadOncePerCall(t *testing.T) {
 			}
 			var got []string
 			for _, name := range ch.requests() {
-				if strings.HasPrefix(name, "raw-") || strings.HasPrefix(name, "event") || name == "usage" || name == "context-matches" {
+				if strings.HasPrefix(name, "raw-") || strings.HasPrefix(name, "event") || name == "usage" {
 					got = append(got, name)
 				}
 			}

@@ -893,22 +893,31 @@ func (d *dbPath) whereOptions(opts options, ids []uint64, kinds []string) (where
 	return w, nil
 }
 
-func (d *dbPath) selectContextEvents(name string, build func(where) chQuery, ids []uint64, kinds []string) ([][]string, error) {
-	// Neighbours are drawn from the same role and time window as the file scanner, before grep is applied,
-	// but only for files that have a matching event.
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	opts := d.opts
-	opts.grep = ""
-	w, err := d.whereOptions(opts, ids, kinds)
+// contextRows reads the events that match --grep and those within -C of one in its file, in the roles and the time of
+// the call. The server finds the neighbours: over months the files with a match have millions of events, and all of
+// them do not fit in this process. The texts of the shown events are read after the sort.
+func (d *dbPath) contextRows(ids []uint64, kinds []string) ([][]string, error) {
+	matched, err := d.where(ids, kinds)
 	if err != nil {
 		return nil, err
 	}
-	q := build(w)
-	q.Name = "events-context-" + name
-	return d.query(q)
+	opts := d.opts
+	opts.grep = ""
+	all, err := d.whereOptions(opts, ids, kinds)
+	if err != nil {
+		return nil, err
+	}
+	count, order := d.lastEvents(matched)
+	radius := min(d.opts.context, maxContext)
+	return d.query(chQuery{Name: "events-context", SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, '', 0, '', 0" + count +
+		" FROM (SELECT file_id, line, seq, ts, role, who, subtype, max((file_id, line, seq, role) IN " +
+		"(SELECT file_id, line, seq, role FROM events WHERE " + matched.sql + ")) OVER (PARTITION BY file_id ORDER BY line, seq ROWS BETWEEN " +
+		strconv.Itoa(radius) + " PRECEDING AND " + strconv.Itoa(radius) + " FOLLOWING) AS near FROM events WHERE " + all.sql + ") WHERE near" + order,
+		Params: matched.params, Settings: matched.settings, Table: matched.table})
 }
+
+// maxContext bounds -C in a query: the server takes no larger number there, and no transcript has as many events.
+const maxContext = 1 << 30
 
 // rawLinesSQL keeps the events of the lines of rawLines, the table raw_lines: a row of a file and its lines.
 const (
@@ -1093,7 +1102,7 @@ func (d *dbPath) result(sources []source) (result, error) {
 		if err := d.aroundTexts(all); err != nil {
 			return result{}, err
 		}
-	case d.listsLast() && !d.opts.json:
+	case (d.listsLast() || d.opts.context > 0) && !d.opts.json:
 		if err := d.eachText(all, shownIndexes(len(all), d.opts.max), func(h *sortedHit, text string) {
 			cut := maskedShort(text, d.opts.width)
 			h.cut = &cut
@@ -1142,7 +1151,8 @@ var (
 
 // hitsAndRaw are the events of the sources and what --raw matched beyond them. The last events of a common word are in
 // the last days, and a search of weeks for it only counts the rest for ten seconds and more. So the last three days are
-// read first, and the rest when they do not fill the listing or the word is not common.
+// read first, and the rest when they do not fill the listing or the word is not common. With -C all of it is read: an old
+// match has neighbours in the last days when its session went on.
 func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 	lines := make([]uint64, len(inDB))
 	for i, s := range inDB {
@@ -1153,7 +1163,7 @@ func (d *dbPath) hitsAndRaw(inDB []stored) ([]sortedHit, rawSummary, error) {
 		until = d.e.now
 	}
 	since, recent := d.opts.since, until.Add(-recentWindow)
-	if !d.listsLast() || d.opts.around > 0 || !manyEvents(d.opts, lines) || !since.Before(until.Add(-countedWhole)) {
+	if !d.listsLast() || d.opts.around > 0 || d.opts.context > 0 || !manyEvents(d.opts, lines) || !since.Before(until.Add(-countedWhole)) {
 		return d.windowHits(inDB)
 	}
 	d.opts.since = recent
@@ -1422,8 +1432,7 @@ type sortedHit struct {
 	part string
 	off  uint64
 	// key identifies a row of the database for a second read of it
-	fileID  uint64
-	matched bool
+	fileID uint64
 }
 
 // roleRank orders the roles of one line as a record writes them: thinking, text, then the tool calls.
@@ -1519,60 +1528,36 @@ type eventTextStart struct{ at, flat int }
 // listsLast tells that the event query gives the last --max events alone, without their texts, and how many there are: a
 // search over months matches millions of events to show a hundred.
 func (d *dbPath) listsLast() bool {
-	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage && d.opts.context == 0
+	return (d.opts.raw != "" || d.opts.grep != "") && d.opts.max > 0 && d.opts.max <= 1000 && !d.opts.usage
+}
+
+// lastEvents are the column with the number of the events found and the order that keeps the last of them, both empty
+// when the listing takes them all.
+func (d *dbPath) lastEvents(w where) (count, order string) {
+	if !d.listsLast() {
+		return "", ""
+	}
+	w.params["last"] = strconv.Itoa(d.opts.max)
+	return ", count() OVER ()", " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES"
 }
 
 func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored) ([]sortedHit, error) {
 	width := d.opts.width
-	var grep string
+	var (
+		rows [][]string
+		err  error
+	)
 	if d.opts.context > 0 {
-		_, params, err := grepCondition(d.opts.grep, false)
-		if err != nil {
-			return nil, fmt.Errorf("context grep: %w", err)
-		}
-		grep = params["grep"]
+		rows, err = d.contextRows(ids, kinds)
+	} else {
+		rows, err = d.selectEvents("events", d.eventQuery(width), ids, kinds)
 	}
-	selectRows := d.selectEvents
-	if d.opts.context > 0 {
-		var err error
-		ids, err = d.contextMatchIDs(ids, kinds)
-		if err != nil {
-			return nil, err
-		}
-		selectRows = d.selectContextEvents
-	}
-	rows, err := selectRows("events", d.eventQuery(width, grep), ids, kinds)
 	if err != nil {
 		return nil, err
 	}
 	hits, starts, err := d.parseEventRows(rows, byID)
 	if err != nil {
 		return nil, err
-	}
-	if d.opts.context > 0 {
-		indexes := contextIndexes(hits, d.opts.context)
-		selected := make([]bool, len(hits))
-		for _, idx := range indexes {
-			selected[idx] = true
-		}
-		filtered := make([]sortedHit, 0, len(indexes))
-		remap := make([]int, len(hits))
-		for i := range remap {
-			remap[i] = -1
-		}
-		for i := range hits {
-			if selected[i] {
-				remap[i] = len(filtered)
-				filtered = append(filtered, hits[i])
-			}
-		}
-		filteredStarts := make([]eventTextStart, 0, len(starts))
-		for _, start := range starts {
-			if remap[start.at] >= 0 {
-				filteredStarts = append(filteredStarts, eventTextStart{at: remap[start.at], flat: start.flat})
-			}
-		}
-		hits, starts = filtered, filteredStarts
 	}
 	if !d.opts.json {
 		if err := d.cutEventTexts(hits, starts, width); err != nil {
@@ -1582,9 +1567,9 @@ func (d *dbPath) eventRows(ids []uint64, kinds []string, byID map[uint64]stored)
 	return hits, nil
 }
 
-func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
+func (d *dbPath) eventQuery(width int) func(where) chQuery {
 	return func(w where) chQuery {
-		projection, matchExpr := "text, 0", ""
+		projection := "text, 0"
 		if d.opts.json || d.opts.around > 0 || d.listsLast() { // the texts of the shown events are read after the sort
 			projection = "'', 0"
 		} else if width > 0 {
@@ -1594,56 +1579,17 @@ func (d *dbPath) eventQuery(width int, grep string) func(where) chQuery {
 			w.params["ws"] = chString(spaceClass + "+")
 			w.params["trim"] = chString("^" + spaceClass + "+|" + spaceClass + "+$")
 		}
-		if d.opts.context > 0 {
-			// Match full event text on the server while returning only the normal listing projection.
-			w.params["grep"] = grep
-			matchExpr = ", match(concat(who, ' ', text), {grep:String})"
-		}
-		order := ""
-		if d.listsLast() {
-			matchExpr = ", count() OVER ()"
-			w.params["last"] = strconv.Itoa(d.opts.max)
-			order = " ORDER BY ts DESC LIMIT {last:UInt32} WITH TIES"
-		}
-		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + matchExpr + " FROM events WHERE " + w.sql + order,
+		count, order := d.lastEvents(w)
+		return chQuery{SQL: "SELECT file_id, line, seq, toUnixTimestamp64Milli(ts), role, who, subtype, " + projection + ", _part, _part_offset" + count + " FROM events WHERE " + w.sql + order,
 			Params: w.params, Settings: w.settings, Table: w.table}
 	}
-}
-
-func (d *dbPath) contextMatchIDs(ids []uint64, kinds []string) ([]uint64, error) {
-	w, err := d.whereOptions(d.opts, ids, kinds)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := d.query(chQuery{Name: "context-matches", SQL: "SELECT DISTINCT file_id FROM events WHERE " + w.sql,
-		Params: w.params, Settings: w.settings, Table: w.table})
-	if err != nil {
-		return nil, err
-	}
-	matched := make(map[uint64]struct{}, len(rows))
-	for _, row := range rows {
-		if len(row) == 0 {
-			return nil, errors.New("context-matches: missing file_id")
-		}
-		id, err := strconv.ParseUint(row[0], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("context-matches file_id %q: %w", row[0], err)
-		}
-		matched[id] = struct{}{}
-	}
-	ids = make([]uint64, 0, len(matched))
-	for id := range matched {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids, nil
 }
 
 func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sortedHit, []eventTextStart, error) {
 	hits := make([]sortedHit, 0, len(rows))
 	var starts []eventTextStart
 	wantFields := 11
-	if d.opts.context > 0 || d.listsLast() {
+	if d.listsLast() {
 		wantFields++
 	}
 	for _, row := range rows {
@@ -1662,9 +1608,6 @@ func (d *dbPath) parseEventRows(rows [][]string, byID map[uint64]stored) ([]sort
 		h := sortedHit{hit: hit{src: s.src, ev: dbEvent(line, ms, row[4], row[5], row[7])}, seq: seq, rank: roleRank[transcript.Role(row[4])], part: row[9],
 			off: off, fileID: id}
 		h.ev.Subtype = row[6]
-		if d.opts.context > 0 {
-			h.matched = row[11] == "1"
-		}
 		if d.listsLast() {
 			d.unlisted = max(0, p.int(11)-len(rows))
 			if p.err != nil {
@@ -1703,36 +1646,6 @@ func (d *dbPath) cutEventTexts(hits []sortedHit, starts []eventTextStart, width 
 		return nil
 	}
 	return d.wholeTexts(hits, long)
-}
-
-func contextIndexes(all []sortedHit, n int) []int {
-	byFile := make(map[string][]int)
-	for i := range all {
-		byFile[all[i].src.Path] = append(byFile[all[i].src.Path], i)
-	}
-	keep := make([]bool, len(all))
-	for _, indexes := range byFile {
-		slices.SortFunc(indexes, func(i, j int) int {
-			return cmp.Or(cmp.Compare(all[i].hit.ev.Line, all[j].hit.ev.Line), cmp.Compare(all[i].seq, all[j].seq))
-		})
-		matches := make([]bool, len(indexes))
-		for pos, idx := range indexes {
-			matches[pos] = all[idx].matched
-		}
-		window := contextWindow(matches, n)
-		for pos, yes := range window {
-			if yes {
-				keep[indexes[pos]] = true
-			}
-		}
-	}
-	var out []int
-	for i := range all {
-		if keep[i] {
-			out = append(out, i)
-		}
-	}
-	return out
 }
 
 // wholeTexts reads the whole text of the events at idx: masking shrank their start below the cut.

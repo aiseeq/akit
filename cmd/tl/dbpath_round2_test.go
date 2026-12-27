@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,17 +47,8 @@ func TestDBContextLoadsNeighboursOnlyForMatchingFiles(t *testing.T) {
 
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
-	if len(ch.contextFiles) != 1 {
-		t.Fatalf("context event queries = %v, want one query", ch.contextFiles)
-	}
-	var matchedID string
-	for _, f := range ch.files {
-		if f.path == matched {
-			matchedID = strconv.FormatUint(f.id, 10)
-		}
-	}
-	if len(ch.contextFiles[0]) != 1 || ch.contextFiles[0][0] != matchedID {
-		t.Fatalf("context query files = %v, want only matching file id %s (unmatched %s)", ch.contextFiles[0], matchedID, unmatched)
+	if len(ch.eventRunes) != 2 {
+		t.Fatalf("the query of -C brought %d events, want the match and its neighbour", len(ch.eventRunes))
 	}
 }
 

@@ -66,8 +66,12 @@ func TestDBContextDoesNotReadUnselectedLongText(t *testing.T) {
 	if code != 0 || out == "" {
 		t.Fatalf("context query: exit=%d stderr=%q output=%q", code, stderr, out)
 	}
-	if slices.Contains(ch.requests(), "texts") {
-		t.Fatalf("context query fetched full text for rows outside the selected windows: %v", ch.requests())
+	shown := strings.Count(out, "\n") - 1 - strings.Count("\n"+out, "\n== ")
+	if ch.eventRunes = slices.DeleteFunc(ch.eventRunes, func(n int) bool { return n == 0 }); len(ch.eventRunes) > 0 || len(ch.textPairs) != 1 {
+		t.Fatalf("the query of -C brought texts of %v characters, texts were read %d times", ch.eventRunes, len(ch.textPairs))
+	}
+	if asked := strings.Count(ch.textPairs[0], "("); asked != shown {
+		t.Fatalf("texts of %d events were read for %d shown", asked, shown)
 	}
 }
 
