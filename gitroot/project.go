@@ -3,31 +3,44 @@ package gitroot
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
 
+// revParse asks git about dir itself: the variables that tie the process to another repository are not passed on.
+func revParse(dir string, args ...string) (string, error) {
+	environ, err := CleanLocalEnv(os.Environ())
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command("git", append([]string{"-C", dir, "rev-parse"}, args...)...)
+	cmd.Env = environ
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse in %s: %w", dir, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // MainRoot is the main tree of the repository target is in, the same from any of its worktrees. It is empty outside
 // Git and for a repository whose common directory is not a .git folder.
 func MainRoot(target string) (string, error) {
-	b, err := exec.Command("git", "-C", target, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	common, err := revParse(target, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 128 {
 			return "", nil
 		}
-		return "", fmt.Errorf("git rev-parse in %s: %w", target, err)
+		return "", err
 	}
-	return MainFromCommon(strings.TrimSpace(string(b))), nil
+	return MainFromCommon(common), nil
 }
 
 // Bare tells whether main, a result of MainRoot, holds a bare repository in its .git and so has no files.
 func Bare(main string) (bool, error) {
-	bare, err := exec.Command("git", "-C", main, "rev-parse", "--is-bare-repository").Output()
-	if err != nil {
-		return false, fmt.Errorf("git rev-parse in %s: %w", main, err)
-	}
-	return strings.TrimSpace(string(bare)) == "true", nil
+	bare, err := revParse(main, "--is-bare-repository")
+	return bare == "true", err
 }
 
 // MainProject leads from a path in a repository to its main tree. root is path itself when there is no such tree with
