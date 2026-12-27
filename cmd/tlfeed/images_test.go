@@ -145,22 +145,26 @@ func TestImageCutNights(t *testing.T) {
 	night := time.Date(2026, 12, 30, 0, 0, 0, 0, time.Local)
 	for _, step := range []struct {
 		at    time.Duration
-		fails bool
+		fails time.Duration // after so long
 		runs  int
 	}{
 		{at: 1*time.Hour + 59*time.Minute},
 		{at: 2 * time.Hour, runs: 1},
 		{at: 2*time.Hour + 10*time.Minute},
 		{at: 5*time.Hour + 59*time.Minute},
-		{at: 26 * time.Hour, runs: 1, fails: true},
-		{at: 26*time.Hour + 50*time.Minute},
-		{at: 27 * time.Hour, runs: 1},
-		{at: 28 * time.Hour},
+		{at: 26 * time.Hour, runs: 1, fails: time.Hour},
+		{at: 27*time.Hour + 50*time.Minute},
+		{at: 28 * time.Hour, runs: 1},
+		{at: 29 * time.Hour},
 		{at: 54 * time.Hour},
 		{at: 77 * time.Hour, runs: 1},
 	} {
-		f.fail = func(string) bool { return step.fails }
-		c.now = func() time.Time { return night.Add(step.at) }
+		now := night.Add(step.at)
+		c.now = func() time.Time { return now }
+		f.fail = func(string) bool {
+			now = night.Add(step.at + step.fails)
+			return step.fails > 0
+		}
 		c.tick(t.Context())
 		if got := f.count("SELECT f.file_id")[0]; got != step.runs {
 			t.Errorf("at %s: %d runs, want %d", step.at, got, step.runs)

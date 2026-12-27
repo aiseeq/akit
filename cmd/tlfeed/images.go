@@ -119,7 +119,7 @@ func (c *imageCutter) tick(ctx context.Context) {
 	}
 	c.next = now.Add(12 * time.Hour)
 	if err := c.run(ctx); err != nil && ctx.Err() == nil {
-		c.next = now.Add(time.Hour)
+		c.next = c.now().Add(time.Hour)
 		c.logf("cut images: %v", err)
 	}
 }
