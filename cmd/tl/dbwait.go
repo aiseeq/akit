@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
 	transcriptwaits "github.com/aiseeq/akit/v2/transcript/waits"
@@ -354,14 +355,10 @@ func whileBusy(ctx context.Context, ask func() error) error {
 }
 
 func waitPause(ctx context.Context, attempt int) error {
-	timer := time.NewTimer(time.Duration(attempt) * dbWaitPause)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
+	if err := pause.For(ctx, time.Duration(attempt)*dbWaitPause); err != nil {
 		return fmt.Errorf("wait for the database: %w", context.Cause(ctx))
 	}
+	return nil
 }
 
 // waitNarrows tells whether the call reads only the transcripts of the program. It reads all of them for --wait-all,
