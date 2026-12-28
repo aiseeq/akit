@@ -242,8 +242,8 @@ the whole phrase, `prior` searches its words and says so in the first line. The 
 an agent: every section has its own cap and names what it left out by number, and of a long line it shows the start
 and the part around the rarest word found in it. The instructions
 come first, for only they are in force. A past answer gives a fact, a preference or the answer to the same question,
-never a permission to act: each is marked so and printed with the agent's question it answers (or a note that there was
-none), and the errands the user gave in past cases are counted, not shown. A past answer takes one line: the date, the
+never a permission to act: each is marked so and printed with the agent's question it answers, or with a note that no
+question is seen there. A past answer takes one line: the date, the
 place, the `tl` link and a mark if it was withdrawn, then the text and the question, so an answer cut by `head` or
 `cut` keeps the records and their links. `--full` prints more of every section and whole
 lines, for programs and for what was left out. In the user's words and in the instructions a rare word of the query

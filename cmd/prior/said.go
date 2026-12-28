@@ -23,9 +23,6 @@ const saidSupersedeName = "said-supersede"
 // briefPlaceDepth — сколько «/» в пути папки краткий ответ печатает целиком; от более глубокого остаётся последнее имя.
 const briefPlaceDepth = 3
 
-// saidAssignment — тип записи о поручении: сделать что-то в том случае, о котором шла речь.
-const saidAssignment = "promise"
-
 // saidFields — поля строки said.tsv: time session name project scope kind words quote ref supersedes.
 const saidFields = 10
 
@@ -42,36 +39,31 @@ type saidEntry struct {
 // пользователя. Файл только дописывается; запись отменена, если у более поздней supersedes — её ref. Порядок —
 // действующие выше отменённых, затем больший вес совпавших слов (редкое слово весит больше частого), при равенстве
 // свежие сверху; на запись — время, сессия, тип, область, ссылка для tl, пометка об отмене и цитата. Испорченные
-// строки — числом с первой, чтобы молчание не читалось как «не было». Поручения (kind promise) не показаны, только
-// сосчитаны: они относились к своему случаю, а в выдаче читались как действующее разрешение. У записи — вопрос агента из
-// журнала реплик: без него не понять, о том же ли спрашивали.
-func said(w io.Writer, q query, path, repliesPath string) saidReplies {
+// строки — числом с первой, чтобы молчание не читалось как «не было». У записи — вопрос агента из
+// журнала реплик: без него не понять, о том же ли спрашивали. Возвращает напечатанные цитаты.
+func said(w io.Writer, q query, path, repliesPath string) map[replyAt][]string {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(w, "(нет указателя)")
-		return saidReplies{}
+		return nil
 	}
 	if err != nil {
 		fmt.Fprintf(w, "(не прочитался: %v)\n", err)
-		return saidReplies{}
+		return nil
 	}
-	found := saidHits(string(data), q)
-	hits, weights := found.hits, found.weights
-	if found.bad > 0 {
-		fmt.Fprintf(w, "(строк не по формату: %d, первая — %d)\n", found.bad, found.firstBad)
-	}
-	if found.skipped > 0 {
-		fmt.Fprintf(w, "(поручений прошлых случаев не показано: %d)\n", found.skipped)
+	hits, weights, bad, firstBad := saidHits(string(data), q)
+	if bad > 0 {
+		fmt.Fprintf(w, "(строк не по формату: %d, первая — %d)\n", bad, firstBad)
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
-		return saidReplies{assignments: found.assignments}
+		return nil
 	}
 	if rest := q.left(len(hits) - q.show.said); rest > 0 {
 		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших, ещё %d)\n", len(hits), q.show.said, rest)
 		hits = hits[:q.show.said]
 	}
-	shown := saidReplies{quotes: make(map[replyAt][]string, len(hits)), assignments: found.assignments}
+	shown := make(map[replyAt][]string, len(hits))
 	phrases, err := agentPhrases(repliesPath, hits)
 	if err != nil {
 		fmt.Fprintf(w, "(вопросы агентов не прочитались: %v)\n", err)
@@ -93,36 +85,39 @@ func said(w io.Writer, q query, path, repliesPath string) saidReplies {
 		quote := q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width)
 		asked := unknownQuestion
 		if at, ok := newReplyAt(e.ref, e.time); ok {
-			shown.quotes[at] = append(shown.quotes[at], quote)
+			shown[at] = append(shown[at], quote)
 			if phrase, ok := phrases[at]; ok {
 				asked = q.asked(phrase, weights)
 			}
 		}
+		mark := notPermission
+		if e.kind == "rule" {
+			mark = notInForce
+		}
 		if q.show.oneLine {
 			day, _, _ := strings.Cut(e.time, "T")
-			fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s] %s ← %s\n", day, e.name, e.kind, where, at, note, notPermission, quote, asked)
+			fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s] %s ← %s\n", day, e.name, e.kind, where, at, note, mark, quote, asked)
 			continue
 		}
-		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s]\n  %s\n  %s\n", e.time, e.name, e.kind, where, at, note, notPermission, asked, quote)
+		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s]\n  %s\n  %s\n", e.time, e.name, e.kind, where, at, note, mark, asked, quote)
 	}
 	return shown
 }
 
-// notPermission — пометка у каждой прежней реплики. Отличить ответ на вопрос от разрешения по записи нельзя («да,
-// включай» бывает и тем и другим), а строку вывода читают и отдельно от заголовка раздела.
-const notPermission = "о том случае, не разрешение"
+// Пометка у каждой прежней реплики: строку вывода читают и отдельно от заголовка раздела. Отличить ответ на вопрос от
+// разрешения по записи нельзя («да, включай» бывает и тем и другим). Правило действует из инструкций, а не из указателя.
+const (
+	notPermission = "о том случае, не разрешение"
+	notInForce    = "действует, только если есть в инструкциях"
+)
 
 // Вместо вопроса агента, когда показать его нельзя.
 const (
 	noQuestion      = "вопроса агента перед ответом нет"
-	unknownQuestion = "вопрос агента в журнале реплик не найден"
+	questionCut     = "вопроса не видно, начало сообщения агента: "
+	withoutQuestion = "без вопроса, агент писал: "
+	unknownQuestion = "вопрос агента не найден"
 )
-
-// saidReplies — что раздел реплик должен знать о сказанном.
-type saidReplies struct {
-	quotes      map[replyAt][]string // напечатанные цитаты
-	assignments map[replyAt]bool     // реплики, в которых указатель нашёл только поручения
-}
 
 // agentPhrases — строки «в ответ на» журнала реплик у этих записей; пустая — у реплики её нет. Записи, которой в журнале
 // нет, нет и здесь.
@@ -187,20 +182,25 @@ func agentPhrase(journal []byte, want replyAt) (string, bool) {
 	}
 }
 
-// asked — на что ответил пользователь: вопросы агента, а если их во фразе нет или слово запроса стоит не в них, — сама
-// фраза. phrase — строка журнала «в ответ на: …» или пусто.
+// asked — на что ответил пользователь: вопросы агента, а если их во фразе нет, слова об этом и сама фраза. phrase —
+// строка журнала «в ответ на: …» или пусто; длинную фразу журнал хранит без конца, где обычно и стоит вопрос. Фраза без
+// вопроса говорит только, о чём шла речь, поэтому её отрезок вдвое короче.
 func (q query) asked(phrase string, weights []float64) string {
 	if phrase == "" {
 		return noQuestion
 	}
-	if q.show.width == 0 {
-		return phrase
+	phrase = strings.TrimPrefix(phrase, inAnswerTo)
+	label, width := inAnswerTo, q.show.width
+	switch questions := question.In(phrase); {
+	case len(questions) > 0 && width > 0:
+		phrase = strings.Join(questions, " ")
+	case len(questions) > 0:
+	case strings.Contains(phrase, phraseCut):
+		label, width = questionCut, width/2
+	default:
+		label, width = withoutQuestion, width/2
 	}
-	if questions := strings.Join(question.In(strings.TrimPrefix(phrase, inAnswerTo)), " "); questions != "" &&
-		(q.any.MatchString(questions) || !q.any.MatchString(phrase)) {
-		phrase = inAnswerTo + questions
-	}
-	return q.window(phrase, weights, q.show.width)
+	return label + q.window(phrase, weights, width)
 }
 
 // replyAt — реплика пользователя по сессии и секунде: указатель сказанного и журнал реплик пишут время в разных
@@ -215,17 +215,8 @@ func newReplyAt(session, stamp string) (replyAt, bool) {
 	return replyAt{session: shortID(session), second: at.Unix()}, err == nil
 }
 
-// saidFound — записи указателя для запроса.
-type saidFound struct {
-	hits          []*saidEntry // по порядку выдачи
-	weights       []float64    // веса слов запроса
-	bad, firstBad int          // число испорченных строк и номер первой
-	skipped       int          // совпавших поручений
-	assignments   map[replyAt]bool
-}
-
-func saidHits(data string, q query) saidFound {
-	found := saidFound{assignments: map[replyAt]bool{}}
+// saidHits — совпавшие записи по порядку выдачи, веса слов запроса, число испорченных строк и номер первой.
+func saidHits(data string, q query) (hits []*saidEntry, weights []float64, bad, firstBad int) {
 	counts := q.newCounts()
 	entries := 0
 	changed := map[string]string{} // ref отменённой → ref отменившей
@@ -235,9 +226,9 @@ func saidHits(data string, q query) saidFound {
 		}
 		f := strings.Split(l, "\t")
 		if len(f) != saidFields {
-			found.bad++
-			if found.firstBad == 0 {
-				found.firstBad = i + 1
+			bad++
+			if firstBad == 0 {
+				firstBad = i + 1
 			}
 			continue
 		}
@@ -252,39 +243,28 @@ func saidHits(data string, q query) saidFound {
 		if e.name == "" {
 			e.name = shortID(f[1])
 		}
-		assignment := e.kind == saidAssignment
-		if at, ok := newReplyAt(e.ref, e.time); ok {
-			other, seen := found.assignments[at]
-			found.assignments[at] = assignment && (other || !seen)
-		}
-		if !assignment {
-			entries++
-		}
+		entries++
 		wordsFolded, quoteFolded := foldText(f[6]), foldText(e.quote)
 		for i := range q.words {
 			if q.matchWordFolded(i, f[6], wordsFolded) || q.matchWordFolded(i, e.quote, quoteFolded) {
 				e.matched = append(e.matched, i)
 			}
 		}
-		switch {
-		case len(e.matched) == 0:
-		case assignment:
-			found.skipped++
-		default:
+		if len(e.matched) > 0 {
 			counts.add(e.matched)
-			found.hits = append(found.hits, e)
+			hits = append(hits, e)
 		}
 	}
-	found.weights = counts.weights(entries)
-	for _, e := range found.hits {
+	weights = counts.weights(entries)
+	for _, e := range hits {
 		e.changedBy = changed[e.ref]
-		e.weight = weigh(e.matched, found.weights)
+		e.weight = weigh(e.matched, weights)
 	}
-	slices.SortStableFunc(found.hits, func(a, b *saidEntry) int {
+	slices.SortStableFunc(hits, func(a, b *saidEntry) int {
 		return cmp.Or(cmp.Compare(len(a.changedBy), len(b.changedBy)), cmp.Compare(b.weight, a.weight),
 			cmp.Compare(b.time, a.time))
 	}) // len(changedBy): 0 у действующих, они выше
-	return found
+	return hits, weights, bad, firstBad
 }
 
 // unescape раскрывает \\, \t и \n цитаты; другие пары с \ остаются как есть.

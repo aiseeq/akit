@@ -48,11 +48,11 @@ func TestBriefRecordIsOneLine(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/projects/-p", session+".jsonl"), `{"type":"user","timestamp":"2026-10-05T08:07:09.440Z"}`+"\n")
 	write(t, filepath.Join(home, ".claude/user-replies.md"),
 		"### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude "+session+"\nв ответ на: вопрос "+long+
-			"\n  раз ключслово "+long+"\n  два ключслово\n  три ключслово\n")
+			"верно?\n  раз ключслово "+long+"\n  два ключслово\n  три ключслово\n")
 	out := runPrior(t, home, "ключслово")
 
 	said := sectionOf(out, "сказанное")
-	const saidStart = "2026-10-20 main rule global, сказано в ~ (tl 3333cccc:7) ОТМЕНЕНА или изменена записью 3333cccc:9 [" + notPermission + "] "
+	const saidStart = "2026-10-20 main rule global, сказано в ~ (tl 3333cccc:7) ОТМЕНЕНА или изменена записью 3333cccc:9 [" + notInForce + "] "
 	if len(said) != 1 || !strings.HasPrefix(said[0], saidStart+"ключслово ") {
 		t.Fatalf("запись сказанного:\n%s", strings.Join(said, "\n"))
 	}
@@ -72,13 +72,13 @@ func TestBriefRecordIsOneLine(t *testing.T) {
 		!strings.HasPrefix(context, "в ответ на: вопрос ") {
 		t.Errorf("реплика: %q", replies[0])
 	}
-	if a, c := len([]rune(first)), len([]rune(context)); a != briefLimits.width || c != briefLimits.width {
+	if a, c := len([]rune(first)), len([]rune(strings.TrimPrefix(context, inAnswerTo))); a != briefLimits.width || c != briefLimits.width {
 		t.Errorf("слова пользователя %d знаков, фраза агента %d, ждали по %d", a, c, briefLimits.width)
 	}
 
 	full := strings.Join(sectionOf(runPriorShowing(t, fullLimits, home, "ключслово"), "реплики"), "\n")
 	want := "### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude " + session + " · tl 1234abcd:1 [" + notPermission + "]\n" +
-		"  в ответ на: вопрос " + long + "\n    раз ключслово " + long + "\n    два ключслово\n    три ключслово"
+		"  в ответ на: вопрос " + long + "верно?\n    раз ключслово " + long + "\n    два ключслово\n    три ключслово"
 	if !strings.HasSuffix(full, want) {
 		t.Errorf("реплика с --full:\n%s\nждали:\n%s", full, want)
 	}

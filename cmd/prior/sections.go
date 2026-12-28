@@ -338,6 +338,7 @@ var replyHeader = regexp.MustCompile(`(?m)^### (\S+Z) .* · claude ([0-9a-f]{8})
 const (
 	blockStart = "### "
 	inAnswerTo = "в ответ на: "
+	phraseCut  = "…[обрезано]" // так журнал помечает фразу, от которой оставил начало
 )
 
 // replyHit — блок журнала реплик с совпадением: фраза агента «в ответ на», совпавшие строки пользователя (или первая
@@ -478,16 +479,14 @@ func appendReplies(daydigest, journal string) string {
 
 // replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка; в
 // кратком ответе — одной строкой (oneLine). Реплику, которая уже показана в сказанном, краткий ответ не повторяет:
-// вопрос агента напечатан и там. Реплику, в которой указатель нашёл только поручения, не показывает и полный.
-func replies(w io.Writer, q query, s paths, inSaid <-chan saidReplies) {
+// вопрос агента напечатан и там.
+func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) {
 	fmt.Fprint(w, s.appendReplies())
 	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
 		fmt.Fprintf(w, "(нет журнала: %v)\n", err)
 		return
 	}
-	said := <-inSaid
-	hits = withoutAssignments(hits, said.assignments)
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
 		if activePriorDB != nil {
@@ -500,7 +499,7 @@ func replies(w io.Writer, q query, s paths, inSaid <-chan saidReplies) {
 		counts.add(h.matched)
 	}
 	weights := counts.weights(len(hits))
-	hits = shownReplies(w, q, hits, said.quotes)
+	hits = shownReplies(w, q, hits, <-inSaid)
 	transcripts := indexTranscripts(s.projects)
 	addDatabaseReplyTranscripts(hits, transcripts)
 	if activePriorDB == nil && full != nil {
@@ -569,19 +568,6 @@ func shownReplies(w io.Writer, q query, hits []replyHit, quotes map[replyAt][]st
 		fmt.Fprintf(w, "(%s)\n", strings.Join(notes, "; "))
 	}
 	return hits
-}
-
-// withoutAssignments — реплики без тех, в которых указатель нашёл только поручения: раздел сказанного их тоже не
-// показывает.
-func withoutAssignments(hits []replyHit, assignments map[replyAt]bool) []replyHit {
-	return slices.DeleteFunc(hits, func(h replyHit) bool {
-		m := replyHeader.FindStringSubmatch(h.head)
-		if m == nil {
-			return false
-		}
-		at, ok := newReplyAt(m[2], m[1])
-		return ok && assignments[at]
-	})
 }
 
 // withoutRepeats — реплики без показанных в сказанном. Показана та, у которой каждое её слово запроса есть в
