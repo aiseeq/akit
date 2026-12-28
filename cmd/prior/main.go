@@ -49,8 +49,8 @@ claude.ai (по названию), память пространств (архи
 
 Прежний ответ занимает одну строку: дата, место, ссылка tl и пометка об отмене, потом слова пользователя, после «←» -
 вопрос агента, на который он ответил. Если вопроса там не видно, так и написано: длинное сообщение агента журнал
-хранит без конца, целиком его покажет tl <сессия> --until <время ответа>. Реплика, уже показанная в сказанном, в
-репликах не повторяется.
+хранит без конца. Целиком его покажет tl <сессия> --role agent --max 1 --width 0 --until <время ответа>, а время ответа
+до секунды - tl <ссылка>. Реплика, уже показанная в сказанном, в репликах не повторяется.
 Ответ обычно помещается в вывод Bash целиком: у каждого раздела свой потолок, остаток назван числом.
 От длинной строки показаны начало и отрезок вокруг самого редкого из найденных слов, пропуск отмечен «…»;
 целиком её покажут tl <ссылка>, файл с номером строки или --full.
@@ -416,7 +416,7 @@ func reply(q query, home string, s paths) string {
 	if q.show.oneLine {
 		repliesBody = r.section(repliesTitle)
 	}
-	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md), не действуют: место, причина, текст, до %d", q.show.removed))
+	removedBody := r.section(fmt.Sprintf("снятые правила (архив разбора, ~/.claude/improve/state/removed-rules.md), действует только то, что есть в инструкциях: место, причина, текст, до %d", q.show.removed))
 	mechanismsBody := r.section(fmt.Sprintf("механизмы: что у нас уже есть (~/.claude/improve/mechanisms), до %d карточек", q.show.cards))
 	artifactsBody := r.section(fmt.Sprintf("артефакты claude.ai по названию (~/.claude/improve/state/artifacts.tsv), до %d", q.show.artifacts))
 	memoriesBody := r.section(fmt.Sprintf("память пространств (~/.claude/projects/*/memory) - архив, не действует без записи в инструкциях, до %d файлов", q.show.memories))

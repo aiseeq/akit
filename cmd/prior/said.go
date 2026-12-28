@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/question"
 )
@@ -114,8 +115,7 @@ const (
 // Вместо вопроса агента, когда показать его нельзя.
 const (
 	noQuestion      = "вопроса агента перед ответом нет"
-	questionCut     = "вопроса не видно, начало сообщения агента: "
-	withoutQuestion = "без вопроса, агент писал: "
+	questionUnseen  = "вопроса не видно, агент писал: "
 	unknownQuestion = "вопрос агента не найден"
 )
 
@@ -184,23 +184,27 @@ func agentPhrase(journal []byte, want replyAt) (string, bool) {
 
 // asked — на что ответил пользователь: вопросы агента, а если их во фразе нет, слова об этом и сама фраза. phrase —
 // строка журнала «в ответ на: …» или пусто; длинную фразу журнал хранит без конца, где обычно и стоит вопрос. Фраза без
-// вопроса говорит только, о чём шла речь, поэтому её отрезок вдвое короче.
+// вопроса говорит только, о чём шла речь, поэтому её отрезок вдвое короче. Короткий вопрос («Создать?») непонятен без
+// слов перед ним.
 func (q query) asked(phrase string, weights []float64) string {
 	if phrase == "" {
 		return noQuestion
 	}
 	phrase = strings.TrimPrefix(phrase, inAnswerTo)
-	label, width := inAnswerTo, q.show.width
-	switch questions := question.In(phrase); {
-	case len(questions) > 0 && width > 0:
-		phrase = strings.Join(questions, " ")
-	case len(questions) > 0:
-	case strings.Contains(phrase, phraseCut):
-		label, width = questionCut, width/2
-	default:
-		label, width = withoutQuestion, width/2
+	questions, width := question.In(phrase), q.show.width
+	if len(questions) == 0 {
+		return questionUnseen + q.window(phrase, weights, width/2)
 	}
-	return label + q.window(phrase, weights, width)
+	if width == 0 || utf8.RuneCountInString(phrase) <= width {
+		return inAnswerTo + phrase
+	}
+	last := questions[len(questions)-1]
+	asked := strings.Join(questions, " ")
+	if at := strings.LastIndex(phrase, last); at >= 0 && utf8.RuneCountInString(asked) < width/2 {
+		before := []rune(phrase[:at+len(last)])
+		return inAnswerTo + "…" + string(before[max(0, len(before)-width+1):])
+	}
+	return inAnswerTo + q.window(asked, weights, width)
 }
 
 // replyAt — реплика пользователя по сессии и секунде: указатель сказанного и журнал реплик пишут время в разных

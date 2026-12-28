@@ -53,7 +53,7 @@ func TestPastReplyIsNotPermission(t *testing.T) {
 		"2026-10-09T14:00:05+02:00\t"+session+"\tmain\t~\t~\trule\tмаячок ночь\tночью маячок гаси\t1234abcd:70\t\n")
 	write(t, filepath.Join(home, ".claude/user-replies.md"),
 		"### 2026-10-09T09:00:05.25Z (09.10 11:00 CEST) · ~/x · claude "+session+
-			"\nв ответ на: "+strings.Repeat("Долгий отчёт про маячок. ", 20)+"Каким цветом светить? Жду ответа.\nсиний\n\n"+
+			"\nв ответ на: "+strings.Repeat("Долгий отчёт про маячок. ", 20)+"Каким цветом светить на стене у входа в дом, если соседи просили не слепить их по ночам? Жду ответа.\nсиний\n\n"+
 			"### 2026-10-09T10:00:05.5Z (09.10 12:00 CEST) · ~/x · claude "+session+"\nв ответ на: Готово.\nна все выкатки маячок дай\n\n"+
 			"### 2026-10-09T11:00:05Z (09.10 13:00 CEST) · ~/x · claude "+session+"\nда, включи маячок\n")
 	for _, args := range [][]string{{"маячок"}, {"--full", "маячок"}} {
@@ -62,7 +62,7 @@ func TestPastReplyIsNotPermission(t *testing.T) {
 			t.Errorf("%q: первым стоит не раздел инструкций:\n%s", args, out)
 		}
 		said := strings.Join(sectionOf(out, "сказанное"), "\n")
-		if !strings.Contains(said, "синий") || !strings.Contains(said, "Каким цветом светить?") {
+		if !strings.Contains(said, "синий") || !strings.Contains(said, "Каким цветом светить на стене") {
 			t.Errorf("%q: ответ без вопроса:\n%s", args, said)
 		}
 		if !strings.Contains(said, noQuestion) {
@@ -99,12 +99,23 @@ func TestPastReplyFromJournal(t *testing.T) {
 func TestPastReplyTellsQuestionIsNotSeen(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, ".claude/user-replies.md"),
-		"### 2026-10-09T09:00:05Z · ~/x\nв ответ на: Отчёт готов. "+phraseCut+"\nпорт 8080\n\n"+
+		"### 2026-10-09T09:00:05Z · ~/x\nв ответ на: Отчёт готов. …[обрезано]\nпорт 8080\n\n"+
 			"### 2026-10-09T10:00:05Z · ~/x\nв ответ на: Готово.\nпорт закрой\n")
 	for _, args := range [][]string{{"порт"}, {"--full", "порт"}} {
 		replies := strings.Join(sectionOf(searchLikeCommand(t, home, args...), "реплики"), "\n")
-		if !strings.Contains(replies, questionCut+"Отчёт готов.") || !strings.Contains(replies, withoutQuestion+"Готово.") {
+		if !strings.Contains(replies, questionUnseen+"Отчёт готов.") || !strings.Contains(replies, questionUnseen+"Готово.") {
 			t.Errorf("%q: реплики:\n%s", args, replies)
 		}
+	}
+}
+
+// Короткий вопрос в длинной фразе показан со словами перед ним: по одному «Создать?» не понять, о чём он.
+func TestPastReplyKeepsWordsBeforeShortQuestion(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, ".claude/user-replies.md"),
+		"### 2026-10-09T09:00:05Z · ~/x\nв ответ на: "+strings.Repeat("Отчёт. ", 60)+"Задача на порт 8080. Создать? Жду.\nпорт да\n")
+	replies := strings.Join(sectionOf(searchLikeCommand(t, home, "порт"), "реплики"), "\n")
+	if !strings.HasSuffix(replies, "Задача на порт 8080. Создать?") || strings.Count(replies, "Отчёт.") > 20 {
+		t.Errorf("реплики:\n%s", replies)
 	}
 }
