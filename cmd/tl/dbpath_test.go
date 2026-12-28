@@ -278,7 +278,7 @@ func (s *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method != http.MethodPost || q.Get("readonly") != "1" {
-		s.t.Errorf("request %s without readonly=1: %s", r.Method, r.URL.RawQuery)
+		s.t.Errorf("request %s %s without readonly=1 from %s, %q: %s", r.Method, r.URL.Path, r.RemoteAddr, r.UserAgent(), r.URL.RawQuery)
 		http.Error(w, "Code: 164. DB::Exception: readonly", http.StatusInternalServerError)
 		return
 	}

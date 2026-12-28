@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 func TestSourceFromEnv(t *testing.T) {
@@ -71,10 +72,16 @@ func TestBackend(t *testing.T) {
 	bare, stateHome := t.TempDir(), os.Getenv("XDG_STATE_HOME")
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("TL_BACKEND", "")
-	t.Setenv("TL_CLICKHOUSE_URL", closedURL(t))
+	t.Setenv("TL_CLICKHOUSE_URL", dbtest.NoServer)
 	if c, _ := Backend(t.Context(), "tool1", bare, &warn); c != nil || warn.Len() > 0 {
 		t.Fatalf("no loader, default: %v %q", c, warn.String())
 	}
+	t.Setenv("TL_BACKEND", "db")
+	if c, _ := Backend(t.Context(), "tool1", bare, &warn); c != nil || !strings.HasPrefix(warn.String(), "tool1: database: ") {
+		t.Fatalf("no loader, the database asked for by name: %v %q", c, warn.String())
+	}
+	t.Setenv("TL_BACKEND", "")
+	warn.Reset()
 	// A bad address is not a machine without the database: a warning.
 	t.Setenv("TL_CLICKHOUSE_URL", "not a url")
 	if c, _ := Backend(t.Context(), "tool1", bare, &warn); c != nil || !strings.HasPrefix(warn.String(), "tool1: database: read tlfeed state: ") {
@@ -134,20 +141,6 @@ func TestBackend(t *testing.T) {
 	}
 }
 
-// closedURL is an address no server listens at: a port taken and released.
-func closedURL(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return "http://" + addr
-}
-
 func TestPing(t *testing.T) {
 	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ping" {
@@ -162,7 +155,7 @@ func TestPing(t *testing.T) {
 	for _, tc := range []struct {
 		url  string
 		want bool
-	}{{ok.URL, true}, {down.URL, false}, {closedURL(t), false}} {
+	}{{ok.URL, true}, {down.URL, false}, {dbtest.NoServer, false}} {
 		c, err := New(tc.url, "tr")
 		if err != nil {
 			t.Fatal(err)

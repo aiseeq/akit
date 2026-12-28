@@ -6,27 +6,22 @@ package dbtest
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 )
 
-// Isolate points the loader state at an empty folder and the database address at a port nothing listens at, for
-// the whole test binary; a test that needs a database sets its own. The returned function removes the folder.
+// NoServer is an address nothing listens at. A free port taken and released does not do: the system gives it to the next
+// server, one of another package tested at the same time.
+const NoServer = "http://127.0.0.1:1"
+
+// Isolate points the loader state at an empty folder and the database address at NoServer, for the whole test
+// binary; a test that needs a database sets its own. The returned function removes the folder.
 func Isolate() (func() error, error) {
 	dir, err := os.MkdirTemp("", "dbtest-state-")
 	if err != nil {
 		return nil, fmt.Errorf("dbtest: %w", err)
 	}
 	cleanup := func() error { return os.RemoveAll(dir) }
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("dbtest: %w", err), cleanup())
-	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		return nil, errors.Join(fmt.Errorf("dbtest: %w", err), cleanup())
-	}
-	for k, v := range map[string]string{"XDG_STATE_HOME": dir, "TL_CLICKHOUSE_URL": "http://" + addr, "TL_BACKEND": ""} {
+	for k, v := range map[string]string{"XDG_STATE_HOME": dir, "TL_CLICKHOUSE_URL": NoServer, "TL_BACKEND": ""} {
 		if err := os.Setenv(k, v); err != nil {
 			return nil, errors.Join(fmt.Errorf("dbtest: %w", err), cleanup())
 		}
