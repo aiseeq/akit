@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,6 +50,46 @@ type fakeCorpus struct {
 	torn     bool           // the raw lines were replaced after their offsets were read
 }
 
+// parsedKey tells all that the events of a transcript depend on: its place under the home folder and its bytes.
+type parsedKey struct {
+	rel string
+	len int
+	sum uint64
+}
+
+type parsedValue struct {
+	events []fakeEvent // without fileID and path
+	bad    int
+}
+
+// parsedLarge keeps the events of the transcripts of several MiB, which many cases load with the same bytes:
+// parsing one costs more than the case itself. The tests of the package do not run in parallel.
+var (
+	parsedLarge = map[parsedKey]parsedValue{}
+	parsedSeed  = maphash.MakeSeed()
+)
+
+// parsedTranscript returns the events of the transcript; the caller copies them and does not change the slice.
+func parsedTranscript(t *testing.T, rel, data string) ([]fakeEvent, int) {
+	t.Helper()
+	key := parsedKey{rel, len(data), maphash.String(parsedSeed, data)}
+	if v, ok := parsedLarge[key]; ok {
+		return v.events, v.bad
+	}
+	var v parsedValue
+	meta, err := transcript.ReadReader(rel, strings.NewReader(data), nil, func(ev transcript.Event) {
+		v.events = append(v.events, fakeEvent{line: ev.Line, ts: ev.Time, role: string(ev.Role), who: ev.Who, text: ev.Shown(), images: ev.Images})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.bad = meta.Bad
+	if len(data) > 1<<20 {
+		parsedLarge[key] = v
+	}
+	return v.events, v.bad
+}
+
 // loadFakeCorpus reads every session transcript under home as the loader does.
 func loadFakeCorpus(t *testing.T, home string) fakeCorpus {
 	t.Helper()
@@ -75,14 +116,16 @@ func loadFakeCorpus(t *testing.T, home string) fakeCorpus {
 			c.raw[[2]uint64{id, uint64(c.lines[path])}] = strings.TrimSuffix(raw, "\n")
 		}
 		c.evLines[path] = c.lines[path]
-		meta, err := transcript.ReadReader(path, bytes.NewReader(data), nil, func(ev transcript.Event) {
-			c.events = append(c.events, fakeEvent{fileID: id, path: path, line: ev.Line, ts: ev.Time, role: string(ev.Role),
-				who: ev.Who, text: ev.Shown(), images: ev.Images})
-		})
+		rel, err := filepath.Rel(home, path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.bad[path] = meta.Bad
+		events, bad := parsedTranscript(t, rel, string(data))
+		for _, ev := range events {
+			ev.fileID, ev.path = id, path
+			c.events = append(c.events, ev)
+		}
+		c.bad[path] = bad
 	}
 	return c
 }
