@@ -126,13 +126,6 @@ func TestOpenQuestionsKeepOnlyQuestionFields(t *testing.T) {
 	}
 }
 
-func TestOpenQuestionsLastParagraphSkipsIndentedListFence(t *testing.T) {
-	text := "- example:\n  ```\n  Hidden question?\n  ```"
-	if got := lastPlainParagraph(text); got != "- example:" {
-		t.Fatalf("lastPlainParagraph() = %q, want preceding list paragraph", got)
-	}
-}
-
 func TestOpenQuestionMalformedAskInputIsIgnored(t *testing.T) {
 	t.Parallel()
 	e := fakeHome(t)

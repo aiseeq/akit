@@ -334,14 +334,18 @@ func bestHits(hits []cardHit, limit int) []cardHit {
 // replyHeader — заголовок блока журнала реплик: время UTC и сессия claude, по ним находится строка транскрипта.
 var replyHeader = regexp.MustCompile(`(?m)^### (\S+Z) .* · claude ([0-9a-f]{8})[0-9a-f-]*$`)
 
+// Строки журнала реплик: заголовок блока и последняя фраза агента перед репликой.
+const (
+	blockStart = "### "
+	inAnswerTo = "в ответ на: "
+)
+
 // replyHit — блок журнала реплик с совпадением: фраза агента «в ответ на», совпавшие строки пользователя (или первая
 // строка ответа, если совпала только фраза агента) и номера слов темы, которые нашлись во всём блоке.
 type replyHit struct {
 	head, ctx string
 	lines     []string
 	matched   []int
-	// contextOnly — в словах пользователя ни одного слова запроса, совпала только фраза агента.
-	contextOnly bool
 }
 
 // replyBlocks — блоки журнала, где совпало хоть что-то: один блок - одно место в выводе, даже если совпали и фраза
@@ -359,7 +363,7 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 	seen := make([]bool, len(q.words))
 	flush := func() {
 		if matched {
-			if cur.contextOnly = len(cur.lines) == 0; cur.contextOnly && first != "" {
+			if len(cur.lines) == 0 && first != "" {
 				cur.lines = []string{first}
 			}
 			hits = append(hits, cur)
@@ -373,12 +377,12 @@ func replyBlocksOf(data string, raw []byte, q query) []replyHit {
 		lineAt := at
 		at += len(l)
 		l = strings.TrimSuffix(l, "\n")
-		if strings.HasPrefix(l, "### ") {
+		if strings.HasPrefix(l, blockStart) {
 			flush()
 			cur.head = l
 			continue
 		}
-		ctx := strings.HasPrefix(l, "в ответ на: ")
+		ctx := strings.HasPrefix(l, inAnswerTo)
 		if ctx {
 			cur.ctx = l
 		} else if first == "" && l != "" {
@@ -473,15 +477,17 @@ func appendReplies(daydigest, journal string) string {
 }
 
 // replies — реплики пользователя из журнала: заголовок блока, «в ответ на» (последняя фраза агента) и сама строка; в
-// кратком ответе — одной строкой (oneLine). Реплику, которая уже показана в сказанном, краткий ответ не повторяет, если
-// в ней самой есть слово запроса: найденную только по фразе агента без этой фразы не понять, а сказанное её не печатает.
-func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) {
+// кратком ответе — одной строкой (oneLine). Реплику, которая уже показана в сказанном, краткий ответ не повторяет:
+// вопрос агента напечатан и там. Реплику, в которой указатель нашёл только поручения, не показывает и полный.
+func replies(w io.Writer, q query, s paths, inSaid <-chan saidReplies) {
 	fmt.Fprint(w, s.appendReplies())
 	hits, full, err := indexedReplyBlocks(s.replies, q)
 	if err != nil {
 		fmt.Fprintf(w, "(нет журнала: %v)\n", err)
 		return
 	}
+	said := <-inSaid
+	hits = withoutAssignments(hits, said.assignments)
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
 		if activePriorDB != nil {
@@ -494,7 +500,7 @@ func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) 
 		counts.add(h.matched)
 	}
 	weights := counts.weights(len(hits))
-	hits = shownReplies(w, q, hits, inSaid)
+	hits = shownReplies(w, q, hits, said.quotes)
 	transcripts := indexTranscripts(s.projects)
 	addDatabaseReplyTranscripts(hits, transcripts)
 	if activePriorDB == nil && full != nil {
@@ -532,10 +538,7 @@ func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) 
 			fmt.Fprintln(w, q.replyLine(h, ref, weights))
 			continue
 		}
-		fmt.Fprintln(w, h.head+ref)
-		if h.ctx != "" {
-			fmt.Fprintln(w, "  "+q.window(h.ctx, weights, q.show.width))
-		}
+		fmt.Fprintf(w, "%s%s [%s]\n  %s\n", h.head, ref, notPermission, q.asked(h.ctx, weights))
 		for _, l := range h.lines[:min(len(h.lines), q.show.replyLines)] {
 			fmt.Fprintln(w, "  "+q.window(l, weights, q.show.width))
 		}
@@ -546,12 +549,12 @@ func replies(w io.Writer, q query, s paths, inSaid <-chan map[replyAt][]string) 
 }
 
 // shownReplies — реплики, которые покажет раздел; сколько осталось и сколько уже показано в сказанном, пишет пометкой.
-func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[replyAt][]string) []replyHit {
+func shownReplies(w io.Writer, q query, hits []replyHit, quotes map[replyAt][]string) []replyHit {
 	var notes []string
 	repeats := 0
 	if q.show.oneLine {
 		all := len(hits)
-		hits = q.withoutRepeats(hits, <-inSaid)
+		hits = q.withoutRepeats(hits, quotes)
 		repeats = all - len(hits)
 	}
 	if rest := q.left(len(hits) - q.show.replies); rest > 0 {
@@ -568,12 +571,25 @@ func shownReplies(w io.Writer, q query, hits []replyHit, inSaid <-chan map[reply
 	return hits
 }
 
+// withoutAssignments — реплики без тех, в которых указатель нашёл только поручения: раздел сказанного их тоже не
+// показывает.
+func withoutAssignments(hits []replyHit, assignments map[replyAt]bool) []replyHit {
+	return slices.DeleteFunc(hits, func(h replyHit) bool {
+		m := replyHeader.FindStringSubmatch(h.head)
+		if m == nil {
+			return false
+		}
+		at, ok := newReplyAt(m[2], m[1])
+		return ok && assignments[at]
+	})
+}
+
 // withoutRepeats — реплики без показанных в сказанном. Показана та, у которой каждое её слово запроса есть в
 // напечатанной цитате той же секунды: цитатой бывает кусок реплики, а в одну секунду попадают и две разные.
 func (q query) withoutRepeats(hits []replyHit, inSaid map[replyAt][]string) []replyHit {
 	return slices.DeleteFunc(hits, func(h replyHit) bool {
 		m := replyHeader.FindStringSubmatch(h.head)
-		if m == nil || h.contextOnly {
+		if m == nil {
 			return false
 		}
 		at, ok := newReplyAt(m[2], m[1])
@@ -612,10 +628,7 @@ func (q query) replyLine(h replyHit, ref string, weights []float64) string {
 	for i := range lines {
 		lines[i] = q.window(strings.TrimSpace(h.lines[i]), weights, q.show.width)
 	}
-	line := head + ref + " · " + strings.Join(lines, " ⏎ ")
-	if h.ctx != "" {
-		line += " ← " + q.window(h.ctx, weights, q.show.width)
-	}
+	line := fmt.Sprintf("%s%s · [%s] %s ← %s", head, ref, notPermission, strings.Join(lines, " ⏎ "), q.asked(h.ctx, weights))
 	if rest := q.left(len(h.lines) - q.show.replyLines); rest > 0 {
 		line += fmt.Sprintf(" (ещё совпавших строк: %d)", rest)
 	}

@@ -21,15 +21,16 @@ func sectionNames(out string) []string {
 	return names
 }
 
-// Реплики стоят сразу после сказанного: вывод режут снизу, и последний раздел терялся. С --full порядок прежний.
-func TestBriefShowsRepliesSecond(t *testing.T) {
+// Действующие правила стоят первыми, реплики — сразу после сказанного: вывод режут снизу, и последний раздел терялся.
+// С --full реплики последние.
+func TestInstructionsStandFirst(t *testing.T) {
 	home := t.TempDir()
 	fillEverySection(t, home, "ключслово")
-	want := []string{"сказанное", "реплики", "инструкции", "снятые", "механизмы", "артефакты", "память", "пробы", "остальное"}
+	want := []string{"инструкции", "сказанное", "реплики", "снятые", "механизмы", "артефакты", "память", "пробы", "остальное"}
 	if got := sectionNames(runPrior(t, home, "ключслово")); !slices.Equal(got, want) {
 		t.Errorf("порядок разделов %q, ждали %q", got, want)
 	}
-	want = []string{"сказанное", "инструкции", "снятые", "механизмы", "артефакты", "память", "пробы", "реплики", "остальное"}
+	want = []string{"инструкции", "сказанное", "снятые", "механизмы", "артефакты", "память", "пробы", "реплики", "остальное"}
 	if got := sectionNames(runPriorShowing(t, fullLimits, home, "ключслово")); !slices.Equal(got, want) {
 		t.Errorf("порядок разделов с --full %q, ждали %q", got, want)
 	}
@@ -51,16 +52,16 @@ func TestBriefRecordIsOneLine(t *testing.T) {
 	out := runPrior(t, home, "ключслово")
 
 	said := sectionOf(out, "сказанное")
-	const saidStart = "2026-10-20 main rule global, сказано в ~ (tl 3333cccc:7) ОТМЕНЕНА или изменена записью 3333cccc:9: "
+	const saidStart = "2026-10-20 main rule global, сказано в ~ (tl 3333cccc:7) ОТМЕНЕНА или изменена записью 3333cccc:9 [" + notPermission + "] "
 	if len(said) != 1 || !strings.HasPrefix(said[0], saidStart+"ключслово ") {
 		t.Fatalf("запись сказанного:\n%s", strings.Join(said, "\n"))
 	}
-	if n := len([]rune(strings.TrimPrefix(said[0], saidStart))); n != briefLimits.width {
+	if n := len([]rune(strings.TrimSuffix(strings.TrimPrefix(said[0], saidStart), " ← "+unknownQuestion))); n != briefLimits.width {
 		t.Errorf("текст записи %d знаков, ждали %d", n, briefLimits.width)
 	}
 
 	replies := replyLines(out)
-	const replyStart = "2026-10-05T08:07Z ~/x · tl 1234abcd:1 · "
+	const replyStart = "2026-10-05T08:07Z ~/x · tl 1234abcd:1 · [" + notPermission + "] "
 	if len(replies) != 1 || !strings.HasPrefix(replies[0], replyStart) {
 		t.Fatalf("реплика:\n%s", strings.Join(sectionOf(out, "реплики"), "\n"))
 	}
@@ -76,7 +77,7 @@ func TestBriefRecordIsOneLine(t *testing.T) {
 	}
 
 	full := strings.Join(sectionOf(runPriorShowing(t, fullLimits, home, "ключслово"), "реплики"), "\n")
-	want := "### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude " + session + " · tl 1234abcd:1\n" +
+	want := "### 2026-10-05T08:07:09.44Z (05.10 10:07 CEST) · ~/x · claude " + session + " · tl 1234abcd:1 [" + notPermission + "]\n" +
 		"  в ответ на: вопрос " + long + "\n    раз ключслово " + long + "\n    два ключслово\n    три ключслово"
 	if !strings.HasSuffix(full, want) {
 		t.Errorf("реплика с --full:\n%s\nждали:\n%s", full, want)
@@ -88,7 +89,7 @@ func TestBriefShowsQuestionOfShortReply(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, ".claude/user-replies.md"), "### 2026-10-05T08:07:09Z · ~/x\nв ответ на: удалять старый кэш?\n  да\n")
 	got := replyLines(runPrior(t, home, "кэш"))
-	if want := []string{"2026-10-05T08:07Z ~/x · да ← в ответ на: удалять старый кэш?"}; !slices.Equal(got, want) {
+	if want := []string{"2026-10-05T08:07Z ~/x · [" + notPermission + "] да ← в ответ на: удалять старый кэш?"}; !slices.Equal(got, want) {
 		t.Errorf("реплики %q, ждали %q", got, want)
 	}
 }
@@ -164,7 +165,7 @@ func TestBriefShortensDeepPlace(t *testing.T) {
 	write(t, filepath.Join(home, ".claude/said.tsv"), saidHead+
 		"2026-10-09T11:00:05+02:00\t1234abcd\tmain\t~/a/b/c/d/page\t~\tdecision\t\tкэш удаляй\t1234abcd:40\t\n"+
 		"2026-10-08T11:00:05+02:00\t1234abcd\tmain\t~/a/b/page\t~\tdecision\t\tкэш оставь\t1234abcd:30\t\n")
-	got := strings.Join(sectionOf(runPrior(t, home, "кэш"), "сказанное"), "\n")
+	got := strings.Join(unmarked(sectionOf(runPrior(t, home, "кэш"), "сказанное")), "\n")
 	if !strings.Contains(got, "~, сказано в …/page (tl 1234abcd:40) кэш удаляй") || !strings.Contains(got, "сказано в ~/a/b/page (tl 1234abcd:30)") {
 		t.Errorf("сказанное:\n%s", got)
 	}
@@ -174,15 +175,15 @@ func TestBriefShortensDeepPlace(t *testing.T) {
 }
 
 // «Да» есть и в сказанном, где совпало по словам записи, и в журнале, где совпал только вопрос агента: сказанное
-// вопроса не показывает, поэтому реплика остаётся вместе с ним.
-func TestBriefKeepsSaidReplyFoundByQuestion(t *testing.T) {
+// показывает и вопрос, поэтому в репликах она не повторяется.
+func TestBriefShowsQuestionOfSaidOnce(t *testing.T) {
 	home := repeatedReplies(t, "кэш удаление", "да", "в ответ на: удалять старый кэш?\n  да\n")
 	out := runPrior(t, home, "кэш")
-	if got := sectionOf(out, "сказанное"); len(got) != 1 || !strings.HasSuffix(got[0], "(tl 1234abcd:40) да") {
+	if got := sectionOf(out, "сказанное"); len(got) != 1 || !strings.HasSuffix(got[0], "(tl 1234abcd:40) ["+notPermission+"] да ← в ответ на: удалять старый кэш?") {
 		t.Fatalf("сказанное: %q", got)
 	}
-	if got := replyLines(out); len(got) != briefLimits.replies || !strings.HasSuffix(got[len(got)-1], " · да ← в ответ на: удалять старый кэш?") {
-		t.Errorf("вопрос агента не виден:\n%s", strings.Join(got, "\n"))
+	if got := strings.Join(replyLines(out), "\n"); strings.Contains(got, "удалять старый кэш?") {
+		t.Errorf("ответ из сказанного повторён в репликах:\n%s", got)
 	}
 }
 

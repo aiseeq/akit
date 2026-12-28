@@ -211,7 +211,7 @@ func TestInstructionWhyContextAndSectionOrder(t *testing.T) {
 	out := runPrior(t, home, "contextwhy")
 	said := strings.Index(out, "== сказанное пользователем")
 	instructionsAt := strings.Index(out, "== инструкции")
-	if said < 0 || instructionsAt < 0 || said >= instructionsAt {
+	if said < 0 || instructionsAt < 0 || said <= instructionsAt {
 		t.Fatalf("section order said=%d instructions=%d:\n%s", said, instructionsAt, out)
 	}
 	if !strings.Contains(out, "context-rule") || !strings.Contains(out, "Зачем: contextwhy") {

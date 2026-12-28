@@ -147,7 +147,7 @@ func TestSaidRareWordOutweighsCommonOnes(t *testing.T) {
 		quotes = append(quotes, fmt.Sprintf("прочее %d", i))
 	}
 	saidIndex(t, home, quotes...)
-	got := sectionOf(runPrior(t, home, "очередь", "тикет", "квазар"), "сказанное")
+	got := unmarked(sectionOf(runPrior(t, home, "очередь", "тикет", "квазар"), "сказанное"))
 	if len(got) != 1+briefLimits.said || !strings.HasSuffix(got[1], "(tl 3333cccc:1) редкое квазар") {
 		t.Fatalf("запись с редким словом не первая:\n%s", strings.Join(got, "\n"))
 	}
@@ -167,7 +167,7 @@ func TestSaidShowsEveryMatchThatFits(t *testing.T) {
 		quotes = append(quotes, fmt.Sprintf("прочее %d", i))
 	}
 	saidIndex(t, home, quotes...)
-	got := sectionOf(runPrior(t, home, "предел", "квазар", "пульсар", "магнетар", "орбита", "затмение", "комета"), "сказанное")
+	got := unmarked(sectionOf(runPrior(t, home, "предел", "квазар", "пульсар", "магнетар", "орбита", "затмение", "комета"), "сказанное"))
 	if len(got) != 1+briefLimits.said || got[0] != "(совпадений 11, ниже 8 лучших, ещё 3)" ||
 		!strings.HasSuffix(got[1], ") орбита затмение комета") || !strings.HasSuffix(got[3], ") предел 8") {
 		t.Errorf("записи с одним словом:\n%s", strings.Join(got, "\n"))

@@ -110,7 +110,7 @@ func TestPriorReplyLinesFromDatabase(t *testing.T) {
 	var stderr bytes.Buffer
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
-	got := replyLines(runPrior(t, home, "ключслово"))
+	got := unmarked(replyLines(runPrior(t, home, "ключслово")))
 	if _, err := os.Stat(cachePath("reply-prewarm.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("reply lines prewarmed from the files with the database: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestPriorReplyLinesFromDatabaseWithoutTranscriptFile(t *testing.T) {
 	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
-	lines := replyLines(out)
+	lines := unmarked(replyLines(out))
 	want := []string{
 		"2026-10-05T08:07Z ~/x · tl 1234abcd:2 · первый ключслово", "2026-10-06T08:00Z ~/x · tl 1234abcd:3 · второй ключслово",
 		"2026-10-07T08:00Z ~/x · tl 1234abcd:4 · третий ключслово",

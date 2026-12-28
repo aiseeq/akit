@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -10,7 +11,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/aiseeq/akit/v2/question"
 )
 
 // saidSupersedeName — имя служебной строки said.tsv, которая лишь помечает прежнюю запись ошибочной (aguard said supersede).
@@ -18,6 +22,9 @@ const saidSupersedeName = "said-supersede"
 
 // briefPlaceDepth — сколько «/» в пути папки краткий ответ печатает целиком; от более глубокого остаётся последнее имя.
 const briefPlaceDepth = 3
+
+// saidAssignment — тип записи о поручении: сделать что-то в том случае, о котором шла речь.
+const saidAssignment = "promise"
 
 // saidFields — поля строки said.tsv: time session name project scope kind words quote ref supersedes.
 const saidFields = 10
@@ -35,31 +42,40 @@ type saidEntry struct {
 // пользователя. Файл только дописывается; запись отменена, если у более поздней supersedes — её ref. Порядок —
 // действующие выше отменённых, затем больший вес совпавших слов (редкое слово весит больше частого), при равенстве
 // свежие сверху; на запись — время, сессия, тип, область, ссылка для tl, пометка об отмене и цитата. Испорченные
-// строки — числом с первой, чтобы молчание не читалось как «не было». Возвращает реплики, из которых взяты показанные
-// записи.
-func said(w io.Writer, q query, path string) map[replyAt][]string {
+// строки — числом с первой, чтобы молчание не читалось как «не было». Поручения (kind promise) не показаны, только
+// сосчитаны: они относились к своему случаю, а в выдаче читались как действующее разрешение. У записи — вопрос агента из
+// журнала реплик: без него не понять, о том же ли спрашивали.
+func said(w io.Writer, q query, path, repliesPath string) saidReplies {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(w, "(нет указателя)")
-		return nil
+		return saidReplies{}
 	}
 	if err != nil {
 		fmt.Fprintf(w, "(не прочитался: %v)\n", err)
-		return nil
+		return saidReplies{}
 	}
-	hits, weights, bad, firstBad := saidHits(string(data), q)
-	if bad > 0 {
-		fmt.Fprintf(w, "(строк не по формату: %d, первая — %d)\n", bad, firstBad)
+	found := saidHits(string(data), q)
+	hits, weights := found.hits, found.weights
+	if found.bad > 0 {
+		fmt.Fprintf(w, "(строк не по формату: %d, первая — %d)\n", found.bad, found.firstBad)
+	}
+	if found.skipped > 0 {
+		fmt.Fprintf(w, "(поручений прошлых случаев не показано: %d)\n", found.skipped)
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(w, "(нет)")
-		return nil
+		return saidReplies{assignments: found.assignments}
 	}
 	if rest := q.left(len(hits) - q.show.said); rest > 0 {
 		fmt.Fprintf(w, "(совпадений %d, ниже %d лучших, ещё %d)\n", len(hits), q.show.said, rest)
 		hits = hits[:q.show.said]
 	}
-	shown := make(map[replyAt][]string, len(hits))
+	shown := saidReplies{quotes: make(map[replyAt][]string, len(hits)), assignments: found.assignments}
+	phrases, err := agentPhrases(repliesPath, hits)
+	if err != nil {
+		fmt.Fprintf(w, "(вопросы агентов не прочитались: %v)\n", err)
+	}
 	for _, e := range hits {
 		where := e.scope
 		if e.project != "" && e.project != e.scope {
@@ -75,20 +91,116 @@ func said(w io.Writer, q query, path string) map[replyAt][]string {
 		}
 		at, _, _ := strings.Cut(e.ref, "#") // <id>:<строка>#2 — вторая запись той же реплики; tl знает строку
 		quote := q.window(strings.ReplaceAll(e.quote, "\n", " ⏎ "), weights, q.show.width)
+		asked := unknownQuestion
 		if at, ok := newReplyAt(e.ref, e.time); ok {
-			shown[at] = append(shown[at], quote)
+			shown.quotes[at] = append(shown.quotes[at], quote)
+			if phrase, ok := phrases[at]; ok {
+				asked = q.asked(phrase, weights)
+			}
 		}
 		if q.show.oneLine {
 			day, _, _ := strings.Cut(e.time, "T")
-			if note != "" {
-				note += ":"
-			}
-			fmt.Fprintf(w, "%s %s %s %s (tl %s)%s %s\n", day, e.name, e.kind, where, at, note, quote)
+			fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s] %s ← %s\n", day, e.name, e.kind, where, at, note, notPermission, quote, asked)
 			continue
 		}
-		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s\n  %s\n", e.time, e.name, e.kind, where, at, note, quote)
+		fmt.Fprintf(w, "%s %s %s %s (tl %s)%s [%s]\n  %s\n  %s\n", e.time, e.name, e.kind, where, at, note, notPermission, asked, quote)
 	}
 	return shown
+}
+
+// notPermission — пометка у каждой прежней реплики. Отличить ответ на вопрос от разрешения по записи нельзя («да,
+// включай» бывает и тем и другим), а строку вывода читают и отдельно от заголовка раздела.
+const notPermission = "о том случае, не разрешение"
+
+// Вместо вопроса агента, когда показать его нельзя.
+const (
+	noQuestion      = "вопроса агента перед ответом нет"
+	unknownQuestion = "вопрос агента в журнале реплик не найден"
+)
+
+// saidReplies — что раздел реплик должен знать о сказанном.
+type saidReplies struct {
+	quotes      map[replyAt][]string // напечатанные цитаты
+	assignments map[replyAt]bool     // реплики, в которых указатель нашёл только поручения
+}
+
+// agentPhrases — строки «в ответ на» журнала реплик у этих записей; пустая — у реплики её нет. Записи, которой в журнале
+// нет, нет и здесь.
+func agentPhrases(path string, entries []*saidEntry) (map[replyAt]string, error) {
+	source, err := openPriorSource(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer source.Close()
+	info, err := source.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat reply journal: %w", err)
+	}
+	if info.Size() == 0 {
+		return nil, nil
+	}
+	journal, err := mapFile(source, info.Size())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { logCacheError(syscall.Munmap(journal)) }()
+	phrases := make(map[replyAt]string, len(entries))
+	for _, e := range entries {
+		if at, ok := newReplyAt(e.ref, e.time); ok {
+			if phrase, ok := agentPhrase(journal, at); ok {
+				phrases[at] = phrase
+			}
+		}
+	}
+	return phrases, nil
+}
+
+// agentPhrase — строка «в ответ на» блока журнала с этой репликой.
+func agentPhrase(journal []byte, want replyAt) (string, bool) {
+	head := []byte(blockStart + time.Unix(want.second, 0).UTC().Format("2006-01-02T15:04:05"))
+	for from := 0; ; {
+		next := bytes.Index(journal[from:], head)
+		if next < 0 {
+			return "", false
+		}
+		start := from + next
+		from = start + len(head)
+		if start > 0 && journal[start-1] != '\n' {
+			continue
+		}
+		line, rest, _ := bytes.Cut(journal[start:], []byte{'\n'})
+		m := replyHeader.FindSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if at, ok := newReplyAt(string(m[2]), string(m[1])); !ok || at != want {
+			continue
+		}
+		phrase, _, _ := bytes.Cut(rest, []byte{'\n'})
+		if !bytes.HasPrefix(phrase, []byte(inAnswerTo)) {
+			return "", true
+		}
+		return string(phrase), true
+	}
+}
+
+// asked — на что ответил пользователь: вопросы агента, а если их во фразе нет или слово запроса стоит не в них, — сама
+// фраза. phrase — строка журнала «в ответ на: …» или пусто.
+func (q query) asked(phrase string, weights []float64) string {
+	if phrase == "" {
+		return noQuestion
+	}
+	if q.show.width == 0 {
+		return phrase
+	}
+	if questions := strings.Join(question.In(strings.TrimPrefix(phrase, inAnswerTo)), " "); questions != "" &&
+		(q.any.MatchString(questions) || !q.any.MatchString(phrase)) {
+		phrase = inAnswerTo + questions
+	}
+	return q.window(phrase, weights, q.show.width)
 }
 
 // replyAt — реплика пользователя по сессии и секунде: указатель сказанного и журнал реплик пишут время в разных
@@ -103,8 +215,17 @@ func newReplyAt(session, stamp string) (replyAt, bool) {
 	return replyAt{session: shortID(session), second: at.Unix()}, err == nil
 }
 
-// saidHits — совпавшие записи по порядку выдачи, веса слов запроса, число испорченных строк и номер первой.
-func saidHits(data string, q query) (hits []*saidEntry, weights []float64, bad, firstBad int) {
+// saidFound — записи указателя для запроса.
+type saidFound struct {
+	hits          []*saidEntry // по порядку выдачи
+	weights       []float64    // веса слов запроса
+	bad, firstBad int          // число испорченных строк и номер первой
+	skipped       int          // совпавших поручений
+	assignments   map[replyAt]bool
+}
+
+func saidHits(data string, q query) saidFound {
+	found := saidFound{assignments: map[replyAt]bool{}}
 	counts := q.newCounts()
 	entries := 0
 	changed := map[string]string{} // ref отменённой → ref отменившей
@@ -114,9 +235,9 @@ func saidHits(data string, q query) (hits []*saidEntry, weights []float64, bad, 
 		}
 		f := strings.Split(l, "\t")
 		if len(f) != saidFields {
-			bad++
-			if firstBad == 0 {
-				firstBad = i + 1
+			found.bad++
+			if found.firstBad == 0 {
+				found.firstBad = i + 1
 			}
 			continue
 		}
@@ -131,28 +252,39 @@ func saidHits(data string, q query) (hits []*saidEntry, weights []float64, bad, 
 		if e.name == "" {
 			e.name = shortID(f[1])
 		}
-		entries++
+		assignment := e.kind == saidAssignment
+		if at, ok := newReplyAt(e.ref, e.time); ok {
+			other, seen := found.assignments[at]
+			found.assignments[at] = assignment && (other || !seen)
+		}
+		if !assignment {
+			entries++
+		}
 		wordsFolded, quoteFolded := foldText(f[6]), foldText(e.quote)
 		for i := range q.words {
 			if q.matchWordFolded(i, f[6], wordsFolded) || q.matchWordFolded(i, e.quote, quoteFolded) {
 				e.matched = append(e.matched, i)
 			}
 		}
-		if len(e.matched) > 0 {
+		switch {
+		case len(e.matched) == 0:
+		case assignment:
+			found.skipped++
+		default:
 			counts.add(e.matched)
-			hits = append(hits, e)
+			found.hits = append(found.hits, e)
 		}
 	}
-	weights = counts.weights(entries)
-	for _, e := range hits {
+	found.weights = counts.weights(entries)
+	for _, e := range found.hits {
 		e.changedBy = changed[e.ref]
-		e.weight = weigh(e.matched, weights)
+		e.weight = weigh(e.matched, found.weights)
 	}
-	slices.SortStableFunc(hits, func(a, b *saidEntry) int {
+	slices.SortStableFunc(found.hits, func(a, b *saidEntry) int {
 		return cmp.Or(cmp.Compare(len(a.changedBy), len(b.changedBy)), cmp.Compare(b.weight, a.weight),
 			cmp.Compare(b.time, a.time))
 	}) // len(changedBy): 0 у действующих, они выше
-	return hits, weights, bad, firstBad
+	return found
 }
 
 // unescape раскрывает \\, \t и \n цитаты; другие пары с \ остаются как есть.
