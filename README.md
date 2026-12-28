@@ -498,8 +498,9 @@ rollout. It writes nothing over a transcript in place or a file with other conte
 DIR, `--list` only prints path, size and sha256. Exit 0 done, 2 usage or no such session, 4 refused, no answer of the
 database, a read or write error. `tlfeed` stores the tool results and the metadata beside the transcripts, up to
 256 MiB a file; `blobs_left` in its state file counts those still to be stored. With `tlfeed --cut-images 168h`,
-images that tools returned are cut out of transcripts a week after their last write, once they are gone from disk: the
-restored file then has the same size, and small pictures that say so in place of those images.
+images that tools returned, and all images of Codex tasks of `worker`, those attached to the task too, are cut out of
+transcripts a week after their last write, once they are gone from disk: the restored file then has the same size, and
+small pictures that say so in place of those images. Images of the user stay.
 A line longer than 256 MiB, a message with hundreds of pictures, is stored without the pictures and other files inside
 it, or as a record of its length when it is too long without them too; `cut_lines` in the state file counts such lines,
 `tl` says so in a call about the transcript, and a restored file differs from the original there.

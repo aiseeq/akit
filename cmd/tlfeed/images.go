@@ -20,7 +20,8 @@ import (
 // The images tools returned are most of raw and of no use once nobody goes on with the session. With --cut-images, at
 // night, those of transcripts written last so long ago and gone from the disk are cut: a small picture that says so stands
 // in place of each, and spaces at the end of the line keep its length. So the line is JSON as before, the offsets hold, and a
-// transcript that tl restore brings back has the size and the end the loader knows it by. The images of the user stay.
+// transcript that tl restore brings back has the size and the end the loader knows it by. The images of the user stay; in
+// Codex transcripts, those of worker tasks, all go: an agent attached them.
 // The table image_cuts has the lines to cut of every transcript looked at.
 
 const (

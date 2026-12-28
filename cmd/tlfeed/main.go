@@ -95,9 +95,10 @@ Flags:
   --beat D         state file period, at most 60s (default 10s)
   --cut-images D   cut the images tools returned out of raw, at night, once a transcript is gone from the disk and was
                    last written to more than D ago (default 0: never). A small picture that says so stands in place of
-                   each, the line stays JSON of the same length, and the session can still be restored and resumed. Images
-                   of the user stay, and those of codex-ext. Starts at 2 GiB of such lines: raw is written anew where
-                   they are. The table image_cuts has the transcripts looked at
+                   each, the line stays JSON of the same length, and the session can still be restored and resumed. In
+                   the transcripts of --codex, worker tasks, all images go, those attached to the task too. Images of
+                   the user stay, and those of codex-ext. Starts at 2 GiB of such lines: raw is written anew where they
+                   are. The table image_cuts has the transcripts looked at
   --held DIR       with --cut-images: a transcript also at DIR/<any>/<its path from --home> is not gone yet
   --no-inotify     find changes by polling only
   -h, --help       this help
