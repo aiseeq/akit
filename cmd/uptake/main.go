@@ -702,6 +702,7 @@ func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, []modelCha
 	for i := range evs {
 		e := &evs[i]
 		if e.Role == transcript.Out {
+			e.Text = withoutShownText(e.Text)
 			outs[e.CallID] = *e
 		}
 	}
