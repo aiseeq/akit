@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 var taskFileRE = newLazyRegexp(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
@@ -112,9 +114,9 @@ func FindWithArchive(project, id string) (Ticket, error) {
 			return Ticket{}, fmt.Errorf("resolve task directory %s: %w", dir, err)
 		}
 	}
-	archive := filepath.Join(project, "docs", "tasks-archive")
-	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-		archive = filepath.Join(dir, "archive")
+	archive, err := ticketref.ArchiveDir(project)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("inspect task directory %s: %w", dir, err)
 	}
 	t, err = Find(archive, id)
 	if err == nil && !ClosedStatus(t.Status) {
@@ -308,12 +310,14 @@ func taskDirs(project string) ([]string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect task directory %s: %w", active, err)
 	}
-	archive := filepath.Join(project, "docs", "tasks-archive")
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
 		if _, statErr := os.Stat(active); statErr != nil {
 			return nil, fmt.Errorf("resolve task directory %s: %w", active, statErr)
 		}
-		archive = filepath.Join(active, "archive")
+	}
+	archive, err := ticketref.ArchiveDir(project)
+	if err != nil {
+		return nil, fmt.Errorf("inspect task directory %s: %w", active, err)
 	}
 	return []string{active, archive}, nil
 }

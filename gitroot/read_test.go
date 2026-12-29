@@ -5,9 +5,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestParseRevParsePathsPreservesSpaces(t *testing.T) {
+	got, err := ParseRevParsePaths("/home/a b/project\n/home/a b/project/.git\n", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/home/a b/project", "/home/a b/project/.git"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ParseRevParsePaths = %q, want %q", got, want)
+	}
+	if _, err := ParseRevParsePaths("one\n", 2); err == nil {
+		t.Fatal("accepted a response with too few paths")
+	}
+}
 
 func TestReadMatchesGit(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())

@@ -2073,8 +2073,8 @@ func sharedTaskRoot(root, main string) (string, error) {
 func resolveTaskBase() (string, string, string, bool, error) {
 	b, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").Output()
 	if err == nil {
-		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-		if len(lines) != 2 {
+		lines, parseErr := gitroot.ParseRevParsePaths(string(b), 2)
+		if parseErr != nil {
 			return "", "", "", false, fmt.Errorf("git rev-parse: want toplevel and common dir, got %q", b)
 		}
 		root, main := lines[0], gitroot.MainFromCommon(lines[1])
@@ -6536,7 +6536,7 @@ func lintTicket(path, shown string) ([]string, error) {
 		if !valid {
 			continue
 		}
-		active := other.status != "готово" && other.status != "отклонён"
+		active := !taskstate.ClosedStatus(other.status)
 		if active && blockPrioRank(other.prio) > blockPrioRank(name.prio) {
 			issues = append(issues, shown+": priority below blocking ticket "+ref)
 		}

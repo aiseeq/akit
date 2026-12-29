@@ -377,7 +377,7 @@ func jqNullInputReadsNothing(args []string) bool {
 			valueCount = 2
 		case "--slurpfile", "--rawfile", "--argfile":
 			valueCount, reads = 2, true
-		case "--indent":
+		case "--indent", "-L", "--library-path":
 			valueCount = 1
 		}
 		if valueCount > 0 {
@@ -387,6 +387,9 @@ func jqNullInputReadsNothing(args []string) bool {
 		if a == "--null-input" || strings.HasPrefix(a, "--null-input=") {
 			found = true
 			continue
+		}
+		if strings.HasPrefix(a, "-L") {
+			continue // -Ldir: its letters are not flags
 		}
 		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.Trim(a[1:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" && strings.Contains(a, "n") {
 			found = true

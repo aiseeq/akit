@@ -609,7 +609,21 @@ func callMayHaveUsageError(call shellcmd.Call) bool {
 }
 
 func redirectsBothStreamsToNull(call shellcmd.Call) bool {
-	stdoutNull, stderrNull := false, false
+	stdoutNull, stderrNull := redirectNullState(call)
+	return stdoutNull && stderrNull
+}
+
+func redirectsStdoutToNull(call shellcmd.Call) bool {
+	stdoutNull, _ := redirectNullState(call)
+	return stdoutNull
+}
+
+func redirectsStderrToNull(call shellcmd.Call) bool {
+	_, stderrNull := redirectNullState(call)
+	return stderrNull
+}
+
+func redirectNullState(call shellcmd.Call) (stdoutNull, stderrNull bool) {
 	for _, redir := range call.Redirs {
 		switch redir.Op {
 		case "&>":
@@ -635,63 +649,7 @@ func redirectsBothStreamsToNull(call shellcmd.Call) bool {
 			}
 		}
 	}
-	return stdoutNull && stderrNull
-}
-
-func redirectsStdoutToNull(call shellcmd.Call) bool {
-	stdoutNull, stderrNull := false, false
-	for _, redir := range call.Redirs {
-		switch redir.Op {
-		case "&>":
-			if redir.Target == "/dev/null" {
-				stdoutNull, stderrNull = true, true
-			}
-		case ">", ">>":
-			if redir.N == "" || redir.N == "1" {
-				stdoutNull = redir.Target == "/dev/null"
-			} else if redir.N == "2" {
-				stderrNull = redir.Target == "/dev/null"
-			}
-		case ">&":
-			if redir.N == "2" && redir.Target == "1" {
-				stderrNull = stdoutNull
-			} else if (redir.N == "" || redir.N == "1") && redir.Target == "2" {
-				stdoutNull = stderrNull
-			} else if (redir.N == "" || redir.N == "1") && redir.Target == "/dev/null" {
-				stdoutNull, stderrNull = true, true
-			} else if redir.N == "2" && redir.Target == "/dev/null" {
-				stderrNull = true
-			}
-		}
-	}
-	return stdoutNull
-}
-
-func redirectsStderrToNull(call shellcmd.Call) bool {
-	stdoutNull, stderrNull := false, false
-	for _, redir := range call.Redirs {
-		switch redir.Op {
-		case "&>":
-			if redir.Target == "/dev/null" {
-				stdoutNull, stderrNull = true, true
-			}
-		case ">", ">>":
-			if redir.N == "2" {
-				stderrNull = redir.Target == "/dev/null"
-			} else if redir.N == "" || redir.N == "1" {
-				stdoutNull = redir.Target == "/dev/null"
-			}
-		case ">&":
-			if redir.N == "2" && redir.Target == "1" {
-				stderrNull = stdoutNull
-			} else if redir.N == "2" && redir.Target == "/dev/null" {
-				stderrNull = true
-			} else if (redir.N == "" || redir.N == "1") && redir.Target == "/dev/null" {
-				stdoutNull, stderrNull = true, true
-			}
-		}
-	}
-	return stderrNull
+	return stdoutNull, stderrNull
 }
 
 func utilityErrorOutputBlock(tool, block string) bool {

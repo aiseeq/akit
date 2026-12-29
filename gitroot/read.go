@@ -213,6 +213,21 @@ func HeadRef(gitDir string) (string, error) {
 	return "", nil
 }
 
+// ParseRevParsePaths splits a multi-path rev-parse response while preserving spaces inside paths.
+func ParseRevParsePaths(output string, count int) ([]string, error) {
+	output = strings.TrimSuffix(output, "\n")
+	paths := strings.Split(output, "\n")
+	if len(paths) != count {
+		return nil, fmt.Errorf("want %d paths, got %d", count, len(paths))
+	}
+	for i := range paths {
+		if paths[i] == "" {
+			return nil, fmt.Errorf("path %d is empty", i+1)
+		}
+	}
+	return paths, nil
+}
+
 // checkCommonDir is CheckGitDir for the directory worktrees share: it also holds the objects and the refs.
 func checkCommonDir(path string) error {
 	if err := CheckGitDir(path); err != nil {

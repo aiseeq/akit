@@ -170,3 +170,17 @@ func ArchiveDir(project string) (string, error) {
 	}
 	return filepath.Join(project, "docs/tasks-archive"), nil
 }
+
+// ArchiveDirs lists every place where the archive of a project may be, the current one (ArchiveDir) first: a reader of
+// history needs both, since docs/tasks may have become a symlink, or stopped being one, after tickets were archived.
+func ArchiveDirs(project string) ([]string, error) {
+	current, err := ArchiveDir(project)
+	if err != nil {
+		return nil, err
+	}
+	legacy := filepath.Join(project, "docs/tasks-archive")
+	if current == legacy {
+		return []string{current, filepath.Join(project, "docs/tasks", "archive")}, nil
+	}
+	return []string{current, legacy}, nil
+}

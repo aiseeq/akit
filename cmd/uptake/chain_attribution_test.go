@@ -367,6 +367,7 @@ func TestChainAttributionR5SingleUtilityAndRedirectOrder(t *testing.T) {
 		{"sub A B f.go 2>&1 >/dev/null", false},
 		{"sub A B f.go >/dev/null 2>&1", true},
 		{"sub A B f.go &>/dev/null", true},
+		{"sub A B f.go >/dev/null 1>&2 2>&1", false},
 	} {
 		calls, err := shellcmd.Find(tc.command, "sub")
 		if err != nil || len(calls) != 1 {
@@ -374,6 +375,9 @@ func TestChainAttributionR5SingleUtilityAndRedirectOrder(t *testing.T) {
 		}
 		if got := redirectsBothStreamsToNull(calls[0]); got != tc.both {
 			t.Errorf("%q redirects both streams to null = %v, want %v (redirs=%+v)", tc.command, got, tc.both, calls[0].Redirs)
+		}
+		if tc.command == "sub A B f.go >/dev/null 1>&2 2>&1" && redirectsStderrToNull(calls[0]) {
+			t.Errorf("%q incorrectly treats stderr as redirected to null", tc.command)
 		}
 		output := "sub: nothing changed: expected 1, found 0 in f.go\n"
 		got := u.attributeUtility("sub", tc.command, output, 1, 0)
