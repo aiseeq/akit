@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,11 +63,13 @@ type run struct {
 	databaseFiles                                           int
 	skippedDatabaseFiles                                    []skippedDatabaseTranscript
 	counts                                                  map[string]int
-	examples, subCases, editSamples, waitSamples            []example
-	habitCandidates                                         map[string][]example
+	examples, subCases                                      []example
+	pool                                                    samplePool
+	waitSamples                                             []sampleRef
+	habitCandidates                                         map[string][]sampleRef
 	failureSamples                                          []example
 	refusalSamples                                          map[string][]example
-	unknownProbes, tlOldChecks, tlOldEmpty, tlNewEmpty      []example
+	unknownProbes, tlOldEmpty, tlNewEmpty                   []example
 	tlOldCalls, tlOldRetries, tlNewRetries, tlNewEmptyCount int
 	tkPair                                                  map[string]*[2]int
 	utilityNames                                            []string
@@ -86,7 +89,7 @@ func newRun(since, until time.Time, seed int, out, home string) *run {
 	return &run{
 		start: since.Format(time.RFC3339Nano), end: until.Format(time.RFC3339Nano), seed: seed,
 		outputDir: out, home: home,
-		counts: map[string]int{}, habitCandidates: map[string][]example{}, refusalSamples: map[string][]example{},
+		counts: map[string]int{}, habitCandidates: map[string][]sampleRef{}, refusalSamples: map[string][]example{},
 		tkPair: map[string]*[2]int{}, utilityNames: []string{"busy", "prior", "tk", "user-word", "page-shot", "webtext", "claude-rules-export", "sub", "tl", "timeit", "wfor", "mut", "pstop"},
 		errorStats: map[string]*errorStat{},
 		hookCounts: map[string]int{},
@@ -163,19 +166,29 @@ func (u *run) clean(s string) string {
 	s = strings.ReplaceAll(s, "\n", "\\n")
 	return finishCell(strings.TrimSpace(s))
 }
-func (u *run) modelMap(path string) map[int]string {
+
+// modelChange is a line from which a Codex transcript has another model.
+type modelChange struct {
+	line  int
+	model string
+}
+
+func (u *run) modelChanges(path string) []modelChange {
 	f, e := os.Open(path)
 	if e != nil {
 		return nil
 	}
 	defer f.Close()
-	m := map[int]string{}
-	model := ""
+	var changes []modelChange
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 256<<20)
+	marker := []byte("turn_context")
 	n := 0
 	for sc.Scan() {
 		n++
+		if !bytes.Contains(sc.Bytes(), marker) {
+			continue
+		}
 		var v struct {
 			Type    string `json:"type"`
 			Payload struct {
@@ -184,20 +197,19 @@ func (u *run) modelMap(path string) map[int]string {
 			} `json:"payload"`
 		}
 		if json.Unmarshal(sc.Bytes(), &v) == nil && v.Type == "turn_context" && v.Payload.Model != "" {
-			model = v.Payload.Model
-		}
-		if model != "" {
-			m[n] = model
+			changes = append(changes, modelChange{n, v.Payload.Model})
 		}
 	}
-	return m
+	return changes
 }
-func (u *run) modelAt(m map[int]string, n int) string {
-	for n > 0 {
-		if s := m[n]; s != "" {
-			return s
-		}
-		n--
+
+func (u *run) modelAt(changes []modelChange, n int) string {
+	i, found := slices.BinarySearchFunc(changes, n, func(c modelChange, n int) int { return c.line - n })
+	if found {
+		return changes[i].model
+	}
+	if i > 0 {
+		return changes[i-1].model
 	}
 	return "unknown"
 }
@@ -639,11 +651,11 @@ func (u *run) processFrom(path, readPath string) {
 	u.recordTaskWrites(taskWrites)
 }
 
-func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, map[int]string, []transcript.Event, map[string]transcript.Event, bool) {
+func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, []modelChange, []transcript.Event, map[string]transcript.Event, bool) {
 	isClaude, _ := u.extract(path)
-	models := map[int]string(nil)
+	var models []modelChange
 	if !isClaude {
-		models = u.modelMap(readPath)
+		models = u.modelChanges(readPath)
 	}
 	var evs []transcript.Event
 	meta, err := transcript.Read(readPath, nil, func(e transcript.Event) {
@@ -688,7 +700,7 @@ func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, map[int]st
 	return isClaude, models, evs, outs, true
 }
 
-func (u *run) scanProcessEvents(path string, isClaude bool, models map[int]string, evs []transcript.Event, outs map[string]transcript.Event) ([]call, []taskWrite) {
+func (u *run) scanProcessEvents(path string, isClaude bool, models []modelChange, evs []transcript.Event, outs map[string]transcript.Event) ([]call, []taskWrite) {
 	var calls []call
 	var taskWrites []taskWrite
 	for ei := range evs {
@@ -714,13 +726,13 @@ func (u *run) resolveCallCodes(calls []call, outs map[string]transcript.Event) {
 	}
 }
 
-func (u *run) recordProcessCalls(path string, evs []transcript.Event, models map[int]string, calls []call) {
+func (u *run) recordProcessCalls(path string, evs []transcript.Event, models []modelChange, calls []call) {
 	for i := range calls {
 		u.recordOneProcessCall(path, evs, models, calls, i)
 	}
 }
 
-func (u *run) recordOneProcessCall(path string, evs []transcript.Event, models map[int]string, calls []call, index int) {
+func (u *run) recordOneProcessCall(path string, evs []transcript.Event, models []modelChange, calls []call, index int) {
 	c := &calls[index]
 	d := u.day(c.ev.Time)
 	u.inc(d, c.agent, c.tool, "calls", 1)
@@ -745,7 +757,7 @@ func (u *run) recordOneProcessCall(path string, evs []transcript.Event, models m
 	u.recordSubCase(path, index, calls, oc, c)
 }
 
-func (u *run) recordNewEmptyCall(path string, evs []transcript.Event, models map[int]string, c *call) bool {
+func (u *run) recordNewEmptyCall(path string, evs []transcript.Event, models []modelChange, c *call) bool {
 	u.tlNewEmptyCount++
 	tlCalls, err := shellcmd.Find(c.command, "tl")
 	if err != nil {
@@ -838,7 +850,7 @@ func (u *run) recordSubCase(path string, index int, calls []call, outcome string
 	u.subCases = append(u.subCases, example{kind: "sub-" + outcome, ref: fmt.Sprintf("%s:%d", path, c.ev.Line), agent: c.agent, command: c.command, output: c.output, next: next, reason: u.ruleFlags(c.command)})
 }
 
-func (u *run) collectCommandCalls(path string, isClaude bool, models map[int]string, e transcript.Event, outs map[string]transcript.Event, calls *[]call, taskWrites *[]taskWrite) (string, string, bool) {
+func (u *run) collectCommandCalls(path string, isClaude bool, models []modelChange, e transcript.Event, outs map[string]transcript.Event, calls *[]call, taskWrites *[]taskWrite) (string, string, bool) {
 	cmd, ok := u.callFor(e, isClaude)
 	if !ok || e.Role != transcript.Cmd {
 		return "", "", false
@@ -890,11 +902,11 @@ func (u *run) validTaskOperation(op string) bool {
 	return slices.Contains([]string{"new", "note", "plan", "skip", "start", "review", "done", "reject"}, op)
 }
 
-func (u *run) scanShellPatterns(path string, isClaude bool, models map[int]string, ei int, e transcript.Event, cmd, agent string, outs map[string]transcript.Event, evs []transcript.Event, taskWrites *[]taskWrite) {
+func (u *run) scanShellPatterns(path string, isClaude bool, models []modelChange, ei int, e transcript.Event, cmd, agent string, outs map[string]transcript.Event, evs []transcript.Event, taskWrites *[]taskWrite) {
 	h := u.habitType(cmd)
 	if h != "" {
 		u.inc(u.day(e.Time), agent, h, "calls", 1)
-		u.habitCandidates[h] = append(u.habitCandidates[h], example{kind: h, ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: cmd, output: u.outFor(e, outs), day: u.day(e.Time)})
+		u.habitCandidates[h] = append(u.habitCandidates[h], u.pool.add(&example{kind: h, ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: cmd, output: u.outFor(e, outs), day: u.day(e.Time)}))
 		if h == "habit-edit" || h == "habit-anchor" {
 			u.inc(u.day(e.Time), agent, "habit-sub", "calls", 1)
 		}
@@ -947,7 +959,7 @@ func (u *run) shellWayTool(way string) string {
 	}
 }
 
-func (u *run) recordOldTranscriptSearch(path string, isClaude bool, models map[int]string, ei int, e transcript.Event, cmd, agent string, outEv transcript.Event, evs []transcript.Event) {
+func (u *run) recordOldTranscriptSearch(path string, isClaude bool, models []modelChange, ei int, e transcript.Event, cmd, agent string, outEv transcript.Event, evs []transcript.Event) {
 	u.tlOldCalls++
 	s := u.errorStats["tl\ttranscript search"]
 	if s == nil {
@@ -972,19 +984,6 @@ func (u *run) recordOldTranscriptSearch(path string, isClaude bool, models map[i
 		u.tlOldRetries++
 		u.addRepeat("tl", "transcript search")
 	}
-	if len(u.tlOldChecks) < 10 {
-		u.tlOldChecks = append(u.tlOldChecks, u.oldSearchCheck(path, e, agent, cmd, empty, retry))
-	}
-}
-
-func (u *run) oldSearchCheck(path string, e transcript.Event, agent, cmd string, empty, retry bool) example {
-	reason := "проверка старого поиска: повтор в следующих трёх вызовах не обнаружен"
-	if retry {
-		reason = "пустой результат и повторный поиск в следующих трёх вызовах"
-	} else if empty {
-		reason = "пустой результат, но повторного поиска в следующих трёх вызовах нет"
-	}
-	return example{kind: "errpair-tl-old", ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: cmd, reason: reason}
 }
 
 func (u *run) recordManualTaskSearch(e transcript.Event, cmd, agent string, outEv transcript.Event, taskWrites *[]taskWrite) {
@@ -997,7 +996,7 @@ func (u *run) recordManualTaskSearch(e transcript.Event, cmd, agent string, outE
 	u.addError("tk", "manual docs/tasks", u.eventExitCode(outEv), outEv.Text, outEv.Error)
 }
 
-func (u *run) recordShellEdits(path string, isClaude bool, models map[int]string, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event) error {
+func (u *run) recordShellEdits(path string, isClaude bool, models []modelChange, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event) error {
 	cfiles, err := u.filesForSub(cmd)
 	if err != nil {
 		err = fmt.Errorf("find sub files: %w", err)
@@ -1011,7 +1010,7 @@ func (u *run) recordShellEdits(path string, isClaude bool, models map[int]string
 	return err
 }
 
-func (u *run) recordSubEdits(path string, isClaude bool, models map[int]string, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event, files []string) error {
+func (u *run) recordSubEdits(path string, isClaude bool, models []modelChange, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event, files []string) error {
 	calls, err := shellcmd.Find(cmd, "sub")
 	if len(calls) == 0 {
 		if err != nil {
@@ -1036,7 +1035,7 @@ func (u *run) recordSubEdits(path string, isClaude bool, models map[int]string, 
 	return nil
 }
 
-func (u *run) recordDirectEdits(path string, isClaude bool, models map[int]string, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event) {
+func (u *run) recordDirectEdits(path string, isClaude bool, models []modelChange, ei int, cmd, agent string, outEv transcript.Event, evs []transcript.Event) {
 	if !u.hasDirectReplace(cmd) {
 		return
 	}
@@ -1054,7 +1053,7 @@ func (u *run) recordDirectEdits(path string, isClaude bool, models map[int]strin
 	}
 }
 
-func (u *run) recordNativeEvent(path string, isClaude bool, models map[int]string, e transcript.Event, outs map[string]transcript.Event, taskWrites *[]taskWrite) error {
+func (u *run) recordNativeEvent(path string, isClaude bool, models []modelChange, e transcript.Event, outs map[string]transcript.Event, taskWrites *[]taskWrite) error {
 	if isClaude && e.Role == transcript.Cmd && (e.Who == "Edit" || e.Who == "MultiEdit" || e.Who == "Write") {
 		return u.recordClaudeEdit(path, models, e, outs[e.CallID], taskWrites)
 	}
@@ -1067,10 +1066,9 @@ func (u *run) recordNativeEvent(path string, isClaude bool, models map[int]strin
 	return nil
 }
 
-func (u *run) recordClaudeEdit(path string, models map[int]string, e, outEv transcript.Event, taskWrites *[]taskWrite) error {
+func (u *run) recordClaudeEdit(path string, models []modelChange, e, outEv transcript.Event, taskWrites *[]taskWrite) error {
 	agent := u.agentOf(path, strings.Contains(path, "/subagents/"), u.modelAt(models, e.Line))
 	u.inc(u.day(e.Time), agent, "edit-tool", "calls", 1)
-	u.editSamples = append(u.editSamples, example{kind: "edit-tool", ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: e.Text, output: outEv.Text})
 	if e.Who == "Edit" {
 		file, old, newText, err := u.editRaw(e)
 		if err != nil {
@@ -1099,10 +1097,9 @@ func (u *run) recordClaudeEdit(path string, models map[int]string, e, outEv tran
 	return nil
 }
 
-func (u *run) recordApplyPatch(path string, models map[int]string, e, outEv transcript.Event, taskWrites *[]taskWrite) {
+func (u *run) recordApplyPatch(path string, models []modelChange, e, outEv transcript.Event, taskWrites *[]taskWrite) {
 	agent := u.agentOf(path, strings.Contains(path, "/subagents/"), u.modelAt(models, e.Line))
 	u.inc(u.day(e.Time), agent, "apply-patch", "calls", 1)
-	u.editSamples = append(u.editSamples, example{kind: "apply-patch", ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: e.Text, output: outEv.Text})
 	patchCode := u.eventExitCode(outEv)
 	failed := outEv.Error || patchCode >= 0 && patchCode != 0 || strings.Contains(strings.ToLower(outEv.Text), "failed") || strings.Contains(strings.ToLower(outEv.Text), "does not exist")
 	if patchCode < 0 {
@@ -1119,10 +1116,10 @@ func (u *run) recordApplyPatch(path string, models map[int]string, e, outEv tran
 	}
 }
 
-func (u *run) recordWebFetch(path string, models map[int]string, e transcript.Event, outs map[string]transcript.Event) {
+func (u *run) recordWebFetch(path string, models []modelChange, e transcript.Event, outs map[string]transcript.Event) {
 	agent := u.agentOf(path, strings.Contains(path, "/subagents/"), u.modelAt(models, e.Line))
 	u.inc(u.day(e.Time), agent, "habit-webtext", "calls", 1)
-	u.habitCandidates["habit-webtext"] = append(u.habitCandidates["habit-webtext"], example{kind: "habit-webtext", ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: e.Text, output: u.outFor(e, outs), day: u.day(e.Time)})
+	u.habitCandidates["habit-webtext"] = append(u.habitCandidates["habit-webtext"], u.pool.add(&example{kind: "habit-webtext", ref: fmt.Sprintf("%s:%d", path, e.Line), agent: agent, command: e.Text, output: u.outFor(e, outs), day: u.day(e.Time)}))
 	outEv := outs[e.CallID]
 	u.addError("webtext", "WebFetch", u.eventExitCode(outEv), outEv.Text, outEv.Error || regexp.MustCompile(`(?i)403|429|bot.?check|refused|blocked`).MatchString(outEv.Text))
 }
@@ -1193,7 +1190,7 @@ func (u *run) sameTaskKey(w, n *taskWrite) bool {
 	return strings.Contains(filepath.Base(n.file), w.key)
 }
 
-func (u *run) processWaits(path string, evs []transcript.Event, models map[int]string, outs map[string]transcript.Event) {
+func (u *run) processWaits(path string, evs []transcript.Event, models []modelChange, outs map[string]transcript.Event) {
 	wr := waits.New()
 	for i := range evs {
 		e := &evs[i]
@@ -1209,7 +1206,7 @@ func (u *run) processWaits(path string, evs []transcript.Event, models map[int]s
 	}
 }
 
-func (u *run) recordWait(path string, w *waits.Wait, models map[int]string, outs map[string]transcript.Event) {
+func (u *run) recordWait(path string, w *waits.Wait, models []modelChange, outs map[string]transcript.Event) {
 	u.recordHabitWait(path, w, models, outs)
 	if w.How != waits.Wfor {
 		return
@@ -1229,14 +1226,14 @@ func (u *run) recordWait(path string, w *waits.Wait, models map[int]string, outs
 	}
 }
 
-func (u *run) recordHabitWait(path string, w *waits.Wait, models map[int]string, outs map[string]transcript.Event) {
+func (u *run) recordHabitWait(path string, w *waits.Wait, models []modelChange, outs map[string]transcript.Event) {
 	if w.How != waits.Loop && w.How != waits.StdinPoll {
 		return
 	}
 	ag := u.agentOf(path, strings.Contains(path, "/subagents/"), u.modelAt(models, w.Line))
 	u.inc(u.day(w.Start), ag, "habit-wait", "calls", 1)
 	u.inc(u.day(w.Start), ag, "habit-wfor", "calls", 1)
-	u.waitSamples = append(u.waitSamples, example{kind: "habit-wait", ref: fmt.Sprintf("%s:%d", path, w.Line), agent: ag, command: w.Command, output: w.Outcome, day: u.day(w.Start)})
+	u.waitSamples = append(u.waitSamples, u.pool.add(&example{kind: "habit-wait", ref: fmt.Sprintf("%s:%d", path, w.Line), agent: ag, command: w.Command, output: w.Outcome, day: u.day(w.Start)}))
 	outText := u.waitOutput(*w, outs)
 	failed := strings.Contains(strings.ToLower(outText), "timed out") || strings.Contains(outText, "Command timed out") || strings.Contains(outText, "exit code 124") || strings.Contains(outText, "exit_code\":124")
 	code := 0
@@ -1433,6 +1430,7 @@ func (u *run) runUptake(since, until time.Time) error {
 	if err := os.MkdirAll(u.outputDir, dirMode); err != nil {
 		return fmt.Errorf("create output directory %s: %w", u.outputDir, err)
 	}
+	u.pool.dir = u.outputDir
 	sources, missing, err := u.transcriptSources(since)
 	if err != nil {
 		return err
@@ -1695,16 +1693,13 @@ func (u *run) writeExamples() (result error) {
 	for _, k := range slices.Sorted(maps.Keys(u.habitCandidates)) {
 		arr := u.habitCandidates[k]
 		rng.Shuffle(len(arr), func(i, j int) { arr[i], arr[j] = arr[j], arr[i] })
-		limit := 20
-		for i := 0; i < len(arr) && i < limit; i++ {
-			arr[i].reason = u.sampleReason(arr[i])
-			u.examples = append(u.examples, arr[i])
+		if err := u.appendSamples(arr[:min(len(arr), 20)]); err != nil {
+			return err
 		}
 	}
 	rng.Shuffle(len(u.waitSamples), func(i, j int) { u.waitSamples[i], u.waitSamples[j] = u.waitSamples[j], u.waitSamples[i] })
-	for i := 0; i < len(u.waitSamples) && i < 10; i++ {
-		u.waitSamples[i].reason = u.sampleReason(u.waitSamples[i])
-		u.examples = append(u.examples, u.waitSamples[i])
+	if err := u.appendSamples(u.waitSamples[:min(len(u.waitSamples), 10)]); err != nil {
+		return err
 	}
 	u.examples = append(u.examples, u.subCases...)
 	u.examples = append(u.examples, u.failureSamples...)
@@ -1733,6 +1728,18 @@ func (u *run) writeExamples() (result error) {
 	w := bufio.NewWriter(f)
 	// The writer implementation follows below.
 	return u.writeExampleRows(f, w)
+}
+
+func (u *run) appendSamples(refs []sampleRef) error {
+	for _, ref := range refs {
+		e, err := u.pool.get(ref)
+		if err != nil {
+			return err
+		}
+		e.reason = u.sampleReason(e)
+		u.examples = append(u.examples, e)
+	}
+	return u.pool.err
 }
 
 func (u *run) appendUnknownExamples(rng *rand.Rand) {

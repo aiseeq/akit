@@ -347,6 +347,7 @@ func (u *run) unique(in []string) []string {
 
 func (u *run) recordEdit(at editAttempt) {
 	if at.file != "" {
+		at.file = strings.Clone(at.file) // not the whole command it was cut from
 		u.editAttempts = append(u.editAttempts, at)
 	}
 }
@@ -450,7 +451,7 @@ func (u *run) hasTranscriptSearch(cmd string) bool {
 	return false
 }
 
-func (u *run) transcriptSearchAgain(evs []transcript.Event, at int, agent, path string, models map[int]string, isClaude bool) bool {
+func (u *run) transcriptSearchAgain(evs []transcript.Event, at int, agent, path string, models []modelChange, isClaude bool) bool {
 	seen := 0
 	for i := at + 1; i < len(evs) && seen < 3; i++ {
 		e := evs[i]
@@ -469,7 +470,7 @@ func (u *run) transcriptSearchAgain(evs []transcript.Event, at int, agent, path 
 	return false
 }
 
-func (u *run) editAgain(evs []transcript.Event, at int, agent, path string, models map[int]string, isClaude bool, file string) bool {
+func (u *run) editAgain(evs []transcript.Event, at int, agent, path string, models []modelChange, isClaude bool, file string) bool {
 	seen := 0
 	for i := at + 1; i < len(evs) && seen < 3; i++ {
 		e := evs[i]
@@ -498,7 +499,7 @@ func (u *run) editAgain(evs []transcript.Event, at int, agent, path string, mode
 	return false
 }
 
-func (u *run) repeatedEdit(evs []transcript.Event, at int, agent, path string, models map[int]string, isClaude bool, files []string) bool {
+func (u *run) repeatedEdit(evs []transcript.Event, at int, agent, path string, models []modelChange, isClaude bool, files []string) bool {
 	for _, file := range files {
 		if u.editAgain(evs, at, agent, path, models, isClaude, file) {
 			return true
