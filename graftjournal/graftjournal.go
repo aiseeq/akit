@@ -73,8 +73,11 @@ func Read(ctx context.Context, q Query, fn func(line []byte) error) (skipped int
 		cancel() // nobody reads the rest, and graft would wait for a reader
 	}
 	waitErr := cmd.Wait()
+	if readErr == nil {
+		late = ctx.Err() // a descendant may hold stderr alone
+	}
 	if late != nil {
-		return 0, late
+		readErr = late // the closed output is the deadline too
 	}
 	if err := errors.Join(readErr, waitErr); err != nil {
 		return 0, withStderr(err, stderr.String())

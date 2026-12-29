@@ -67,10 +67,20 @@ func TestReadGivesTheStderrOfAFailure(t *testing.T) {
 	}
 }
 
+// What graft has said of its failure is kept when a descendant holds the output up to the deadline.
+func TestReadGivesTheFailureBesideTheDeadline(t *testing.T) {
+	fakeGraft(t, `echo 'graft: no journal' >&2; sleep 20 2>/dev/null & exit 3`)
+	_, err := Read(t.Context(), Query{Journal: "stats", Timeout: 300 * time.Millisecond}, func([]byte) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "graft: no journal") {
+		t.Errorf("%v", err)
+	}
+}
+
 // A descendant of graft that lives on keeps stdout or stderr open: the reading ends all the same.
 func TestReadEndsWhileADescendantHoldsTheOutput(t *testing.T) {
 	for name, script := range map[string]string{
 		"stdout": `echo '{"n":1}'; sleep 20 2>/dev/null & exit 0`,
+		"stderr": `echo '{"n":1}'; sleep 20 >/dev/null & exit 0`,
 		"both":   `echo '{"n":1}'; sleep 20 & exit 0`,
 		"graft":  `echo '{"n":1}'; exec sleep 20`,
 	} {

@@ -58,15 +58,19 @@ func passedCheck(root string) (string, error) {
 		return "", fmt.Errorf("read the gate done has passed: %w", err)
 	}
 	since := time.Now().Add(-passAge) // for both: an older pass of done would hide a red gate the journal no longer shows
-	last, err := lastGate(root, head, own, since)
+	records := newGateRecords(since)
+	for line := range bytes.Lines(own) {
+		records.add(line)
+	}
+	last, err := records.last(root, head)
 	if err != nil {
 		return "", err
 	}
-	journal, err := graftJournal(root)
+	journal, err := graftJournal(root, since)
 	if err != nil {
 		return "", err
 	}
-	gate, err := lastGate(root, head, journal, since)
+	gate, err := journal.last(root, head)
 	if err != nil {
 		return "", err
 	}
@@ -79,23 +83,16 @@ func passedCheck(root string) (string, error) {
 	return fmt.Sprintf("graft gate: зачтён graft %s, %s, %s", cmp.Or(last.Top, "gate"), last.Commit[:min(8, len(last.Commit))], last.Time.Local().Format("2006-01-02 15:04")), nil
 }
 
-// graftJournal returns the lines on gates and merges graft has recorded lately, oldest first. Where they are kept is
-// graft's own business. A line graft leaves out proves nothing, like a torn one in lastGate: it is not counted.
-func graftJournal(root string) ([]byte, error) {
-	var records []byte
+// graftJournal returns what graft has recorded lately. Where the records are kept is graft's own business. A line graft
+// leaves out proves nothing, like a torn one, so it is not counted.
+func graftJournal(root string, since time.Time) (*gateRecords, error) {
+	records := newGateRecords(since)
 	q := graftjournal.Query{Journal: "stats", Since: time.Now().Add(-journalAge), Dir: root}
 	_, err := graftjournal.Read(context.Background(), q, func(line []byte) error {
-		if ofGate(line) {
-			records = append(records, line...)
-		}
+		records.add(line)
 		return nil
 	})
 	return records, err
-}
-
-// ofGate tells a line lastGate may need from the many others of the journal without reading it as JSON.
-func ofGate(line []byte) bool {
-	return bytes.Contains(line, []byte(`"gate"`)) || bytes.Contains(line, []byte(`"merge"`))
 }
 
 // commandOutput runs the command and returns its stdout; name and the first line of stderr make the error.
@@ -111,25 +108,38 @@ func commandOutput(cmd *exec.Cmd, name string) ([]byte, error) {
 	return out, nil
 }
 
-// lastGate returns the last gate since the time that checked the code of head, zero when the records hold none.
-func lastGate(root, head string, records []byte, since time.Time) (gateRecord, error) {
-	var last gateRecord
-	gates, failed := map[string]gateRecord{}, map[string]bool{}
-	for line := range bytes.Lines(records) {
-		g := gateRecord{Exit: -1}
-		// A torn or foreign line proves nothing: the gate runs if no other is found.
-		if !ofGate(line) || json.Unmarshal(line, &g) != nil {
-			continue
-		}
-		// While a release is frozen graft lets a gate pass over a failed advisory task. A merge runs more checks after
-		// its gate, and they can fail.
-		if g.Run != "" && g.Exit != 0 && (g.In == "gate" || g.Top == "merge") {
-			failed[g.Run] = true
-		}
-		if g.Task == "gate" && g.Commit != "" && (g.Kind == "task" || g.Kind == "cache-hit") && g.Time.After(since) {
-			gates[g.Commit] = g
-		}
+// gateRecords are the gates of commits passed or failed since a time, and the runs that have failed.
+type gateRecords struct {
+	since  time.Time
+	gates  map[string]gateRecord // by commit, the last one
+	failed map[string]bool
+}
+
+func newGateRecords(since time.Time) *gateRecords {
+	return &gateRecords{since: since, gates: map[string]gateRecord{}, failed: map[string]bool{}}
+}
+
+// add takes a line of a journal, oldest first.
+func (r *gateRecords) add(line []byte) {
+	g := gateRecord{Exit: -1}
+	// A torn or foreign line proves nothing: the gate runs if no other is found.
+	if !bytes.Contains(line, []byte(`"gate"`)) && !bytes.Contains(line, []byte(`"merge"`)) || json.Unmarshal(line, &g) != nil {
+		return
 	}
+	// While a release is frozen graft lets a gate pass over a failed advisory task. A merge runs more checks after
+	// its gate, and they can fail.
+	if g.Run != "" && g.Exit != 0 && (g.In == "gate" || g.Top == "merge") {
+		r.failed[g.Run] = true
+	}
+	if g.Task == "gate" && g.Commit != "" && (g.Kind == "task" || g.Kind == "cache-hit") && g.Time.After(r.since) {
+		r.gates[g.Commit] = g
+	}
+}
+
+// last returns the last gate that checked the code of head, zero when there is none.
+func (r *gateRecords) last(root, head string) (gateRecord, error) {
+	var last gateRecord
+	gates, failed := r.gates, r.failed
 	for commit, g := range gates {
 		if failed[g.Run] {
 			g.Exit = cmp.Or(g.Exit, 1)

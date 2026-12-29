@@ -17,9 +17,18 @@ func Created(name string, ref time.Time) (time.Time, bool) {
 		return time.Time{}, false //nolint:error-masked-as-false-bool // a name of another form is the answer false
 	}
 	for _, year := range []int{ref.Year(), ref.Year() - 1} {
-		created := time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, ref.Location())
-		if created.Day() == t.Day() && !created.After(ref) {
-			return created, true
+		minute := time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
+		var last time.Time
+		// When the clocks change, the zone has one offset before and another after: a minute comes twice or not at all.
+		for _, near := range []time.Duration{-24 * time.Hour, 24 * time.Hour} {
+			_, offset := minute.Add(near).In(ref.Location()).Zone()
+			created := minute.Add(-time.Duration(offset) * time.Second).In(ref.Location())
+			if created.Format(form) == name[:len(form)] && !created.After(ref) && created.After(last) {
+				last = created
+			}
+		}
+		if !last.IsZero() {
+			return last, true
 		}
 	}
 	return time.Time{}, false

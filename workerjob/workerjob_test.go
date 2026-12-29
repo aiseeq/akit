@@ -45,3 +45,27 @@ func TestCreated(t *testing.T) {
 		}
 	}
 }
+
+// In the night the clocks change a minute comes twice, or not at all.
+func TestCreatedWhenTheClocksChange(t *testing.T) {
+	zone, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, ref, want string }{
+		{"1025-0230-x", "2026-10-25T02:40:00+02:00", "2026-10-25T02:30:00+02:00"},
+		{"1025-0230-x", "2026-10-25T02:10:00+01:00", "2026-10-25T02:30:00+02:00"},
+		{"1025-0230-x", "2026-10-25T02:40:00+01:00", "2026-10-25T02:30:00+01:00"},
+		{"1025-0230-x", "2026-10-25T02:20:00+02:00", "2025-10-25T02:30:00+02:00"},
+		{"0329-0230-x", "2026-03-29T04:00:00+02:00", "2025-03-29T02:30:00+01:00"},
+		{"0329-0330-x", "2026-03-29T04:00:00+02:00", "2026-03-29T03:30:00+02:00"},
+	} {
+		ref, err := time.Parse(time.RFC3339, c.ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := Created(c.name, ref.In(zone)); !ok || got.Format(time.RFC3339) != c.want {
+			t.Errorf("Created(%q, %s) = %v, %v; want %s", c.name, c.ref, got, ok, c.want)
+		}
+	}
+}
