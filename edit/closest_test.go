@@ -46,6 +46,7 @@ func TestRefusalShowsTheClosestText(t *testing.T) {
 		"a blank line at the end":    {"alpha words\nmore\n", "alpha words\n\n", "; closest text, f:1-2, differs from line 2:\n    2\tmore"},
 		"a blank line at the start":  {"more\nalpha words\n", "\n\nalpha words\n", "; closest text, f:1-2:\n    1\tmore\n    2\talpha words"},
 		"line breaks of two kinds":   {"alpha words\r\nbeta words\nmore\n", "alpha words\nbeta words\n", "; closest text, f:1-2, differs in line breaks only"},
+		"CRLF, the end of the file":  {"alpha words\r\n", "alpha words\nmissing extra", "; closest text, f:1, is the same, and the file ends there"},
 		"spaces alone, a like line":  {"prefix alpha beta suffix\nalpha beto\n", "alpha  beta", "; closest text, f:1:\n    1\tprefix alpha beta suffix"},
 		"spaces alone, two places":   {"alpha beta\nalpha beta\n", "alpha  beta", ""},
 		"bytes out of UTF-8":         {"prefix \xff something\n", "prefix X something", `; closest text, f:1:` + "\n    1\t" + `"prefix \xff something"`},
@@ -84,6 +85,16 @@ func TestRefusalOfTextAnEarlierEditChanged(t *testing.T) {
 	m := build(t, one("f", "two", "2"), one("f", "two words", "x")).Mismatches()
 	if want := "; the file has it at f:2, an earlier edit of this call changed that place"; len(m) != 1 || !strings.HasSuffix(m[0], want) {
 		t.Errorf("%q, want the end %q", m, want)
+	}
+	// The line is found where an earlier edit has written it, and the disk has it in another place.
+	t.Chdir(writeFiles(t, map[string]string{"f": "abc def\nother\n"}))
+	for _, edits := range [][]Edit{
+		{one("f", "abc def", "removed"), one("f", "other", "abc def"), one("f", "abc  def", "x")},
+		{one("f", "other", "abc def"), one("f", "abc  def", "x")},
+	} {
+		if m := build(t, edits...).Mismatches(); len(m) != 1 || !strings.Contains(m[0], "ignoring") || strings.Contains(m[0], "closest") {
+			t.Errorf("%q, want no text of the file", m)
+		}
 	}
 	// Found without regard to spaces in the text of the earlier edit only: the disk has nothing to show.
 	t.Chdir(writeFiles(t, map[string]string{"f": "original line\n"}))

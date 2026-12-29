@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 // The lines of the file a refusal shows do not change its outcome, whatever they say.
 func TestShownTextIsNotTheAnswerOfSub(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, second := range []string{"(sub -h for usage)", "sub: dry run, would make 1 replacement", "sub: 1 replacement in 1 file: f 1 (line 1)", "expected 1, found 2"} {
+	for _, second := range []string{"(sub -h for usage)", "sub: dry run, would make 1 replacement", "sub: 1 replacement in 1 file: f 1 (line 1)", "expected 1, found 2", `a \"quoted\" C:\new "x"`} {
 		if err := os.WriteFile("f", []byte("anchor line\n"+second+"\nlast\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -24,9 +25,17 @@ func TestShownTextIsNotTheAnswerOfSub(t *testing.T) {
 		if !strings.Contains(refusal, second) {
 			t.Fatalf("the refusal does not show the line: %q", refusal)
 		}
-		out := withoutShownText(refusal + "next line\n")
-		if strings.Contains(out, second) || !strings.HasSuffix(out, "\nnext line\n") {
-			t.Errorf("%q", out)
+		raw, err := json.Marshal(map[string]string{"output": refusal + "next \"line\"\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var inside struct{ Output string }
+		if err := json.Unmarshal([]byte(withoutShownText(string(raw))), &inside); err != nil {
+			t.Fatal(err)
+		}
+		out := withoutShownText(refusal + "next \"line\"\n")
+		if strings.Contains(out, second) || !strings.HasSuffix(out, "\nnext \"line\"\n") || inside.Output != out {
+			t.Errorf("%q, in JSON %q", out, inside.Output)
 		}
 		u := newRun(time.Now().Add(-time.Hour), time.Now(), 1, t.TempDir(), t.TempDir())
 		u.addError("sub", "new", 1, out, false)

@@ -57,21 +57,17 @@ func (p *Plan) closest(r *Result) string {
 	return place.show(diskText(p.files[place.name]), want.all)
 }
 
-// loosePlace — единственное место файлов на диске, где текст из lines строк сходится без учёта пробелов.
+// loosePlace — место, которое отказ уже назвал как совпавшее без учёта пробелов, если оно одно и есть в файле на диске,
+// а не в тексте прежней правки. lines — сколько строк в old.
 func (p *Plan) loosePlace(r *Result, old string, lines int) (place closestPlace, ok bool) {
-	found := 0
-	for _, name := range r.Edit.Files {
-		f := p.files[name]
-		at, blank := looseLines(f.orig, old)
-		if found += len(at); found > 1 {
-			return place, false
-		}
-		if len(at) == 1 {
-			first := max(at[0]-blank, 1)
-			place = closestPlace{name: name, first: first, last: min(first+lines-1, len(diskText(f)))}
-		}
+	if len(r.Hints) != 1 || len(r.Hints[0].Lines) != 1 {
+		return place, false
 	}
-	return place, found == 1
+	name, line := r.Hints[0].File, r.Hints[0].Lines[0]
+	f := p.files[name]
+	at, blank := looseLines(f.orig, old)
+	first := max(line-blank, 1)
+	return closestPlace{name: name, first: first, last: min(first+lines-1, len(diskText(f)))}, slices.Contains(at, line)
 }
 
 func (p *Plan) closestPlace(r *Result, want wanted) (best closestPlace, ok bool) {
@@ -253,7 +249,7 @@ func (c closestPlace) show(text, old []string) string {
 		fmt.Fprintf(&b, "-%d", c.first+len(text)-1)
 	}
 	if text[apart] == old[apart] {
-		if atEnd && len(text) <= len(old) && !breaks {
+		if atEnd && (len(text) < len(old) || !breaks) {
 			return b.String() + ", is the same, and the file ends there"
 		}
 		return b.String() + ", differs in line breaks only"
