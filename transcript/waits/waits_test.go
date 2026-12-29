@@ -829,6 +829,10 @@ func TestCommandHow(t *testing.T) {
 	cases[`bash -c 'until grep -q "$x"; do sleep 1; done'`] = Loop
 	cases[`bash /x/wait-any.sh 50`] = Script
 	cases[`source ./wait-ready.sh 5`] = Script
+	cases[`source -- /abs/wait.sh`] = Script
+	cases[`source -p /opt /abs/wait.sh`] = Script
+	cases[`bash -o pipefail /abs/wait.sh`] = Script
+	cases[`bash -s /abs/wait.sh`] = ""
 	cases[`cat ./wait-ready.sh`] = ""
 	cases[`sleep 30 & echo started`] = ""
 	cases[`(exec sleep 20) & sleep 0.3; kill %1`] = ""

@@ -343,19 +343,15 @@ func (s *suspiciousAssignScan) call(call *syntax.CallExpr) {
 	s.prefixWrites(name, call.Assigns)
 }
 
+// unwrapBuiltinCommand takes command and builtin off args, whose first word is name. command -v runs nothing and stays.
 func unwrapBuiltinCommand(name string, args []string) (string, []string) {
 	for name == "command" || name == "builtin" {
-		next := 1
-		for next < len(args) && strings.HasPrefix(args[next], "-") && args[next] != "--" {
-			next++
-		}
-		if next < len(args) && args[next] == "--" {
-			next++
-		}
-		if next >= len(args) {
+		next, ok := wrappedIndex(name, args[1:])
+		if !ok || next+1 >= len(args) {
 			break
 		}
-		name, args = args[next], args[next:]
+		args = args[next+1:]
+		name = args[0]
 	}
 	return name, args
 }

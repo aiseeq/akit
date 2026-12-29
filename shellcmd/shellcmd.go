@@ -4008,29 +4008,6 @@ func isSourceBuiltin(name string) bool {
 	return name == "source" || name == "."
 }
 
-// sourceFileOperand returns the file source and . run: options end at --,
-// and -p PATH (bash 5.3) names the search path, not the file. Another option
-// is an error, so nothing runs.
-func sourceFileOperand(args []string) (string, bool) {
-	for i := 0; i < len(args); i++ {
-		switch arg := args[i]; {
-		case arg == "--":
-			if i+1 < len(args) {
-				return args[i+1], true
-			}
-			return "", false
-		case arg == "-p":
-			i++
-		case strings.HasPrefix(arg, "-p"):
-		case len(arg) > 1 && arg[0] == '-':
-			return "", false
-		default:
-			return arg, true
-		}
-	}
-	return "", false
-}
-
 func shellDoubleDashHasFileSemantics(args []string, shell string, operand int) bool {
 	if (shell != "sh" && shell != "dash") || operand == 0 || args[operand-1] != "--" {
 		return false
@@ -4048,11 +4025,11 @@ func shellDoubleDashHasFileSemantics(args []string, shell string, operand int) b
 // string or no script at all is not a descriptor.
 func shellScriptFD(args []string, shell string) (int, bool) {
 	if isSourceBuiltin(shell) {
-		file, ok := sourceFileOperand(args)
+		index, ok := SourceFile(args)
 		if !ok {
 			return 0, false
 		}
-		fd := shellScriptInputFD(file)
+		fd := shellScriptInputFD(args[index])
 		return fd, fd >= 0
 	}
 	operand, command, useStdin := shellArgs(shell, args)
@@ -4068,12 +4045,12 @@ func shellScriptFD(args []string, shell string) (int, bool) {
 
 func shellScriptInputArgs(args []string, shell string) (input, stdin bool) {
 	if isSourceBuiltin(shell) {
-		file, ok := sourceFileOperand(args)
+		index, ok := SourceFile(args)
 		if !ok {
 			return false, false
 		}
-		fd := shellScriptInputFD(file)
-		return fd >= 0 || descriptorPathUnresolved(file), fd == 0
+		fd := shellScriptInputFD(args[index])
+		return fd >= 0 || descriptorPathUnresolved(args[index]), fd == 0
 	}
 	operand, command, useStdin := shellArgs(shell, args)
 	if command || shellNoExec(shell, args) {
@@ -9846,15 +9823,9 @@ func (s *signalScan) step(args []string, i int) int {
 		s.target = s.target || s.targetWord(arg)
 		return i
 	}
-	switch arg {
-	case "--verbose", "-v", "-a", "--all":
-		return i
-	case "-q", "--queue":
-		s.otherOption = true
-		return i + 1
-	case "--timeout":
-		s.otherOption = true
-		return i + 2
+	if words := killPlainOption(arg); words > 0 {
+		s.otherOption = s.otherOption || words > 1
+		return i + words - 1
 	}
 	if next, option, valid := signalOption(args, i); option {
 		if valid {
@@ -9900,19 +9871,8 @@ func signalOption(args []string, i int) (int, bool, bool) {
 	if arg == "--" {
 		return i + 1, true, true
 	}
-	if arg == "-s" || arg == "--signal" || arg == "-n" {
-		return i + 2, true, i+1 < len(args) && signalName(args[i+1])
-	}
-	if value, ok := strings.CutPrefix(arg, "--signal="); ok {
-		return i + 1, true, signalName(value)
-	}
-	if len(arg) > 2 && (strings.HasPrefix(arg, "-s") || strings.HasPrefix(arg, "-n")) {
-		return i + 1, true, signalName(arg[2:])
-	}
-	if strings.HasPrefix(arg, "-") {
-		return i + 1, true, signalName(arg[1:])
-	}
-	return i, false, true
+	value, at, next, option := killSignalOption(args, i)
+	return next, option, !option || at < len(args) && signalName(value)
 }
 
 func integerWord(value string) bool {

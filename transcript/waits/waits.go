@@ -757,18 +757,17 @@ func isWaitScript(call *shellcmd.Call) bool {
 	if call.Name == "worker" && len(call.Args) > 0 && call.Args[0] == "wait" {
 		return true
 	}
-	if shellcmd.IsShell(call.Name) || call.Name == "source" || call.Name == "." {
-		for _, arg := range call.Args {
-			if arg == "--" {
-				continue
-			}
-			if strings.HasPrefix(arg, "-") {
-				continue
-			}
-			return waitScriptName.MatchString(path.Base(arg)) || path.Base(arg) == "wait-file"
+	script := ""
+	if call.Name == "source" || call.Name == "." {
+		if i, ok := shellcmd.SourceFile(call.Args); ok {
+			script = call.Args[i]
+		}
+	} else if shellcmd.IsShell(call.Name) {
+		if source, _, file := shellcmd.ShellScript(call.Name, call.Args); source == shellcmd.ScriptFile {
+			script = file
 		}
 	}
-	return false
+	return waitScriptName.MatchString(path.Base(script)) || path.Base(script) == "wait-file"
 }
 
 func durationArg(arg string) (time.Duration, error) {

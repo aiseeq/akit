@@ -15,7 +15,7 @@ type FileWrite struct {
 func (c Call) Writes() []FileWrite {
 	var writes []FileWrite
 	for i := range c.Redirs {
-		if redir := &c.Redirs[i]; redir.writesFile() {
+		if redir := &c.Redirs[i]; RedirWrites(redir.Op, redir.N, redir.Target, true) {
 			writes = append(writes, FileWrite{Path: redir.Target, Tilde: redir.Tilde})
 		}
 	}
@@ -26,12 +26,22 @@ func (c Call) Writes() []FileWrite {
 	return writes
 }
 
-func (r *Redir) writesFile() bool {
-	if r.Op == ">&" {
-		// >&word is a file only for standard output and a word other than a descriptor (1, 1-) or -.
-		return (r.N == "" || r.N == "1") && strings.Trim(r.Target, "0123456789-") != ""
+// RedirWrites reports whether a redirection writes the file target names: op is
+// the operator, n the descriptor before it, empty by default, as in Redir. The
+// word of >& is a file only for standard output and when it is no descriptor
+// (1, 1-) and no -; literal is false for a word with an expansion, whose value
+// may be a file. <> opens a file for both and is not reported.
+func RedirWrites(op, n, target string, literal bool) bool {
+	if op == ">&" {
+		return (n == "" || n == "1") && (!literal || !descriptorWord(target))
 	}
-	return strings.HasPrefix(r.Op, ">") || strings.HasPrefix(r.Op, "&>")
+	return strings.HasPrefix(op, ">") || strings.HasPrefix(op, "&>")
+}
+
+// descriptorWord reports a word that names a descriptor after >&: 1, 1- (moved) or - (closed). An empty one is an error of
+// the shell and names no file either.
+func descriptorWord(word string) bool {
+	return strings.Trim(strings.TrimSuffix(word, "-"), "0123456789") == ""
 }
 
 // inPlaceEditor tells how a program with the option -i reads its arguments.

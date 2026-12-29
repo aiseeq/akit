@@ -87,7 +87,9 @@ package secretmask
 
 import (
 	"github.com/aiseeq/akit/v2/internal/lazyregexp"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -4044,32 +4046,19 @@ func sudoStdinMatches(text string, segment [2]int, matches *[]contextMatch) {
 }
 
 // sudoReadsStdin: the options of sudo, before its command, hold -S or --stdin.
-// The options taking a value skip it.
 func sudoReadsStdin(words *shellWords, part string) bool {
+	var args []string
 	for {
 		start, end, ok := words.next()
 		if !ok {
-			return false
+			break
 		}
-		word := part[start:end]
-		switch {
-		case word == "--stdin":
-			return true
-		case word == "--":
-			return false
-		case strings.HasPrefix(word, "--"):
-			continue
-		case len(word) > 1 && word[0] == '-' && onlyLetters(word[1:]):
-			if strings.ContainsRune(word, 'S') {
-				return true
-			}
-			if strings.ContainsRune("ugpCDhrtTU", rune(word[len(word)-1])) {
-				words.next()
-			}
-		default:
-			return false
-		}
+		args = append(args, part[start:end])
 	}
+	options, _ := shellcmd.WrapperOptions("sudo", args)
+	return slices.ContainsFunc(options, func(option shellcmd.WrapperOption) bool {
+		return option.Name == "-S" || option.Name == "--stdin"
+	})
 }
 
 func ghTokenMatches(part string, offset int, matches *[]contextMatch) {

@@ -77,6 +77,10 @@ script with a `NestedError` that identifies the script and unwraps its parse err
 `ShellScript` tells what a shell runs with its arguments: the text of `-c`, a script file or standard input;
 `GitSubcommand` finds the subcommand of git after its global options. `Call.Writes` returns the files a call writes by
 redirections and by `-i` of sed, perl and ruby; `InPlaceFiles` answers the latter by a name and arguments.
+`WrapperOptions` reads the options of a wrapper with their values, as the directory of `env -C` or `-S` of `sudo`, and
+tells where they end. `SourceFile` finds the file `source` runs, `ParseKill` the signal and the targets of `kill`,
+`PgrepPattern` the pattern of `pgrep` and `pkill` with `-f` and `-A`. `RedirWrites` tells whether a redirection writes a
+file by its operator, descriptor and target. `Quote` writes a word as one literal argument of a shell.
 `WordValue` is the value of a literal word of the `mvdan.cc/sh` syntax tree.
 `Scopes` returns function bodies, subshells, substitutions, coprocesses, pipeline parts and background
 jobs with byte bounds and kinds. These bounds describe syntax; they do not encode trap, callback,

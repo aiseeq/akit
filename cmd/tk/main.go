@@ -1769,10 +1769,7 @@ func showTask(root string, t task, o options, out, errout io.Writer) int {
 			ref := t.slug
 			if strings.Contains(o.id, "/") {
 				// A ticket of another repository is reached only by its qualified ID; a repository name may need quoting.
-				ref = o.id
-				if quoted, err := syntax.Quote(o.id, syntax.LangBash); err == nil {
-					ref = quoted
-				}
+				ref = shellcmd.Quote(o.id)
 			}
 			fmt.Fprintf(out, "… ещё %d записей журнала: tk show %s --tail 0\n", n-defaultShowJournalEntries, ref)
 		}
