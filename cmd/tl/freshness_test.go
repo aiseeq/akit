@@ -27,7 +27,7 @@ func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
 	for _, path := range []string{"/a", "/b", "/c", "/d", "/e"} {
 		st.Unread = append(st.Unread, transcriptdb.UnreadFile{Path: path, Since: at, Error: "denied"})
 	}
-	want := "tl: ответ может быть неполным, не читаются транскрипты: /a (с 2026-11-24 23:59: denied); /b (с 2026-11-24 23:59: denied); /c (с 2026-11-24 23:59: denied); ещё 2\n"
+	want := "tl: ответ может быть неполным, не читаются транскрипты: /a (с 2026-11-24 23:59: denied); /b (с 2026-11-24 23:59: denied); /c (с 2026-11-24 23:59: denied); ещё 2, все — в unread файла \n"
 	if got := st.Freshness("tl", at); !strings.HasSuffix(got, "\n"+want) {
 		t.Fatalf("freshness %q, want the line %q", got, want)
 	}

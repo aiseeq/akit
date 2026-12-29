@@ -19,6 +19,7 @@ type State struct {
 	// Unread are the transcripts the loader could not read at its last look: the database may lack their newest lines
 	// even before DBThrough.
 	Unread []UnreadFile `json:"unread,omitempty"`
+	path   string       // of the state file
 }
 
 // UnreadFile is a transcript that is there and does not read.
@@ -34,8 +35,8 @@ func CheckHealth(home string) (State, error) {
 	if base == "" {
 		base = filepath.Join(home, ".local", "state")
 	}
-	var st State
-	if err := readState(filepath.Join(base, "akit", "tlfeed", "state.json"), &st); err != nil {
+	st := State{path: filepath.Join(base, "akit", "tlfeed", "state.json")}
+	if err := readState(st.path, &st); err != nil {
 		return State{}, err
 	}
 	if err := checkRunning(st.Heartbeat, st.Error, time.Now()); err != nil {
@@ -55,16 +56,17 @@ func CheckHealth(home string) (State, error) {
 
 // CheckComplete tells, for one who is about to move or delete transcripts, that tlfeed has nothing left to store: by the
 // state file at path the loader runs without errors, no complete line of the files it knows waits for the server and no
-// file stored whole waits to be stored. A file it has not met yet and a last line without its end are not in the state:
+// file stored whole waits to be stored, and that every file it looked at reads. A file it has not met yet and a last line without its end are not in the state:
 // whether the database has a given transcript is asked of the database. It is stricter than CheckHealth: a field missing
 // from the state is a refusal. Whose transcripts the loader follows and how old db_through is, it does not check.
 func CheckComplete(path string, now time.Time) error {
 	var st struct {
-		Heartbeat string  `json:"heartbeat"`
-		Error     *string `json:"error"`
-		LagBytes  *int64  `json:"lag_bytes"`
-		BlobsLeft *int64  `json:"blobs_left"` // null until the files are listed
-		BlobError *string `json:"blob_error"`
+		Heartbeat string        `json:"heartbeat"`
+		Error     *string       `json:"error"`
+		LagBytes  *int64        `json:"lag_bytes"`
+		BlobsLeft *int64        `json:"blobs_left"` // null until the files are listed
+		BlobError *string       `json:"blob_error"`
+		Unread    *[]UnreadFile `json:"unread"` // null until the first pass
 	}
 	if err := readState(path, &st); err != nil {
 		return err
@@ -78,6 +80,8 @@ func CheckComplete(path string, now time.Time) error {
 		return errors.New("tlfeed state has no blob_error")
 	case st.BlobsLeft == nil:
 		return errors.New("tlfeed has not counted blobs_left yet")
+	case st.Unread == nil:
+		return errors.New("tlfeed has not told the unread files yet")
 	}
 	err := checkRunning(st.Heartbeat, *st.Error, now)
 	if errors.Is(err, errHeartbeat) {
@@ -93,6 +97,8 @@ func CheckComplete(path string, now time.Time) error {
 		return fmt.Errorf("tlfeed has lines to store: lag_bytes is %d", *st.LagBytes)
 	case *st.BlobsLeft != 0:
 		return fmt.Errorf("tlfeed has whole files to store: blobs_left is %d", *st.BlobsLeft)
+	case len(*st.Unread) != 0:
+		return fmt.Errorf("tlfeed cannot read %d transcripts, %s among them: %s", len(*st.Unread), (*st.Unread)[0].Path, (*st.Unread)[0].Error)
 	}
 	return nil
 }
@@ -136,7 +142,7 @@ func (st State) Freshness(tool string, now time.Time) string {
 		named = append(named, fmt.Sprintf("%s (с %s: %s)", f.Path, f.Since.Local().Format("2006-01-02 15:04"), f.Error))
 	}
 	if left := len(st.Unread) - unreadShown; left > 0 {
-		named = append(named, fmt.Sprintf("ещё %d", left))
+		named = append(named, fmt.Sprintf("ещё %d, все — в unread файла %s", left, st.path))
 	}
 	return line + fmt.Sprintf("%s: ответ может быть неполным, не читаются транскрипты: %s\n", tool, strings.Join(named, "; "))
 }

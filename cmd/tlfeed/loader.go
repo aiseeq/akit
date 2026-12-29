@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,7 +108,7 @@ type cwdResult struct {
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
-	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, blobs: newBlobs(),
+	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: st.unreadByPath(), blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
@@ -500,9 +499,6 @@ func (l *loader) visit(path string) error {
 	since := l.now()
 	if was, ok := l.unread[path]; ok {
 		since = was.Since
-	}
-	if l.unread == nil {
-		l.unread = map[string]transcriptdb.UnreadFile{}
 	}
 	why := l.readErr
 	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) {
@@ -1425,7 +1421,11 @@ func (l *loader) lag() (lag int64, n, cut int) {
 
 func (l *loader) report() {
 	l.st.set(l.lag())
-	l.st.setUnread(slices.SortedFunc(maps.Values(l.unread), func(a, b transcriptdb.UnreadFile) int { return strings.Compare(a.Path, b.Path) }))
+	maps.DeleteFunc(l.unread, func(path string, _ transcriptdb.UnreadFile) bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
+	})
+	l.st.setUnread(l.unread)
 }
 
 // visitAll visits paths in order and queues those of files stored whole; a stop request ends it between files.

@@ -895,7 +895,7 @@ func TestStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"heartbeat": "2026-11-22T12:00:01.000Z", "db_through": "", "home": "", "last_row_at": "2026-11-22T12:00:00.000Z", "lag_bytes": 123.0,
-		"files": 4.0, "cut_lines": 3.0, "error": "insert raw: down", "wait_error": "refused", "blobs_left": 2.0, "blob_error": "too large", "pid": float64(os.Getpid())}
+		"files": 4.0, "cut_lines": 3.0, "error": "insert raw: down", "wait_error": "refused", "blobs_left": 2.0, "blob_error": "too large", "unread": nil, "pid": float64(os.Getpid())}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("state %v, want %v", got, want)
 	}

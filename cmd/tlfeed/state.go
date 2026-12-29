@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,8 +28,8 @@ type stateFile struct {
 	BlobsLeft *int   `json:"blobs_left"`  // files stored whole that wait to be looked at or stored; null until they are listed
 	BlobError string `json:"blob_error"`  // files stored whole that the last try did not store, empty when none
 	PID       int    `json:"pid"`
-	// Unread are the files whose last read failed: lag_bytes does not count what was not read.
-	Unread []transcriptdb.UnreadFile `json:"unread,omitempty"`
+	// Unread are the files whose last read failed, lag_bytes does not count what was not read; null until the first pass.
+	Unread []transcriptdb.UnreadFile `json:"unread"`
 }
 
 const stampFormat = "2006-01-02T15:04:05.000Z07:00"
@@ -50,7 +52,7 @@ type status struct {
 	unread    []transcriptdb.UnreadFile
 }
 
-// newStatus keeps the last row time of a previous run: a restart is not a load.
+// newStatus keeps the last row time of a previous run, a restart is not a load, and its boundary with the files unread then.
 func newStatus(path string) *status {
 	s := &status{path: path, pid: os.Getpid()}
 	if path == "" {
@@ -66,7 +68,7 @@ func newStatus(path string) *status {
 			if at, err := time.Parse(stampFormat, old.DBThrough); err == nil {
 				s.dbThrough = at
 			}
-			s.home = old.Home
+			s.home, s.unread = old.Home, old.Unread
 		}
 	}
 	return s
@@ -97,7 +99,7 @@ func (s *status) setBlobs(left int, text string) {
 func (s *status) forHome(home string) {
 	s.mu.Lock()
 	if filepath.Clean(s.home) != filepath.Clean(home) {
-		s.dbThrough = time.Time{}
+		s.dbThrough, s.unread = time.Time{}, nil
 	}
 	s.home = home
 	s.mu.Unlock()
@@ -115,10 +117,24 @@ func (s *status) set(lag int64, files, cutLines int) {
 	s.mu.Unlock()
 }
 
-func (s *status) setUnread(files []transcriptdb.UnreadFile) {
+func (s *status) setUnread(files map[string]transcriptdb.UnreadFile) {
+	list := make([]transcriptdb.UnreadFile, 0, len(files))
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		list = append(list, files[path])
+	}
 	s.mu.Lock()
-	s.unread = files
+	s.unread = list
 	s.mu.Unlock()
+}
+
+func (s *status) unreadByPath() map[string]transcriptdb.UnreadFile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files := make(map[string]transcriptdb.UnreadFile, len(s.unread))
+	for _, f := range s.unread {
+		files[f.Path] = f
+	}
+	return files
 }
 
 func (s *status) completedPass(start time.Time, lag int64) {

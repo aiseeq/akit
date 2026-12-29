@@ -21,7 +21,7 @@ func TestCheckComplete(t *testing.T) {
 	now := time.Now()
 	stamp := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339Nano) }
 	type fields = map[string]any
-	whole := fields{"heartbeat": stamp(0), "db_through": stamp(0), "home": home, "error": "", "lag_bytes": 0, "blobs_left": 0, "blob_error": ""}
+	whole := fields{"heartbeat": stamp(0), "db_through": stamp(0), "home": home, "error": "", "lag_bytes": 0, "blobs_left": 0, "blob_error": "", "unread": []any{}}
 	absent := struct{}{}
 	for _, tc := range []struct {
 		name    string
@@ -39,6 +39,8 @@ func TestCheckComplete(t *testing.T) {
 		{"no error", fields{"error": absent}, "no error field", true},
 		{"no blob_error", fields{"blob_error": absent}, "blob_error", true},
 		{"no blobs_left", fields{"blobs_left": absent}, "blobs_left", true},
+		{"no unread", fields{"unread": absent}, "unread", true},
+		{"a transcript does not read", fields{"unread": []any{fields{"path": "/a.jsonl", "since": stamp(0), "error": "denied"}}}, "/a.jsonl", true},
 		{"almost old", fields{"heartbeat": stamp(9 * time.Minute)}, "", true},
 		{"old", fields{"heartbeat": stamp(11 * time.Minute)}, stamp(11 * time.Minute), false},
 		{"clocks apart", fields{"heartbeat": stamp(-50 * time.Second)}, "", true},
