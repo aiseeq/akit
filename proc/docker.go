@@ -2,6 +2,7 @@ package proc
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -17,10 +18,10 @@ type DockerRun struct {
 
 // dockerRunSwitches are the long options of run without a value; any other takes the next argument.
 var dockerRunSwitches = map[string]bool{
-	"detach": true, "disable-content-trust": true, "help": true, "init": true, "interactive": true,
-	"no-healthcheck": true, "no-hosts": true, "oom-kill-disable": true, "privileged": true,
-	"publish-all": true, "quiet": true, "read-only": true, "replace": true, "rm": true,
-	"rmi": true, "sig-proxy": true, "tls-verify": true, "tty": true, "use-api-socket": true,
+	"detach": true, "disable-content-trust": true, "env-host": true, "help": true, "http-proxy": true, "init": true, "interactive": true,
+	"no-healthcheck": true, "no-hostname": true, "no-hosts": true, "oom-kill-disable": true, "passwd": true, "privileged": true,
+	"publish-all": true, "quiet": true, "read-only": true, "read-only-tmpfs": true, "replace": true, "rm": true,
+	"rmi": true, "rootfs": true, "sig-proxy": true, "tls-verify": true, "tty": true, "unsetenv-all": true, "use-api-socket": true,
 }
 
 // dockerEngineSwitches are the same of the options before the command.
@@ -78,7 +79,22 @@ func dockerEngineOptionTakesValue(arg string) bool {
 		key, _, joined := strings.Cut(after, "=")
 		return !joined && !dockerEngineSwitches[key]
 	}
-	return arg == "-H" || arg == "-c" || arg == "-l"
+	_, next := dockerShortOptions(arg, "Dhrv")
+	return next
+}
+
+// dockerShortOptions reads a word of joined short options: the first that is not among switches takes the rest of the
+// word as its value or, with next, the word after it.
+func dockerShortOptions(arg, switches string) (set string, next bool) {
+	rest := strings.TrimLeft(arg[1:], switches)
+	set = strings.TrimSuffix(arg[1:], rest)
+	if value, ok := strings.CutPrefix(rest, "="); ok && set != "" { // of the last switch
+		if on, err := strconv.ParseBool(value); err == nil && !on {
+			set = set[:len(set)-1]
+		}
+		return set, false
+	}
+	return set, len(rest) == 1
 }
 
 func parseDockerRunOptions(args []string, index int, run *DockerRun) int {
@@ -108,13 +124,14 @@ func parseDockerRunOption(args []string, index int, arg string, run *DockerRun) 
 		case "name":
 			run.Name = value
 		case "detach":
-			run.Detach = !joined || value != "false"
+			on, err := strconv.ParseBool(value)
+			run.Detach = !joined || err != nil || on
 		}
 		return index + 1
 	}
-	rest := strings.TrimLeft(arg[1:], "ditPq")
-	run.Detach = run.Detach || strings.Contains(strings.TrimSuffix(arg, rest), "d")
-	if len(rest) == 1 {
+	set, next := dockerShortOptions(arg, "ditPq")
+	run.Detach = run.Detach || strings.Contains(set, "d")
+	if next {
 		index++
 	}
 	return index + 1

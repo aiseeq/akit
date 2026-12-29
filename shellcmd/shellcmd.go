@@ -7397,7 +7397,14 @@ func shellNoExec(shell string, args []string) bool {
 		if !option {
 			return off
 		}
-		off = noExec || off && !(args[i][0] == '+' && strings.Contains(args[i], "n"))
+		values = shellOptionValueCount(shell, args, i, values)
+		flags, name, _ := strings.Cut(args[i], "o")
+		if values > 0 && name == "" && i+1 < len(args) {
+			name = args[i+1]
+		}
+		if noExec || name == "noexec" || args[i][0] == '+' && strings.Contains(flags, "n") {
+			off = args[i][0] == '-'
+		}
 		i += values
 	}
 	return off
@@ -7444,12 +7451,8 @@ func shellOptionValueCount(shell string, args []string, index, values int) int {
 	if !isKornShell(shell) {
 		return values
 	}
-	arg := args[index]
-	if (arg == "-o" || arg == "+o") && index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") && !strings.HasPrefix(args[index+1], "+") {
-		return 1
-	}
-	if shell == "mksh" && arg == "-T" {
-		return 1
+	if strings.HasSuffix(args[index], "o") && (index+1 == len(args) || isKornOption(args[index+1])) {
+		return 0 // a lone -o prints the options
 	}
 	return values
 }
@@ -7579,9 +7582,8 @@ func fishInvocationOptions(args []string) (scripts []fishScriptArg, noExec bool,
 		if arg == "" || !strings.HasPrefix(arg, "-") || arg == "-" {
 			if !fishHasCommandScript(scripts) {
 				file = i
-				break // the options after the script are its arguments
 			}
-			continue
+			break // the options after it are arguments of the script
 		}
 		parsed, consumed, ok := fishInvocationOption(args, i)
 		if !ok {
@@ -7682,13 +7684,13 @@ func isKornShell(shell string) bool {
 }
 
 func kornArgumentOption(shell, arg string) (option bool, values int, stdin, command, noExec bool) {
-	if shell == "mksh" && arg == "-T" {
-		return true, 1, false, false, false
-	}
-	if len(arg) < 2 || (arg[0] != '-' && arg[0] != '+') {
+	if !isKornOption(arg) {
 		return false, 0, false, false, false
 	}
 	for j := 1; j < len(arg); j++ {
+		if !strings.HasPrefix(arg, "--") && (arg[j] == 'o' || shell == "mksh" && arg[j] == 'T') {
+			return true, boolInt(j == len(arg)-1), stdin, command, noExec // the rest of the word or the next one is its value
+		}
 		if arg[0] == '-' && arg[j] == 'n' {
 			noExec = true
 		}
@@ -7736,15 +7738,6 @@ func kornValueOption(args []string, index int, shell string) (next int, handled,
 	if strings.HasPrefix(arg, "--") {
 		return index, true, false
 	}
-	if arg == "-o" || arg == "+o" {
-		if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") || strings.HasPrefix(args[index+1], "+") {
-			return index, true, false
-		}
-		return index + 1, true, true
-	}
-	if strings.ContainsRune(arg[1:], 'o') {
-		return index, true, false
-	}
 	if shell == "mksh" {
 		if strings.ContainsRune(arg[1:], 'T') {
 			if arg != "-T" || index+1 >= len(args) {
@@ -7763,6 +7756,12 @@ func kornFlagCluster(args []string, arg string, index int, shell string) (next i
 	}
 	for j := 1; j < len(arg); j++ {
 		ch := arg[j]
+		if ch == 'o' {
+			if j < len(arg)-1 {
+				return index, false, stdin, true
+			}
+			return index + 1, false, stdin, index+1 < len(args) && !isKornOption(args[index+1])
+		}
 		if !strings.ContainsRune(allowed, rune(ch)) {
 			return index, command, stdin, false
 		}

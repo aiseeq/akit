@@ -214,7 +214,7 @@ func TestKshFishOptionValueCounts(t *testing.T) {
 			t.Errorf("mksh option %q takes %d values, want %d", tc.arg, values, tc.values)
 		}
 	}
-	for _, arg := range []string{"--notify", "--errexit", "-eo"} {
+	for _, arg := range []string{"--notify", "--errexit"} {
 		_, handled, valid := kornValueOption([]string{arg, "errexit"}, 0, "ksh")
 		if !handled || valid {
 			t.Errorf("kornValueOption(%q) = (%t,%t), want handled invalid", arg, handled, valid)
@@ -785,16 +785,17 @@ func TestKshFishReviewInvocationForms(t *testing.T) {
 		{"fish -n -i executes", `fish -n -i -c zk`, []string{"zk"}, false},
 		{"fish help with command", `fish -h -c zk`, []string{"zk"}, false},
 		{"fish unknown option", `fish --not-a-fish-option -c zk`, nil, true},
-		{"fish unknown option after command", `fish -c zk extra --not-a-fish-option`, nil, true},
+		{"fish option of the script", `fish -c zk extra --not-a-fish-option`, []string{"zk"}, false},
 		{"fish stdin unsupported", "fish <<< 'not zk'", nil, true},
 		{"fish heredoc unsupported", "fish <<'EOF'\nzk; and zr\nEOF", nil, true},
 		{"fish pipe unsupported", "echo 'not zk' | fish", nil, true},
 		{"ksh noexec reset", `ksh -n +n -c zk`, []string{"zk"}, false},
 		{"mksh noexec reset", `mksh -n +n -c zk`, []string{"zk"}, false},
 		{"ksh optional o ambiguous", `ksh -o -c zk`, nil, true},
-		{"ksh attached o ambiguous", `ksh -oerrexit -c zk`, nil, true},
+		{"ksh attached o", `ksh -oerrexit -c zk`, []string{"zk"}, false},
+		{"ksh o last in a group", `ksh -eo pipefail -c zk`, []string{"zk"}, false},
 		{"mksh optional o ambiguous", `mksh -o -c zk`, nil, true},
-		{"mksh attached o ambiguous", `mksh -oerrexit -c zk`, nil, true},
+		{"mksh attached o", `mksh -oerrexit -c zk`, []string{"zk"}, false},
 		{"mksh T value", `mksh -T - -c zk`, []string{"zk"}, false},
 		{"lksh T is not supported", `lksh -T - -c zk`, nil, true},
 		{"ksh dynamic command", `ksh -c zk$(echo)`, nil, true},
