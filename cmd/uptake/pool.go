@@ -21,7 +21,7 @@ type samplePool struct {
 // sampleRef is the place of a candidate in the file.
 type sampleRef struct{ at, size int64 }
 
-type storedSample struct{ Kind, Ref, Agent, Command, Output, Day string }
+type storedSample struct{ Kind, Ref, Agent, Command, Output, Reason, Day string }
 
 func (p *samplePool) add(e *example) sampleRef {
 	if p.err != nil {
@@ -32,7 +32,7 @@ func (p *samplePool) add(e *example) sampleRef {
 			return sampleRef{}
 		}
 	}
-	data, err := json.Marshal(storedSample{e.kind, e.ref, e.agent, e.command, e.output, e.day})
+	data, err := json.Marshal(storedSample{e.kind, e.ref, e.agent, e.command, e.output, e.reason, e.day})
 	if err == nil {
 		_, err = p.file.WriteAt(data, p.size)
 	}
@@ -69,5 +69,5 @@ func (p *samplePool) get(ref sampleRef) (example, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return example{}, fmt.Errorf("read a sample: %w", err)
 	}
-	return example{kind: s.Kind, ref: s.Ref, agent: s.Agent, command: s.Command, output: s.Output, day: s.Day}, nil
+	return example{kind: s.Kind, ref: s.Ref, agent: s.Agent, command: s.Command, output: s.Output, reason: s.Reason, day: s.Day}, nil
 }

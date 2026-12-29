@@ -68,7 +68,7 @@ type run struct {
 	waitSamples                                             []sampleRef
 	habitCandidates                                         map[string][]sampleRef
 	failureSamples                                          []example
-	refusalSamples                                          map[string][]example
+	refusalSamples                                          map[string][]sampleRef
 	unknownProbes, tlOldEmpty, tlNewEmpty                   []example
 	tlOldCalls, tlOldRetries, tlNewRetries, tlNewEmptyCount int
 	tkPair                                                  map[string]*[2]int
@@ -89,7 +89,7 @@ func newRun(since, until time.Time, seed int, out, home string) *run {
 	return &run{
 		start: since.Format(time.RFC3339Nano), end: until.Format(time.RFC3339Nano), seed: seed,
 		outputDir: out, home: home,
-		counts: map[string]int{}, habitCandidates: map[string][]sampleRef{}, refusalSamples: map[string][]example{},
+		counts: map[string]int{}, habitCandidates: map[string][]sampleRef{}, refusalSamples: map[string][]sampleRef{},
 		tkPair: map[string]*[2]int{}, utilityNames: []string{"busy", "prior", "tk", "user-word", "page-shot", "webtext", "claude-rules-export", "sub", "tl", "timeit", "wfor", "mut", "pstop"},
 		errorStats: map[string]*errorStat{},
 		hookCounts: map[string]int{},
@@ -660,7 +660,7 @@ func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, []modelCha
 	var evs []transcript.Event
 	meta, err := transcript.Read(readPath, nil, func(e transcript.Event) {
 		if u.valid(e.Time) {
-			evs = append(evs, e)
+			evs = append(evs, u.lean(e))
 		}
 	})
 	u.badLines += meta.Bad
@@ -698,6 +698,45 @@ func (u *run) readProcessTranscriptFrom(path, readPath string) (bool, []modelCha
 		}
 	}
 	return isClaude, models, evs, outs, true
+}
+
+// lean leaves of an event what the report reads: the whole transcript is in memory while it is counted. The content of
+// an output lies in Raw a second time, with its pictures, and is asked only for the exit status; what was said and
+// thought is not asked at all, only its place among the events.
+func (u *run) lean(e transcript.Event) transcript.Event {
+	switch e.Role {
+	case transcript.Cmd:
+	case transcript.Out:
+		e.Raw, e.Result = u.leanStatus(e.Raw), u.leanResult(e.Result)
+	case transcript.Agent, transcript.Think, transcript.Ask, transcript.Attach:
+		e.Text, e.Answer, e.Raw, e.Result = "", "", nil, nil
+	default:
+		e.Raw, e.Result = nil, nil
+	}
+	return e
+}
+
+// leanStatus is the least content of an output with the same answers of findIsError and codexScriptOutput.
+func (u *run) leanStatus(raw json.RawMessage) json.RawMessage {
+	if failed, ok := u.findIsError(raw); ok {
+		return json.RawMessage(`{"is_error":` + strconv.FormatBool(failed) + `}`)
+	}
+	if codexScriptOutput(raw) {
+		return json.RawMessage(`"Script "`)
+	}
+	return nil
+}
+
+// leanResult is the least result with the same answer of findExitCode.
+func (u *run) leanResult(raw json.RawMessage) json.RawMessage {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	if code := u.findExitCode(v); code >= 0 {
+		return json.RawMessage(`{"exit_code":` + strconv.Itoa(code) + `}`)
+	}
+	return nil
 }
 
 func (u *run) scanProcessEvents(path string, isClaude bool, models []modelChange, evs []transcript.Event, outs map[string]transcript.Event) ([]call, []taskWrite) {
@@ -819,7 +858,7 @@ func (u *run) recordCallFault(path, dayName string, c *call) {
 	}
 	ex := example{kind: kind, ref: fmt.Sprintf("%s:%d", path, c.ev.Line), agent: c.agent, command: c.command, output: c.output, reason: fault}
 	if fault == "refusal" {
-		u.refusalSamples[c.tool] = append(u.refusalSamples[c.tool], ex)
+		u.refusalSamples[c.tool] = append(u.refusalSamples[c.tool], u.pool.add(&ex))
 	} else {
 		u.failureSamples = append(u.failureSamples, ex)
 	}
@@ -1706,8 +1745,12 @@ func (u *run) writeExamples() (result error) {
 	for _, tool := range u.utilityNames {
 		samples := u.refusalSamples[tool]
 		rng.Shuffle(len(samples), func(i, j int) { samples[i], samples[j] = samples[j], samples[i] })
-		for i := 0; i < len(samples) && i < 3; i++ {
-			u.examples = append(u.examples, samples[i])
+		for _, ref := range samples[:min(len(samples), 3)] {
+			e, err := u.pool.get(ref)
+			if err != nil {
+				return err
+			}
+			u.examples = append(u.examples, e)
 		}
 	}
 	u.examples = append(u.examples, u.sampleTL(u.tlOldEmpty)...)

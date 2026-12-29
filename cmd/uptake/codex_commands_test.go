@@ -57,8 +57,8 @@ func TestCodexScriptCallsGetTheirOwnResult(t *testing.T) {
 	if n := len(u.refusalSamples["tl"]); n != 1 {
 		t.Fatalf("tl refusals = %d, want 1 (only the failed call)", n)
 	}
-	if ref := u.refusalSamples["tl"][0].command; ref != "tl bb:2" {
-		t.Errorf("refusal on %q, want tl bb:2", ref)
+	if e, err := u.pool.get(u.refusalSamples["tl"][0]); err != nil || e.command != "tl bb:2" {
+		t.Errorf("refusal on %q, want tl bb:2", e.command)
 	}
 }
 
