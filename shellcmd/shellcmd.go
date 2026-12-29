@@ -7393,11 +7393,10 @@ func shellNoExec(shell string, args []string) bool {
 		if args[i] == "--" || args[i] == "-" {
 			return off
 		}
-		option, values, _, _, noExec := shellArgumentOption(shell, args[i])
+		option, values, _, _, noExec := shellOptionAt(shell, args, i)
 		if !option {
 			return off
 		}
-		values = shellOptionValueCount(shell, args, i, values)
 		flags, name, _ := strings.Cut(args[i], "o")
 		if values > 0 && name == "" && i+1 < len(args) {
 			name = args[i+1]
@@ -7423,12 +7422,11 @@ func shellArgs(shell string, args []string) (operand int, command, stdin bool) {
 		if args[i] == "--" || args[i] == "-" {
 			return i + 1, command, stdin || i+1 == len(args)
 		}
-		isOption, values, readsStdin, readsCommand, _ := shellArgumentOption(shell, args[i])
+		isOption, values, readsStdin, readsCommand, _ := shellOptionAt(shell, args, i)
 		if !isOption {
 			return i, command, stdin
 		}
 		stdin, command = stdin || readsStdin, command || readsCommand
-		values = shellOptionValueCount(shell, args, i, values)
 		i += values
 	}
 	return len(args), command, stdin
@@ -7447,14 +7445,12 @@ func fishShellArgs(args []string) (operand int, command, stdin bool) {
 	return file, false, file == len(args) || file < len(args) && args[file] == "-"
 }
 
-func shellOptionValueCount(shell string, args []string, index, values int) int {
-	if !isKornShell(shell) {
-		return values
+func shellOptionAt(shell string, args []string, index int) (option bool, values int, stdin, command, noExec bool) {
+	option, values, stdin, command, noExec = shellArgumentOption(shell, args[index])
+	if isKornShell(shell) && strings.HasSuffix(args[index], "o") && (index+1 == len(args) || isKornOption(args[index+1])) {
+		values = 0 // a lone -o prints the options
 	}
-	if strings.HasSuffix(args[index], "o") && (index+1 == len(args) || isKornOption(args[index+1])) {
-		return 0 // a lone -o prints the options
-	}
-	return values
+	return option, values, stdin, command, noExec
 }
 
 func shellArgumentOption(shell, arg string) (option bool, values int, stdin, command, noExec bool) {
