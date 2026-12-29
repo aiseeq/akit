@@ -7384,8 +7384,9 @@ func mainCompatibleNoExecHeredoc(shell string, args []string) bool {
 }
 
 func shellNoExec(shell string, args []string) bool {
-	if shell == "fish" || isKornShell(shell) {
-		return false
+	if shell == "fish" {
+		_, noExec, _, _ := fishInvocationOptions(args)
+		return noExec
 	}
 	off := false
 	for i := 0; i < len(args); i++ {
@@ -7567,18 +7568,18 @@ func fishArgumentOption(arg string) (option bool, values int, command, noExec, o
 
 func fishInvocationOptions(args []string) (scripts []fishScriptArg, noExec bool, file int, valid bool) {
 	file, valid = len(args), true
-	sawFile := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			if !sawFile && !fishHasCommandScript(scripts) && i+1 < len(args) {
-				file, sawFile = i+1, true
+			if !fishHasCommandScript(scripts) && i+1 < len(args) {
+				file = i + 1
 			}
 			break
 		}
 		if arg == "" || !strings.HasPrefix(arg, "-") || arg == "-" {
-			if !sawFile && !fishHasCommandScript(scripts) {
-				file, sawFile = i, true
+			if !fishHasCommandScript(scripts) {
+				file = i
+				break // the options after the script are its arguments
 			}
 			continue
 		}
@@ -7587,6 +7588,7 @@ func fishInvocationOptions(args []string) (scripts []fishScriptArg, noExec bool,
 			return nil, false, file, false
 		}
 		scripts = append(scripts, parsed.scripts...)
+		noExec = noExec || parsed.noExec
 		i += consumed
 	}
 	return scripts, noExec, file, valid
@@ -7603,6 +7605,7 @@ func fishHasCommandScript(scripts []fishScriptArg) bool {
 
 type fishOptionResult struct {
 	scripts []fishScriptArg
+	noExec  bool
 }
 
 func fishInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7629,7 +7632,7 @@ func fishLongInvocationOption(args []string, i int) (fishOptionResult, int, bool
 		}
 		return result, consumed, true
 	}
-	return fishOptionResult{}, 0, true
+	return fishOptionResult{noExec: option.name == "--no-execute"}, 0, true
 }
 
 func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7648,7 +7651,9 @@ func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, boo
 			}
 			return result, consumed, true
 		case 'i':
-		case 'n', 'v', 'h':
+		case 'n':
+			result.noExec = true
+		case 'v', 'h':
 		case 'l', 'N', 'P':
 		default:
 			return fishOptionResult{}, 0, false
@@ -7684,6 +7689,9 @@ func kornArgumentOption(shell, arg string) (option bool, values int, stdin, comm
 		return false, 0, false, false, false
 	}
 	for j := 1; j < len(arg); j++ {
+		if arg[0] == '-' && arg[j] == 'n' {
+			noExec = true
+		}
 		if arg[j] == 'c' {
 			command = true
 		}
@@ -7691,7 +7699,7 @@ func kornArgumentOption(shell, arg string) (option bool, values int, stdin, comm
 			stdin = true
 		}
 	}
-	return true, 0, stdin, command, false
+	return true, 0, stdin, command, noExec
 }
 
 func kornInvocation(args []string, shell string) (operand int, command, stdin, valid bool) {

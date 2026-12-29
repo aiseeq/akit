@@ -106,6 +106,10 @@ func TestShellScript(t *testing.T) {
 		{[]string{"bash", "+n", "-n", "--", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "--version", "-c", text}, NoScript, ""},
 		{[]string{"bash", "--help", "y.sh"}, NoScript, ""},
+
+		{[]string{"fish", "-n", "y.sh"}, NoScript, ""},
+		{[]string{"ksh", "y.sh", "--foo"}, ScriptFile, "--foo"},
+		{[]string{"ksh", "-n", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "-c"}, NoScript, ""},
 	} {
 		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
@@ -172,11 +176,24 @@ func TestShellScriptOfFish(t *testing.T) {
 		{[]string{"--command=ls", "a"}, ScriptText, 0, "ls"},
 		{[]string{"-C", "true", "-cls"}, ScriptText, 2, "ls"},
 		{[]string{"-C", "true", "x.fish", "a"}, ScriptFile, 2, "x.fish"},
+		{[]string{"x.fish", "--foo"}, ScriptFile, 0, "x.fish"},
+		{[]string{"-n", "x.fish"}, NoScript, 2, ""},
+		{[]string{"--no-execute", "x.fish"}, NoScript, 2, ""},
 		{nil, ScriptStdin, 0, ""},
 		{[]string{"--no-such-option", "x.fish"}, NoScript, 2, ""},
 	} {
 		if source, index, script := ShellScript("fish", tc.args); source != tc.source || index != tc.index || script != tc.script {
 			t.Errorf("ShellScript(fish, %q) = %d, %d, %q, want %d, %d, %q", tc.args, source, index, script, tc.source, tc.index, tc.script)
+		}
+	}
+	if _, err := exec.LookPath("fish"); err == nil {
+		path := filepath.Join(t.TempDir(), "f.fish")
+		if err := os.WriteFile(path, []byte("echo fish-ran\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("fish", path, "--foo").Output()
+		if err != nil || string(out) != "fish-ran\n" {
+			t.Fatalf("fish %s --foo = %q, %v", path, out, err)
 		}
 	}
 }
