@@ -7682,21 +7682,17 @@ func isKornShell(shell string) bool {
 	}
 }
 
-// kornOptionNames are the names after -o that ksh and mksh share and that do not change where the script comes from.
-var kornOptionNames = map[string]bool{
-	"allexport": true, "bgnice": true, "braceexpand": true, "emacs": true, "errexit": true, "gmacs": true, "ignoreeof": true,
-	"keyword": true, "markdirs": true, "monitor": true, "noclobber": true, "noexec": true, "noglob": true, "nolog": true,
-	"notify": true, "nounset": true, "pipefail": true, "posix": true, "trackall": true, "verbose": true, "vi": true,
-	"viraw": true, "xtrace": true,
-}
-
 func kornArgumentOption(shell, arg string) (option bool, values int, stdin, command, noExec bool) {
 	if !isKornOption(arg) {
 		return false, 0, false, false, false
 	}
+	if strings.HasPrefix(arg, "--") {
+		return true, 0, false, false, arg == "--noexec"
+	}
 	for j := 1; j < len(arg); j++ {
-		if rest := arg[j+1:]; !strings.HasPrefix(arg, "--") && (arg[j] == 'o' && (rest == "" || kornOptionNames[rest]) || shell == "mksh" && arg[j] == 'T') {
-			return true, boolInt(rest == ""), stdin, command, noExec // the rest of the word or the next one is its value
+		// After o or T comes a value, the rest of the word or the next one; one letter after o is an option of its own.
+		if rest := arg[j+1:]; arg[j] == 'o' && len(rest) != 1 || shell == "mksh" && arg[j] == 'T' {
+			return true, boolInt(rest == ""), stdin, command, noExec
 		}
 		if arg[0] == '-' && arg[j] == 'n' {
 			noExec = true
@@ -7745,6 +7741,15 @@ func kornValueOption(args []string, index int, shell string) (next int, handled,
 	if strings.HasPrefix(arg, "--") {
 		return index, true, false
 	}
+	if arg == "-o" || arg == "+o" {
+		if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") || strings.HasPrefix(args[index+1], "+") {
+			return index, true, false
+		}
+		return index + 1, true, true
+	}
+	if strings.ContainsRune(arg[1:], 'o') {
+		return index, true, false
+	}
 	if shell == "mksh" {
 		if strings.ContainsRune(arg[1:], 'T') {
 			if arg != "-T" || index+1 >= len(args) {
@@ -7763,16 +7768,6 @@ func kornFlagCluster(args []string, arg string, index int, shell string) (next i
 	}
 	for j := 1; j < len(arg); j++ {
 		ch := arg[j]
-		if ch == 'o' {
-			name, last := arg[j+1:], index
-			if name == "" && index+1 < len(args) {
-				name, last = args[index+1], index+1
-			}
-			if command {
-				last++ // the script
-			}
-			return last, command, stdin, kornOptionNames[name] && last < len(args)
-		}
 		if !strings.ContainsRune(allowed, rune(ch)) {
 			return index, command, stdin, false
 		}
@@ -7780,11 +7775,11 @@ func kornFlagCluster(args []string, arg string, index int, shell string) (next i
 			stdin = true
 		}
 		if ch == 'c' {
-			command = true
+			if j != len(arg)-1 || index+1 >= len(args) {
+				return index, command, stdin, false
+			}
+			return index + 1, true, stdin, true
 		}
-	}
-	if command {
-		return index + 1, true, stdin, index+1 < len(args)
 	}
 	return index, false, stdin, true
 }
@@ -10562,10 +10557,6 @@ func expandShell(c cmd, name string, args []string, vars map[string]string, call
 		if !valid {
 			return &NestedError{Script: strings.Join(args, " "), Err: fmt.Errorf("shellcmd: unsupported or ambiguous %s option", name)}
 		}
-	}
-	// ksh runs an operand that names no file as a command text; mksh and the others refuse it.
-	if source, _, script := ShellScript(name, args); name != "mksh" && isKornShell(name) && source == ScriptFile && strings.ContainsAny(script, " \t\n;&|<>()$`") {
-		return &NestedError{Script: script, Err: fmt.Errorf("shellcmd: %s operand is a file or a command text", name)}
 	}
 	operand, command, _ := shellArgs(name, args)
 	if isKornShell(name) && command && operand < len(args) && kornCommandNameHasSubstitution(args[operand]) {

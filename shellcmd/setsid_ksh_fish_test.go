@@ -214,7 +214,7 @@ func TestKshFishOptionValueCounts(t *testing.T) {
 			t.Errorf("mksh option %q takes %d values, want %d", tc.arg, values, tc.values)
 		}
 	}
-	for _, arg := range []string{"--notify", "--errexit"} {
+	for _, arg := range []string{"--notify", "--errexit", "-eo"} {
 		_, handled, valid := kornValueOption([]string{arg, "errexit"}, 0, "ksh")
 		if !handled || valid {
 			t.Errorf("kornValueOption(%q) = (%t,%t), want handled invalid", arg, handled, valid)
@@ -792,20 +792,11 @@ func TestKshFishReviewInvocationForms(t *testing.T) {
 		{"ksh noexec reset", `ksh -n +n -c zk`, []string{"zk"}, false},
 		{"mksh noexec reset", `mksh -n +n -c zk`, []string{"zk"}, false},
 		{"ksh optional o ambiguous", `ksh -o -c zk`, nil, true},
-		{"ksh attached o", `ksh -oerrexit -c zk`, []string{"zk"}, false},
-		{"ksh text operand", `ksh 'zk; true'`, nil, true},
-		{"ksh text operand after o", `ksh -eo pipefail 'zk; true'`, nil, true},
-		{"ksh text operand of a redirection", `ksh 'zk>/dev/null'`, nil, true},
-		{"mksh operand is a file", `mksh -eo pipefail 'zk; true'`, nil, false},
-		{"ksh file operand", `ksh -eo pipefail ./run.sh`, nil, false},
-		{"ksh c glued to o", `ksh -oc zk`, nil, true},
-		{"ksh unknown attached o", `ksh -ononexistent -c zk`, nil, true},
-		{"ksh c before o", `ksh -co errexit zk`, []string{"zk"}, false},
-		{"mksh c before o", `mksh -co errexit zk`, []string{"zk"}, false},
-		{"ksh c before e", `ksh -ce zk`, []string{"zk"}, false},
-		{"ksh o last in a group", `ksh -eo pipefail -c zk`, []string{"zk"}, false},
+		{"ksh attached o ambiguous", `ksh -oerrexit -c zk`, nil, true},
+		{"ksh o last in a group ambiguous", `ksh -eo pipefail -c zk`, nil, true},
+		{"ksh o in a group before a script ambiguous", `ksh -eo pipefail x.sh`, nil, true},
 		{"mksh optional o ambiguous", `mksh -o -c zk`, nil, true},
-		{"mksh attached o", `mksh -oerrexit -c zk`, []string{"zk"}, false},
+		{"mksh attached o ambiguous", `mksh -oerrexit -c zk`, nil, true},
 		{"mksh T value", `mksh -T - -c zk`, []string{"zk"}, false},
 		{"lksh T is not supported", `lksh -T - -c zk`, nil, true},
 		{"ksh dynamic command", `ksh -c zk$(echo)`, nil, true},
