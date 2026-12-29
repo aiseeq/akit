@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,10 +28,15 @@ func (r gateRepo) head(t *testing.T) string {
 	return head
 }
 
-// journal appends records to a file of graft's journal: suffix is "" for the newest, ".1" for the one before it.
-func (r gateRepo) journal(t *testing.T, suffix string, records ...gateRecord) {
+// journalPath is the file the graft of the test prints as its journal.
+func (r gateRepo) journalPath() string {
+	return filepath.Join(filepath.Dir(r.root), "journal")
+}
+
+// journal appends records to graft's journal.
+func (r gateRepo) journal(t *testing.T, records ...gateRecord) {
 	t.Helper()
-	path := filepath.Join(filepath.Dir(r.root), "cache", "graft", "stats.jsonl"+suffix)
+	path := r.journalPath()
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -63,7 +69,7 @@ func TestDoneCountsGreenGate(t *testing.T) {
 			r := newGateRepo(t, gateTicket, "exit 1\n")
 			g := gateOf(r.head(t))
 			g.Kind, g.Top = c.kind, c.top
-			r.journal(t, "", gateRecord{Time: g.Time, Kind: "task", Task: "lint", In: "gate", Top: c.top, Run: g.Run}, g)
+			r.journal(t, gateRecord{Time: g.Time, Kind: "task", Task: "lint", In: "gate", Top: c.top, Run: g.Run}, g)
 			// Ticket files change all the time and do not bring the gate back, committed or not.
 			r.commitFile(t, "docs/tasks/20200101-1300-LOW-other.md", "# Other\n")
 			writeTestFile(t, filepath.Join(r.dir, "20200101-1400-LOW-new.md"), "# New\n")
@@ -85,7 +91,7 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 		return func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
 			change(&g)
-			r.journal(t, "", g)
+			r.journal(t, g)
 		}
 	}
 	green := record(func(*gateRecord) {})
@@ -102,25 +108,30 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 		{"commit that is not here", record(func(g *gateRecord) { g.Commit = strings.Repeat("a", len(g.Commit)) })},
 		{"gate over a failed advisory task", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
-			r.journal(t, "", gateRecord{Time: g.Time, Kind: "task", Task: "lint", In: "gate", Top: "merge", Exit: 1, Run: g.Run}, g)
+			r.journal(t, gateRecord{Time: g.Time, Kind: "task", Task: "lint", In: "gate", Top: "merge", Exit: 1, Run: g.Run}, g)
 		}},
 		{"merge that failed after its gate", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
-			r.journal(t, "", g, gateRecord{Time: g.Time.Add(time.Second), Kind: "command", Top: "merge", Exit: 1, Run: g.Run})
+			r.journal(t, g, gateRecord{Time: g.Time.Add(time.Second), Kind: "command", Top: "merge", Exit: 1, Run: g.Run})
+		}},
+		{"failure of the run far after its gate", func(t *testing.T, r gateRepo) {
+			g := gateOf(r.head(t))
+			r.journal(t, g)
+			r.journal(t, gateRecord{Time: g.Time.Add(time.Second), Kind: "command", Top: "merge", Exit: 1, Run: g.Run})
 		}},
 		{"red gate after the green one", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
 			red := g
 			red.Time, red.Exit, red.Run = g.Time.Add(time.Second), 1, "red"
-			r.journal(t, ".1", g)
-			r.journal(t, "", red)
+			r.journal(t, g)
+			r.journal(t, red)
 		}},
 		{"red gate on the same code, another commit", func(t *testing.T, r gateRepo) {
 			g := gateOf(r.head(t))
 			r.commitFile(t, "docs/tasks/20200101-1300-LOW-other.md", "# Other\n")
 			red := gateOf(r.head(t))
 			red.Time, red.Exit, red.Run = g.Time.Add(time.Second), 1, "red"
-			r.journal(t, "", g, red)
+			r.journal(t, g, red)
 		}},
 		{"gate of other code", func(t *testing.T, r gateRepo) {
 			green(t, r)
@@ -139,9 +150,7 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 			green(t, r)
 			writeTestFile(t, filepath.Join(r.root, "b.go"), "package main\n")
 		}},
-		{"gate in a file past the limit", func(t *testing.T, r gateRepo) {
-			r.journal(t, fmt.Sprintf(".%d", passFiles), gateOf(r.head(t)))
-		}},
+		{"gate past the age limit", record(func(g *gateRecord) { g.Time = g.Time.Add(-passAge) })},
 		{"direct commit after done's own gate", func(t *testing.T, r gateRepo) {
 			if err := writeGatePass(r.root, r.head(t)); err != nil {
 				t.Fatal(err)
@@ -180,30 +189,31 @@ func TestPassedCheckFindsTheGate(t *testing.T) {
 		{"among gates of other projects and torn lines", func(t *testing.T, r gateRepo, g gateRecord) {
 			other := g
 			other.Commit, other.Exit, other.Run = strings.Repeat("b", len(g.Commit)), 1, "other"
-			r.journal(t, "", other, g, other)
-			path := filepath.Join(filepath.Dir(r.root), "cache", "graft", "stats.jsonl")
+			r.journal(t, other, g, other)
+			path := r.journalPath()
 			writeTestFile(t, path, `{"task":"gate","commit":"`+"\n"+read(t, path)+`{"task":"gate",`)
 		}},
-		{"in the last file searched", func(t *testing.T, r gateRepo, g gateRecord) {
-			r.journal(t, fmt.Sprintf(".%d", passFiles-1), g)
+		{"almost as old as the limit", func(t *testing.T, r gateRepo, g gateRecord) {
+			g.Time = g.Time.Add(time.Minute - passAge)
+			r.journal(t, g)
 		}},
 		{"green again after a red one", func(t *testing.T, r gateRepo, g gateRecord) {
 			red := g
 			red.Exit, red.Run = 1, "red"
-			r.journal(t, "", red, g)
+			r.journal(t, red, g)
 		}},
 		{"done's own after a red one", func(t *testing.T, r gateRepo, g gateRecord) {
 			g.Exit = 1
-			r.journal(t, "", g)
+			r.journal(t, g)
 			if err := writeGatePass(r.root, g.Commit); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"beside a failed task of another run", func(t *testing.T, r gateRepo, g gateRecord) {
-			r.journal(t, "", gateRecord{Kind: "task", Task: "lint", In: "gate", Exit: 1, Run: "other"}, g)
+			r.journal(t, gateRecord{Kind: "task", Task: "lint", In: "gate", Exit: 1, Run: "other"}, g)
 		}},
 		{"on a commit rewritten with the same code", func(t *testing.T, r gateRepo, g gateRecord) {
-			r.journal(t, "", g)
+			r.journal(t, g)
 			gitTest(t, r.root, "commit", "-q", "--amend", "-m", "another message")
 		}},
 	} {
@@ -214,6 +224,21 @@ func TestPassedCheckFindsTheGate(t *testing.T) {
 				t.Fatalf("the green gate is not counted: %q, %v", passed, err)
 			}
 		})
+	}
+}
+
+// Without graft's journal nothing is known about the code, so the gate runs.
+func TestDoneGatesWithoutTheJournal(t *testing.T) {
+	r := newGateRepo(t, gateTicket, "exit 0\n")
+	r.journal(t, gateOf(r.head(t)))
+	bin, err := exec.LookPath("graft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, bin, strings.Replace(read(t, bin), "exit 0; fi", "echo 'graft: no journal' >&2; exit 1; fi", 1))
+	code, stderr, body := r.done(t, options{})
+	if code != 0 || !strings.Contains(body, "graft gate: ok, ") || !strings.Contains(stderr, "graft: no journal") {
+		t.Fatalf("no journal: code=%d stderr=%q body=%s", code, stderr, body)
 	}
 }
 

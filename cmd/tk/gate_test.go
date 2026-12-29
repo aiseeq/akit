@@ -15,7 +15,7 @@ import (
 )
 
 // gateRepo — проект в git с .graft.yaml и тикетом на проверке; graft в PATH — заглушка, которая пишет каталог,
-// аргументы в calls и затем исполняет script.
+// аргументы в calls и затем исполняет script, а на запрос журнала отдаёт journalPath.
 type gateRepo struct {
 	root, dir, path, calls string
 }
@@ -44,7 +44,9 @@ func newGateRepo(t *testing.T, ticket, script string) gateRepo {
 	// The project predates the ticket (opened 2020-01-01 12:00): its first commit is not the ticket's work.
 	gitBefore(t, r.root, "commit", "-qm", "synthetic project")
 	bin := filepath.Join(base, "bin")
-	writeTestFile(t, filepath.Join(bin, "graft"), "#!/bin/sh\necho \"$PWD $*\" >>'"+r.calls+"'\n"+script)
+	writeTestFile(t, filepath.Join(bin, "graft"), "#!/bin/sh\n"+
+		"if [ \"$*\" = 'stats --journal stats --since "+journalAge+"' ]; then cat '"+r.journalPath()+"' 2>/dev/null; exit 0; fi\n"+
+		"echo \"$PWD $*\" >>'"+r.calls+"'\n"+script)
 	if err := os.Chmod(filepath.Join(bin, "graft"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -146,7 +146,7 @@ func TestArchivingKeepsThePassedGate(t *testing.T) {
 	name := closedTicket(t, r.dir, "old", "готово", 90)
 	gitTest(t, r.root, "add", "-A")
 	gitTest(t, r.root, "commit", "-qm", "an old ticket")
-	r.journal(t, "", gateOf(r.head(t)))
+	r.journal(t, gateOf(r.head(t)))
 	if moved, err := archiveFolder(r.dir, time.Now().Add(-archiveAge)); err != nil || len(moved) != 1 || !exists(t, filepath.Join(r.root, "docs/tasks-archive", name)) {
 		t.Fatalf("moved %v, %v", moved, err)
 	}

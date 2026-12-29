@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,9 +20,12 @@ import (
 // commits are the ticket's: everything in the tree has to be covered, so a commit past the gate, or an uncommitted
 // edit, brings it back.
 
-// passFiles is how many of the newest files of graft's journal are searched. Graft starts a new one every 20 MiB, half
-// a day of heavy work, and tickets are closed within hours of the gate: older files would only add to the wait.
-const passFiles = 3
+// passAge is how old a counted gate may be: tickets are closed within hours of the gate, and a longer journal would only
+// add to the wait. The journal is read from journalAge back, so a failure its run had before the gate is seen too.
+const (
+	passAge    = 36 * time.Hour
+	journalAge = "48h"
+)
 
 // gateRecord is the part of a line of graft's journal done reads. Commit is there only when the gate checked that
 // commit and nothing else: graft leaves it out for a dirty tree and for a HEAD that moved.
@@ -46,35 +47,28 @@ func passedCheck(root string) (string, error) {
 	if err != nil || head == "" {
 		return "", err
 	}
-	own, err := gatePassPath(root)
+	path, err := gatePassPath(root)
 	if err != nil {
 		return "", err
 	}
-	last, err := lastGate(root, head, own)
+	own, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read the gate done has passed: %w", err)
+	}
+	last, err := lastGate(root, head, own, time.Time{})
 	if err != nil {
 		return "", err
 	}
-	cache, err := os.UserCacheDir()
+	journal, err := graftJournal(root)
 	if err != nil {
-		return "", fmt.Errorf("find graft stats: %w", err)
+		return "", err
 	}
-	// The journal is rotated: stats.jsonl is the newest file, then .1, .2 and so on.
-	path := filepath.Join(cache, "graft", "stats.jsonl")
-	for i := range passFiles {
-		name := path
-		if i > 0 {
-			name += "." + strconv.Itoa(i)
-		}
-		gate, err := lastGate(root, head, name)
-		if err != nil {
-			return "", err
-		}
-		if gate.Commit != "" {
-			if gate.Time.After(last.Time) {
-				last = gate
-			}
-			break
-		}
+	gate, err := lastGate(root, head, journal, time.Now().Add(-passAge))
+	if err != nil {
+		return "", err
+	}
+	if gate.Time.After(last.Time) {
+		last = gate
 	}
 	if last.Commit == "" || last.Exit != 0 {
 		return "", nil
@@ -82,18 +76,31 @@ func passedCheck(root string) (string, error) {
 	return fmt.Sprintf("graft gate: зачтён graft %s, %s, %s", cmp.Or(last.Top, "gate"), last.Commit[:min(8, len(last.Commit))], last.Time.Local().Format("2006-01-02 15:04")), nil
 }
 
-// lastGate returns the last gate in one file that checked the code of head, zero when there is none or no file.
-func lastGate(root, head, path string) (gateRecord, error) {
-	var last gateRecord
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return last, nil
+// graftJournal returns the lines graft has recorded lately, oldest first. Where they are kept is graft's own business.
+func graftJournal(root string) ([]byte, error) {
+	cmd := exec.Command("graft", "stats", "--journal", "stats", "--since", journalAge)
+	cmd.Dir = root
+	return commandOutput(cmd, "graft stats")
+}
+
+// commandOutput runs the command and returns its stdout; name and the first line of stderr make the error.
+func commandOutput(cmd *exec.Cmd, name string) ([]byte, error) {
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		return nil, fmt.Errorf("%s: %s", name, firstLine(string(exitErr.Stderr)))
 	}
 	if err != nil {
-		return last, fmt.Errorf("read passed gates: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	return out, nil
+}
+
+// lastGate returns the last gate since the time that checked the code of head, zero when the records hold none.
+func lastGate(root, head string, records []byte, since time.Time) (gateRecord, error) {
+	var last gateRecord
 	gates, failed := map[string]gateRecord{}, map[string]bool{}
-	for line := range bytes.Lines(b) {
+	for line := range bytes.Lines(records) {
 		g := gateRecord{Exit: -1}
 		// A torn or foreign line proves nothing: the gate runs if no other is found.
 		if !bytes.Contains(line, []byte(`"gate"`)) && !bytes.Contains(line, []byte(`"merge"`)) || json.Unmarshal(line, &g) != nil {
@@ -104,7 +111,7 @@ func lastGate(root, head, path string) (gateRecord, error) {
 		if g.Run != "" && g.Exit != 0 && (g.In == "gate" || g.Top == "merge") {
 			failed[g.Run] = true
 		}
-		if g.Task == "gate" && g.Commit != "" && (g.Kind == "task" || g.Kind == "cache-hit") {
+		if g.Task == "gate" && g.Commit != "" && (g.Kind == "task" || g.Kind == "cache-hit") && g.Time.After(since) {
 			gates[g.Commit] = g
 		}
 	}
@@ -180,15 +187,8 @@ func gitOutput(root string, stdin io.Reader, args ...string) (string, error) {
 	}
 	cmd.Env = cleanEnv
 	cmd.Stdin = stdin
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return "", fmt.Errorf("git %s: %s", args[0], firstLine(string(exitErr.Stderr)))
-		}
-		return "", fmt.Errorf("git %s: %w", args[0], err)
-	}
-	return string(out), nil
+	out, err := commandOutput(cmd, "git "+args[0])
+	return string(out), err
 }
 
 // gatePassPath is where done keeps the last commit its own gate passed on in a tree.
