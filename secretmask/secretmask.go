@@ -88,6 +88,7 @@ package secretmask
 import (
 	"github.com/aiseeq/akit/v2/internal/lazyregexp"
 	"github.com/aiseeq/akit/v2/shellcmd"
+	"mvdan.cc/sh/v3/syntax"
 	"regexp"
 	"slices"
 	"sort"
@@ -4045,6 +4046,24 @@ func sudoStdinMatches(text string, segment [2]int, matches *[]contextMatch) {
 	}
 }
 
+// unquoteWord is a word of a shell command as the program gets it; one with an expansion stays as written.
+func unquoteWord(word string) string {
+	if !strings.ContainsAny(word, `'"\`) {
+		return word
+	}
+	value := word
+	err := syntax.NewParser().Words(strings.NewReader(word), func(w *syntax.Word) bool {
+		if text, literal := shellcmd.WordValue(w); literal {
+			value = text
+		}
+		return false
+	})
+	if err != nil { //nolint:silent-error-handling // A word cut in the middle of quotes has no other value than its text.
+		return word
+	}
+	return value
+}
+
 // sudoReadsStdin: the options of sudo, before its command, hold -S or --stdin.
 func sudoReadsStdin(words *shellWords, part string) bool {
 	var args []string
@@ -4053,7 +4072,7 @@ func sudoReadsStdin(words *shellWords, part string) bool {
 		if !ok {
 			break
 		}
-		args = append(args, strings.Trim(part[start:end], `'"`)) // '-S' is -S for sudo
+		args = append(args, unquoteWord(part[start:end])) // '-S' is -S for sudo
 	}
 	options, _ := shellcmd.WrapperOptions("sudo", args)
 	return slices.ContainsFunc(options, func(option shellcmd.WrapperOption) bool {

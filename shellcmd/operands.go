@@ -70,7 +70,7 @@ func WrapperOptions(name string, args []string) (options []WrapperOption, end in
 // that follow, and the options may go on in them.
 func envSplitOptions(options []WrapperOption, args []string, next int) ([]WrapperOption, int) {
 	text := options[len(options)-1]
-	words := strings.Fields(text.Value)
+	words, _ := envSplitWords(text.Value)
 	index := func(i int) int {
 		if i < len(words) {
 			return text.ValueIndex
@@ -133,7 +133,8 @@ type KillArgs struct {
 	Signals []KillSignal
 	// Targets is the index of the first target, the number of arguments when there is none.
 	Targets int
-	// Lists tells that kill only prints signals: -l, -L, --list, --table.
+	// Lists tells that kill only prints: signals for -l, -L, --list and --table, PIDs for -p and --pid, which only /bin/kill
+	// knows and the builtin refuses.
 	Lists bool
 }
 
@@ -176,6 +177,8 @@ func ParseKill(args []string) KillArgs {
 			return kill
 		case arg == "-l" || arg == "-L" || arg == "--list" || arg == "--table" || strings.HasPrefix(arg, "--list="):
 			return KillArgs{Targets: len(args), Lists: true}
+		case !signal && (arg == "-p" || arg == "--pid"): // after a signal the builtin takes it for a target and goes on
+			return KillArgs{Targets: len(args), Lists: true}
 		}
 		if words := killPlainOption(arg); words > 0 {
 			if words == 3 && i+2 < len(args) {
@@ -205,7 +208,7 @@ func ParseKill(args []string) KillArgs {
 // last word of --timeout is a signal to send later.
 func killPlainOption(arg string) int {
 	switch arg {
-	case "--verbose", "-v", "-a", "--all", "-r", "--require-handler", "-p", "--pid":
+	case "--verbose", "-v", "-a", "--all", "-r", "--require-handler":
 		return 1
 	case "-q", "--queue":
 		return 2

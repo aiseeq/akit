@@ -19,6 +19,8 @@ func TestMaskMoreFormsHideTheValue(t *testing.T) {
 		"echo Vvalue123 | sudo --user root -S ls",
 		"echo Vvalue123 | sudo LANG=C --stdin ls",
 		"echo Vvalue123 | sudo '-S' ls",
+		`echo Vvalue123 | sudo -p "'--'" LANG=C -S ls`,
+		`echo Vvalue123 | sudo -p "a \"b c" \-S ls`,
 		"curl --oauth2-bearer Vvalue123 x",
 		"curl -H 'Cookie: sid=Vvalue123' x",
 		"curl -b sid=Vvalue123 x",

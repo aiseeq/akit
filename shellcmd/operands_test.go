@@ -87,7 +87,20 @@ func TestWrapperOptions(t *testing.T) {
 
 func TestWrapperOptionsInTheTextOfEnv(t *testing.T) {
 	t.Parallel()
-	options, end := WrapperOptions("env", []string{"-S", "-u A -C /tmp git", "-C", "/", "status"})
+	for text, dir := range map[string]string{
+		`-C "/tmp" pwd`: "/tmp", `-C "work tree"`: "work tree", `-C 'a\b\'c'`: `a\b'c`, `-C a\_b`: "a", `-C "a\_b"`: "a b",
+		`-C a#b # c`: "a#b", `-C a\c b`: "a", `-C ''`: "", `-C "${HOME}/x"`: "${HOME}/x", `-C a\`: `a\`, "-C\t'a b'c": "a bc",
+	} {
+		options, _ := WrapperOptions("env", []string{"-S", text, "pwd"})
+		if len(options) != 2 || options[1].Name != "-C" || options[1].Value != dir {
+			t.Errorf("env -S %q: %+v, want -C %q", text, options, dir)
+		}
+	}
+	options, end := WrapperOptions("env", []string{"-S", "-i # comment", "-C", "/tmp", "pwd"})
+	if len(options) != 3 || options[2] != (WrapperOption{"-C", "/tmp", 2, 3}) || end != 4 {
+		t.Errorf("after a comment: %+v, %d", options, end)
+	}
+	options, end = WrapperOptions("env", []string{"-S", "-u A -C /tmp git", "-C", "/", "status"})
 	want := []WrapperOption{{"-S", "-u A -C /tmp git", 0, 1}, {"-u", "A", 1, 1}, {"-C", "/tmp", 1, 1}}
 	if !reflect.DeepEqual(options, want) || end != 2 {
 		t.Errorf("WrapperOptions = %+v, %d", options, end)
@@ -129,6 +142,8 @@ func TestParseKill(t *testing.T) {
 		"-s":                     {"", "", ""},
 		"-0 -s":                  {"", "", ""},
 		"-q":                     {"", "", ""},
+		"--pid bash":             {"", "lists", ""},
+		"-0 -p 5":                {"0", "0", "-p 5"},
 		"-":                      {"", "", "-"},
 		"-l 9":                   {"", "lists", ""},
 		"--table":                {"", "lists", ""},
@@ -306,4 +321,17 @@ func TestOperandIndexesStayWithinTheArguments(t *testing.T) {
 		}
 	}
 	try(nil)
+}
+
+func TestCallsOfEnvSplitWithQuotedValues(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{
+		`env -S '-C "a b" rm x'`, `env -S '-C "a b" rm' x`, `env -S 'A="b c" rm' x`, `env -S '-C rm rm' x`,
+		`env -S -i rm x`, `env -S '-C "a b"' rm x`, `env -S '-i # c' -C /tmp A=b rm x`, `env -S '' rm x`, `env '-S-u A' rm x`,
+	} {
+		calls, err := Calls(command)
+		if err != nil || len(calls) != 2 || calls[1].Name != "rm" || !reflect.DeepEqual(calls[1].Args, []string{"x"}) {
+			t.Errorf("Calls(%s) = %+v, %v", command, calls, err)
+		}
+	}
 }

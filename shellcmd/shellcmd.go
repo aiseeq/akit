@@ -12683,25 +12683,32 @@ func envSplitScriptArgs(args []string) []scriptArg {
 	if !ok {
 		return nil
 	}
+	next := arg.index + 1
 	if arg.index < len(args) {
 		text := args[arg.index]
 		if arg.offset > 0 && arg.offset <= len(text) {
 			text = text[arg.offset:]
 		}
-		fields := strings.Fields(text)
-		start := wrapperOptionEnd("env", fields, 0)
-		start = envCommandStart(fields, start)
-		if start > 0 && start < len(fields) {
-			if offset := strings.Index(text, fields[start]); offset >= 0 {
-				arg.offset += offset
-			}
+		fields, starts := envSplitWords(text)
+		start := envSplitStart(fields, args[next:])
+		if start < len(fields) {
+			arg.offset += starts[start]
+		} else if next += start - len(fields); next < len(args) { // the text holds options only
+			arg = scriptArg{index: next}
+			next++
 		}
 	}
 	words := []scriptArg{arg}
-	for i := arg.index + 1; i < len(args); i++ {
+	for i := next; i < len(args); i++ {
 		words = append(words, scriptArg{index: i})
 	}
 	return words
+}
+
+// envSplitStart is the number of the word that is the command, when the words of env -S stand before rest.
+func envSplitStart(fields, rest []string) int {
+	words := slices.Concat(fields, rest)
+	return envCommandStart(words, wrapperOptionEnd("env", words, 0))
 }
 
 func envSplitArg(args []string) (scriptArg, bool) {
@@ -12736,6 +12743,59 @@ func envSplitArg(args []string) (scriptArg, bool) {
 	return scriptArg{}, false
 }
 
+// envSplitWords splits the text of env -S as GNU env does and tells where each word starts in it. ${NAME}, whose value is
+// not known, stays as written, as does what env refuses.
+func envSplitWords(text string) (words []string, starts []int) {
+	var word []byte
+	quote, open := byte(0), false // open: inside a word, which may be empty, as ''
+	end := func() {
+		if open {
+			words = append(words, string(word))
+		}
+		word, open = nil, false
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote == 0 {
+			if strings.IndexByte(" \t\n\v\f\r", c) >= 0 || strings.HasPrefix(text[i:], `\_`) {
+				if c == '\\' {
+					i++
+				}
+				end()
+				continue
+			}
+			if c == '#' && !open || strings.HasPrefix(text[i:], `\c`) {
+				break
+			}
+		}
+		if !open {
+			open = true
+			starts = append(starts, i)
+		}
+		switch {
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote != 0 && c == quote:
+			quote = 0
+		case c == '\\' && i+1 < len(text) && (quote != '\'' || text[i+1] == '\'' || text[i+1] == '\\'):
+			i++
+			word = append(word, envEscape(text[i])...)
+		default:
+			word = append(word, c)
+		}
+	}
+	end()
+	return words, starts
+}
+
+// envEscape is what a backslash and c mean in the text of env -S, where a space is \_ between double quotes.
+func envEscape(c byte) string {
+	if at := strings.IndexByte(`fnrtv_"#$'\`, c); at >= 0 {
+		return "\f\n\r\t\v \"#$'\\"[at : at+1]
+	}
+	return `\` + string(c)
+}
+
 func envSplitCommand(args []string) ([]string, bool) {
 	arg, ok := envSplitArg(args)
 	if !ok || arg.index >= len(args) {
@@ -12745,18 +12805,13 @@ func envSplitCommand(args []string) ([]string, bool) {
 	if arg.offset > 0 && arg.offset <= len(text) {
 		text = text[arg.offset:]
 	}
-	words := strings.Fields(text)
-	if len(words) == 0 {
-		return nil, false
-	}
-	start := wrapperOptionEnd("env", words, 0)
-	start = envCommandStart(words, start)
+	words, _ := envSplitWords(text)
+	words = append(words, args[arg.index+1:]...)
+	start := envSplitStart(words, nil)
 	if start >= len(words) {
 		return nil, false
 	}
-	target := append([]string(nil), words[start:]...)
-	target = append(target, args[arg.index+1:]...)
-	return target, len(target) > 0
+	return words[start:], true
 }
 
 func envShortSplitArg(arg string, index int, args []string) (scriptArg, bool) {
