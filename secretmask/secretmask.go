@@ -4053,7 +4053,7 @@ func sudoReadsStdin(words *shellWords, part string) bool {
 		if !ok {
 			break
 		}
-		args = append(args, part[start:end])
+		args = append(args, strings.Trim(part[start:end], `'"`)) // '-S' is -S for sudo
 	}
 	options, _ := shellcmd.WrapperOptions("sudo", args)
 	return slices.ContainsFunc(options, func(option shellcmd.WrapperOption) bool {

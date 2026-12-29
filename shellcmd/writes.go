@@ -30,10 +30,11 @@ func (c Call) Writes() []FileWrite {
 // the operator, n the descriptor before it, empty by default, as in Redir. The
 // word of >& is a file only for standard output and when it is no descriptor
 // (1, 1-) and no -; literal is false for a word with an expansion, whose value
-// may be a file. <> opens a file for both and is not reported.
+// may be a file. Quotes, which make a file of "2-", are not seen in target.
+// <> opens a file for both and is not reported.
 func RedirWrites(op, n, target string, literal bool) bool {
 	if op == ">&" {
-		return (n == "" || n == "1") && (!literal || !descriptorWord(target))
+		return (n == "" || strings.TrimLeft(n, "0") == "1") && (!literal || !descriptorWord(target))
 	}
 	return strings.HasPrefix(op, ">") || strings.HasPrefix(op, "&>")
 }

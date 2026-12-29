@@ -67,6 +67,10 @@ func TestWrapperOptions(t *testing.T) {
 		{"env A=1 -C /tmp", nil, "A=1 -C /tmp"},
 		{"env -S git -C /tmp status", []WrapperOption{{"-S", "git", 0, 1}}, "-C /tmp status"},
 		{"env", nil, ""},
+		{"env -S", []WrapperOption{{"-S", "", 0, -1}}, ""},
+		{"env -S -i -C/tmp pwd", []WrapperOption{{"-S", "-i", 0, 1}, {"-i", "", 1, -1}, {"-C", "/tmp", 2, 2}}, "pwd"},
+		{"env -C /tmp -S -C / pwd", []WrapperOption{{"-C", "/tmp", 0, 1}, {"-S", "-C", 2, 3}, {"-C", "/", 3, 4}}, "pwd"},
+		{"sudo -u -- X=1 kill", []WrapperOption{{"-u", "--", 0, 1}}, "X=1 kill"},
 		{"xargs -r -i{} -n 1 tool", []WrapperOption{{"-r", "", 0, -1}, {"-i", "", 1, -1}, {"-n", "1", 2, 3}}, "tool"},
 		{"unbuffer -ignore INT tool", []WrapperOption{{"-ignore", "INT", 0, 1}}, "tool"},
 	} {
@@ -81,38 +85,73 @@ func TestWrapperOptions(t *testing.T) {
 	}
 }
 
+func TestWrapperOptionsInTheTextOfEnv(t *testing.T) {
+	t.Parallel()
+	options, end := WrapperOptions("env", []string{"-S", "-u A -C /tmp git", "-C", "/", "status"})
+	want := []WrapperOption{{"-S", "-u A -C /tmp git", 0, 1}, {"-u", "A", 1, 1}, {"-C", "/tmp", 1, 1}}
+	if !reflect.DeepEqual(options, want) || end != 2 {
+		t.Errorf("WrapperOptions = %+v, %d", options, end)
+	}
+}
+
 func TestParseKill(t *testing.T) {
 	t.Parallel()
-	for command, want := range map[string]KillArgs{
-		"123":                    {"", -1, 0, false},
-		"-s0 0":                  {"0", 0, 1, false},
-		"-n9 5":                  {"9", 0, 1, false},
-		"-s 0 -9 -1":             {"0", 1, 2, false},
-		"-0 -s 9 -- -1":          {"9", 2, 4, false},
-		"-9 -1":                  {"9", 0, 1, false},
-		"-- -1":                  {"", -1, 1, false},
-		"-KILL %1":               {"KILL", 0, 1, false},
-		"-stop 5":                {"stop", 0, 1, false},
-		"-sigterm 5":             {"sigterm", 0, 1, false},
-		"-sTERM 5":               {"TERM", 0, 1, false},
-		"-s$S 5":                 {"$S", 0, 1, false},
-		"-$S 5":                  {"$S", 0, 1, false},
-		"--signal=TERM 5":        {"TERM", 0, 1, false},
-		"--signal KILL --all 5":  {"KILL", 1, 3, false},
-		"--timeout 10 KILL -9 5": {"9", 3, 4, false},
-		"-q 1 5":                 {"", -1, 2, false},
-		"-9 $PID":                {"9", 0, 1, false},
-		"-9":                     {"9", 0, 1, false},
-		"-s":                     {"", -1, 1, false},
-		"-q":                     {"", -1, 1, false},
-		"-":                      {"", -1, 0, false},
-		"-l 9":                   {"", -1, 2, true},
-		"--table":                {"", -1, 1, true},
-		"":                       {"", -1, 0, false},
+	for command, want := range map[string]struct {
+		signal, all, targets string
+	}{
+		"123":                    {"", "", "123"},
+		"-s0 0":                  {"0", "0", "0"},
+		"-n9 5":                  {"9", "9", "5"},
+		"-s 0 -9 -1":             {"0", "0", "-9 -1"},
+		"-0 -s 9 -- -1":          {"9", "0 9", "-1"},
+		"-s $S -s 0 5":           {"0", "$S 0", "5"},
+		"-9 -1":                  {"9", "9", "-1"},
+		"-- -1":                  {"", "", "-1"},
+		"-KILL %1":               {"KILL", "KILL", "%1"},
+		"-stop 5":                {"stop", "stop", "5"},
+		"-sigterm 5":             {"sigterm", "sigterm", "5"},
+		"-sTERM 5":               {"TERM", "TERM", "5"},
+		"-s$S 5":                 {"$S", "$S", "5"},
+		"-$S 5":                  {"$S", "$S", "5"},
+		"--signal=TERM 5":        {"TERM", "TERM", "5"},
+		"--signal KILL --all 5":  {"KILL", "KILL", "5"},
+		"--timeout 10 KILL 5":    {"", "KILL+", "5"},
+		"--timeout 9 KILL -s0 5": {"0", "KILL+ 0", "5"},
+		"-0 --timeout 9 KILL 5":  {"0", "0 KILL+", "5"},
+		"--timeout 9 KILL -9 5":  {"", "KILL+", "-9 5"},
+		"--timeout 9":            {"", "", ""},
+		"-r -TERM 5":             {"TERM", "TERM", "5"},
+		"-q 1 5":                 {"", "", "5"},
+		"-q 5 -1":                {"", "", "-1"},
+		"-q 5 -TERM 7":           {"TERM", "TERM", "7"},
+		"-9 $PID":                {"9", "9", "$PID"},
+		"-9":                     {"9", "9", ""},
+		"-s":                     {"", "", ""},
+		"-0 -s":                  {"", "", ""},
+		"-q":                     {"", "", ""},
+		"-":                      {"", "", "-"},
+		"-l 9":                   {"", "lists", ""},
+		"--table":                {"", "lists", ""},
+		"":                       {"", "", ""},
 	} {
 		args := strings.Fields(command)
-		if got := ParseKill(args); got != want {
-			t.Errorf("ParseKill(%q) = %+v, want %+v", command, got, want)
+		got := ParseKill(args)
+		var all []string
+		for _, signal := range got.Signals {
+			if !strings.HasSuffix(args[signal.Index], signal.Value) {
+				t.Errorf("ParseKill(%q): %q is not in the word %q", command, signal.Value, args[signal.Index])
+			}
+			if signal.Later {
+				signal.Value += "+"
+			}
+			all = append(all, signal.Value)
+		}
+		if got.Lists {
+			all = append(all, "lists")
+		}
+		targets := strings.Join(args[min(got.Targets, len(args)):], " ")
+		if got.Signal() != want.signal || strings.Join(all, " ") != want.all || targets != want.targets || got.Targets > len(args) {
+			t.Errorf("ParseKill(%q) = %+v, signal %q, want %+v", command, got, got.Signal(), want)
 		}
 	}
 }
@@ -137,6 +176,10 @@ func TestPgrepPattern(t *testing.T) {
 		{"pkill -9 -f worker", "worker", true, false},
 		{"pkill -ALRM worker", "worker", false, false},
 		{"pkill -f worker -INT", "worker", true, false},
+		{"pkill -$S -f worker", "worker", true, false},
+		{"pkill -fAu$USER worker", "worker", true, true},
+		{"pkill -f -- -abc$", "-abc$", true, false},
+		{"pkill -f -- -$name", "-$name", true, false},
 		{"pkill --signal KILL -A worker", "worker", false, true},
 	} {
 		words := strings.Fields(tc.command)
@@ -166,6 +209,8 @@ func TestRedirWrites(t *testing.T) {
 		{">&", "", "", true, false},
 		{">&", "", "2", true, false},
 		{">&", "", "2-", true, false},
+		{">&", "01", "out", true, true},
+		{">&", "0", "out", true, false},
 		{">&", "", "-", true, false},
 		{"<", "", "in", true, false},
 		{"<>", "", "both", true, false},
@@ -220,4 +265,45 @@ func TestQuote(t *testing.T) {
 			t.Errorf("sh reads %s as %q, %v", got, out, err)
 		}
 	}
+}
+
+// The indexes stay within the arguments whatever the words are.
+func TestOperandIndexesStayWithinTheArguments(t *testing.T) {
+	t.Parallel()
+	words := []string{"", "-", "--", "-s", "-S", "-S -C", "-C", "-C/tmp", "--timeout", "-9", "-$S", "$x", "X=1", "--chdir=", "-p", "--f", "tool"}
+	check := func(what string, args []string, low int, indexes ...int) {
+		for _, index := range indexes {
+			if index < low || index > len(args) {
+				t.Errorf("%s(%q): index %d", what, args, index)
+			}
+		}
+	}
+	var try func(args []string)
+	try = func(args []string) {
+		index, _ := SourceFile(args)
+		check("SourceFile", args, 0, index)
+		for _, name := range []string{"env", "sudo", "xargs", "parallel", "nice", "exec"} {
+			options, end := WrapperOptions(name, args)
+			check("WrapperOptions "+name, args, 0, end)
+			for _, option := range options {
+				check("WrapperOptions "+name, args, 0, option.Index)
+				check("WrapperOptions "+name, args, -1, option.ValueIndex)
+			}
+		}
+		kill := ParseKill(args)
+		check("ParseKill", args, 0, kill.Targets)
+		for _, signal := range kill.Signals {
+			check("ParseKill", args, 0, signal.Index)
+		}
+		for _, name := range []string{"pgrep", "pkill"} {
+			index, _, _ := PgrepPattern(name, args)
+			check("PgrepPattern", args, 0, index)
+		}
+		if len(args) < 3 {
+			for _, word := range words {
+				try(append(args[:len(args):len(args)], word))
+			}
+		}
+	}
+	try(nil)
 }

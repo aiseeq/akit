@@ -3,6 +3,7 @@ package shellcmd
 import (
 	"slices"
 	"strings"
+	"sync"
 )
 
 // SourceFile returns the index in args, the arguments of source and of ., of
@@ -40,11 +41,12 @@ type WrapperOption struct {
 
 // WrapperOptions reads the options of the wrapper name, one that Unwrap knows,
 // from its arguments; end is the index of the first word after them and after
-// --. An option may come more than once: for env -C and sudo -D the last one
-// counts. An unknown option is taken for a flag. The options of env end after
-// -S, whose text goes before the words that follow. An option of xargs and
-// parallel whose value may be left out, as -i, comes without the value and
-// without the letters after it.
+// --, for sudo the one Unwrap gives. An option may come more than once: for env
+// -C and sudo -D the last one counts. An unknown option is taken for a flag.
+// The options in the text of env -S are given too, with the index of the word
+// that holds the text; when the command is in the text, end is the word after
+// it. An option of xargs and parallel whose value may be left out, as -i, comes
+// without the value and without the letters after it.
 func WrapperOptions(name string, args []string) (options []WrapperOption, end int) {
 	initShellTables()
 	for end < len(args) && wrapperOptionWord(name, args[end]) {
@@ -54,11 +56,36 @@ func WrapperOptions(name string, args []string) (options []WrapperOption, end in
 		}
 		end = optionNext(name, args, i)
 		options = appendWrapperOptions(options, name, args, i, end)
-		if last := options[len(options)-1].Name; name == "env" && (last == "-S" || last == "--split-string") {
+		if name == "sudo" && sudoValueEnds(args, end) {
 			break
+		}
+		if last := options[len(options)-1]; name == "env" && (last.Name == "-S" || last.Name == "--split-string") && last.ValueIndex >= 0 {
+			return envSplitOptions(options, args, end)
 		}
 	}
 	return options, end
+}
+
+// envSplitOptions goes on after env -S, the last of options, whose words end before next: its text goes before the words
+// that follow, and the options may go on in them.
+func envSplitOptions(options []WrapperOption, args []string, next int) ([]WrapperOption, int) {
+	text := options[len(options)-1]
+	words := strings.Fields(text.Value)
+	index := func(i int) int {
+		if i < len(words) {
+			return text.ValueIndex
+		}
+		return next + i - len(words)
+	}
+	more, end := WrapperOptions("env", slices.Concat(words, args[next:]))
+	for _, option := range more {
+		option.Index = index(option.Index)
+		if option.ValueIndex >= 0 {
+			option.ValueIndex = index(option.ValueIndex)
+		}
+		options = append(options, option)
+	}
+	return options, next + max(0, end-len(words))
 }
 
 // appendWrapperOptions adds the options of the word args[i]; next is the index of the word after them and their value.
@@ -102,24 +129,45 @@ func appendWrapperOptions(options []WrapperOption, name string, args []string, i
 
 // KillArgs is what the arguments of kill ask for.
 type KillArgs struct {
-	// Signal is the signal as written, without the dash or the option: 9, KILL,
-	// SIGKILL, $S. It is empty when none is given, and kill sends TERM.
-	Signal string
-	// SignalIndex is the word that holds Signal, -1 when none is given.
-	SignalIndex int
+	// Signals are the signals given, in order; Signal tells which one is sent.
+	Signals []KillSignal
 	// Targets is the index of the first target, the number of arguments when there is none.
 	Targets int
 	// Lists tells that kill only prints signals: -l, -L, --list, --table.
 	Lists bool
 }
 
+// KillSignal is a signal in the arguments of kill.
+type KillSignal struct {
+	// Value is the signal as written, without the dash or the option: 9, KILL, SIGKILL, $S.
+	Value string
+	// Index is the word that holds it.
+	Index int
+	// Later marks a signal of --timeout, sent after the first one when the process is still there.
+	Later bool
+}
+
+// Signal is the signal kill sends first: the last one that is not Later, empty for none, when kill sends TERM. A caller
+// that lets a harmless signal through looks at all Signals: one may be sent later, and an expansion in one without
+// quotes may bring targets.
+func (k *KillArgs) Signal() string {
+	for _, signal := range slices.Backward(k.Signals) {
+		if !signal.Later {
+			return signal.Value
+		}
+	}
+	return ""
+}
+
 // ParseKill reads the arguments of kill as the builtin of bash does: -s, -n and
 // --signal may be repeated and the last one counts, -9 is a signal only when
 // none is given before it and a process group after that, -- ends the options.
 // It also knows what only other versions of kill accept: a value attached to
-// -s and -n, --signal=9, and --verbose, --all, --queue and --timeout.
+// -s and -n, --signal=9, and --verbose, --all, --require-handler, --pid,
+// --queue and --timeout.
 func ParseKill(args []string) KillArgs {
-	kill := KillArgs{SignalIndex: -1, Targets: len(args)}
+	kill := KillArgs{Targets: len(args)}
+	signal, value := false, false // a signal and another option with a value were given
 	for i := 0; i < len(args); {
 		arg := args[i]
 		switch {
@@ -127,30 +175,37 @@ func ParseKill(args []string) KillArgs {
 			kill.Targets = i + 1
 			return kill
 		case arg == "-l" || arg == "-L" || arg == "--list" || arg == "--table" || strings.HasPrefix(arg, "--list="):
-			return KillArgs{SignalIndex: -1, Targets: len(args), Lists: true}
+			return KillArgs{Targets: len(args), Lists: true}
 		}
 		if words := killPlainOption(arg); words > 0 {
+			if words == 3 && i+2 < len(args) {
+				kill.Signals = append(kill.Signals, KillSignal{Value: args[i+2], Index: i + 2, Later: true})
+			}
+			value = value || words > 1
 			i += words
 			continue
 		}
-		value, at, next, option := killSignalOption(args, i)
-		if !option || arg == "-" || at == i && kill.SignalIndex >= 0 && value == arg[1:] {
+		text, at, next, option := killSignalOption(args, i)
+		bare := at == i && text == arg[min(1, len(arg)):] // -9 or -KILL
+		if !option || arg == "-" || bare && (signal || value && integerWord(text)) {
 			kill.Targets = i
 			return kill
 		}
-		if at == len(args) {
-			return KillArgs{SignalIndex: -1, Targets: len(args)}
+		if at == len(args) { // an option without its value: kill does nothing
+			return KillArgs{Targets: len(args)}
 		}
-		kill.Signal, kill.SignalIndex = value, at
+		kill.Signals = append(kill.Signals, KillSignal{Value: text, Index: at})
+		signal = true
 		i = next
 	}
 	return kill
 }
 
-// killPlainOption is the number of words of an option of kill that sets no signal, 0 for another word.
+// killPlainOption is the number of words of an option of kill that is not the signal to send, 0 for another word. The
+// last word of --timeout is a signal to send later.
 func killPlainOption(arg string) int {
 	switch arg {
-	case "--verbose", "-v", "-a", "--all":
+	case "--verbose", "-v", "-a", "--all", "-r", "--require-handler", "-p", "--pid":
 		return 1
 	case "-q", "--queue":
 		return 2
@@ -183,16 +238,18 @@ func killSignalOption(args []string, i int) (value string, at, next int, ok bool
 	return arg[1:], i, i + 1, true
 }
 
-// pgrepLongOptions are the long options of pgrep, pkill and pidwait; true for one with a value.
-var pgrepLongOptions = map[string]bool{
-	"--signal": true, "--ignore-ancestors": false, "--require-handler": false, "--count": false, "--cgroup": true,
-	"--delimiter": true, "--list-name": false, "--list-full": false, "--full": false, "--pgroup": true, "--group": true,
-	"--ignore-case": false, "--newest": false, "--oldest": false, "--older": true, "--pid": true, "--parent": true,
-	"--session": true, "--terminal": true, "--euid": true, "--uid": true, "--inverse": false, "--lightweight": false,
-	"--exact": false, "--pidfile": true, "--logpidfile": false, "--echo": false, "--ns": true, "--nslist": true,
-	"--queue": true, "--quiet": false, "--runstates": true, "--env": true, "--shell-quote": false, "--mrelease": false,
-	"--help": false, "--version": false,
-}
+// pgrepValues and pgrepFlags are the long options of pgrep, pkill and pidwait with a value and without one.
+var (
+	pgrepValues = sync.OnceValue(func() map[string]bool {
+		return set("--signal", "--cgroup", "--delimiter", "--pgroup", "--group", "--older", "--pid", "--parent", "--session",
+			"--terminal", "--euid", "--uid", "--pidfile", "--ns", "--nslist", "--queue", "--runstates", "--env")
+	})
+	pgrepFlags = sync.OnceValue(func() map[string]bool {
+		return set("--ignore-ancestors", "--require-handler", "--count", "--list-name", "--list-full", "--full", "--ignore-case",
+			"--newest", "--oldest", "--inverse", "--lightweight", "--exact", "--logpidfile", "--echo", "--quiet", "--shell-quote",
+			"--mrelease", "--help", "--version")
+	})
+)
 
 // pgrepValueLetters are the short options of pgrep, pkill and pidwait with a value.
 const pgrepValueLetters = "dFgGOPpqrstuU"
@@ -205,8 +262,7 @@ func PgrepPattern(name string, args []string) (index int, full, ignoreAncestors 
 	index = len(args)
 	signal := -1
 	if name == "pkill" {
-		// pkill takes the first word such as -9 or -INT out before it reads the options.
-		signal = slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "-") && signalName(arg[1:]) })
+		signal = pkillSignal(args)
 	}
 	ended, value := false, false
 	for i, arg := range args {
@@ -227,12 +283,26 @@ func PgrepPattern(name string, args []string) (index int, full, ignoreAncestors 
 	return index, full, ignoreAncestors
 }
 
+// pkillSignal is the word such as -9 or -INT, wherever it stands, that pkill takes out before it reads the options, -1
+// without one. Of the words with an expansion it is one like -$S, before --.
+func pkillSignal(args []string) int {
+	ended := false
+	for i, arg := range args {
+		ended = ended || arg == "--"
+		name, dash := strings.CutPrefix(arg, "-")
+		if dash && signalName(name) && (!strings.ContainsAny(name, "$`") || !ended && name[0] == '$') {
+			return i
+		}
+	}
+	return -1
+}
+
 // pgrepOption reads one word of options; value tells that the next word is a value.
 func pgrepOption(arg string) (full, ignoreAncestors, value bool) {
 	if strings.HasPrefix(arg, "--") {
 		key, _, attached := strings.Cut(arg, "=")
-		option := pgrepLongOption(key)
-		return option == "--full", option == "--ignore-ancestors", pgrepLongOptions[option] && !attached
+		option, _ := optionByPrefix(key, pgrepValues(), pgrepFlags(), nil)
+		return option == "--full", option == "--ignore-ancestors", pgrepValues()[option] && !attached
 	}
 	for j := 1; j < len(arg); j++ {
 		if strings.IndexByte(pgrepValueLetters, arg[j]) >= 0 {
@@ -242,21 +312,4 @@ func pgrepOption(arg string) (full, ignoreAncestors, value bool) {
 		ignoreAncestors = ignoreAncestors || arg[j] == 'A'
 	}
 	return full, ignoreAncestors, false
-}
-
-// pgrepLongOption is the option key names in full or by the only prefix, else key itself.
-func pgrepLongOption(key string) string {
-	if _, ok := pgrepLongOptions[key]; ok {
-		return key
-	}
-	found := key
-	for option := range pgrepLongOptions {
-		if strings.HasPrefix(option, key) {
-			if found != key {
-				return key
-			}
-			found = option
-		}
-	}
-	return found
 }

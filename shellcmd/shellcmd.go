@@ -9346,11 +9346,16 @@ func emitSudoCompatRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 func sudoValueDashDash(args []string) (int, bool) {
 	for i := 0; i < len(args) && args[i] != "--" && wrapperOptionWord("sudo", args[i]); {
 		i = optionNext("sudo", args, i)
-		if args[i-1] == "--" && i < len(args) && sudoEnvWord("sudo", args[i]) {
+		if sudoValueEnds(args, i) {
 			return i, true
 		}
 	}
 	return 0, false
+}
+
+// sudoValueEnds: the word next, which stands after an option and its value, ends the options for 1.9 as sudoValueDashDash tells.
+func sudoValueEnds(args []string, next int) bool {
+	return args[next-1] == "--" && next < len(args) && sudoEnvWord("sudo", args[next])
 }
 
 // sudoProgram is the number of the word sudo runs if it takes for the environment the words env tells.
@@ -10090,7 +10095,11 @@ func wrapperLongOptionAmbiguous(name, key string) bool {
 // longOptionByPrefix returns the option of the wrapper that key names, in full or by a prefix, or key itself.
 // Two spellings of one option (--workdir and --work-dir of parallel) make no prefix ambiguous.
 func longOptionByPrefix(name, key string) (option string, ambiguous bool) {
-	values, flags, optional := valueOptionSet[name], flagOptionSet[name], optionalValueOptionSet[name]
+	return optionByPrefix(key, valueOptionSet[name], flagOptionSet[name], optionalValueOptionSet[name])
+}
+
+// optionByPrefix is longOptionByPrefix for a program with these options.
+func optionByPrefix(key string, values, flags, optional map[string]bool) (option string, ambiguous bool) {
 	if key == "--" || !strings.HasPrefix(key, "--") || values[key] || flags[key] {
 		return key, false
 	}
