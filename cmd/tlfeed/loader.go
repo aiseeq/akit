@@ -112,7 +112,6 @@ func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st 
 	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]string{}, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
-	l.dirs.unread = l.unread
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
 	return l
 }
@@ -444,8 +443,8 @@ func (l *loader) listAll() ([]string, error) {
 }
 
 func (l *loader) noteUnreadFolders(unread map[string]error) {
-	for path, err := range unread {
-		l.unread[path] = err.Error()
+	for folder, err := range unread {
+		l.dirs.failed(folder, err)
 	}
 }
 
@@ -517,11 +516,7 @@ func (l *loader) visit(path string) error {
 		delete(l.unread, path)
 		return nil
 	}
-	why := l.readErr
-	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) && pathErr.Path == path {
-		why = pathErr.Err // the path is told already
-	}
-	l.unread[path] = why.Error()
+	l.unread[path] = reason(path, l.readErr)
 	return nil
 }
 
@@ -531,6 +526,7 @@ func (l *loader) visitPath(path string) error {
 	l.firstStat += time.Since(started)
 	if err != nil {
 		l.fileErr(path, err)
+		l.dirs.failed(path, err)
 		l.vanished(path)
 		return nil
 	}

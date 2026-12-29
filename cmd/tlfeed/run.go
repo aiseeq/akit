@@ -237,6 +237,7 @@ func (l *loader) pass(full bool) error {
 	// The boundary of freshness: what was written before it is in the kernel queue when drain reads that.
 	now := l.now()
 	want := map[string]bool{}
+	full = l.dirs.recovered(now) || full
 	events, lost := l.dirs.w.drain()
 	for _, e := range events {
 		for _, p := range l.dirs.event(e, now) {
@@ -308,7 +309,22 @@ func (l *loader) completePass(start time.Time) {
 		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
 	})
 	lag, _, _ := l.lag()
-	l.st.completedPass(start, lag, l.unread)
+	l.st.completedPass(start, lag, l.unreadPaths())
+}
+
+// unreadPaths is the folders and the files that do not read; a folder stands for all below it.
+func (l *loader) unreadPaths() map[string]string {
+	out := maps.Clone(l.dirs.unread)
+	for path, why := range l.unread {
+		below := false
+		for dir := range l.dirs.unread {
+			below = below || strings.HasPrefix(path, dir+string(filepath.Separator))
+		}
+		if !below {
+			out[path] = why
+		}
+	}
+	return out
 }
 
 // held adds the files with a parser to want and returns the folders where their growth and their subagents show.

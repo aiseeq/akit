@@ -34,8 +34,8 @@ type dirs struct {
 	blobs                  []string // blobPatterns: files stored whole
 	w                      watcher
 	logf                   func(string, ...any)
-	unread                 map[string]string
 	now                    func() time.Time
+	unread                 map[string]string // folders that cannot be listed and entered, with the reason
 }
 
 // recentTask — a worker task whose transcript changed within it has its session folders watched; the folders of
@@ -218,7 +218,7 @@ func (d *dirs) addFileDir(path string, mt time.Time) {
 			continue
 		}
 		if err != nil {
-			d.failed(err)
+			d.failed(dir, err)
 			d.set(dir, time.Time{})
 		} else {
 			d.set(dir, st.ModTime())
@@ -245,11 +245,60 @@ func (d *dirs) watched(dir, _ string) bool {
 
 func (d *dirs) isRoot(dir string) bool { return slices.Contains(d.roots, dir) }
 
-// failed logs a folder that cannot be read; one that is gone is not an error: transcripts come and go.
-func (d *dirs) failed(err error) {
-	if !errors.Is(err, fs.ErrNotExist) {
+// failed notes a folder that cannot be read; one that is gone is not an error: transcripts come and go. A path that
+// cannot be looked at because of a folder above it is not at fault, that folder is.
+func (d *dirs) failed(dir string, err error) {
+	if transcript.Absent(err) {
+		return
+	}
+	for up := filepath.Dir(dir); up != dir; up = filepath.Dir(dir) {
+		if _, upErr := transcript.ReadFolder(up); upErr == nil {
+			break
+		} else if transcript.Absent(upErr) {
+			return
+		} else {
+			dir, err = up, upErr
+		}
+	}
+	if d.unread[dir] == "" {
 		d.logf("%v", err)
 	}
+	d.unread[dir] = reason(dir, err)
+}
+
+// recovered tells whether a folder that could not be read reads now: what is in it, however deep, is found by a full
+// list, and the folder itself is listed and watched anew.
+func (d *dirs) recovered(now time.Time) bool {
+	again := false
+	for _, dir := range slices.Sorted(maps.Keys(d.unread)) {
+		_, err := transcript.ReadFolder(dir)
+		switch {
+		case transcript.Absent(err):
+			delete(d.unread, dir)
+			d.forget(dir)
+			continue
+		case err != nil:
+			d.unread[dir] = reason(dir, err)
+			continue
+		}
+		delete(d.unread, dir)
+		again = true
+		d.set(dir, time.Time{})
+		d.recent[dir] = now
+		if d.on[dir] { // the watch may have been refused
+			delete(d.on, dir)
+			d.watch(dir)
+		}
+	}
+	return again
+}
+
+// reason is err without the path when it names that one.
+func reason(path string, err error) string {
+	if pathErr := (*fs.PathError)(nil); errors.As(err, &pathErr) && pathErr.Path == path {
+		err = pathErr.Err
+	}
+	return err.Error()
 }
 
 // glob lists the entries of a pattern below the Claude tree; an error (a home with pattern characters) is logged,
@@ -272,7 +321,7 @@ func (d *dirs) watchClaude() {
 			}
 			st, err := os.Stat(p)
 			if err != nil {
-				d.failed(err)
+				d.failed(p, err)
 				continue
 			}
 			if st.IsDir() {
@@ -298,9 +347,9 @@ func (d *dirs) learn(now time.Time) {
 		if old(d.known[dir]) {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
+		entries, err := transcript.ReadFolder(dir)
 		if err != nil {
-			d.failed(err)
+			d.failed(dir, err)
 		}
 		for _, e := range entries {
 			p := filepath.Join(dir, e.Name())
@@ -322,10 +371,9 @@ func (d *dirs) learn(now time.Time) {
 func (d *dirs) poll(dir string, now time.Time) []string {
 	st, err := os.Stat(dir)
 	if err != nil {
-		d.failed(err)
+		d.failed(dir, err)
 		delete(d.recent, dir)
 		if errors.Is(err, fs.ErrNotExist) {
-			delete(d.unread, dir)
 			d.forget(dir)
 		}
 		return nil
@@ -335,34 +383,26 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 		return nil
 	}
 	was, ok := d.known[dir]
+	d.set(dir, st.ModTime())
 	if d.isRoot(dir) {
 		d.watch(dir) // a root that was gone is back
 	}
-	if ok && was.Equal(st.ModTime()) && d.unread[dir] == "" {
+	if ok && was.Equal(st.ModTime()) {
 		return nil
 	}
 	if now.Sub(st.ModTime()) < time.Hour {
 		d.recent[dir] = st.ModTime()
 	}
-	out := d.scan(dir, now)
-	if d.unread[dir] == "" {
-		d.set(dir, st.ModTime())
-	}
-	return out
+	return d.scan(dir, now)
 }
 
 // scan lists a folder: its transcripts, and those in its subfolders on the way to transcripts that were not known.
 func (d *dirs) scan(dir string, now time.Time) []string {
-	entries, err := os.ReadDir(dir)
+	entries, err := transcript.ReadFolder(dir)
 	if err != nil {
-		d.failed(err)
-		if !errors.Is(err, fs.ErrNotExist) {
-			d.unread[dir] = err.Error()
-			d.set(dir, time.Time{})
-		}
+		d.failed(dir, err)
 		return nil
 	}
-	delete(d.unread, dir)
 	var out []string
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
@@ -384,16 +424,13 @@ func (d *dirs) scan(dir string, now time.Time) []string {
 func (d *dirs) appeared(dir string, now time.Time) []string {
 	st, err := os.Stat(dir)
 	if err != nil {
-		d.failed(err)
+		d.failed(dir, err)
 		return nil
 	}
+	d.set(dir, st.ModTime())
 	d.recent[dir] = st.ModTime()
-	out := d.scan(dir, now)
-	if d.unread[dir] == "" {
-		d.set(dir, st.ModTime())
-		d.watch(dir)
-	}
-	return out
+	d.watch(dir)
+	return d.scan(dir, now)
 }
 
 // event turns one inotify event into transcripts to look at.
@@ -428,7 +465,6 @@ func (d *dirs) hot(now time.Time, idle time.Duration, extra []string) []string {
 		}
 		out = append(out, dir)
 	}
-	out = append(out, slices.Sorted(maps.Keys(d.unread))...) // files among them are passed over
 	out = append(out, extra...)
 	if !d.w.active() {
 		out = append(out, d.glob("*")...)

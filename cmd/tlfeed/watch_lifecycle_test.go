@@ -27,7 +27,7 @@ func TestDirectoryWatchRemovedAndRecreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &lifecycleWatcher{dirs: map[string]bool{}}
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{},
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{},
 		polled: []string{dir, nested}, w: w,
 		pats: [][]string{strings.Split(filepath.Join(root, "*", "codex", "sessions", "*.jsonl"), string(filepath.Separator))}}
 	for _, p := range []string{root, dir, nested} {
@@ -72,7 +72,7 @@ func TestPollMissingDirectoryForgetsTree(t *testing.T) {
 	dir := filepath.Join(base, "missing")
 	nested := filepath.Join(dir, "nested")
 	w := &lifecycleWatcher{dirs: map[string]bool{}}
-	d := &dirs{known: map[string]time.Time{dir: {}, nested: {}}, recent: map[string]time.Time{dir: time.Now(), nested: time.Now()},
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{dir: {}, nested: {}}, recent: map[string]time.Time{dir: time.Now(), nested: time.Now()},
 		on: map[string]bool{dir: true, nested: true}, order: []string{dir, nested}, polled: []string{dir, nested}, w: w}
 	w.add(dir)
 	w.add(nested)
@@ -89,7 +89,7 @@ func TestPollOtherStatErrorKeepsWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &lifecycleWatcher{dirs: map[string]bool{dir: true}}
-	d := &dirs{known: map[string]time.Time{dir: {}}, recent: map[string]time.Time{}, on: map[string]bool{dir: true},
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{dir: {}}, recent: map[string]time.Time{}, on: map[string]bool{dir: true},
 		order: []string{dir}, w: w, logf: func(string, ...any) {}}
 	d.poll(dir, time.Now())
 	if !d.on[dir] || !w.dirs[dir] {
@@ -103,7 +103,7 @@ func TestPollWatchesRootMadeAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &lifecycleWatcher{dirs: map[string]bool{}}
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, roots: []string{root}, w: w}
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, roots: []string{root}, w: w}
 	d.poll(root, time.Now())
 	if err := os.Remove(root); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestSweepPollsFoldersNextToGoneOnes(t *testing.T) {
 	for _, gone := range [][]int{{1}, {0, 1}, {1, 2}, {0, 3}, {4}} {
 		for _, polled := range []bool{false, true} {
 			base := t.TempDir()
-			d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
+			d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
 			for i := range 5 {
 				dir := filepath.Join(base, strconv.Itoa(i))
 				d.set(dir, time.Time{})
@@ -157,7 +157,7 @@ func TestSweepPollsFoldersNextToGoneOnes(t *testing.T) {
 // that was never there costs no walk over the known folders.
 func TestPollOfFoldersThatWereNeverThereIsCheap(t *testing.T) {
 	base := t.TempDir()
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: noWatch{}}
 	for i := range 40_000 {
 		dir := filepath.Join(base, strconv.Itoa(i))
 		d.set(dir, time.Time{})

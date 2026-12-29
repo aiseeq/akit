@@ -88,95 +88,65 @@ func CodexFolders(home string) ([]string, error) {
 
 // expandFolders is filepath.Glob for folders that does not pass over a folder it cannot read.
 func expandFolders(pattern string) ([]string, error) {
-	folders, unread, err := expandFoldersWithErrors(pattern)
-	var errs []error
+	folders, unread, err := ExpandPattern(pattern)
+	folders = slices.DeleteFunc(folders, func(folder string) bool {
+		_, readErr := ReadFolder(folder)
+		if readErr != nil && !Absent(readErr) {
+			unread[folder] = readErr
+		}
+		return readErr != nil
+	})
+	errs := []error{err}
 	for _, folder := range slices.Sorted(maps.Keys(unread)) {
 		errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, unread[folder]))
 	}
-	return folders, errors.Join(append(errs, err)...)
+	return folders, errors.Join(errs...)
 }
 
-func expandFoldersWithErrors(pattern string) ([]string, map[string]error, error) {
+// ExpandPattern is filepath.Glob that tells the folders it cannot read, with the reasons, where Glob passes over them.
+// A pattern without special characters is returned as it is.
+func ExpandPattern(pattern string) ([]string, map[string]error, error) {
 	base := CodexRootBase(pattern)
-	folders := []string{base}
-	unread := map[string]error{}
+	paths, unread := []string{base}, map[string]error{}
 	for segment := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(pattern)[len(base):], "/"), "/") {
 		if segment == "" {
 			continue
 		}
 		var next []string
-		for _, folder := range folders {
-			entries, err := os.ReadDir(folder)
-			if err != nil && !absent(err) {
+		for _, folder := range paths {
+			entries, err := ReadFolder(folder)
+			if err != nil && !Absent(err) {
 				unread[folder] = err
 			}
 			for _, entry := range entries {
 				ok, err := filepath.Match(segment, entry.Name())
 				if err != nil {
-					return nil, unread, fmt.Errorf("codex folders %s: %w", pattern, err)
+					return nil, unread, fmt.Errorf("list %s: %w", pattern, err)
 				}
 				if ok {
 					next = append(next, filepath.Join(folder, entry.Name()))
 				}
 			}
 		}
-		folders = next
-	}
-	return slices.DeleteFunc(folders, func(folder string) bool {
-		is, err := readableFolder(folder)
-		if err != nil {
-			unread[folder] = err
-		}
-		return !is
-	}), unread, nil
-}
-
-// ExpandPattern lists the paths matching a file pattern without skipping folders that cannot be read.
-func ExpandPattern(pattern string) ([]string, map[string]error, error) {
-	folders, unread, err := expandFoldersWithErrors(filepath.Dir(pattern))
-	if err != nil {
-		return nil, unread, err
-	}
-	var paths []string
-	name := filepath.Base(pattern)
-	for _, folder := range folders {
-		entries, readErr := os.ReadDir(folder)
-		if readErr != nil {
-			if !absent(readErr) {
-				unread[folder] = readErr
-			}
-			continue
-		}
-		for _, entry := range entries {
-			ok, matchErr := filepath.Match(name, entry.Name())
-			if matchErr != nil {
-				return nil, unread, fmt.Errorf("list %s: %w", pattern, matchErr)
-			}
-			if ok {
-				paths = append(paths, filepath.Join(folder, entry.Name()))
-			}
-		}
+		paths = next
 	}
 	return paths, unread, nil
 }
 
-// readableFolder: path is a folder; an error when there is something that cannot be listed and entered.
-func readableFolder(path string) (bool, error) {
-	info, err := os.Stat(path)
-	if absent(err) || err == nil && !info.IsDir() {
-		return false, nil
-	}
-	if err == nil {
-		err = syscall.Access(path, 5) // R_OK | X_OK
-	}
+// ReadFolder lists a folder; an error too when its entries can be listed and not looked at.
+func ReadFolder(path string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(path)
 	if err != nil {
-		return false, fmt.Errorf("open %s: %w", path, err)
+		return nil, err //nolint:error-wrap // an *fs.PathError names the folder and the operation
 	}
-	return true, nil
+	if err := syscall.Access(path, 1); err != nil { // X_OK
+		return nil, &fs.PathError{Op: "enter", Path: path, Err: err}
+	}
+	return entries, nil
 }
 
-// absent: there is no such folder, or a file stands in its place.
-func absent(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }
+// Absent: there is no such folder, or a file stands in its place.
+func Absent(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }
 
 // CodexRolloutPattern is the glob of the rollouts under a Codex session folder: Codex files them by day.
 func CodexRolloutPattern(root string) string {

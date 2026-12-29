@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,8 +35,8 @@ func TestStateNamesUnlistableFoldersAndRetries(t *testing.T) {
 	if err := l.visitAll(nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.unread[folder]; got == "" {
-		t.Fatalf("unread = %v; want folder %s", l.unread, folder)
+	if got := l.dirs.unread[folder]; got == "" {
+		t.Fatalf("unread = %v; want folder %s", l.dirs.unread, folder)
 	}
 	l.completePass(l.now())
 	if err := l.st.write(time.Now()); err != nil {
@@ -50,8 +51,8 @@ func TestStateNamesUnlistableFoldersAndRetries(t *testing.T) {
 	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := l.unread[folder]; ok {
-		t.Fatalf("listed folder remains unread: %v", l.unread)
+	if _, ok := l.dirs.unread[folder]; ok {
+		t.Fatalf("listed folder remains unread: %v", l.dirs.unread)
 	}
 	if l.files[path] == nil {
 		t.Fatalf("transcript was not loaded after folder became readable: %s", path)
@@ -80,8 +81,8 @@ func TestPassNamesUnlistableFolders(t *testing.T) {
 			if err := l.pass(full); err != nil {
 				t.Fatal(err)
 			}
-			if l.unread[folder] == "" {
-				t.Fatalf("unread = %v; want %s", l.unread, folder)
+			if l.dirs.unread[folder] == "" {
+				t.Fatalf("unread = %v; want %s", l.dirs.unread, folder)
 			}
 		})
 	}
@@ -109,8 +110,8 @@ func TestFullListNamesUnlistableCodexAndBlobFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, folder := range []string{codex, blob} {
-		if l.unread[folder] == "" {
-			t.Errorf("unread = %v; want folder %s", l.unread, folder)
+		if l.dirs.unread[folder] == "" {
+			t.Errorf("unread = %v; want folder %s", l.dirs.unread, folder)
 		}
 	}
 }
@@ -320,5 +321,127 @@ func TestUnreadableSubagentMetadataHoldsBackItsTranscriptOnly(t *testing.T) {
 	}
 	if f := l.files[sub]; f == nil || f.src.Description != "task" || len(l.unread) != 0 {
 		t.Fatalf("after the metadata reads: file %v, unread %v", f, l.unread)
+	}
+}
+
+// Whatever a folder forbids, listing or entering, and wherever it is on the way to transcripts, it is named, alone and
+// not with what is below it, and all of it is found when the folder reads again.
+func TestFolderWithoutRightsIsNamedAndFoundAgain(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	for _, mode := range []os.FileMode{0, 0o300, 0o600} {
+		for _, below := range []string{"", "project", "project/session", "project/session/subagents", "project/session/tool-results"} {
+			for _, before := range []bool{true, false} { // the folder is there before the loader starts, or appears later
+				t.Run(fmt.Sprintf("%o %s before=%v", mode, below, before), func(t *testing.T) {
+					h := newHarness(t)
+					root := filepath.Join(h.home, ".claude", "projects")
+					session := filepath.Join(root, "project", "session")
+					paths := []string{session + ".jsonl", filepath.Join(session, "subagents", "agent-a1b2c3d4e5.jsonl")}
+					fill := func() {
+						for _, path := range paths {
+							write(t, path, []byte(messageLine("text", "x")))
+						}
+						write(t, filepath.Join(session, "tool-results", "result.txt"), []byte("result"))
+					}
+					folder := filepath.Join(root, below)
+					forbid := func() {
+						if err := os.Chmod(folder, mode); err != nil {
+							t.Fatal(err)
+						}
+					}
+					t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+					if before {
+						fill()
+						forbid()
+					}
+					l, _ := h.started(nil)
+					if !before {
+						fill()
+						forbid()
+					}
+					if err := l.pass(false); err != nil {
+						t.Fatal(err)
+					}
+					if got := l.unreadPaths(); len(got) != 1 || got[folder] == "" {
+						t.Fatalf("unread %v; want only %s", got, folder)
+					}
+					if err := os.Chmod(folder, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					for range 2 {
+						if err := l.pass(false); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if got := l.unreadPaths(); len(got) != 0 {
+						t.Fatalf("after the folder reads: unread %v", got)
+					}
+					for _, path := range paths {
+						if l.files[path] == nil {
+							t.Errorf("not loaded: %s", path)
+						}
+					}
+					if !l.dirs.on[folder] {
+						t.Errorf("the folder is not watched")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestUnreadableFolderReplacedByFileIsForgotten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	h := newHarness(t)
+	folder := filepath.Join(h.home, ".claude", "projects", "project")
+	write(t, filepath.Join(folder, "a.jsonl"), []byte(messageLine("text", "x")))
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := h.started(nil)
+	if len(l.unreadPaths()) != 1 {
+		t.Fatalf("unread %v", l.unreadPaths())
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	write(t, folder, []byte("a file"))
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.unreadPaths(); len(got) != 0 {
+		t.Fatalf("unread %v", got)
+	}
+}
+
+// The known transcripts of a folder that was closed later do not read either: the folder stands for them.
+func TestFolderClosedLaterStandsForItsTranscripts(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	h := newHarness(t)
+	folder := filepath.Join(h.home, ".claude", "projects", "project")
+	paths := []string{filepath.Join(folder, "a.jsonl"), filepath.Join(folder, "b.jsonl")}
+	for _, path := range paths {
+		write(t, path, []byte(messageLine("text", "x")))
+	}
+	l, _ := h.started(nil)
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	for _, path := range paths {
+		if err := l.visit(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := l.unreadPaths(); len(l.unread) != 2 || len(got) != 1 || got[folder] == "" {
+		t.Fatalf("unread %v of %v; want only %s", got, l.unread, folder)
 	}
 }

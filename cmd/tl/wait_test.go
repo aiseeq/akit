@@ -1215,6 +1215,7 @@ func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
 		{"glint rules | jq --rawfile x f .a", ""},
 		{"jq --argjson a 1 .a f; glint rules", ""},
 		{"grep -rn x .; glint rules", ""},
+		{"grep -2r x .; glint rules", ""},
 		{"grep -nr x .; glint rules", ""},
 		{"grep -R x .; glint rules", ""},
 		{"grep --recursive x .; glint rules", ""},

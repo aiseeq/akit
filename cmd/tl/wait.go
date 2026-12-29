@@ -30,7 +30,8 @@ func (call cachedShellCall) wrapper() bool {
 // grepValues are the options of grep that take the arguments after them, with their number.
 var grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
 	"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
-	"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
+	"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1,
+	"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0, "7": 0, "8": 0, "9": 0} // -2r: two lines of context
 
 // readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
 // these may take more time than the program beside them.

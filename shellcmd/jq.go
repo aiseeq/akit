@@ -37,7 +37,7 @@ func ParseJq(args []string) Jq {
 // SplitOptions tells the options of a call, without dashes and values, from its operands; a group of short options is
 // one by one. values has the options that take the arguments after them, with their number; -1 — all the
 // operands after it, but the first of the call: that one is the program wherever it stands.
-// A dash before anything but a letter begins an operand, as jq reads -1 and -(.a).
+// A dash before anything but a letter begins an operand, as jq reads -1 and -(.a), unless values has that character.
 func SplitOptions(args []string, values map[string]int) (options, operands []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -57,7 +57,7 @@ func SplitOptions(args []string, values map[string]int) (options, operands []str
 			if !attached {
 				i += values[name]
 			}
-		case len(arg) > 1 && arg[0] == '-' && (arg[1]|0x20 >= 'a' && arg[1]|0x20 <= 'z'):
+		case len(arg) > 1 && arg[0] == '-' && shortOption(arg[1], values):
 			names, next := shortOptions(arg[1:], values)
 			options = append(options, names...)
 			i += next
@@ -66,6 +66,11 @@ func SplitOptions(args []string, values map[string]int) (options, operands []str
 		}
 	}
 	return options, operands
+}
+
+func shortOption(c byte, values map[string]int) bool {
+	_, listed := values[string(c)]
+	return listed || c|0x20 >= 'a' && c|0x20 <= 'z'
 }
 
 // shortOptions tells the options of a group of short ones, and how many of the next arguments are its values.

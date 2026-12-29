@@ -26,7 +26,7 @@ func TestInotifyDirectoryWatchRemovedAndRecreated(t *testing.T) {
 	}
 	w := w0.(*inotify)
 	defer w.close()
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: w,
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: w,
 		pats: [][]string{strings.Split(filepath.Join(root, "*", "nested", "*.jsonl"), string(filepath.Separator))}}
 	d.watch(root)
 	for _, p := range []string{dir, nested} {
@@ -153,7 +153,7 @@ func TestInotifyUnwatchesFolderMovedAway(t *testing.T) {
 	}
 	w := w0.(*inotify)
 	defer w.close()
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: w}
+	d := &dirs{unread: map[string]string{}, known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, w: w}
 	d.watch(root)
 	d.watch(dir)
 	if err := os.Rename(dir, filepath.Join(away, "task")); err != nil {
