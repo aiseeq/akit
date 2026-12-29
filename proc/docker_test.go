@@ -23,6 +23,7 @@ func TestParseDockerRun(t *testing.T) {
 		{"joined engine options", []string{"docker", "-DH", "tcp://example.invalid:2375", "run", "--name", "box", "image"}, DockerRun{Name: "box", Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"engine value in the word", []string{"docker", "-lerror", "run", "image"}, DockerRun{Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"not detached", []string{"docker", "run", "-d=false", "image"}, DockerRun{Image: "image", HasImage: true}, true},
+		{"no longer detached", []string{"docker", "run", "-d", "-d=false", "image"}, DockerRun{Image: "image", HasImage: true}, true},
 		{"not detached, long", []string{"docker", "run", "--detach=0", "image"}, DockerRun{Image: "image", HasImage: true}, true},
 		{"podman environment", []string{"podman", "run", "--env-host", "--name", "box", "image"}, DockerRun{Name: "box", Image: "image", HasImage: true}, true},
 		{"podman root folder", []string{"podman", "run", "--rootfs", "/srv/root", "sh"}, DockerRun{Image: "/srv/root", Cmd: []string{"sh"}, HasImage: true}, true},

@@ -7397,11 +7397,12 @@ func shellNoExec(shell string, args []string) bool {
 		if !option {
 			return off
 		}
-		flags, name, _ := strings.Cut(args[i], "o")
-		if values > 0 && name == "" && i+1 < len(args) {
+		flags, name, named := strings.Cut(args[i], "o")
+		named = named && !strings.HasPrefix(flags, "--")
+		if named && values > 0 && i+1 < len(args) {
 			name = args[i+1]
 		}
-		if noExec || name == "noexec" || args[i][0] == '+' && strings.Contains(flags, "n") {
+		if noExec || named && name == "noexec" || args[i][0] == '+' && strings.Contains(flags, "n") {
 			off = args[i][0] == '-'
 		}
 		i += values
@@ -7567,6 +7568,7 @@ func fishArgumentOption(arg string) (option bool, values int, command, noExec, o
 
 func fishInvocationOptions(args []string) (scripts []fishScriptArg, noExec bool, file int, valid bool) {
 	file, valid = len(args), true
+	interactive := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -7586,10 +7588,10 @@ func fishInvocationOptions(args []string) (scripts []fishScriptArg, noExec bool,
 			return nil, false, file, false
 		}
 		scripts = append(scripts, parsed.scripts...)
-		noExec = noExec || parsed.noExec
+		noExec, interactive = noExec || parsed.noExec, interactive || parsed.interactive
 		i += consumed
 	}
-	return scripts, noExec, file, valid
+	return scripts, noExec && !interactive, file, valid // an interactive fish warns and runs
 }
 
 func fishHasCommandScript(scripts []fishScriptArg) bool {
@@ -7602,8 +7604,8 @@ func fishHasCommandScript(scripts []fishScriptArg) bool {
 }
 
 type fishOptionResult struct {
-	scripts []fishScriptArg
-	noExec  bool
+	scripts             []fishScriptArg
+	noExec, interactive bool
 }
 
 func fishInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7630,7 +7632,7 @@ func fishLongInvocationOption(args []string, i int) (fishOptionResult, int, bool
 		}
 		return result, consumed, true
 	}
-	return fishOptionResult{noExec: option.name == "--no-execute"}, 0, true
+	return fishOptionResult{noExec: option.name == "--no-execute", interactive: option.name == "--interactive"}, 0, true
 }
 
 func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7649,6 +7651,7 @@ func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, boo
 			}
 			return result, consumed, true
 		case 'i':
+			result.interactive = true
 		case 'n':
 			result.noExec = true
 		case 'v', 'h':
@@ -7679,13 +7682,21 @@ func isKornShell(shell string) bool {
 	}
 }
 
+// kornOptionNames are the names after -o that ksh and mksh share and that do not change where the script comes from.
+var kornOptionNames = map[string]bool{
+	"allexport": true, "bgnice": true, "braceexpand": true, "emacs": true, "errexit": true, "gmacs": true, "ignoreeof": true,
+	"keyword": true, "markdirs": true, "monitor": true, "noclobber": true, "noexec": true, "noglob": true, "nolog": true,
+	"notify": true, "nounset": true, "pipefail": true, "posix": true, "trackall": true, "verbose": true, "vi": true,
+	"viraw": true, "xtrace": true,
+}
+
 func kornArgumentOption(shell, arg string) (option bool, values int, stdin, command, noExec bool) {
 	if !isKornOption(arg) {
 		return false, 0, false, false, false
 	}
 	for j := 1; j < len(arg); j++ {
-		if !strings.HasPrefix(arg, "--") && (arg[j] == 'o' || shell == "mksh" && arg[j] == 'T') {
-			return true, boolInt(j == len(arg)-1), stdin, command, noExec // the rest of the word or the next one is its value
+		if rest := arg[j+1:]; !strings.HasPrefix(arg, "--") && (arg[j] == 'o' && (rest == "" || kornOptionNames[rest]) || shell == "mksh" && arg[j] == 'T') {
+			return true, boolInt(rest == ""), stdin, command, noExec // the rest of the word or the next one is its value
 		}
 		if arg[0] == '-' && arg[j] == 'n' {
 			noExec = true
@@ -7753,10 +7764,14 @@ func kornFlagCluster(args []string, arg string, index int, shell string) (next i
 	for j := 1; j < len(arg); j++ {
 		ch := arg[j]
 		if ch == 'o' {
-			if j < len(arg)-1 {
-				return index, false, stdin, true
+			name, last := arg[j+1:], index
+			if name == "" && index+1 < len(args) {
+				name, last = args[index+1], index+1
 			}
-			return index + 1, false, stdin, index+1 < len(args) && !isKornOption(args[index+1])
+			if command {
+				last++ // the script
+			}
+			return last, command, stdin, kornOptionNames[name] && last < len(args)
 		}
 		if !strings.ContainsRune(allowed, rune(ch)) {
 			return index, command, stdin, false
@@ -7765,11 +7780,11 @@ func kornFlagCluster(args []string, arg string, index int, shell string) (next i
 			stdin = true
 		}
 		if ch == 'c' {
-			if j != len(arg)-1 || index+1 >= len(args) {
-				return index, command, stdin, false
-			}
-			return index + 1, true, stdin, true
+			command = true
 		}
+	}
+	if command {
+		return index + 1, true, stdin, index+1 < len(args)
 	}
 	return index, false, stdin, true
 }

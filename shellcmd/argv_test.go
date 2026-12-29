@@ -118,6 +118,9 @@ func TestShellScript(t *testing.T) {
 		{[]string{"mksh", "-onoexec", "y.sh"}, NoScript, ""},
 		{[]string{"ksh", "-n", "+o", "noexec", "y.sh", "a"}, ScriptFile, "a"},
 		{[]string{"bash", "-eo", "noexec", "y.sh"}, NoScript, ""},
+		{[]string{"bash", "--rcfile", "noexec", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-co", "errexit", text, "a"}, ScriptText, "a"},
+		{[]string{"mksh", "-co", "errexit", text, "a"}, ScriptText, "a"},
 		{[]string{"zsh", "-o", "noexec", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "-c"}, NoScript, ""},
 	} {
@@ -174,6 +177,13 @@ func TestShellScript(t *testing.T) {
 	}
 }
 
+// ksh takes c glued to -o for the option -c, and gives the text to it as $0 too; mksh knows no such name.
+func TestShellScriptOfKshWithAGluedLetter(t *testing.T) {
+	if source, index, script := ShellScript("ksh", []string{"-oc", "echo run"}); source != ScriptText || index != 1 || script != "echo run" {
+		t.Fatalf("ShellScript = %d, %d, %q", source, index, script)
+	}
+}
+
 func TestShellScriptOfFish(t *testing.T) {
 	for _, tc := range []struct {
 		args   []string
@@ -189,6 +199,8 @@ func TestShellScriptOfFish(t *testing.T) {
 		{[]string{"-n", "x.fish"}, NoScript, 2, ""},
 		{[]string{"-c", "ls", "a", "-n"}, ScriptText, 1, "ls"},
 		{[]string{"-c", "ls", "-n"}, NoScript, 3, ""},
+		{[]string{"-n", "-i", "-c", "ls"}, ScriptText, 3, "ls"},
+		{[]string{"--no-execute", "--interactive", "-c", "ls"}, ScriptText, 3, "ls"},
 		{[]string{"--no-execute", "x.fish"}, NoScript, 2, ""},
 		{nil, ScriptStdin, 0, ""},
 		{[]string{"--no-such-option", "x.fish"}, NoScript, 2, ""},

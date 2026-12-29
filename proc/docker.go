@@ -79,22 +79,20 @@ func dockerEngineOptionTakesValue(arg string) bool {
 		key, _, joined := strings.Cut(after, "=")
 		return !joined && !dockerEngineSwitches[key]
 	}
-	_, next := dockerShortOptions(arg, "Dhrv")
+	_, _, next := dockerShortOptions(arg, "Dhrv")
 	return next
 }
 
 // dockerShortOptions reads a word of joined short options: the first that is not among switches takes the rest of the
-// word as its value or, with next, the word after it.
-func dockerShortOptions(arg, switches string) (set string, next bool) {
+// word as its value or, with next, the word after it; off — the last of the switches is turned off, as in -d=false.
+func dockerShortOptions(arg, switches string) (set string, off, next bool) {
 	rest := strings.TrimLeft(arg[1:], switches)
 	set = strings.TrimSuffix(arg[1:], rest)
 	if value, ok := strings.CutPrefix(rest, "="); ok && set != "" { // of the last switch
-		if on, err := strconv.ParseBool(value); err == nil && !on {
-			set = set[:len(set)-1]
-		}
-		return set, false
+		on, err := strconv.ParseBool(value)
+		return set, err == nil && !on, false
 	}
-	return set, len(rest) == 1
+	return set, false, len(rest) == 1
 }
 
 func parseDockerRunOptions(args []string, index int, run *DockerRun) int {
@@ -129,8 +127,10 @@ func parseDockerRunOption(args []string, index int, arg string, run *DockerRun) 
 		}
 		return index + 1
 	}
-	set, next := dockerShortOptions(arg, "ditPq")
-	run.Detach = run.Detach || strings.Contains(set, "d")
+	set, off, next := dockerShortOptions(arg, "ditPq")
+	if strings.Contains(set, "d") {
+		run.Detach = !off || !strings.HasSuffix(set, "d")
+	}
 	if next {
 		index++
 	}
