@@ -78,7 +78,7 @@ func TestOriginalName(t *testing.T) {
 			t.Errorf("OriginalName(%q) = %q, %v; want %q", name, got, ok, want)
 		}
 	}
-	for _, name := range []string{"state.json.tmp-101", ".state.tmp-", ".state.tmp-note", ".tmp-101"} {
+	for _, name := range []string{"state.json.tmp-101", ".state.tmp-", ".state.tmp-note", ".tmp-101", ".a/b.tmp-1"} {
 		if got, ok := OriginalName(name); ok {
 			t.Errorf("OriginalName(%q) = %q, true", name, got)
 		}

@@ -23,7 +23,7 @@ const tempMark = ".tmp-"
 // OriginalName tells the name of the file that the temporary file called name was made for by Write or WriteSync.
 func OriginalName(name string) (string, bool) {
 	at := strings.LastIndex(name, tempMark)
-	if at <= 1 || name[0] != '.' {
+	if at <= 1 || name[0] != '.' || strings.Contains(name, "/") {
 		return "", false
 	}
 	random := name[at+len(tempMark):]
