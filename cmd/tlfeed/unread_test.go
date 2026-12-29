@@ -158,6 +158,25 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 		t.Fatalf("id %d after the rename, want %d", l.files[known].id, id)
 	}
 	row(false)
+	// renamed, and a file of the same size that does not read took its path: the path is looked at first
+	replaced := known
+	known = filepath.Join(filepath.Dir(path), "55555555-3333-4444-8555-666666666666.jsonl")
+	if data, err = os.ReadFile(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replaced, known); err != nil {
+		t.Fatal(err)
+	}
+	write(t, replaced, data)
+	mode(replaced, 0)
+	state(unknown, replaced)
+	if h.same(l, known); l.files[known].id != id {
+		t.Fatalf("id %d after the replacement, want %d", l.files[known].id, id)
+	}
+	row(false)
+	if err := os.Remove(replaced); err != nil {
+		t.Fatal(err)
+	}
 	// gone while nobody looked, before the loader ever knew it
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)

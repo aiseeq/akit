@@ -539,6 +539,9 @@ func (l *loader) visitPath(path string) error {
 	if err != nil {
 		return err
 	}
+	if l.readErr != nil && f.inode != transcript.Inode(st) {
+		return nil // another file, maybe: the loaded one may be found by its inode at a new path
+	}
 	changed := f.inode != transcript.Inode(st) || f.mtime.UnixMilli() != st.ModTime().UnixMilli() || f.size != st.Size()
 	f.size, f.mtime, f.inode = st.Size(), st.ModTime(), transcript.Inode(st)
 	if changed && l.now().Sub(f.mtime) < recentTask {
