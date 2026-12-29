@@ -1045,3 +1045,18 @@ func TestJqBuildingJsonlNotTranscriptSearch(t *testing.T) {
 		t.Fatal("reading transcript not recorded as jq transcript search")
 	}
 }
+
+// Several statuses in one result: its own is taken before a nested one, the same on every run.
+func TestStatusOfSeveralIsTheSameOnEveryRun(t *testing.T) {
+	u := &run{}
+	for range 50 {
+		code := u.eventExitCode(transcript.Event{CallID: "c", Result: []byte(`{"a":{"exitCode":5},"exit_code":0,"returnCode":7,"z":{"exitCode":6}}`)})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want the object's own first one, 0", code)
+		}
+		failed, ok := u.findIsError([]byte(`{"a":{"is_error":true},"is_error":false,"z":{"is_error":true}}`))
+		if failed || !ok {
+			t.Fatalf("is_error = (%t,%t), want the object's own, (false,true)", failed, ok)
+		}
+	}
+}

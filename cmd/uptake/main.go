@@ -582,17 +582,21 @@ func codexScriptOutput(raw json.RawMessage) bool {
 	return strings.HasPrefix(parts[0].Text, "Script ")
 }
 
+// The status of an object is its own before a nested one, and the keys go in order: of several the same one is taken on
+// every run.
 func (u *run) findIsError(raw json.RawMessage) (bool, bool) {
 	var walk func(any) (bool, bool)
 	walk = func(v any) (bool, bool) {
 		switch x := v.(type) {
 		case map[string]any:
-			for k, val := range x {
-				if strings.EqualFold(k, "is_error") {
-					b, ok := val.(bool)
-					return b, ok
+			keys := slices.Sorted(maps.Keys(x))
+			for _, k := range keys {
+				if b, ok := x[k].(bool); ok && strings.EqualFold(k, "is_error") {
+					return b, true
 				}
-				if b, ok := walk(val); ok {
+			}
+			for _, k := range keys {
+				if b, ok := walk(x[k]); ok {
 					return b, true
 				}
 			}
@@ -612,16 +616,20 @@ func (u *run) findIsError(raw json.RawMessage) (bool, bool) {
 	return walk(v)
 }
 
+// findExitCode takes the object's own code before a nested one, in the order of the keys, as findIsError does.
 func (u *run) findExitCode(v any) int {
 	switch x := v.(type) {
 	case map[string]any:
-		for k, val := range x {
+		keys := slices.Sorted(maps.Keys(x))
+		for _, k := range keys {
 			if strings.EqualFold(k, "exitCode") || strings.EqualFold(k, "exit_code") || strings.EqualFold(k, "returnCode") {
-				if f, ok := val.(float64); ok {
+				if f, ok := x[k].(float64); ok {
 					return int(f)
 				}
 			}
-			if n := u.findExitCode(val); n >= 0 {
+		}
+		for _, k := range keys {
+			if n := u.findExitCode(x[k]); n >= 0 {
 				return n
 			}
 		}
@@ -716,7 +724,8 @@ func (u *run) lean(e transcript.Event) transcript.Event {
 	return e
 }
 
-// leanStatus is the least content of an output with the same answers of findIsError and codexScriptOutput.
+// leanStatus is the least content of an output with the same answer of eventExitCode: it asks findIsError first and
+// codexScriptOutput only when there is no is_error.
 func (u *run) leanStatus(raw json.RawMessage) json.RawMessage {
 	if failed, ok := u.findIsError(raw); ok {
 		return json.RawMessage(`{"is_error":` + strconv.FormatBool(failed) + `}`)
