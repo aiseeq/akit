@@ -97,14 +97,15 @@ func (h *tracesHome) traces(code int, args ...string) tracesReport {
 func tracedFolders(report *tracesReport) []string {
 	var out []string
 	for _, folder := range report.Sessions[0].Folders {
-		line := folder.Path
+		var line strings.Builder
+		line.WriteString(folder.Path)
 		if folder.Removable {
-			line += " +"
+			line.WriteString(" +")
 		}
 		for _, other := range folder.Others {
-			line += " " + other.Why + ":" + other.Session
+			line.WriteString(" " + other.Why + ":" + other.Session)
 		}
-		out = append(out, line)
+		out = append(out, line.String())
 	}
 	return out
 }
