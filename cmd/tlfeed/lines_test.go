@@ -17,7 +17,7 @@ import (
 
 var (
 	fillRe       = regexp.MustCompile(`^INSERT INTO \w+\.event_lines \(ts, file_id, line, role, raw\) SELECT if\(e\.at = 0, toDateTime64\((\d+), 3, 'UTC'\), e\.at\), .* FROM \w+\.raw `)
-	leastLineRe  = regexp.MustCompile(`^SELECT file_id, min\(line\) FROM \w+\.event_lines GROUP BY file_id FORMAT TabSeparated$`)
+	leastLineRe  = regexp.MustCompile(`^SELECT file_id, min\(line\) FROM \w+\.event_lines GROUP BY file_id$`)
 	staleLinesRe = regexp.MustCompile(`^DELETE FROM \w+\.event_lines WHERE \((file_id IN \([\d,]+\) AND .*)\) AND file_id IN \(SELECT file_id FROM \w+\.files FINAL WHERE ver = (\d+)\)$`)
 	linedRe      = regexp.MustCompile(`^SELECT file_id, uniqExactIf\(line, made\)`)
 	rangeRe      = regexp.MustCompile(`\(file_id = (\d+) AND line > (\d+) AND line <= (\d+)\)`)

@@ -144,11 +144,8 @@ func (l *loader) pieceMutations() string {
 
 func (l *loader) pieceQuery(q string) ([][]string, error) {
 	if strings.HasPrefix(q, "SELECT") {
-		q += " FORMAT TabSeparated"
+		return l.srv.selectTSV(context.Background(), q, pieceTimeout, nil)
 	}
-	data, err := l.srv.query(context.Background(), q, pieceTimeout)
-	if err != nil {
-		return nil, err
-	}
-	return tsvRows(data), nil
+	_, err := l.srv.query(context.Background(), q, pieceTimeout)
+	return nil, err
 }

@@ -68,39 +68,6 @@ func escapeString(b *bytes.Buffer, s string) {
 	b.WriteString(s[start:])
 }
 
-// unescape reads a TabSeparated field of a server answer.
-func unescape(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c != '\\' || i+1 == len(s) {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		switch s[i] {
-		case 't':
-			b.WriteByte('\t')
-		case 'n':
-			b.WriteByte('\n')
-		case 'r':
-			b.WriteByte('\r')
-		case '0':
-			b.WriteByte(0)
-		case 'b':
-			b.WriteByte('\b')
-		case 'f':
-			b.WriteByte('\f')
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return b.String()
-}
-
 // row writes fields as one TabSeparated row; strings are escaped, numbers and times are written as they are.
 type row struct{ b *bytes.Buffer }
 

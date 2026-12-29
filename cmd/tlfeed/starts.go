@@ -141,12 +141,12 @@ func (l *loader) startsFromRaw(fs []*file) error {
 		ids[i], byID[f.id] = strconv.FormatUint(f.id, 10), f
 		f.start = startScan{}
 	}
-	q := fmt.Sprintf("SELECT file_id, line, raw FROM %s.raw WHERE file_id IN (%s) AND line <= %d ORDER BY file_id, line FORMAT TabSeparated",
+	q := fmt.Sprintf("SELECT file_id, line, raw FROM %s.raw WHERE file_id IN (%s) AND line <= %d ORDER BY file_id, line",
 		l.cfg.db, strings.Join(ids, ","), transcript.SourceStartLines)
 	var rows [][]string
 	if err := l.retry("read first lines", func() error {
-		data, err := l.srv.query(context.Background(), q, 10*time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), q, 10*time.Minute, nil)
 		return err
 	}); err != nil {
 		return err

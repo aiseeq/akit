@@ -28,8 +28,8 @@ var fileCol = func() map[string]int {
 // textColumns — the columns of a files row whose text the loader keeps for as long as it runs.
 var textColumns = []string{"path", "session", "parent", "name", "description", "cwd", "account", "agent_type", "parent_agent_id", "tool_use_id"}
 
-// ownTexts gives a files row its own copies of the texts it keeps, one of each: a field of tsvRows is a part of the
-// whole answer, and one kept would hold all of it, tens of megabytes, in memory.
+// ownTexts gives a files row its own copies of the texts it keeps, one of each: a field of a row is a part of the
+// whole row, and one kept would hold all of it in memory.
 func ownTexts(r []string, seen map[string]string) {
 	for _, name := range textColumns {
 		c := fileCol[name]

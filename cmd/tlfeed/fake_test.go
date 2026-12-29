@@ -44,6 +44,7 @@ type fakeCH struct {
 	failNext       bool
 	failedNext     chan struct{}
 	refuseRaw      bool     // selects of raw lines fail
+	exceptionRaw   bool     // raw SELECT ends with an in-band ClickHouse exception
 	kills          int      // KILL QUERY statements
 	killed         []string // of one query each
 	cancelled      int      // inserts that a kill found waiting
@@ -114,7 +115,7 @@ var (
 	coverageSelRe = regexp.MustCompile(`^SELECT file_id, gen, lines, parser_ver FROM \w+\.wait_complete_files FINAL`)
 	blobsSelRe    = regexp.MustCompile(`^SELECT path, argMax\(size, ver\), argMax\(toUnixTimestamp64Milli\(mtime\), ver\), max\(ver\) FROM \w+\.blobs GROUP BY path`)
 	killOneRe     = regexp.MustCompile(`^KILL QUERY WHERE query_id = '([^']+)' SYNC$`)
-	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log$`)
+	logSeqRe      = regexp.MustCompile(`^SELECT max\(seq\) FROM \w+\.usage_log(?: FORMAT TabSeparated)?$`)
 )
 
 func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +141,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.onQuery = nil
 		f.mu.Unlock()
 	}
+	q = strings.TrimSuffix(q, " FORMAT TabSeparated")
 	if len(q) > maxQuery {
 		http.Error(w, fmt.Sprintf("Code: 62. Syntax error: Max query size exceeded (%d bytes)", len(q)), http.StatusBadRequest)
 		return
@@ -304,6 +306,10 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(w, escapeRow(row))
 		}
 	case rawSelRe.MatchString(q):
+		if f.exceptionRaw {
+			writeException(w)
+			return
+		}
 		if f.refuseRaw {
 			http.Error(w, "Code: 999. refused", http.StatusInternalServerError)
 			return
@@ -312,7 +318,7 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		last, _ := strconv.Atoi(m[2])
 		for _, row := range f.fileRaw(m[1]) {
 			if n, _ := strconv.Atoi(row[1]); n <= last {
-				fmt.Fprintln(w, row[3])
+				fmt.Fprintln(w, escapeRow([]string{row[1], row[3]}))
 			}
 		}
 	case strings.HasPrefix(q, "SELECT file_id, path, ingested, kind, ev_lines, gen FROM "):
@@ -334,8 +340,12 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case rawAllRe.MatchString(q):
+		if f.exceptionRaw {
+			writeException(w)
+			return
+		}
 		for _, row := range f.fileRaw(rawAllRe.FindStringSubmatch(q)[1]) {
-			fmt.Fprintln(w, row[3])
+			fmt.Fprintln(w, escapeRow([]string{row[1], row[3]}))
 		}
 	case genSelRe.MatchString(q):
 		m := genSelRe.FindStringSubmatch(q)
@@ -514,6 +524,12 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func writeException(w http.ResponseWriter) {
+	w.Header().Set("X-ClickHouse-Exception-Tag", "TEST")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, "first row\n__exception__\r\nCode: 241. injected\n")
+}
+
 var heldRe = regexp.MustCompile(`file_id NOT IN \(SELECT file_id FROM \w+\.files FINAL WHERE file_id IN \([\d,]+\) AND \(file_id, gen\) NOT IN \(((?:\(\d+,\d+\),?)+)\)\)`)
 
 // held — the files of rows (files rows) that have no row yet or whose latest row has a gen of pairs.
@@ -537,7 +553,7 @@ func (f *fakeCH) held(rows [][]string, pairs string) map[string]bool {
 }
 
 var (
-	waitGensRe    = regexp.MustCompile(`^SELECT file_id, gen, count\(\) FROM \w+\.wait_calls GROUP BY file_id, gen FORMAT TabSeparated$`)
+	waitGensRe    = regexp.MustCompile(`^SELECT file_id, gen, count\(\) FROM \w+\.wait_calls GROUP BY file_id, gen$`)
 	adoptOtherRe  = regexp.MustCompile(`file_id IN \(([\d,]+)\) AND gen != transform\(file_id, \[[\d,]+\], \[([\d,]+)\], toUInt64\(0\)\)`)
 	adoptGenRe    = regexp.MustCompile(`, transform\(file_id, \[([\d,]+)\], \[([\d,]+)\], toUInt64\(0\)\) FROM \w+\.wait_calls WHERE`)
 	adoptDeleteRe = regexp.MustCompile(`^DELETE FROM \w+\.wait_calls WHERE ` + adoptOtherRe.String())
@@ -626,9 +642,9 @@ func escapeRow(row []string) string {
 
 var (
 	waitSelRe = regexp.MustCompile(`^SELECT ver, line, seq, rec, .* FROM \w+\.wait_calls WHERE file_id = (\d+) AND line <= (\d+) AND `)
-	rawAllRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) ORDER BY line `)
-	rawSelRe  = regexp.MustCompile(`^SELECT raw FROM \w+\.raw WHERE file_id = (\d+) AND line <= (\d+) ORDER BY line `)
-	rawHeadRe = regexp.MustCompile(`^SELECT file_id, line, raw FROM \w+\.raw WHERE file_id IN \(([\d,]+)\) AND line <= (\d+) ORDER BY file_id, line `)
+	rawAllRe  = regexp.MustCompile(`^SELECT line, raw FROM \w+\.raw WHERE file_id = (\d+) ORDER BY line$`)
+	rawSelRe  = regexp.MustCompile(`^SELECT line, raw FROM \w+\.raw WHERE file_id = (\d+) AND line <= (\d+) ORDER BY line$`)
+	rawHeadRe = regexp.MustCompile(`^SELECT file_id, line, raw FROM \w+\.raw WHERE file_id IN \(([\d,]+)\) AND line <= (\d+) ORDER BY file_id, line$`)
 )
 
 // selectWaits — the wait_calls rows a select of verifyWaits asks for, the times in milliseconds.

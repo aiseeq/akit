@@ -28,11 +28,10 @@ func lockDir() string {
 
 // serverID — the UUID of the server, the same through any address or proxy in front of it.
 func serverID(ctx context.Context, srv *server) (string, error) {
-	out, err := srv.query(ctx, "SELECT serverUUID()", time.Minute)
+	id, err := srv.selectValue(ctx, "SELECT serverUUID()", time.Minute)
 	if err != nil {
 		return "", err
 	}
-	id := strings.TrimSpace(string(out))
 	if id == "" {
 		return "", fmt.Errorf("server answered no serverUUID()")
 	}

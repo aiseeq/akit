@@ -49,15 +49,14 @@ func (c *checker) problem(format string, args ...any) {
 }
 
 func (c *checker) rows(q string) ([][]string, error) {
-	data, err := c.srv.query(context.Background(), q, 30*time.Minute)
-	return tsvRows(data), err
+	return c.srv.selectTSV(context.Background(), q, 30*time.Minute, nil)
 }
 
 // verify rebuilds n random files from raw and compares sha256 with the same bytes of the file on disk: the first
 // ingested bytes, as a live file may have grown since. Their wait_calls rows are compared with what the same lines of
 // raw give (verifyWaits), also when the file is gone from disk.
 func (c *checker) verify(n int) (bool, error) {
-	q := fmt.Sprintf("SELECT file_id, path, ingested, kind, ev_lines, gen FROM %s.files FINAL WHERE ingested > 0 AND cut_lines = 0 ORDER BY cityHash64(file_id, %d) LIMIT %d FORMAT TabSeparated",
+	q := fmt.Sprintf("SELECT file_id, path, ingested, kind, ev_lines, gen FROM %s.files FINAL WHERE ingested > 0 AND cut_lines = 0 ORDER BY cityHash64(file_id, %d) LIMIT %d",
 		c.db, rand.Uint32(), n)
 	rows, err := c.rows(q)
 	if err != nil {
@@ -86,7 +85,13 @@ func (c *checker) verify(n int) (bool, error) {
 			continue
 		}
 		h.Reset()
-		if err := c.srv.post(context.Background(), fmt.Sprintf("SELECT raw FROM %s.raw WHERE file_id = %s ORDER BY line FORMAT LineAsString", c.db, id), nil, nil, h, 30*time.Minute); err != nil {
+		if err := c.srv.eachTSV(context.Background(), fmt.Sprintf("SELECT line, raw FROM %s.raw WHERE file_id = %s ORDER BY line", c.db, id), 30*time.Minute, nil, func(row []string) error {
+			if len(row) != 2 {
+				return fmt.Errorf("raw row with %d fields", len(row))
+			}
+			_, err := io.WriteString(h, row[1]+"\n")
+			return err
+		}); err != nil {
 			return false, err
 		}
 		if sum = h.Sum(sum[:0]); !bytes.Equal(sum, disk) {
@@ -209,7 +214,7 @@ type loadedFiles struct {
 // loaded reads what the database holds of the transcripts the condition where on files picks.
 func (c *checker) loaded(where string, now time.Time) (loadedFiles, error) {
 	l := loadedFiles{files: map[string][]string{}, raw: map[string][]string{}, events: map[string]string{}, lined: map[string][]string{}, now: now}
-	rows, err := c.rows("SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM " + c.db + ".files FINAL" + where + " FORMAT TabSeparated")
+	rows, err := c.rows("SELECT path, file_id, ingested, lines, dirty, ev_lines, kind FROM " + c.db + ".files FINAL" + where)
 	if err != nil {
 		return l, err
 	}
@@ -221,14 +226,14 @@ func (c *checker) loaded(where string, now time.Time) (loadedFiles, error) {
 		rawWhere = " WHERE file_id IN (SELECT file_id FROM " + c.db + ".files FINAL" + where + ")"
 		eventsWhere = rawWhere + " AND (" + eventRetentionPredicateAt("ts", now) + ")"
 	}
-	rows, err = c.rows("SELECT file_id, count(), max(line), uniqExact(line) FROM " + c.db + ".raw" + rawWhere + " GROUP BY file_id FORMAT TabSeparated")
+	rows, err = c.rows("SELECT file_id, count(), max(line), uniqExact(line) FROM " + c.db + ".raw" + rawWhere + " GROUP BY file_id")
 	if err != nil {
 		return l, err
 	}
 	for _, r := range rows {
 		l.raw[r[0]] = r
 	}
-	rows, err = c.rows("SELECT file_id, count() FROM " + c.db + ".events" + eventsWhere + " GROUP BY file_id FORMAT TabSeparated")
+	rows, err = c.rows("SELECT file_id, count() FROM " + c.db + ".events" + eventsWhere + " GROUP BY file_id")
 	if err != nil {
 		return l, err
 	}
@@ -350,7 +355,7 @@ func (c *checker) materialize() error {
 	if _, err := c.srv.query(ctx, "ALTER TABLE "+c.db+".events MATERIALIZE INDEX hay_ng", time.Minute); err != nil {
 		return err
 	}
-	q := "SELECT count(), any(latest_fail_reason) FROM system.mutations WHERE database = '" + c.db + "' AND table = 'events' AND NOT is_done FORMAT TabSeparated"
+	q := "SELECT count(), any(latest_fail_reason) FROM system.mutations WHERE database = '" + c.db + "' AND table = 'events' AND NOT is_done"
 	for {
 		rows, err := c.rows(q)
 		if err != nil {

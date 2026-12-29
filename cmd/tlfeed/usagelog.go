@@ -241,12 +241,12 @@ func (l *loader) fillLog(rate int) (hours int, err error) {
 	from := now.Add(-logDays * 24 * time.Hour)
 	var oldest int64
 	if err := l.retry("read the oldest reply", func() error {
-		data, err := l.srv.query(context.Background(), fmt.Sprintf("SELECT toUnixTimestamp(min(ts)) FROM %s.usage WHERE ts > now() - INTERVAL %d DAY",
+		value, err := l.srv.selectValue(context.Background(), fmt.Sprintf("SELECT toUnixTimestamp(min(ts)) FROM %s.usage WHERE ts > now() - INTERVAL %d DAY",
 			l.cfg.db, logDays), 10*time.Minute)
 		if err != nil {
 			return err
 		}
-		oldest, err = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+		oldest, err = strconv.ParseInt(value, 10, 64)
 		return err
 	}); err != nil {
 		return 0, err
@@ -278,13 +278,13 @@ func (l *loader) fillLog(rate int) (hours int, err error) {
 func (l *loader) readLogSeq() error {
 	q := fmt.Sprintf("SELECT max(seq) FROM %s.usage_log", l.cfg.db)
 	return l.retry("read the last seq of usage_log", func() error {
-		data, err := l.srv.query(context.Background(), q, 10*time.Minute)
+		value, err := l.srv.selectValue(context.Background(), q, 10*time.Minute)
 		if err != nil {
 			return err
 		}
-		seq, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+		seq, err := strconv.ParseUint(value, 10, 64)
 		if err != nil {
-			return fmt.Errorf("max(seq) %q: %w", strings.TrimSpace(string(data)), err)
+			return fmt.Errorf("max(seq) %q: %w", value, err)
 		}
 		l.ver = max(l.ver, seq)
 		return nil

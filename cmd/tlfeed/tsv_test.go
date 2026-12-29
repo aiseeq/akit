@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/price"
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestEventRowKeepsClaudePriceFields(t *testing.T) {
@@ -116,3 +117,24 @@ func TestEventRowCodexRepeatHasNoUsageKey(t *testing.T) {
 		t.Fatalf("repeated report usage fields %q, want none", got)
 	}
 }
+
+func tsvRows(data []byte) [][]string {
+	text := strings.TrimSuffix(string(data), "\n")
+	if text == "" {
+		return nil
+	}
+	var rows [][]string
+	for line := range strings.SplitSeq(text, "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		for i := range fields {
+			fields[i] = transcriptdb.TSVUnescape(fields[i])
+		}
+		rows = append(rows, fields)
+	}
+	return rows
+}
+
+func unescape(s string) string { return transcriptdb.TSVUnescape(s) }

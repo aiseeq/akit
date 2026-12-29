@@ -210,8 +210,8 @@ func (l *loader) ensureSchema() error {
 func (l *loader) loadKnown() error {
 	var rows [][]string
 	if err := l.retry("read files", func() error {
-		data, err := l.srv.query(context.Background(), "SELECT "+fileColumns+" FROM "+l.cfg.db+".files FINAL ORDER BY ver FORMAT TabSeparated", 10*time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), "SELECT "+fileColumns+" FROM "+l.cfg.db+".files FINAL ORDER BY ver", 10*time.Minute, nil)
 		return err
 	}); err != nil {
 		return err
@@ -297,8 +297,8 @@ func (l *loader) loadKnown() error {
 func (l *loader) loadWaitCoverage() (map[string][3]string, error) {
 	var rows [][]string
 	if err := l.retry("read wait coverage", func() error {
-		data, err := l.srv.query(context.Background(), "SELECT file_id, gen, lines, parser_ver FROM "+l.cfg.db+".wait_complete_files FINAL FORMAT TabSeparated", 10*time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), "SELECT file_id, gen, lines, parser_ver FROM "+l.cfg.db+".wait_complete_files FINAL", 10*time.Minute, nil)
 		return err
 	}); err != nil {
 		return nil, err

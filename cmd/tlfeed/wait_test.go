@@ -1001,7 +1001,7 @@ func TestWaitRowsOfOtherGenerations(t *testing.T) {
 
 // A file whose rows cannot be compared keeps its rows of another generation for the next start, and with no file
 // compared the empty queue sends no delete.
-func TestWaitRowsKeptWhenNotCompared(t *testing.T) {
+func TestAdoptWaitsKeepsRowsWhenRawHasInBandError(t *testing.T) {
 	h := newHarness(t)
 	claude := claudePath(h.home)
 	write(t, claude, waitClaude(waitBase))
@@ -1012,9 +1012,9 @@ func TestWaitRowsKeptWhenNotCompared(t *testing.T) {
 		}
 	})
 	l := h.loader(nil)
-	h.fake.set(func(c *fakeCH) { c.down = true }) // the rows to compare are not read
+	h.fake.set(func(c *fakeCH) { c.exceptionRaw = true }) // the raw answer ends with a ClickHouse exception
 	err := l.adoptWaits(time.Hour)
-	h.fake.set(func(c *fakeCH) { c.down = false })
+	h.fake.set(func(c *fakeCH) { c.exceptionRaw = false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,6 +1023,26 @@ func TestWaitRowsKeptWhenNotCompared(t *testing.T) {
 	}
 	if gens := h.fake.waitGens(l.files[claude].id); !slices.Equal(gens, []string{"18446744073709551615"}) {
 		t.Errorf("rows of generations %v, want those of before", gens)
+	}
+	if _, err := os.Stat(claude); err != nil {
+		t.Errorf("transcript after failed comparison: %v", err)
+	}
+}
+
+func TestVerifyRawKeepsBlankAndCarriageReturnLines(t *testing.T) {
+	h := newHarness(t)
+	path := claudePath(h.home)
+	data := append(waitClaude(waitBase), '\n')
+	data = append(data, []byte(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","uuid":"with-cr","message":{"role":"user","content":"hello"}}`+"\r\n")...)
+	write(t, path, data)
+	l := h.loader(nil)
+	if got, dup := h.fake.rebuilt(l.files[path].id); dup || got != string(data) {
+		t.Fatalf("raw before verify: dup=%t, bytes %q, want %q", dup, got, data)
+	}
+	var out bytes.Buffer
+	ok, err := (&checker{srv: h.srv, db: "tq", home: h.home, out: &out}).verify(10)
+	if err != nil || !ok || !strings.Contains(out.String(), "diff=0") {
+		t.Fatalf("verify: ok=%t err=%v output=%s", ok, err, out.String())
 	}
 }
 

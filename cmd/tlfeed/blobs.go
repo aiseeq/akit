@@ -96,9 +96,9 @@ func (b *blobs) problem() string {
 func (l *loader) loadKnownBlobs() error {
 	var rows [][]string
 	if err := l.retry("read blobs", func() error {
-		data, err := l.srv.query(context.Background(), fmt.Sprintf(
-			"SELECT path, argMax(size, ver), argMax(toUnixTimestamp64Milli(mtime), ver), max(ver) FROM %s.blobs GROUP BY path FORMAT TabSeparated", l.cfg.db), time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), fmt.Sprintf(
+			"SELECT path, argMax(size, ver), argMax(toUnixTimestamp64Milli(mtime), ver), max(ver) FROM %s.blobs GROUP BY path", l.cfg.db), time.Minute, nil)
 		return err
 	}); err != nil {
 		return err

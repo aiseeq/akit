@@ -31,8 +31,8 @@ var adoptBudget = 500 * time.Millisecond
 func (l *loader) findAdopt() error {
 	var rows [][]string
 	if err := l.retry("find wait_calls rows of other generations", func() error {
-		data, err := l.srv.query(context.Background(), fmt.Sprintf("SELECT file_id, gen, count() FROM %s.wait_calls GROUP BY file_id, gen FORMAT TabSeparated", l.cfg.db), 10*time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), fmt.Sprintf("SELECT file_id, gen, count() FROM %s.wait_calls GROUP BY file_id, gen", l.cfg.db), 10*time.Minute, nil)
 		return err
 	}); err != nil {
 		return err

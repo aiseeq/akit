@@ -19,8 +19,9 @@ import (
 
 // server is the ClickHouse HTTP interface: one POST per statement, the standard library only.
 type server struct {
-	base string
-	hc   *http.Client
+	base   string
+	hc     *http.Client
+	reader *transcriptdb.Client // every SELECT
 }
 
 func newServer(base string) (*server, error) {
@@ -28,7 +29,13 @@ func newServer(base string) (*server, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("bad --url %q: want http://host:port", base)
 	}
-	return &server{base: strings.TrimRight(base, "/") + "/", hc: &http.Client{}}, nil
+	// The queries name their database themselves, and the first one comes before the loader's own exists. A query has
+	// its own limit of time, longer than the client's wait for headers.
+	reader, err := transcriptdb.New(base, "system")
+	if err != nil {
+		return nil, err
+	}
+	return &server{base: strings.TrimRight(base, "/") + "/", hc: &http.Client{}, reader: reader.WithTool("tlfeed").WithHeaderTimeout(0)}, nil
 }
 
 // chError is an error the server answered with; its text is the first line of the server's message.
@@ -114,20 +121,39 @@ func (s *server) query(ctx context.Context, q string, timeout time.Duration) ([]
 	return b.Bytes(), err
 }
 
-// tsvRows splits a TabSeparated answer into rows of unescaped fields.
-func tsvRows(data []byte) [][]string {
-	var out [][]string
-	for l := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if l == "" {
-			continue
-		}
-		fields := strings.Split(l, "\t")
-		for i := range fields {
-			fields[i] = unescape(fields[i])
-		}
-		out = append(out, fields)
+// selectTSV returns the rows of a SELECT; an exception inside a begun answer is an error too. timeout 0 — no limit.
+func (s *server) selectTSV(ctx context.Context, q string, timeout time.Duration, settings url.Values) ([][]string, error) {
+	var rows [][]string
+	err := s.eachTSV(ctx, q, timeout, settings, func(row []string) error {
+		rows = append(rows, row)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return rows, nil
+}
+
+// selectValue returns the only value of a SELECT.
+func (s *server) selectValue(ctx context.Context, q string, timeout time.Duration) (string, error) {
+	rows, err := s.selectTSV(ctx, q, timeout, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) != 1 || len(rows[0]) != 1 {
+		return "", fmt.Errorf("clickhouse: %d rows instead of one value: %s", len(rows), shorten(q, 100))
+	}
+	return strings.TrimSpace(rows[0][0]), nil
+}
+
+// eachTSV gives fn the rows of a SELECT one by one, as they come.
+func (s *server) eachTSV(ctx context.Context, q string, timeout time.Duration, settings url.Values, fn func([]string) error) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return s.reader.EachTSV(ctx, transcriptdb.Query{SQL: q, Settings: settings}, fn)
 }
 
 func shorten(s string, n int) string {

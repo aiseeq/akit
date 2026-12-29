@@ -327,11 +327,6 @@ func ids(files []cutFile) string {
 
 // rows runs a SELECT that reads so many rows at once.
 func (c *imageCutter) rows(ctx context.Context, block int, q string) ([][]string, error) {
-	var b strings.Builder
-	err := c.srv.post(ctx, q+" FORMAT TabSeparated", nil,
-		url.Values{"max_threads": {"1"}, "max_block_size": {strconv.Itoa(block)}, "max_memory_usage": {strconv.Itoa(cutMemory)}}, &b, 30*time.Minute)
-	if err != nil {
-		return nil, err
-	}
-	return tsvRows([]byte(b.String())), nil
+	return c.srv.selectTSV(ctx, q, 30*time.Minute,
+		url.Values{"max_threads": {"1"}, "max_block_size": {strconv.Itoa(block)}, "max_memory_usage": {strconv.Itoa(cutMemory)}})
 }

@@ -80,8 +80,8 @@ func lineTime(e *transcript.Event, now time.Time) (time.Time, bool) {
 func (l *loader) findFill() error {
 	var rows [][]string
 	if err := l.retry("find event_lines rows of an unfinished fill", func() error {
-		data, err := l.srv.query(context.Background(), fmt.Sprintf("SELECT file_id, min(line) FROM %s.event_lines GROUP BY file_id FORMAT TabSeparated", l.cfg.db), 10*time.Minute)
-		rows = tsvRows(data)
+		var err error
+		rows, err = l.srv.selectTSV(context.Background(), fmt.Sprintf("SELECT file_id, min(line) FROM %s.event_lines GROUP BY file_id", l.cfg.db), 10*time.Minute, nil)
 		return err
 	}); err != nil {
 		return err
@@ -316,6 +316,6 @@ func linedQuery(db, where string, now time.Time) string {
 	kept := eventWithinRetentionAt("ts", now, eventRetentionDays)
 	return fmt.Sprintf("SELECT file_id, uniqExactIf(line, made) AS have, uniqExactIf(line, NOT made) AS want FROM ("+
 		"SELECT file_id, line, true AS made FROM %[1]s.event_lines WHERE %[2]s UNION ALL SELECT file_id, line, false FROM %[1]s.events WHERE ts = 0 OR %[2]s"+
-		") WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL%[3]s) GROUP BY file_id HAVING have != uniqExact(line) OR want != uniqExact(line) FORMAT TabSeparated",
+		") WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL%[3]s) GROUP BY file_id HAVING have != uniqExact(line) OR want != uniqExact(line)",
 		db, kept, filled)
 }

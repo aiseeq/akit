@@ -81,7 +81,7 @@ func (c *checker) waitNow() time.Time {
 // as of now, differ from what raw gives; stored — the rows of this version compared, none when there are none to
 // compare.
 func (c *checker) waitProblems(id, path string, evLines int, now time.Time) (found []string, stored int, err error) {
-	rows, err := c.rows(fmt.Sprintf("SELECT %s FROM %s.wait_calls WHERE file_id = %s AND line <= %d AND %s FORMAT TabSeparated",
+	rows, err := c.rows(fmt.Sprintf("SELECT %s FROM %s.wait_calls WHERE file_id = %s AND line <= %d AND %s",
 		waitSelect, c.db, id, evLines, eventWithinRetentionAt("ts", now, eventUsageRebuildDays)))
 	if err != nil {
 		return nil, 0, err
@@ -162,9 +162,15 @@ func (c *checker) rawWaits(id, path string, evLines int, now time.Time) (map[wai
 			}
 		}
 	}
-	q := fmt.Sprintf("SELECT raw FROM %s.raw WHERE file_id = %s AND line <= %d ORDER BY line FORMAT LineAsString", c.db, id, evLines)
+	q := fmt.Sprintf("SELECT line, raw FROM %s.raw WHERE file_id = %s AND line <= %d ORDER BY line", c.db, id, evLines)
 	raw := &rawLines{post: func(w io.Writer) error {
-		return c.srv.post(context.Background(), q, nil, nil, w, 30*time.Minute)
+		return c.srv.eachTSV(context.Background(), q, 30*time.Minute, nil, func(row []string) error {
+			if len(row) != 2 {
+				return fmt.Errorf("raw row with %d fields", len(row))
+			}
+			_, err := io.WriteString(w, row[1]+"\n")
+			return err
+		})
 	}}
 	defer raw.close()
 	if _, err := transcript.ReadReaderWithCodexCommandsDiscardOutput(path, raw, event, done); err != nil {
