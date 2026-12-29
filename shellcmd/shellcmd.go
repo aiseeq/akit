@@ -10563,6 +10563,10 @@ func expandShell(c cmd, name string, args []string, vars map[string]string, call
 			return &NestedError{Script: strings.Join(args, " "), Err: fmt.Errorf("shellcmd: unsupported or ambiguous %s option", name)}
 		}
 	}
+	// ksh runs an operand that names no file as a command text; mksh and the others refuse it.
+	if source, _, script := ShellScript(name, args); name != "mksh" && isKornShell(name) && source == ScriptFile && strings.ContainsAny(script, " \t\n;&|<>()$`") {
+		return &NestedError{Script: script, Err: fmt.Errorf("shellcmd: %s operand is a file or a command text", name)}
+	}
 	operand, command, _ := shellArgs(name, args)
 	if isKornShell(name) && command && operand < len(args) && kornCommandNameHasSubstitution(args[operand]) {
 		return &NestedError{Script: args[operand], Err: fmt.Errorf("shellcmd: dynamic ksh command name is not modeled")}
