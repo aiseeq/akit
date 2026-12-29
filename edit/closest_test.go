@@ -40,6 +40,13 @@ func TestRefusalShowsTheClosestText(t *testing.T) {
 		"a long line, its end":       {long + " конец\n", long + " начало", "; closest text, f:1:\n    1\t(+66) …" + strings.Repeat("я", 194) + " конец"},
 		"a long OLD":                 {numbered(1, 15, "строка номер %d"), "строка номер один\n" + numbered(2, 15, "строка номер %d"), "    12\tстрока номер 12\n    … (+3 lines)"},
 		"two such places":            {"alpha one\nbeta\n\nalpha one\nbeta\n", "alpha two\nbeta", ""},
+		"two such places in a row":   {"unique anchor line\nunique anchor line\n", "unique anchor line\ncompletely unrelated text", ""},
+		"the nearer of two":          {"alpha one\nalpha one\nbeta two\n", "alpha one\nbeta three\nbeta two", "; closest text, f:1-3, differs from line 2:\n    2\talpha one\n    3\tbeta two"},
+		"the end of the file":        {"first\nalpha words\n", "alpha words\nmissing extra", "; closest text, f:2, is the same, and the file ends there"},
+		"bytes out of UTF-8":         {"prefix \xff something\n", "prefix X something", `; closest text, f:1:` + "\n    1\t" + `"prefix \xff something"`},
+		"no line break at the end":   {"alpha words", "alpha wards", "; closest text, f:1:\n    1\talpha words"},
+		"an empty file":              {"", "alpha words", ""},
+		"blank OLD":                  {"alpha words\n", " \n ", ""},
 		"nothing alike":              {load, "type config struct {\n\tname string", ""},
 		"less than half of the text": {load, "\tif err != nil {\n\t\tlog.Fatal(message)\n\t\tos.Exit(exitCode)\n\t\tpanic(unreachable)", ""},
 		"short lines alone":          {"{\n}\n", "{\n\n}", ""},
@@ -63,6 +70,12 @@ func TestRefusalOfTextAnEarlierEditChanged(t *testing.T) {
 	if want := "; the file has it at f:2, an earlier edit of this call changed that place"; len(m) != 1 || !strings.HasSuffix(m[0], want) {
 		t.Errorf("%q, want the end %q", m, want)
 	}
+	// Found without regard to spaces in the text of the earlier edit only: the disk has nothing to show.
+	t.Chdir(writeFiles(t, map[string]string{"f": "original line\n"}))
+	m = build(t, one("f", "original line", "abc def"), one("f", "abc  def", "x")).Mismatches()
+	if len(m) != 1 || strings.Contains(m[0], "closest") {
+		t.Errorf("%q, want no text of the file", m)
+	}
 }
 
 // Alike lines all over a large file do not make the refusal wait: it goes without the text then.
@@ -75,9 +88,9 @@ func TestClosestTextOfALargeFileIsQuick(t *testing.T) {
 	for i := range 40 {
 		fmt.Fprintf(&old, "value %05d of the long table with many alike rows in it\n", i)
 	}
-	t.Chdir(writeFiles(t, map[string]string{"alike": alike.String(), "apart": apart.String()}))
-	for _, name := range []string{"alike", "apart"} {
-		plan := build(t, one(name, old.String(), "x"))
+	t.Chdir(writeFiles(t, map[string]string{"alike": alike.String(), "apart": apart.String(), "repeated": strings.Repeat("alpha line\n", 20000)}))
+	for name, old := range map[string]string{"alike": old.String(), "apart": old.String(), "repeated": strings.Repeat("alpha line\n", 39) + "zebra text"} {
+		plan := build(t, one(name, old, "x"))
 		start := time.Now()
 		plan.Mismatches()
 		if took := time.Since(start); took > 2*time.Second {

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -13,6 +15,7 @@ const (
 	closestShort   = 3        // строка короче («}», «);») места не определяет
 	closestBefore  = 40       // сколько знаков показать до расхождения в длинной строке
 	closestRunes   = 300      // сколько знаков строки сравнивать
+	closestPairs   = 20000    // сколько похожих строк рассматривать: в файле из повторов место не назвать
 	closestWork    = 30 << 20 // предел сравнений знаков на одну правку: отказ не должен ждать
 )
 
@@ -21,6 +24,7 @@ type closestPlace struct {
 	name        string
 	first, last int
 	score       float64
+	gap         int // на сколько строк место длиннее или короче OLD
 }
 
 // closest дополняет отказ строками файла, похожими на OLD: без них агент тратит ещё один вызов на чтение файла.
@@ -47,23 +51,15 @@ func (p *Plan) closest(r *Result) string {
 }
 
 func (p *Plan) closestPlace(r *Result, want wanted) (best closestPlace, ok bool) {
-	if len(r.Hints) > 0 { // место уже найдено без учёта пробелов
-		if len(r.Hints) > 1 || len(r.Hints[0].Lines) != 1 {
-			return best, false
-		}
-		first := r.Hints[0].Lines[0]
-		return closestPlace{name: r.Hints[0].File, first: first, last: first + len(want.all) - 1}, true
-	}
 	work := closestWork
 	for _, name := range r.Edit.Files {
 		for _, place := range want.places(diskText(p.files[name]), &work) {
 			place.name = name
-			same := place.name == best.name && place.first <= best.last && best.first <= place.last
-			switch {
-			case place.score > best.score:
+			switch cmp.Or(cmp.Compare(place.score, best.score), cmp.Compare(best.gap, place.gap)) {
+			case 1:
 				best, ok = place, true
-			case place.score == best.score && !same:
-				ok = false
+			case 0:
+				ok = false // два одинаково хороших места
 			}
 		}
 	}
@@ -127,11 +123,17 @@ type pair struct {
 // places — места файла, где по порядку нашлось не меньше need строк OLD.
 func (w wanted) places(text []string, work *int) []closestPlace {
 	pairs := w.pairs(text, work)
+	if len(pairs) > closestPairs {
+		*work = 0
+		return nil
+	}
 	var out []closestPlace
 	for i, start := range pairs {
-		// Строка, до которой в том же месте нашлась более ранняя, начала не даёт: её место уже посчитано.
 		last, score, count := start, start.score, 1
 		for _, next := range pairs[i+1:] {
+			if *work--; *work <= 0 {
+				return nil
+			}
 			if next.line-start.line >= 2*len(w.all) {
 				break
 			}
@@ -143,7 +145,8 @@ func (w wanted) places(text []string, work *int) []closestPlace {
 			continue
 		}
 		before, after := w.lines[start.want].at, len(w.all)-1-w.lines[last.want].at
-		out = append(out, closestPlace{first: max(start.line-before, 0) + 1, last: min(last.line+after, len(text)-1) + 1, score: score})
+		out = append(out, closestPlace{first: max(start.line-before, 0) + 1, last: min(last.line+after, len(text)-1) + 1, score: score,
+			gap: max(last.line-start.line, w.lines[last.want].at-before) - min(last.line-start.line, w.lines[last.want].at-before)})
 	}
 	return out
 }
@@ -164,7 +167,7 @@ func (w wanted) pairs(text []string, work *int) []pair {
 	var out []pair
 	for i := range w.lines {
 		if at := exact[w.lines[i].text]; len(at) > 0 {
-			for _, k := range at {
+			for _, k := range at[:min(len(at), closestPairs+1-min(len(out), closestPairs))] {
 				out = append(out, pair{want: i, line: k, score: 1})
 			}
 			continue
@@ -228,13 +231,18 @@ func (c closestPlace) show(text, old []string) string {
 	if len(text) > 1 {
 		fmt.Fprintf(&b, "-%d", c.first+len(text)-1)
 	}
+	if text[apart] == old[apart] {
+		return b.String() + ", is the same, and the file ends there"
+	}
 	if apart > 0 {
 		fmt.Fprintf(&b, ", differs from line %d", c.first+apart)
 	}
 	b.WriteString(":")
 	for i, s := range text[apart:min(len(text), apart+closestLines)] {
 		from := 0
-		if i == 0 {
+		if !utf8.ValidString(s) {
+			s = strconv.Quote(s) // байты не из UTF-8 видны как \xff
+		} else if i == 0 {
 			from = commonRunes(s, old[apart]) - closestBefore
 		}
 		fmt.Fprintf(&b, "\n    %d\t%s", c.first+apart+i, cutLine(s, from))
