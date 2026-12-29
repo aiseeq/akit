@@ -1,0 +1,31 @@
+package shellcmd
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestParseJq(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		files []string
+		input bool
+		aside bool
+	}{
+		{[]string{".a", "f"}, []string{"f"}, true, false},
+		{[]string{".a"}, nil, true, false},
+		{[]string{"-n", "-L", "lib", ".a", "f"}, []string{"f"}, false, false},
+		{[]string{"-nL", "lib", "inputs", "f"}, []string{"f"}, true, false},
+		{[]string{"-n", "-rL", "lib", "inputs", "f"}, []string{"f"}, true, false},
+		{[]string{"-Lnode", ".a", "f"}, []string{"f"}, true, false},
+		{[]string{"-n", "-f", "prog.jq", "f"}, []string{"f"}, true, false},
+		{[]string{"-n", ".input_tokens", "f"}, []string{"f"}, false, false},
+		{[]string{"-n", "--slurpfile", "x", "f", "$x"}, nil, false, true},
+		{[]string{"-n", "--arg", "x", "input", "$x", "f"}, []string{"f"}, false, false},
+		{[]string{"$ARGS", "--args", "f"}, nil, true, false},
+	} {
+		if jq := ParseJq(tc.args); !slices.Equal(jq.Files, tc.files) || jq.ReadsInput != tc.input || jq.ReadsAside != tc.aside {
+			t.Errorf("ParseJq(%q) = %+v", tc.args, jq)
+		}
+	}
+}

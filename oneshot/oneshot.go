@@ -505,7 +505,8 @@ func reasons(parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "; ")
 }
 
-// plainOutput — строки stdout не в JSON: ими CLI называет сбой, до событий которого не дошёл.
+// plainOutput — строки stdout не в JSON: ими CLI называет сбой, до событий которого не дошёл. Причина стоит первой, поэтому
+// длинный текст сокращается с конца.
 func plainOutput(out []byte) string {
 	var plain []string
 	for line := range strings.Lines(string(out)) {
@@ -513,16 +514,22 @@ func plainOutput(out []byte) string {
 			plain = append(plain, line)
 		}
 	}
-	return short(strings.Join(plain, "\n"))
+	text, _ := secretmask.Mask(strings.Join(plain, "\n"))
+	if r := []rune(text); len(r) > shortRunes {
+		return string(r[:shortRunes]) + "…"
+	}
+	return text
 }
 
-// short — хвост сообщения CLI не длиннее 300 рун, без секретов: ошибку вызывающий пишет в журнал. Маска идёт до среза:
+const shortRunes = 300
+
+// short — хвост сообщения CLI не длиннее shortRunes рун, без секретов: ошибку вызывающий пишет в журнал. Маска идёт до среза:
 // остаток ключа, разрезанного срезом, она бы не узнала.
 func short(s string) string {
 	s, _ = secretmask.Mask(s)
 	r := []rune(s)
-	if len(r) <= 300 {
+	if len(r) <= shortRunes {
 		return s
 	}
-	return "…" + string(r[len(r)-300:])
+	return "…" + string(r[len(r)-shortRunes:])
 }

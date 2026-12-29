@@ -7,7 +7,7 @@ import (
 )
 
 func TestProjectPathForFolder(t *testing.T) {
-	want := filepath.Join("/home/person", "git", "sample")
+	want := filepath.Join("/home/person", "git", "a_b") // the folder is …-git-a-b: the name cannot be read back from it
 	if got, ok := ProjectPathForFolder(ProjectFolder(want), "/tmp/elsewhere", want); !ok || got != want {
 		t.Fatalf("ProjectPathForFolder = (%q,%v)", got, ok)
 	}

@@ -981,9 +981,6 @@ func TestSedPerlInPlaceFlagFromArgs(t *testing.T) {
 }
 
 func TestJqNullInputReadsNothing(t *testing.T) {
-	if jqNullInputReadsNothing([]string{"-Lnode", ".a", "f.json"}) {
-		t.Error("the directory of -L is taken for the flag -n")
-	}
 	home := t.TempDir()
 	u := newRun(time.Now().Add(-time.Hour), time.Now(), 1, t.TempDir(), home)
 	file := filepath.Join(home, ".claude", "projects", "demo", "session.jsonl")
@@ -992,7 +989,7 @@ func TestJqNullInputReadsNothing(t *testing.T) {
 			t.Errorf("%q classified as transcript search: habit %q ways %v", cmd, got, u.shellWays(cmd))
 		}
 	}
-	for _, cmd := range []string{"jq -n --slurpfile x " + file + " '$x'", "jq -n --rawfile x " + file + " '$x'", "jq -n 'input' " + file, "jq -n 'inputs' " + file, "jq -n -L lib inputs " + file, "jq -n --library-path lib inputs " + file} {
+	for _, cmd := range []string{"jq -nL lib inputs " + file, "jq -n -rL lib inputs " + file, "jq -n -f prog.jq " + file, "jq -Lnode .a " + file, "jq -n --slurpfile x " + file + " '$x'", "jq -n --rawfile x " + file + " '$x'", "jq -n 'input' " + file, "jq -n 'inputs' " + file, "jq -n -L lib inputs " + file, "jq -n --library-path lib inputs " + file} {
 		if got := u.habitType(cmd); got != "habit-transcript" || !u.hasTranscriptSearch(cmd) {
 			t.Errorf("%q: habit %q, ways %v; want transcript search", cmd, got, u.shellWays(cmd))
 		}

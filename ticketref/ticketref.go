@@ -161,14 +161,16 @@ func hasTaskStore(project string) (bool, error) {
 // ArchiveDir is where tk archive moves the closed tickets of a project. A docs/tasks symlink leads to a store of its
 // own, and the archive is inside it (docs/tasks/archive): beside the link it would land in the project, past the store.
 func ArchiveDir(project string) (string, error) {
-	info, err := os.Lstat(filepath.Join(project, "docs/tasks"))
+	tasks := filepath.Join(project, "docs/tasks")
+	archives := FolderArchives(tasks)
+	info, err := os.Lstat(tasks)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return filepath.Join(project, "docs/tasks", "archive"), nil
+		return archives[0], nil
 	}
-	return filepath.Join(project, "docs/tasks-archive"), nil
+	return archives[1], nil
 }
 
 // ArchiveDirs lists every place where the archive of a project may be, the current one (ArchiveDir) first: a reader of

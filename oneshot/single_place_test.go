@@ -32,3 +32,10 @@ func TestNonJSONCLIOutputIsKeptOnFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestLongPlainOutputKeepsItsStart(t *testing.T) {
+	got := plainOutput([]byte("You've hit your session limit\n" + strings.Repeat("x", 400)))
+	if !strings.HasPrefix(got, "You've hit your session limit\n") || !strings.HasSuffix(got, "x…") {
+		t.Fatalf("plain output %q", got)
+	}
+}

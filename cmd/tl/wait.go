@@ -27,87 +27,25 @@ func (call cachedShellCall) wrapper() bool {
 	return waitWrappers[call.Name] && !call.Reads
 }
 
-// jqValues and grepValues are the options that take the arguments after them, with their number; -1 — all operands.
-var (
-	jqValues = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2,
-		"args": -1, "jsonargs": -1}
-	grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
-		"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
-		"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
-)
+// grepValues are the options of grep that take the arguments after them, with their number.
+var grepValues = map[string]int{"e": 1, "f": 1, "m": 1, "d": 1, "D": 1, "A": 1, "B": 1, "C": 1, "regexp": 1, "file": 1,
+	"max-count": 1, "directories": 1, "devices": 1, "after-context": 1, "before-context": 1, "context": 1, "label": 1,
+	"binary-files": 1, "include": 1, "exclude": 1, "exclude-from": 1, "exclude-dir": 1, "group-separator": 1}
 
 // readsFiles reports whether jq or grep goes through files itself: what the other wrappers do with a file is quick,
 // these may take more time than the program beside them.
 func readsFiles(call *shellcmd.Call) bool {
 	switch call.Name {
 	case "jq":
-		return jqReadsFiles(call.Args)
+		jq := shellcmd.ParseJq(call.Args)
+		return jq.ReadsAside || jq.ReadsInput && slices.ContainsFunc(jq.Files, func(f string) bool { return f != "-" })
 	case "grep":
-		options, _ := splitOptions(call.Args, grepValues)
+		options, _ := shellcmd.SplitOptions(call.Args, grepValues)
 		return slices.ContainsFunc(options, func(o string) bool {
 			return o == "r" || o == "R" || o == "recursive" || o == "dereference-recursive"
 		})
 	}
 	return false
-}
-
-func jqReadsFiles(args []string) bool {
-	options, operands := splitOptions(args, jqValues)
-	has := func(names ...string) bool {
-		return slices.ContainsFunc(options, func(o string) bool { return slices.Contains(names, o) })
-	}
-	if has("slurpfile", "rawfile") {
-		return true
-	}
-	if len(operands) == 0 || !slices.ContainsFunc(operands[1:], func(o string) bool { return o != "-" }) {
-		return false // the first is the program
-	}
-	return !has("n", "null-input") || has("f", "from-file") || strings.Contains(operands[0], "input")
-}
-
-// splitOptions tells the options of a call, without dashes and values, from its operands; a group of short options is
-// one by one.
-func splitOptions(args []string, values map[string]int) (options, operands []string) {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--":
-			return options, append(operands, args[i+1:]...)
-		case strings.HasPrefix(arg, "--"):
-			name, _, attached := strings.Cut(arg[2:], "=")
-			options = append(options, name)
-			if values[name] < 0 {
-				rest, _ := splitOptions(args[i+1:], values)
-				return append(options, rest...), operands
-			}
-			if !attached {
-				i += values[name]
-			}
-		case strings.HasPrefix(arg, "-") && arg != "-":
-			names, next := shortOptions(arg[1:], values)
-			options = append(options, names...)
-			i += next
-		default:
-			operands = append(operands, arg)
-		}
-	}
-	return options, operands
-}
-
-// shortOptions tells the options of a group of short ones, and how many of the next arguments are its values.
-func shortOptions(group string, values map[string]int) (options []string, next int) {
-	for j, letter := range group {
-		name := string(letter)
-		options = append(options, name)
-		if values[name] <= 0 {
-			continue
-		}
-		if j+1 == len(group) {
-			next = values[name]
-		}
-		break
-	}
-	return options, next
 }
 
 type waitCall struct {

@@ -272,7 +272,11 @@ func transcriptSearchCall(c shellcmd.Call, args, lowCmd string, u *run) bool {
 	if !u.transcriptArgs(args, lowCmd) {
 		return false
 	}
-	return c.Name != "jq" || !jqNullInputReadsNothing(c.Args)
+	if c.Name != "jq" {
+		return true
+	}
+	jq := shellcmd.ParseJq(c.Args)
+	return jq.ReadsInput || jq.ReadsAside
 }
 
 // directEditCall — единое определение прямой правки для привычек и способов.
@@ -364,46 +368,6 @@ func editInterpreter(c shellcmd.Call) bool {
 func pythonExecutable(name string) bool {
 	name = strings.ToLower(name)
 	return name == "python" || regexp.MustCompile(`^python[0-9]+(?:\.[0-9]+)*$`).MatchString(name)
-}
-
-func jqNullInputReadsNothing(args []string) bool {
-	found, reads := false, false
-	filter := ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		valueCount := 0
-		switch a {
-		case "--arg", "--argjson":
-			valueCount = 2
-		case "--slurpfile", "--rawfile", "--argfile":
-			valueCount, reads = 2, true
-		case "--indent", "-L", "--library-path":
-			valueCount = 1
-		}
-		if valueCount > 0 {
-			i += valueCount
-			continue
-		}
-		if a == "--null-input" || strings.HasPrefix(a, "--null-input=") {
-			found = true
-			continue
-		}
-		if strings.HasPrefix(a, "-L") {
-			continue // -Ldir: its letters are not flags
-		}
-		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.Trim(a[1:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" && strings.Contains(a, "n") {
-			found = true
-			continue
-		}
-		if !strings.HasPrefix(a, "-") {
-			filter = a
-			break
-		}
-	}
-	if regexp.MustCompile(`\binputs?\b`).MatchString(filter) {
-		reads = true
-	}
-	return found && !reads
 }
 
 // directEditOwnsCode — код команды принадлежит прямой правке, только если она единственная
