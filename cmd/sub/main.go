@@ -138,31 +138,12 @@ func parseArgs(args []string) (options, error) {
 			opts.want = n
 			continue
 		}
-		if looksLikeFlag(a) {
+		if edit.LooksLikeSubFlag(a) {
 			return opts, fmt.Errorf("unknown flag %s (use -- before OLD that starts with -)", a)
 		}
 		opts.args = append(opts.args, a)
 	}
 	return opts, nil
-}
-
-// looksLikeFlag — аргумент похож на флаг: -x, --word, --word=… Текст вроде «- пункт списка» или «-1» — OLD или
-// NEW: правка markdown-списка частая, и требовать для неё «--» — лишний заход.
-func looksLikeFlag(a string) bool {
-	rest := strings.TrimLeft(a, "-")
-	if dashes := len(a) - len(rest); dashes < 1 || dashes > 2 {
-		return false
-	}
-	name, _, _ := strings.Cut(rest, "=")
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 func run(opts options, stdin io.Reader, stdout, stderr io.Writer) int {

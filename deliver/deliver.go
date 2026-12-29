@@ -7,6 +7,7 @@ package deliver
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -82,6 +83,33 @@ func ToSession(reg session.Registry, to session.Info, from, body string, auth bo
 		}
 	}
 	return Send(from, to.SocketPath, token, body)
+}
+
+// FirstAvailable sends the message, with the key of the session, to the first of names that lives and takes it, and
+// returns that name.
+func FirstAvailable(reg session.Registry, names []string, from, body string) (string, error) {
+	alive, listErr := reg.Alive()
+	var errs []error
+	if listErr != nil {
+		errs = append(errs, fmt.Errorf("session registry: %w", listErr))
+	}
+	found := false
+	for _, name := range names {
+		to, ok := alive[name]
+		if !ok {
+			continue
+		}
+		found = true
+		if err := ToSession(reg, to, from, body, true); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		return name, nil
+	}
+	if !found {
+		errs = append(errs, fmt.Errorf("no live recipient among %v", names))
+	}
+	return "", errors.Join(errs...)
 }
 
 // Send пишет сообщение от from в сокет и закрывает запись. token — peerToken

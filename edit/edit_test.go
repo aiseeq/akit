@@ -32,6 +32,23 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestLooksLikeSubFlag(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{"--a-b=x", true},
+		{"-1", false},
+		{"--v2", false},
+		{"- item", false},
+		{"---word", false},
+	} {
+		if got := LooksLikeSubFlag(tc.arg); got != tc.want {
+			t.Errorf("LooksLikeSubFlag(%q) = %v, want %v", tc.arg, got, tc.want)
+		}
+	}
+}
+
 func TestBuildCreateMissingOrEmpty(t *testing.T) {
 	dir := t.TempDir()
 	for _, existing := range []bool{false, true} {

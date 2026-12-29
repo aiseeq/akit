@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +20,46 @@ import (
 
 // WeekMins is the length of a weekly rate limit window in minutes.
 const WeekMins = 10080
+
+// DefaultAccount is the name of the login in ~/.codex.
+const DefaultAccount = "work"
+
+// Account is a Codex login on this host: its CODEX_HOME and the auth file there, which a logged-out account lacks.
+type Account struct {
+	Name string
+	Home string
+	Auth string
+}
+
+// Accounts lists the logins of the home folder: ~/.codex, there or not, then every folder ~/.codex-NAME by name.
+func Accounts(home string) ([]Account, error) {
+	account := func(name, folder string) Account {
+		dir := filepath.Join(home, folder)
+		return Account{Name: name, Home: dir, Auth: filepath.Join(dir, "auth.json")}
+	}
+	out := []Account{account(DefaultAccount, ".codex")}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return nil, fmt.Errorf("codex accounts: %w", err)
+	}
+	for _, e := range entries {
+		name, ok := strings.CutPrefix(e.Name(), ".codex-")
+		if !ok || name == "" || name == DefaultAccount {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(home, e.Name())) // the folder may be a link
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("codex accounts: %w", err)
+		}
+		if st.IsDir() {
+			out = append(out, account(name, e.Name()))
+		}
+	}
+	return out, nil
+}
 
 // Resets describes credits that can reset the current rate limit window early.
 type Resets struct {

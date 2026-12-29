@@ -97,6 +97,24 @@ func ParseSpecFor(r io.Reader, file string) ([]Edit, error) {
 	return parseSpec(r, file)
 }
 
+// LooksLikeSubFlag reports whether arg matches the flag spelling used by sub.
+func LooksLikeSubFlag(arg string) bool {
+	rest := strings.TrimLeft(arg, "-")
+	if dashes := len(arg) - len(rest); dashes < 1 || dashes > 2 {
+		return false
+	}
+	name, _, _ := strings.Cut(rest, "=")
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSpec(r io.Reader, fixed string) ([]Edit, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {

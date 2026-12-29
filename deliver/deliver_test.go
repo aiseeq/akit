@@ -155,3 +155,44 @@ func TestToSession(t *testing.T) {
 		t.Error("a session without a socket accepted")
 	}
 }
+
+func TestFirstAvailable(t *testing.T) {
+	t.Chdir(t.TempDir()) // a short path of the socket, as in TestSend
+	reg := session.Registry{Dir: t.TempDir(), ProcRoot: t.TempDir()}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(pid, name, socket string, alive bool) {
+		t.Helper()
+		write(filepath.Join(reg.Dir, pid+".json"), `{"pid":`+pid+`,"procStart":"5","name":"`+name+`","messagingSocketPath":"`+socket+`"}`)
+		if alive {
+			write(filepath.Join(reg.ProcRoot, pid, "stat"), pid+" (x) S 1"+strings.Repeat(" 0", 17)+" 5 0 0\n")
+		}
+	}
+	add("11", "dead", "s.sock", false)
+	add("12", "deaf", "none.sock", true)
+	add("13", "ready", "s.sock", true)
+	write(filepath.Join(reg.Dir, "13.ab.key"), `{"peerToken":"tok"}`)
+	add("14", "spare", "s.sock", true)
+
+	got := listen(t, "s.sock")
+	name, err := FirstAvailable(reg, []string{"absent", "dead", "deaf", "ready", "spare"}, "sender", "hello")
+	if err != nil || name != "ready" {
+		t.Fatalf("FirstAvailable = %q, %v; want ready", name, err)
+	}
+	if lines := <-got; len(lines) != 2 || !strings.Contains(lines[0], "tok") || !strings.Contains(lines[1], "hello") {
+		t.Errorf("sent %q, want the key and the message", lines)
+	}
+	if name, err := FirstAvailable(reg, []string{"deaf"}, "sender", "hello"); name != "" || err == nil || !strings.Contains(err.Error(), "deaf") {
+		t.Errorf("nobody took it: %q, %v", name, err)
+	}
+	if name, err := FirstAvailable(reg, []string{"absent", "dead"}, "sender", "hello"); name != "" || err == nil {
+		t.Errorf("nobody lives: %q, %v", name, err)
+	}
+}
