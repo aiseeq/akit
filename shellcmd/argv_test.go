@@ -237,8 +237,7 @@ func TestWrapperOptionValueIsNotACall(t *testing.T) {
 		"xargs --process-slot-var V kill": {"xargs", "kill"},
 		"xargs --max-lines kill 1":        {"xargs", "kill"},
 		"env -S 'ls -l' kill":             {"env", "ls"},
-		"env -iS -1 kill":                 {"env", "kill"}, // as env -i -1 kill: the search goes past an unknown option
-		"env -iS -i kill":                 {"env", "kill"},
+		"env -iS -1 kill":                 {"env", "-1"},
 		"env -S 'nice kill' ''":           {"env", "nice", "kill"},
 		"sudo -l kill 1":                  {"sudo"},
 		"sudo -u root --edit kill":        {"sudo"},

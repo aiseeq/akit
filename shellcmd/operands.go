@@ -70,7 +70,7 @@ func WrapperOptions(name string, args []string) (options []WrapperOption, end in
 // that follow, and the options may go on in them.
 func envSplitOptions(options []WrapperOption, args []string, next int) ([]WrapperOption, int) {
 	text := options[len(options)-1]
-	words, _ := envSplitWords(text.Value)
+	words := envSplitWords(text.Value)
 	index := func(i int) int {
 		if i < len(words) {
 			return text.ValueIndex

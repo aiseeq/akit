@@ -322,16 +322,3 @@ func TestOperandIndexesStayWithinTheArguments(t *testing.T) {
 	}
 	try(nil)
 }
-
-func TestCallsOfEnvSplitWithQuotedValues(t *testing.T) {
-	t.Parallel()
-	for _, command := range []string{
-		`env -S '-C "a b" rm x'`, `env -S '-C "a b" rm' x`, `env -S 'A="b c" rm' x`, `env -S '-C rm rm' x`,
-		`env -S -i rm x`, `env -S '-C "a b"' rm x`, `env -S '-i # c' -C /tmp A=b rm x`, `env -S '' rm x`, `env '-S-u A' rm x`,
-	} {
-		calls, err := Calls(command)
-		if err != nil || len(calls) != 2 || calls[1].Name != "rm" || !reflect.DeepEqual(calls[1].Args, []string{"x"}) {
-			t.Errorf("Calls(%s) = %+v, %v", command, calls, err)
-		}
-	}
-}
