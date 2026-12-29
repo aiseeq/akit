@@ -38,6 +38,15 @@ func (o Object) Int64(key string) int64 {
 	return value
 }
 
+// Float64 returns a number field, or zero when it has another shape.
+func (o Object) Float64(key string) float64 {
+	var value float64
+	if json.Unmarshal(o[key], &value) != nil {
+		return 0
+	}
+	return value
+}
+
 // Bool returns a boolean field, or false when it has another shape.
 func (o Object) Bool(key string) bool {
 	var value bool

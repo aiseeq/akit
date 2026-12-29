@@ -561,26 +561,29 @@ func prompt(rec *record, text string, images int, ev func(Role, string, string) 
 	return []Event{e}
 }
 
-// Письмо приходит строкой «Another Claude session sent a message:» и тегом с именем отправителя; в очереди — без строки.
-var fromName = newLazyRegexp(`^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message[^>]*?from-name="([^"]*)"[^>]*>\n?`)
+// peerTag — начало письма другой сессии; fromName и fromAddr — имя и адрес отправителя в его теге.
+var (
+	peerTag  = newLazyRegexp(`^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message(?:\s(?:[^>"]|"[^"]*")*)?>`)
+	fromName = newLazyRegexp(`\sfrom-name="([^"]*)"`)
+	fromAddr = newLazyRegexp(`\sfrom="([^"]*)"`)
+)
 
-// fromAddr — адрес отправителя в теге письма.
-var fromAddr = newLazyRegexp(`<cross-session-message[^>]*?\sfrom="([^"]*)"`)
-
-// PeerMessage extracts a cross-session envelope and its sender, including trailing newlines.
+// PeerMessage takes a message of another session out of its envelope. Reminders of the harness are cut from the text;
+// name and from are empty when the tag does not give them, and ok is false when there is no envelope.
 func PeerMessage(text string) (name, from, body string, ok bool) {
-	text = strings.TrimSpace(text)
-	m := fromName.FindStringSubmatchIndex(text)
+	text = strings.TrimSpace(reminder.ReplaceAllString(text, ""))
+	m := peerTag.FindStringIndex(text)
 	if m == nil {
 		return "", "", text, false
 	}
-	name = text[m[2]:m[3]]
-	if a := fromAddr.FindStringSubmatch(text[:m[1]]); a != nil {
+	tag := text[:m[1]]
+	if a := fromName.FindStringSubmatch(tag); a != nil {
+		name = a[1]
+	}
+	if a := fromAddr.FindStringSubmatch(tag); a != nil {
 		from = a[1]
 	}
-	body = strings.TrimSpace(text[m[1]:])
-	body = strings.TrimSpace(strings.TrimSuffix(body, "</cross-session-message>"))
-	return name, from, body, true
+	return name, from, strings.TrimSpace(strings.TrimSuffix(text[m[1]:], "</cross-session-message>")), true
 }
 
 // reminder — напоминание обвязки Claude Code внутри реплики: его никто не набирал.
@@ -607,7 +610,6 @@ func fromOrigin(kind string, raw json.RawMessage, ev func(Role, string, string) 
 		e = ev(User, "", text)
 	case "peer":
 		removed = true
-		text = strings.TrimSpace(reminder.ReplaceAllString(text, ""))
 		who, from, body, _ := PeerMessage(text)
 		e = ev(Peer, who, body)
 		e.From = from

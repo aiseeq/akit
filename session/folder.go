@@ -94,16 +94,17 @@ func scratchpadOf(path string) (pad Scratchpad, folder string, ok bool) {
 // session is there more than once when it went on in another project, the last changed one first.
 type Scratchpads map[string][]Scratchpad
 
-// ScratchpadCandidates derives numbered scratchpad owners from transcript paths without reading the filesystem.
+// ScratchpadCandidates derives numbered scratchpad owners from transcript paths without reading the filesystem,
+// the sessions of one number in the order of the paths.
 func ScratchpadCandidates(paths []string) Scratchpads {
 	pads := Scratchpads{}
 	for _, path := range paths {
-		id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		id := strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".jsonl"))
 		if !IsID(id) {
 			continue
 		}
 		project := filepath.Base(filepath.Dir(path))
-		pad := Scratchpad{Number: ScratchpadNumber(id), ID: strings.ToLower(id), Project: project}
+		pad := Scratchpad{Number: ScratchpadNumber(id), ID: id, Project: project}
 		if !slices.Contains(pads[pad.Number], pad) {
 			pads[pad.Number] = append(pads[pad.Number], pad)
 		}

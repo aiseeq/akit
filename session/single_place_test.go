@@ -14,10 +14,10 @@ func TestProjectPathForFolder(t *testing.T) {
 
 func TestScratchpadCandidatesFromPaths(t *testing.T) {
 	id := "01234567-89ab-cdef-0123-456789abcdef"
-	paths := []string{"/projects/-home-person-git-one/" + id + ".jsonl", "/projects/-home-person-work-two/" + id + ".jsonl"}
+	paths := []string{"/projects/-home-person-git-one/" + id + ".jsonl", "/projects/-home-person-work-two/" + strings.ToUpper(id) + ".jsonl"}
 	got := ScratchpadCandidates(paths)
 	candidates := got[ScratchpadNumber(id)]
-	if len(candidates) != 2 || candidates[0].Project != "-home-person-git-one" || candidates[1].Project != "-home-person-work-two" {
+	if len(candidates) != 2 || candidates[0].Project != "-home-person-git-one" || candidates[1].Project != "-home-person-work-two" || candidates[1].ID != id {
 		t.Fatalf("candidates = %+v", candidates)
 	}
 }
