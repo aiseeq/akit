@@ -6,12 +6,114 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
+
+func TestStateNamesUnlistableFoldersAndRetries(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can list a folder of mode 0300")
+	}
+	h := newHarness(t)
+	folder := filepath.Join(h.home, ".claude", "projects", "project")
+	path := filepath.Join(folder, "transcript.jsonl")
+	write(t, path, []byte(messageLine("before", "x")))
+	if err := os.Chmod(folder, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	l := newLoader(config{home: h.home, db: "tq", tick: time.Second, idle: time.Hour, sweep: time.Second, rescan: time.Hour, batch: 32 << 20, once: true}, h.srv, h.stopOnUnknown(), &h.log, newStatus(filepath.Join(t.TempDir(), "state.json")))
+	l.dirs.w = noWatch{}
+	if _, err := l.start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.visitAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.unread[folder]; got == "" {
+		t.Fatalf("unread = %v; want folder %s", l.unread, folder)
+	}
+	l.completePass(l.now())
+	if err := l.st.write(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := transcriptdb.CheckComplete(l.st.path, time.Now()); err == nil {
+		t.Fatal("CheckComplete accepted a pass with an unlistable folder")
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.unread[folder]; ok {
+		t.Fatalf("listed folder remains unread: %v", l.unread)
+	}
+	if l.files[path] == nil {
+		t.Fatalf("transcript was not loaded after folder became readable: %s", path)
+	}
+}
+
+func TestPassNamesUnlistableFolders(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can list a folder of mode 0300")
+	}
+	for _, full := range []bool{true, false} {
+		name := "incremental pass"
+		if full {
+			name = "full pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			l, _ := h.started(nil)
+			folder := filepath.Join(h.home, ".claude", "projects", "project")
+			path := filepath.Join(folder, "transcript.jsonl")
+			write(t, path, []byte(messageLine("before", "x")))
+			if err := os.Chmod(folder, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+			if err := l.pass(full); err != nil {
+				t.Fatal(err)
+			}
+			if l.unread[folder] == "" {
+				t.Fatalf("unread = %v; want %s", l.unread, folder)
+			}
+		})
+	}
+}
+
+func TestFullListNamesUnlistableCodexAndBlobFolders(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can list a folder of mode 0300")
+	}
+	h := newHarness(t)
+	codex := filepath.Join(h.home, ".codex", "sessions", "2026", "12", "29")
+	blob := filepath.Join(h.home, ".claude", "projects", "project", "session", "tool-results")
+	write(t, filepath.Join(codex, "rollout-test.jsonl"), []byte(messageLine("codex", "x")))
+	write(t, filepath.Join(blob, "result.txt"), []byte("result"))
+	for _, folder := range []string{codex, blob} {
+		if err := os.Chmod(folder, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		folder := folder
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	}
+	l := newLoader(config{home: h.home, db: "tq", tick: time.Second, idle: time.Hour, sweep: time.Second, rescan: time.Hour}, h.srv, h.stopOnUnknown(), &h.log, newStatus(""))
+	_, err := l.listAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{codex, blob} {
+		if l.unread[folder] == "" {
+			t.Errorf("unread = %v; want folder %s", l.unread, folder)
+		}
+	}
+}
 
 // A transcript that does not read holds nothing up, so the state file names it until it reads again or is gone.
 func TestStateNamesUnreadTranscripts(t *testing.T) {
@@ -182,4 +284,41 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	state()
+}
+
+// The metadata of one subagent that does not read holds back that transcript only.
+func TestUnreadableSubagentMetadataHoldsBackItsTranscriptOnly(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	h := newHarness(t)
+	session := filepath.Join(h.home, ".claude", "projects", "project", "session")
+	other := session + ".jsonl"
+	sub := filepath.Join(session, "subagents", "agent-a1b2c3d4e5.jsonl")
+	meta := strings.TrimSuffix(sub, ".jsonl") + ".meta.json"
+	write(t, other, []byte(messageLine("parent", "x")))
+	write(t, sub, []byte(messageLine("child", "x")))
+	write(t, meta, []byte(`{"description":"task"}`))
+	if err := os.Chmod(meta, 0); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := h.started(nil)
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	if l.files[other] == nil || l.st.err != "" || l.needsFullList {
+		t.Fatalf("other transcript loaded %v, error of the base %q, list to repeat %v", l.files[other] != nil, l.st.err, l.needsFullList)
+	}
+	if got := l.unread[sub]; len(l.unread) != 1 || !strings.Contains(got, meta) {
+		t.Fatalf("unread = %v; want %s with the metadata file named", l.unread, sub)
+	}
+	if err := os.Chmod(meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	if f := l.files[sub]; f == nil || f.src.Description != "task" || len(l.unread) != 0 {
+		t.Fatalf("after the metadata reads: file %v, unread %v", f, l.unread)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,9 +88,18 @@ func CodexFolders(home string) ([]string, error) {
 
 // expandFolders is filepath.Glob for folders that does not pass over a folder it cannot read.
 func expandFolders(pattern string) ([]string, error) {
+	folders, unread, err := expandFoldersWithErrors(pattern)
+	var errs []error
+	for _, folder := range slices.Sorted(maps.Keys(unread)) {
+		errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, unread[folder]))
+	}
+	return folders, errors.Join(append(errs, err)...)
+}
+
+func expandFoldersWithErrors(pattern string) ([]string, map[string]error, error) {
 	base := CodexRootBase(pattern)
 	folders := []string{base}
-	var errs []error
+	unread := map[string]error{}
 	for segment := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(pattern)[len(base):], "/"), "/") {
 		if segment == "" {
 			continue
@@ -98,12 +108,12 @@ func expandFolders(pattern string) ([]string, error) {
 		for _, folder := range folders {
 			entries, err := os.ReadDir(folder)
 			if err != nil && !absent(err) {
-				errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, err))
+				unread[folder] = err
 			}
 			for _, entry := range entries {
 				ok, err := filepath.Match(segment, entry.Name())
 				if err != nil {
-					return nil, fmt.Errorf("codex folders %s: %w", pattern, err)
+					return nil, unread, fmt.Errorf("codex folders %s: %w", pattern, err)
 				}
 				if ok {
 					next = append(next, filepath.Join(folder, entry.Name()))
@@ -115,10 +125,39 @@ func expandFolders(pattern string) ([]string, error) {
 	return slices.DeleteFunc(folders, func(folder string) bool {
 		is, err := readableFolder(folder)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, err))
+			unread[folder] = err
 		}
 		return !is
-	}), errors.Join(errs...)
+	}), unread, nil
+}
+
+// ExpandPattern lists the paths matching a file pattern without skipping folders that cannot be read.
+func ExpandPattern(pattern string) ([]string, map[string]error, error) {
+	folders, unread, err := expandFoldersWithErrors(filepath.Dir(pattern))
+	if err != nil {
+		return nil, unread, err
+	}
+	var paths []string
+	name := filepath.Base(pattern)
+	for _, folder := range folders {
+		entries, readErr := os.ReadDir(folder)
+		if readErr != nil {
+			if !absent(readErr) {
+				unread[folder] = readErr
+			}
+			continue
+		}
+		for _, entry := range entries {
+			ok, matchErr := filepath.Match(name, entry.Name())
+			if matchErr != nil {
+				return nil, unread, fmt.Errorf("list %s: %w", pattern, matchErr)
+			}
+			if ok {
+				paths = append(paths, filepath.Join(folder, entry.Name()))
+			}
+		}
+	}
+	return paths, unread, nil
 }
 
 // readableFolder: path is a folder; an error when there is something that cannot be listed and entered.

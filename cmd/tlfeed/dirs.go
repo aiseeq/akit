@@ -34,6 +34,7 @@ type dirs struct {
 	blobs                  []string // blobPatterns: files stored whole
 	w                      watcher
 	logf                   func(string, ...any)
+	unread                 map[string]string
 	now                    func() time.Time
 }
 
@@ -145,7 +146,7 @@ func (d *dirs) sweep(n int, now time.Time) []string {
 // newDirs reads the Codex roots of home once: a change of transcript.CodexRootsFile takes a restart. A line of it
 // that cannot be used is logged, the others are followed.
 func newDirs(home string, logf func(string, ...any)) *dirs {
-	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, logf: logf, now: time.Now}
+	d := &dirs{known: map[string]time.Time{}, recent: map[string]time.Time{}, on: map[string]bool{}, unread: map[string]string{}, logf: logf, now: time.Now}
 	patterns := transcript.SourcePatterns(home, true, true)
 	roots, err := transcript.CodexRoots(home)
 	if err != nil {
@@ -324,6 +325,7 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 		d.failed(err)
 		delete(d.recent, dir)
 		if errors.Is(err, fs.ErrNotExist) {
+			delete(d.unread, dir)
 			d.forget(dir)
 		}
 		return nil
@@ -333,17 +335,20 @@ func (d *dirs) poll(dir string, now time.Time) []string {
 		return nil
 	}
 	was, ok := d.known[dir]
-	d.set(dir, st.ModTime())
 	if d.isRoot(dir) {
 		d.watch(dir) // a root that was gone is back
 	}
-	if ok && was.Equal(st.ModTime()) {
+	if ok && was.Equal(st.ModTime()) && d.unread[dir] == "" {
 		return nil
 	}
 	if now.Sub(st.ModTime()) < time.Hour {
 		d.recent[dir] = st.ModTime()
 	}
-	return d.scan(dir, now)
+	out := d.scan(dir, now)
+	if d.unread[dir] == "" {
+		d.set(dir, st.ModTime())
+	}
+	return out
 }
 
 // scan lists a folder: its transcripts, and those in its subfolders on the way to transcripts that were not known.
@@ -351,8 +356,13 @@ func (d *dirs) scan(dir string, now time.Time) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		d.failed(err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			d.unread[dir] = err.Error()
+			d.set(dir, time.Time{})
+		}
 		return nil
 	}
+	delete(d.unread, dir)
 	var out []string
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
@@ -377,10 +387,13 @@ func (d *dirs) appeared(dir string, now time.Time) []string {
 		d.failed(err)
 		return nil
 	}
-	d.set(dir, st.ModTime())
 	d.recent[dir] = st.ModTime()
-	d.watch(dir)
-	return d.scan(dir, now)
+	out := d.scan(dir, now)
+	if d.unread[dir] == "" {
+		d.set(dir, st.ModTime())
+		d.watch(dir)
+	}
+	return out
 }
 
 // event turns one inotify event into transcripts to look at.
@@ -415,6 +428,7 @@ func (d *dirs) hot(now time.Time, idle time.Duration, extra []string) []string {
 		}
 		out = append(out, dir)
 	}
+	out = append(out, slices.Sorted(maps.Keys(d.unread))...) // files among them are passed over
 	out = append(out, extra...)
 	if !d.w.active() {
 		out = append(out, d.glob("*")...)

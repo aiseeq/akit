@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,6 +112,7 @@ func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st 
 	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]string{}, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
+	l.dirs.unread = l.unread
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
 	return l
 }
@@ -414,24 +416,37 @@ func (l *loader) add(f *file) {
 // listAll — every transcript tl --all --codex --codex-ext reads, with their folders; the files stored whole are
 // queued.
 func (l *loader) listAll() ([]string, error) {
-	srcs, err := transcript.AllSources(l.cfg.home, time.Time{}, "", true, true)
-	if err != nil {
-		return nil, err
+	var paths []string
+	for _, pattern := range transcript.SourcePatterns(l.cfg.home, true, true) {
+		found, unread, err := transcript.ExpandPattern(pattern)
+		l.noteUnreadFolders(unread)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, found...)
 	}
-	ext, err := transcript.CodexRootSources(l.dirs.codexRoots, time.Time{}, time.Time{}, "")
-	if err != nil {
-		return nil, err
+	for _, root := range l.dirs.codexRoots {
+		found, unread, err := transcript.ExpandPattern(transcript.CodexRolloutPattern(root))
+		l.noteUnreadFolders(unread)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, found...)
 	}
 	if err := l.listBlobs(); err != nil {
 		return nil, err
 	}
-	srcs = append(srcs, ext...)
-	out := make([]string, 0, len(srcs))
-	for _, s := range srcs {
-		out = append(out, s.Path)
-		l.dirs.addFileDir(s.Path, time.Time{})
+	slices.Sort(paths)
+	for _, path := range paths {
+		l.dirs.addFileDir(path, time.Time{}) // what does not read of a file is told by its visit
 	}
-	return out, nil
+	return paths, nil
+}
+
+func (l *loader) noteUnreadFolders(unread map[string]error) {
+	for path, err := range unread {
+		l.unread[path] = err.Error()
+	}
 }
 
 // preloadCWD reads Codex metadata concurrently before the serial visit pass.
@@ -503,7 +518,7 @@ func (l *loader) visit(path string) error {
 		return nil
 	}
 	why := l.readErr
-	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) {
+	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) && pathErr.Path == path {
 		why = pathErr.Err // the path is told already
 	}
 	l.unread[path] = why.Error()

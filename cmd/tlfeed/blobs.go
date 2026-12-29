@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // The files Claude Code keeps beside its transcripts and deletes with them: large tool results and the metadata of
@@ -122,7 +124,8 @@ func (l *loader) loadKnownBlobs() error {
 // listBlobs queues every file there is: the pass finds those the database does not hold as they are.
 func (l *loader) listBlobs() error {
 	for _, pat := range blobPatterns(l.cfg.home) {
-		paths, err := filepath.Glob(pat)
+		paths, unread, err := transcript.ExpandPattern(pat)
+		l.noteUnreadFolders(unread)
 		if err != nil {
 			return fmt.Errorf("list %s: %w", pat, err)
 		}
