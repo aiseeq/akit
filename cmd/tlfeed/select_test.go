@@ -17,9 +17,7 @@ func TestSelectTSVTurnsInBandExceptionIntoError(t *testing.T) {
 	var requestURL string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestURL = r.URL.RawQuery
-		w.Header().Set("X-ClickHouse-Exception-Tag", "TEST")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "first row\n__exception__\r\nCode: 241. injected\n")
+		writeException(w, "first row")
 	}))
 	defer ts.Close()
 	srv, err := newServer(ts.URL)
@@ -27,7 +25,7 @@ func TestSelectTSVTurnsInBandExceptionIntoError(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := srv.selectTSV(context.Background(), "SELECT value", time.Minute, nil)
-	if err == nil || rows != nil {
+	if err == nil || !strings.Contains(err.Error(), "injected") || rows != nil {
 		t.Fatalf("rows=%q err=%v, want an error and no rows", rows, err)
 	}
 	params, err := url.ParseQuery(requestURL)
@@ -96,7 +94,7 @@ func TestStartReadsServerIDBeforeCreatingDatabase(t *testing.T) {
 		if strings.HasPrefix(query, "SELECT ") && firstSelectDB == "" {
 			firstSelectDB = r.URL.Query().Get("database")
 		}
-		if strings.HasPrefix(query, "SELECT ") && !created && r.URL.Query().Get("database") != "system" {
+		if strings.HasPrefix(query, "SELECT ") && !created && r.URL.Query().Get("database") == "tq" {
 			http.Error(w, "Code: 81. Database tq doesn't exist", http.StatusBadRequest)
 			return
 		}

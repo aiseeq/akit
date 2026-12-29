@@ -132,6 +132,10 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		q = string(body)
 		body = nil
 	}
+	// the client of transcriptdb asks so: it knows an error inside a begun answer
+	if strings.HasPrefix(q, "SELECT") && r.URL.Query().Get("readonly") != "1" {
+		f.t.Errorf("a SELECT past the reader: %s", q)
+	}
 	f.mu.Lock()
 	f.statements = append(f.statements, q)
 	onQuery := f.onQuery
@@ -340,12 +344,16 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case rawAllRe.MatchString(q):
+		var rows []string
+		for _, row := range f.fileRaw(rawAllRe.FindStringSubmatch(q)[1]) {
+			rows = append(rows, escapeRow([]string{row[1], row[3]}))
+		}
 		if f.exceptionRaw {
-			writeException(w)
+			writeException(w, rows[:len(rows)-1]...) // whole rows before the error, one is missing
 			return
 		}
-		for _, row := range f.fileRaw(rawAllRe.FindStringSubmatch(q)[1]) {
-			fmt.Fprintln(w, escapeRow([]string{row[1], row[3]}))
+		for _, row := range rows {
+			fmt.Fprintln(w, row)
 		}
 	case genSelRe.MatchString(q):
 		m := genSelRe.FindStringSubmatch(q)
@@ -524,10 +532,15 @@ func (f *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeException(w http.ResponseWriter) {
+// writeException answers as the server does when a query fails after its first rows: the status is 200 already, the
+// error comes in a block with the tag of the header.
+func writeException(w http.ResponseWriter, rows ...string) {
 	w.Header().Set("X-ClickHouse-Exception-Tag", "TEST")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, "first row\n__exception__\r\nCode: 241. injected\n")
+	for _, row := range rows {
+		_, _ = io.WriteString(w, row+"\n")
+	}
+	_, _ = io.WriteString(w, "__exception__\r\nTEST\r\nCode: 241. injected\n20 TEST\r\n__exception__\r\n")
 }
 
 var heldRe = regexp.MustCompile(`file_id NOT IN \(SELECT file_id FROM \w+\.files FINAL WHERE file_id IN \([\d,]+\) AND \(file_id, gen\) NOT IN \(((?:\(\d+,\d+\),?)+)\)\)`)
