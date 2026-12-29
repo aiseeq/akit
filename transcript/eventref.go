@@ -863,23 +863,9 @@ func eventSourceID(source Source) string {
 func FindSessionID(s string) string {
 	const n = 36
 	for i := 0; i+n <= len(s); i++ {
-		if uuidAt(s[i : i+n]) {
+		if part := s[i : i+n]; session.IsID(part) && part == strings.ToLower(part) {
 			return s[i : i+n]
 		}
 	}
 	return ""
-}
-
-func uuidAt(s string) bool {
-	for j := range len(s) {
-		c := s[j]
-		if j == 8 || j == 13 || j == 18 || j == 23 {
-			if c != '-' {
-				return false
-			}
-		} else if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

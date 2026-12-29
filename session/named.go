@@ -41,6 +41,10 @@ func ScratchpadRoots(home string, dirs ...string) ([]string, error) {
 		if dir == "" {
 			continue
 		}
+		if !filepath.IsAbs(dir) { // each session takes it from its own working directory
+			errs = append(errs, fmt.Errorf("temporary directory %q: not an absolute path", dir))
+			continue
+		}
 		root, err := filepath.EvalSymlinks(filepath.Join(dir, "claude-"+strconv.Itoa(os.Getuid())))
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
@@ -55,14 +59,14 @@ func ScratchpadRoots(home string, dirs ...string) ([]string, error) {
 	return roots, errors.Join(errs...)
 }
 
-// ScratchpadFolders are the existing temporary folders under roots (ScratchpadRoots) that the ID of a session tells:
+// ScratchpadFolders are the paths of the existing temporary folders under roots (ScratchpadRoots) that the ID of a session tells:
 // s/<number>, which may be of another session with that number, and <project folder>/<ID> of the older layout.
 func ScratchpadFolders(roots []string, id string) ([]string, error) {
 	id = strings.ToLower(id)
 	var folders []string
 	var errs []error
 	add := func(folder string) {
-		info, err := os.Lstat(folder)
+		info, err := os.Stat(folder)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("temporary folder: %w", err))
 		}
@@ -93,7 +97,7 @@ type NamedScratchpad struct {
 }
 
 // scratchpadDirectoryRE finds the record in which a session names its scratchpad.
-var scratchpadDirectoryRE = regexp.MustCompile(`"scratchpadDirectory"\s*:\s*"([^"\n]*)"`)
+var scratchpadDirectoryRE = regexp.MustCompile(`"scratchpadDirectory"\s*:\s*("(?:[^"\\\n]|\\.)*")`)
 
 // namedOverlap covers a record split between two reads: a path is at most PATH_MAX.
 const namedOverlap = 4096 + 64
@@ -115,7 +119,7 @@ type namedFile struct {
 }
 
 // namedVersion changes with what is looked for in the transcripts: what another version has read does not count.
-const namedVersion = 1
+const namedVersion = 2
 
 type namedState struct {
 	Version int                   `json:"version"`
@@ -143,7 +147,7 @@ func (n *NamedScratchpads) UnmarshalJSON(data []byte) error {
 // Read returns the folders by the session ID in lower case, each folder once. A session without a transcript names
 // none; that is not an error.
 func (n *NamedScratchpads) Read(projects string, ids ...string) (map[string][]NamedScratchpad, error) {
-	folders, err := os.ReadDir(projects)
+	folders, err := projectFolders(projects)
 	if err != nil {
 		return nil, fmt.Errorf("scratchpads named in transcripts: %w", err)
 	}
@@ -157,13 +161,11 @@ func (n *NamedScratchpads) Read(projects string, ids ...string) (map[string][]Na
 		id = strings.ToLower(id)
 		var paths []string
 		for _, folder := range folders {
-			if folder.IsDir() && strings.HasPrefix(folder.Name(), "-") {
-				found, err := sessionTranscripts(filepath.Join(projects, folder.Name()), id)
-				if err != nil {
-					return nil, err
-				}
-				paths = append(paths, found...)
+			found, err := sessionTranscripts(filepath.Join(projects, folder), id)
+			if err != nil {
+				return nil, err
 			}
+			paths = append(paths, found...)
 		}
 		for _, path := range paths {
 			pads, err := n.file(path, before[path])
@@ -189,7 +191,7 @@ func sessionTranscripts(folder, id string) ([]string, error) {
 		return nil, fmt.Errorf("transcripts of subagents: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".jsonl") {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jsonl") {
 			paths = append(paths, filepath.Join(subagents, entry.Name()))
 		}
 	}
@@ -253,7 +255,11 @@ func (n *namedFile) scan(f *os.File) (end int64, err error) {
 		end += int64(got)
 		data := buf[:kept+got]
 		for _, match := range scratchpadDirectoryRE.FindAllSubmatch(data, -1) {
-			n.add(string(match[1]))
+			var path string
+			if err := json.Unmarshal(match[1], &path); err != nil {
+				return 0, fmt.Errorf("a scratchpad in the transcript: %w", err)
+			}
+			n.add(path)
 		}
 		if errors.Is(err, io.EOF) {
 			return end, nil

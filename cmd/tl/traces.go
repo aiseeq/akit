@@ -37,8 +37,8 @@ type tracedFolder struct {
 	Removable bool          `json:"removable"`
 	Others    []tracedOther `json:"others"`
 
-	own bool
-	pad session.Scratchpad
+	own  bool                 // the folder of the session asked about
+	pads []session.Scratchpad // whose it is by its names: the one it was found by and the one it has
 }
 
 type tracedOther struct {
@@ -112,13 +112,19 @@ func tracesMain(args []string, home string, stdout, stderr io.Writer) int {
 type tracer struct {
 	report tracesReport
 	live   []string                             // sessions not known to be dead
+	heard  []string                             // the sessions of the registry and those asked for
 	known  session.Scratchpads                  // sessions with a transcript or a folder
 	named  map[string][]session.NamedScratchpad // by session: of the live ones and of those asked for
 }
 
 func (t *tracer) failed(err error) {
-	if err != nil {
-		t.report.Errors = append(t.report.Errors, strings.Split(err.Error(), "\n")...)
+	if err == nil {
+		return
+	}
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if !slices.Contains(t.report.Errors, line) {
+			t.report.Errors = append(t.report.Errors, line)
+		}
 	}
 }
 
@@ -129,17 +135,17 @@ func traces(home string, ids, tmp []string) tracesReport {
 	folders, err := transcript.CodexFolders(home)
 	t.failed(err)
 	t.report.CodexFolders = append(t.report.CodexFolders, folders...)
-	t.registry(home)
 	if len(ids) == 0 {
+		t.registry(home)
 		return t.report
 	}
 	roots, err := session.ScratchpadRoots(home, tmp...)
 	t.failed(err)
 	t.report.ScratchpadRoots = append(t.report.ScratchpadRoots, roots...)
 	projects := session.ProjectsDir(home)
+	t.readNamed(home, projects, ids)
 	t.known, err = session.ReadScratchpads(projects)
 	t.failed(err)
-	t.readNamed(home, projects, ids)
 	for _, id := range ids {
 		t.session(projects, roots, id)
 	}
@@ -153,33 +159,50 @@ func traces(home string, ids, tmp []string) tracesReport {
 	return t.report
 }
 
-// readNamed reads the folders the live sessions and those asked for name. Transcripts of the live ones take gigabytes, so
-// what was read stays for the next call; nothing stays of the others, which are asked about to be removed.
+// readNamed reads the registry and the folders the live sessions and those asked for name. Transcripts of the live ones
+// take gigabytes, so what was read stays for the next call; nothing stays of the others, which are asked about to be removed.
 func (t *tracer) readNamed(home, projects string, ids []string) {
+	var asked, live session.NamedScratchpads
+	named, err := asked.Read(projects, ids...)
+	t.failed(err)
+	t.named = map[string][]session.NamedScratchpad{}
+	maps.Copy(t.named, named)
+
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
 		state = filepath.Join(home, ".local", "state")
 	}
 	path := filepath.Join(state, "akit", "named-scratchpads.json")
-	var live, asked session.NamedScratchpads
-	data, err := os.ReadFile(path)
-	if err == nil {
-		err = json.Unmarshal(data, &live)
-	}
-	if err != nil { //nolint:silent-error-handling,fallback-return // No file yet or a broken one costs a full reading; the write below replaces it or tells why not.
-		live = session.NamedScratchpads{}
-	}
-	named, err := live.Read(projects, t.live...)
+	t.failed(readState(path, &live))
+	registry := session.ForHome(home)
+	records, err := registry.List()
 	t.failed(err)
-	t.named = map[string][]session.NamedScratchpad{}
+	_, err = live.Read(projects, registry.NotDead(records)...)
+	t.failed(err)
+	// What a session has written or started meanwhile takes no time to read.
+	t.registry(home)
+	t.heard = append(t.heard, ids...)
+	named, err = live.Read(projects, t.live...)
+	t.failed(err)
 	maps.Copy(t.named, named)
 	if err == nil {
 		t.failed(writeState(path, &live))
 	}
-	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(t.live, id) })
-	named, err = asked.Read(projects, ids...)
-	t.failed(err)
-	maps.Copy(t.named, named)
+}
+
+// readState takes what the last call has read. A file that was cut or spoilt only costs a full reading.
+func readState(path string, live *session.NamedScratchpads) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("what was read of the transcripts: %w", err)
+	}
+	if json.Unmarshal(data, live) != nil {
+		*live = session.NamedScratchpads{}
+	}
+	return nil
 }
 
 func writeState(path string, live *session.NamedScratchpads) error {
@@ -200,15 +223,14 @@ func (t *tracer) registry(home string) {
 	registry := session.ForHome(home)
 	records, err := registry.List()
 	t.failed(err)
+	t.live = registry.NotDead(records)
 	for i := range records {
 		record := &records[i]
 		state := registry.Liveness(record.Pid, record.ProcStart)
 		t.report.Registry = append(t.report.Registry, tracedRecord{SessionID: record.SessionID, Pid: record.Pid, State: state.String()})
-		switch id := strings.ToLower(record.SessionID); {
-		case state == session.Dead || slices.Contains(t.live, id):
-		case session.IsID(id):
-			t.live = append(t.live, id)
-		default:
+		if id := strings.ToLower(record.SessionID); session.IsID(id) {
+			t.heard = append(t.heard, id)
+		} else if state != session.Dead {
 			t.failed(fmt.Errorf("registry of sessions: the record of pid %d, which is not dead, has no session ID", record.Pid))
 		}
 	}
@@ -223,20 +245,25 @@ func (t *tracer) session(projects string, roots []string, id string) {
 	}
 	own, err := session.ScratchpadFolders(roots, id)
 	t.failed(err)
-	for _, path := range own {
-		pad := session.Scratchpad{ID: id}
-		if filepath.Base(path) == session.ScratchpadNumber(id) {
-			pad = session.Scratchpad{Number: filepath.Base(path)}
-		}
-		traced.Folders = append(traced.Folders, tracedFolder{Path: path, own: true, pad: pad})
-	}
+	paths := own
 	for _, named := range t.named[id] {
-		path := t.existing(named.Folder)
-		if path == "" || slices.ContainsFunc(traced.Folders, func(f tracedFolder) bool { return f.Path == path }) {
+		paths = append(paths, named.Folder)
+	}
+	for _, path := range paths {
+		real, err := realFolder(path)
+		t.failed(err)
+		if real == "" {
 			continue
 		}
-		mine := named.ID == id || named.Number == session.ScratchpadNumber(id)
-		traced.Folders = append(traced.Folders, tracedFolder{Path: path, own: mine, pad: named.Scratchpad})
+		at := slices.IndexFunc(traced.Folders, func(f tracedFolder) bool { return f.Path == real })
+		if at < 0 {
+			at = len(traced.Folders)
+			pad := padOf(real)
+			traced.Folders = append(traced.Folders, tracedFolder{Path: real, own: pad.Of(id), pads: []session.Scratchpad{pad}})
+		}
+		if folder := &traced.Folders[at]; !slices.Contains(folder.pads, padOf(path)) { // a link by the name of another session
+			folder.pads = append(folder.pads, padOf(path))
+		}
 	}
 	for i := range traced.Folders {
 		folder := &traced.Folders[i]
@@ -244,6 +271,15 @@ func (t *tracer) session(projects string, roots []string, id string) {
 		folder.Removable = folder.own && len(folder.Others) == 0
 	}
 	t.report.Sessions = append(t.report.Sessions, traced)
+}
+
+// padOf tells by the name of a folder, wherever it is, whose temporary folder it is.
+func padOf(folder string) session.Scratchpad {
+	name := strings.ToLower(filepath.Base(folder))
+	if session.IsID(name) {
+		return session.Scratchpad{ID: name}
+	}
+	return session.Scratchpad{Number: name}
 }
 
 // others are the sessions but id that the folder belongs to or that work in it.
@@ -254,25 +290,28 @@ func (t *tracer) others(id string, folder *tracedFolder) []tracedOther {
 			others = append(others, entry)
 		}
 	}
-	why := "owner"
-	if folder.own {
-		why = "same-number"
-	}
-	if folder.pad.Number != "" {
-		for _, known := range t.known[folder.pad.Number] {
+	for _, pad := range folder.pads {
+		why := "owner"
+		if pad.Number != "" && pad.Of(id) {
+			why = "same-number"
+		}
+		for _, known := range t.known[pad.Number] {
 			add(known.ID, why)
 		}
-		for _, live := range t.live { // a session that has just started has no transcript yet
-			if session.ScratchpadNumber(live) == folder.pad.Number {
-				add(live, why)
+		for _, heard := range t.heard { // it may have no transcript yet or no more
+			if pad.Of(heard) {
+				add(heard, why)
 			}
 		}
-	} else {
-		add(folder.pad.ID, why)
+		if pad.ID != "" {
+			add(pad.ID, why)
+		}
 	}
 	for _, live := range t.live {
 		for _, named := range t.named[live] {
-			if t.existing(named.Folder) == folder.Path {
+			real, err := realFolder(named.Folder)
+			t.failed(err)
+			if real == folder.Path {
 				add(live, "works-here")
 			}
 		}
@@ -280,14 +319,20 @@ func (t *tracer) others(id string, folder *tracedFolder) []tracedOther {
 	return others
 }
 
-// existing is the folder with symbolic links resolved, empty when there is none.
-func (t *tracer) existing(folder string) string {
-	path, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			t.failed(fmt.Errorf("temporary folder: %w", err))
-		}
-		return ""
+// realFolder is the folder with symbolic links resolved, empty when there is none.
+func realFolder(path string) (string, error) {
+	folder, err := filepath.EvalSymlinks(path)
+	var info os.FileInfo
+	if err == nil {
+		info, err = os.Stat(folder)
 	}
-	return path
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("temporary folder: %w", err)
+	case !info.IsDir():
+		return "", nil
+	}
+	return folder, nil
 }

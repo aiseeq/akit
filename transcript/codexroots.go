@@ -113,12 +113,24 @@ func expandFolders(pattern string) ([]string, error) {
 		folders = next
 	}
 	return slices.DeleteFunc(folders, func(folder string) bool {
-		info, err := os.Stat(folder)
-		if err != nil && !absent(err) {
+		is, err := readableFolder(folder)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, err))
 		}
-		return err != nil || !info.IsDir()
+		return !is
 	}), errors.Join(errs...)
+}
+
+// readableFolder: path is a folder; an error when there is something that cannot be opened.
+func readableFolder(path string) (bool, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if absent(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open: %w", err)
+	}
+	return true, f.Close()
 }
 
 // absent: there is no such folder, or a file stands in its place.

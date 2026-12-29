@@ -33,4 +33,14 @@ func TestCodexFoldersTellsOfAFolderItCannotRead(t *testing.T) {
 	if got, err := CodexFolders(home); !errors.Is(err, os.ErrPermission) || !slices.Equal(got, want) {
 		t.Errorf("with a closed folder: %q, %v", got, err)
 	}
+	if err := os.Chmod(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	last := filepath.Join(home, ".codex", "sessions")
+	if err := os.Chmod(last, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CodexFolders(home); !errors.Is(err, os.ErrPermission) || slices.Contains(got, last) {
+		t.Errorf("with a closed last folder: %q, %v", got, err)
+	}
 }

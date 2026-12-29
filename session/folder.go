@@ -52,6 +52,11 @@ type Scratchpad struct {
 	Project string // the name of a folder in ProjectsDir
 }
 
+// Of tells whether the folder is by its name of the session id; another session may have the same Number.
+func (s Scratchpad) Of(id string) bool {
+	return s.ID != "" && s.ID == strings.ToLower(id) || s.Number != "" && s.Number == ScratchpadNumber(strings.ToLower(id))
+}
+
 // ParseScratchpad reads a path that goes through a folder claude-<uid>; false when that tells neither a session nor a
 // project. In the older layout a path that is in no session's folder still tells the Project.
 func ParseScratchpad(path string) (Scratchpad, bool) {
@@ -91,16 +96,13 @@ type Scratchpads map[string][]Scratchpad
 
 // ReadScratchpads lists the sessions in projects. It reads the names of the files, not the files.
 func ReadScratchpads(projects string) (Scratchpads, error) {
-	folders, err := os.ReadDir(projects)
+	folders, err := projectFolders(projects)
 	if err != nil {
 		return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
 	}
 	pads := Scratchpads{}
 	for _, folder := range folders {
-		if !folder.IsDir() || !strings.HasPrefix(folder.Name(), "-") {
-			continue
-		}
-		entries, err := os.ReadDir(filepath.Join(projects, folder.Name()))
+		entries, err := os.ReadDir(filepath.Join(projects, folder))
 		if errors.Is(err, fs.ErrNotExist) { // removed since it was listed
 			continue
 		}
@@ -109,14 +111,40 @@ func ReadScratchpads(projects string) (Scratchpads, error) {
 		}
 		for _, entry := range entries {
 			name, transcript := strings.CutSuffix(strings.ToLower(entry.Name()), ".jsonl")
-			if IsID(name) && (entry.IsDir() && !transcript || entry.Type().IsRegular() && transcript) {
-				if err := pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder.Name()}); err != nil {
+			if IsID(name) && (entry.IsDir() && !transcript || !entry.IsDir() && transcript) {
+				if err := pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder}); err != nil {
 					return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
 				}
 			}
 		}
 	}
 	return pads, nil
+}
+
+// projectFolders are the names of the project folders in projects, symbolic links to folders too.
+func projectFolders(projects string) ([]string, error) {
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		return nil, fmt.Errorf("list the projects: %w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "-") {
+			continue
+		}
+		folder := entry.IsDir()
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(filepath.Join(projects, entry.Name()))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("list the projects: %w", err)
+			}
+			folder = err == nil && info.IsDir()
+		}
+		if folder {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
 }
 
 func (s Scratchpads) add(projects string, pad Scratchpad) error {

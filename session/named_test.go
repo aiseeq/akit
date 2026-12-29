@@ -164,3 +164,14 @@ func TestLiveness(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedScratchpadsReadsThePathAsJSON(t *testing.T) {
+	t.Parallel()
+	projects := t.TempDir()
+	put(t, filepath.Join(projects, "-p", forkID+".jsonl"),
+		`{"scratchpadDirectory":"/tmp/\u0436 \"a\\b\"/claude-1/s/000000000001/scratchpad"}`+"\n")
+	want := []string{`/tmp/ж "a\b"/claude-1/s/000000000001`}
+	if got := namedFolders(t, new(NamedScratchpads), projects, forkID); !slices.Equal(got, want) {
+		t.Errorf("folders = %q, want %q", got, want)
+	}
+}

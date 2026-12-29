@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/aiseeq/akit/v2/proc"
 )
@@ -118,7 +118,7 @@ func (r Registry) Liveness(pid int, procStart string) Liveness {
 	}
 	st, err := proc.ReadStat(r.ProcRoot, pid)
 	switch {
-	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH): // ESRCH: процесс кончился во время чтения
+	case proc.Gone(err):
 		return Dead
 	case err != nil:
 		return Unknown
@@ -131,6 +131,18 @@ func (r Registry) Liveness(pid int, procStart string) Liveness {
 // IsAlive — процесс pid жив и стартовал в procStart.
 func (r Registry) IsAlive(pid int, procStart string) bool {
 	return r.Liveness(pid, procStart) == Alive
+}
+
+// NotDead — полные id сессий из records (List), о смерти которых ничего не известно, строчными буквами и без повторов.
+func (r Registry) NotDead(records []Info) []string {
+	var ids []string
+	for i := range records {
+		id := strings.ToLower(records[i].SessionID)
+		if IsID(id) && !slices.Contains(ids, id) && r.Liveness(records[i].Pid, records[i].ProcStart) != Dead {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // Alive — живые сессии по имени; при совпадении имён берётся самая свежая.

@@ -517,7 +517,8 @@ it, or as a record of its length when it is too long without them too; `cut_line
 
 `tl traces ID...` prints JSON for a program that removes a session: its temporary folders, each with a mark whether it
 may go with the session and who else is in it, the folders with Codex rollouts, and the registry of sessions with
-`alive`, `dead` or `unknown`. It reads files only. What could not be read is in `errors`, and the exit code is then 4.
+`alive`, `dead` or `unknown`. It reads files only and keeps what
+it has read of live sessions in `~/.local/state/akit/named-scratchpads.json`. What could not be read is in `errors`, and the exit code is then 4.
 The same answers in Go: `session.NamedScratchpads`, `ScratchpadFolders`, `ScratchpadRoots` and `Registry.Liveness`,
 `transcript.CodexFolders`.
 

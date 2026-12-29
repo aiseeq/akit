@@ -141,7 +141,9 @@ blobs_left in its state file. Other files of a session folder, such as its title
 Exit: 0 done, 2 usage or no such session, 4 refused, no answer of the database, a read or write error.
 
 traces prints one JSON object and reads only files, not the database. ID is a full session ID; its transcript
-may be gone already ("transcript": false). Paths are absolute, folders that do not exist are left out.
+may be gone already ("transcript": false). Paths are absolute with symbolic links resolved, folders that do
+not exist are left out. Without an ID only codexFolders and registry are filled. The answer is true at the
+moment it is given: ask right before removing, not once for a long cleaning.
   sessions[].folders   the temporary folders of ID: s/<number>, the older <project>/<ID>, and those its
                 transcripts name. "removable" is true when a folder may go together with ID: it is ID's own
                 and nobody else is in it. "others" says who is, by "why": same-number (another known session
@@ -151,10 +153,11 @@ may be gone already ("transcript": false). Paths are absolute, folders that do n
   codexFolders  where the loader reads codex rollouts: of worker tasks and of ~/.config/akit/codex-roots
   registry      records of ~/.claude/sessions with "state" alive, dead or unknown: take unknown for alive
   scratchpadRoots  the folders claude-<uid> looked into: in CLAUDE_CODE_TMPDIR (environment and
-                settings.json), in /tmp and in each --tmp DIR
+                settings.json), in /tmp and in each --tmp DIR; a folder elsewhere is found only while a
+                transcript names it, so to look again after the removal pass its directory in --tmp
   errors        what could not be read; then nothing is removable and the exit code is 4
 The first call reads the transcripts of all live sessions, gigabytes of them; what was read is kept in
-~/.local/state/akit/named-scratchpads.json, of sessions that are not dead only, and later calls take seconds.
+$XDG_STATE_HOME/akit/named-scratchpads.json (~/.local/state by default), of sessions that are not dead only, and later calls take seconds.
 Exit: 0 done, 2 usage, 4 something could not be read (the object is printed all the same).
 
 Roles: user — typed by the human; ask — the human's answer in a question

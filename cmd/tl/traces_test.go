@@ -241,3 +241,97 @@ func TestTracesUsage(t *testing.T) {
 	}
 	h.traces(exitRead, tracedParent) // a wrong home is no empty answer
 }
+
+func (h *tracesHome) link(target, path string) {
+	h.t.Helper()
+	h.dir(filepath.Dir(path))
+	if err := os.Symlink(target, path); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestTracesSymbolicLinksDoNotHideALiveSession(t *testing.T) {
+	t.Run("on the way to the folder", func(t *testing.T) {
+		h := newTracesHome(t)
+		storage := filepath.Join(h.home, "storage")
+		folder := h.dir(filepath.Join(storage, session.ScratchpadNumber(tracedParent)))
+		h.link(storage, filepath.Join(h.tmp, "s"))
+		h.transcript(tracedFork, h.numbered(tracedParent))
+		h.live(tracedFork)
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" works-here:"+tracedFork)
+	})
+	t.Run("to the folder of another session", func(t *testing.T) {
+		h := newTracesHome(t)
+		folder := h.dir(h.numbered(tracedFork))
+		h.link(folder, h.numbered(tracedParent))
+		h.live(tracedFork)
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" owner:"+tracedFork)
+	})
+	t.Run("to a folder of the user", func(t *testing.T) {
+		h := newTracesHome(t)
+		work := h.dir(filepath.Join(h.home, "work"))
+		h.link(work, h.numbered(tracedParent))
+		h.transcript(tracedParent, h.numbered(tracedParent))
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, work)
+	})
+	t.Run("to the project and the transcript", func(t *testing.T) {
+		h := newTracesHome(t)
+		folder := h.dir(h.numbered(tracedParent))
+		h.live(tracedFork)
+		h.transcript(tracedFork, folder)
+		project := filepath.Join(session.ProjectsDir(h.home), "-p")
+		moved := filepath.Join(h.home, "moved")
+		if err := os.Rename(project, moved); err != nil {
+			t.Fatal(err)
+		}
+		h.link(moved, project)
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" works-here:"+tracedFork)
+
+		transcript := filepath.Join(moved, tracedFork+".jsonl")
+		if err := os.Rename(transcript, filepath.Join(h.home, "agent")); err != nil {
+			t.Fatal(err)
+		}
+		h.link(filepath.Join(h.home, "agent"), filepath.Join(moved, tracedFork, "subagents", "agent-1.jsonl"))
+		report = h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" works-here:"+tracedFork)
+	})
+}
+
+func TestTracesAFileIsNoFolder(t *testing.T) {
+	h := newTracesHome(t)
+	h.file(h.numbered(tracedParent), "")
+	h.transcript(tracedParent, h.numbered(tracedParent))
+	report := h.traces(0, tracedParent)
+	wantFolders(t, &report)
+}
+
+func TestTracesOneNumberOfSessionsWithoutTranscripts(t *testing.T) {
+	h := newTracesHome(t)
+	const first, second = "00000000-0000-4000-8000-00000007472a", "00000000-0000-4000-8000-00000010360e"
+	folder := h.dir(h.numbered(first))
+	report := h.traces(0, first, second)
+	wantFolders(t, &report, folder+" same-number:"+second)
+	h.record(1, second, "1") // dead
+	report = h.traces(0, first)
+	wantFolders(t, &report, folder+" same-number:"+second)
+}
+
+func TestTracesTellsOfWhatItCannotTrust(t *testing.T) {
+	h := newTracesHome(t)
+	folder := h.dir(h.numbered(tracedParent))
+	h.traces(0, tracedParent)
+	if err := os.Chmod(filepath.Join(h.home, ".local", "state", "akit", "named-scratchpads.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	report := h.traces(exitRead, tracedParent)
+	wantFolders(t, &report, folder)
+	report = h.traces(0, tracedParent) // replaced by the call before
+	wantFolders(t, &report, folder+" +")
+
+	t.Setenv("CLAUDE_CODE_TMPDIR", "tmp")
+	h.traces(exitRead, tracedParent)
+}
