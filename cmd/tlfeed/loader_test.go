@@ -825,8 +825,8 @@ func TestSubagentMetadataAppearsAfterTranscript(t *testing.T) {
 		return transcript.SourceAt(path)
 	}
 	for range 2 {
-		if l.refreshSubMeta(f) {
-			t.Fatal("missing sidecar unexpectedly set a description")
+		if filled, err := l.refreshSubMeta(f); filled || err != nil {
+			t.Fatalf("missing sidecar: filled %v, error %v", filled, err)
 		}
 		h.pass(l)
 	}

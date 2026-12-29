@@ -131,8 +131,8 @@ func TestReviewNoSubMetadataReadForOtherFiles(t *testing.T) {
 		return transcript.Source{}, nil
 	}
 	f := &file{kind: "session", src: transcript.Source{Path: filepath.Join(h.home, "session.jsonl")}}
-	if l.refreshSubMeta(f) {
-		t.Fatal("refreshed metadata for a non-subagent")
+	if filled, err := l.refreshSubMeta(f); filled || err != nil {
+		t.Fatalf("metadata of a non-subagent: filled %v, error %v", filled, err)
 	}
 	if reads != 0 {
 		t.Fatalf("read source %d times for a non-subagent", reads)

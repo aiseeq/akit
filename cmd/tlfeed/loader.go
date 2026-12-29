@@ -60,6 +60,7 @@ type loader struct {
 	batch         batch
 	blobs         blobs             // files stored whole (blobs.go)
 	unread        map[string]string // by path: the error the last look at the file ended with
+	metaUnread    map[string]string // by path of a loaded subagent: why its sidecar does not read
 	readErr       error             // of the file visit looks at now
 	buf           []byte            // of pieces, shared by the files of one pass; let go after it
 	ver           uint64
@@ -109,7 +110,7 @@ type cwdResult struct {
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
-	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]string{}, blobs: newBlobs(),
+	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]string{}, metaUnread: map[string]string{}, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
@@ -327,16 +328,9 @@ func (l *loader) restoreMetadata(f *file, row []string) bool {
 	sub := strings.Contains(f.src.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator))
 	if sub && (f.src.Description == "" || f.src.Agent.Type == "") {
 		l.rememberSubMeta(f)
-		if src, err := l.readSource(f.src.Path); err == nil {
-			if f.src.Description == "" && src.Description != "" {
-				f.src.Description = src.Description
-				changed = true
-			}
-			if f.src.Agent.Type == "" && src.Agent.Type != "" {
-				f.src.Agent = src.Agent
-				changed = true
-			}
-		}
+		src, err := l.readSource(f.src.Path)
+		f.metaFailed = err != nil // refreshSubMeta reads it again and names it
+		changed = err == nil && f.fillSubMeta(src)
 	}
 	if sub && row[fileCol["agent_id"]] == "" && transcript.SubAgentID(f.src.Path) != "" {
 		changed = true
@@ -350,6 +344,18 @@ func (l *loader) restoreMetadata(f *file, row []string) bool {
 		}
 	}
 	return changed
+}
+
+// fillSubMeta takes from the sidecar what f lacks and tells whether there was any.
+func (f *file) fillSubMeta(src transcript.Source) bool {
+	filled := false
+	if f.src.Description == "" && src.Description != "" {
+		f.src.Description, filled = src.Description, true
+	}
+	if f.src.Agent.Type == "" && src.Agent.Type != "" {
+		f.src.Agent, filled = src.Agent, true
+	}
+	return filled
 }
 
 // rememberSubMeta stores the sidecar's current identity, including its absence, so unchanged metadata is not read again.
@@ -368,37 +374,37 @@ func (l *loader) rememberSubMetaPath(f *file, transcriptPath string) {
 	}
 }
 
-// refreshSubMeta picks up a sidecar that appeared or changed after the transcript was first read.
-func (l *loader) refreshSubMeta(f *file) bool {
-	if f.kind != "sub" || f.src.Description != "" {
-		return false
+// refreshSubMeta picks up a sidecar that appeared, changed or became readable after the transcript was first read.
+func (l *loader) refreshSubMeta(f *file) (bool, error) {
+	if f.kind != "sub" || f.src.Description != "" && !f.metaFailed {
+		return false, nil
 	}
 	path := strings.TrimSuffix(f.src.Path, ".jsonl") + ".meta.json"
 	st, err := os.Stat(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		l.logf("subagent metadata %s: %v", path, err)
-		return false
+	if err != nil && !transcript.Absent(err) {
+		l.dirs.failed(path, err) // a folder above it is at fault
+		return false, err
 	}
 	exists := err == nil
-	if !exists && f.metaSeen && !f.metaExists {
-		return false
+	if !f.metaFailed && !exists && f.metaSeen && !f.metaExists {
+		return false, nil
 	}
-	if exists && f.metaSeen && f.metaExists && f.metaSize == st.Size() && f.metaMTime.Equal(st.ModTime()) && f.metaInode == transcript.Inode(st) {
-		return false
+	if !f.metaFailed && exists && f.metaSeen && f.metaExists && f.metaSize == st.Size() && f.metaMTime.Equal(st.ModTime()) && f.metaInode == transcript.Inode(st) {
+		return false, nil
 	}
 	src, readErr := l.readSource(f.src.Path)
-	if readErr != nil {
-		l.logf("subagent metadata %s: %v", path, readErr)
-		return false
+	if readErr != nil && !transcript.Absent(readErr) {
+		return false, readErr
 	}
-	f.src.Description, f.src.Agent = src.Description, src.Agent
+	f.metaFailed = false
+	filled := f.fillSubMeta(src)
 	// Cache the state observed before reading; a concurrent sidecar change will be noticed next pass.
 	f.metaSeen, f.metaExists = true, exists
 	f.metaSize, f.metaMTime, f.metaInode = 0, time.Time{}, 0
 	if exists {
 		f.metaSize, f.metaMTime, f.metaInode = st.Size(), st.ModTime(), transcript.Inode(st)
 	}
-	return f.src.Description != ""
+	return filled, nil
 }
 
 func (l *loader) add(f *file) {
@@ -571,7 +577,7 @@ func (l *loader) visitPath(path string) error {
 
 // fileErr logs and records a transcript that cannot be read; one that is gone is not an error: transcripts come and go.
 func (l *loader) fileErr(path string, err error) {
-	if !errors.Is(err, fs.ErrNotExist) {
+	if !transcript.Absent(err) {
 		if l.unread[path] == "" { // it is visited every pass until it reads
 			l.logf("%s: %v", path, err)
 		}
@@ -635,11 +641,20 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 // refreshSubMetadata checks sidecars independently of transcript changes: meta.json may be written later.
 func (l *loader) refreshSubMetadata() error {
 	var changed []*file
+	clear(l.metaUnread)
 	for _, f := range l.all {
 		if f.gone {
 			continue
 		}
-		if l.refreshSubMeta(f) && f.id != 0 {
+		filled, err := l.refreshSubMeta(f)
+		if err != nil {
+			if !f.metaFailed {
+				l.logf("subagent metadata: %v", err)
+			}
+			f.metaFailed = true
+			l.metaUnread[f.src.Path] = reason(f.src.Path, err)
+		}
+		if filled && f.id != 0 {
 			l.batch.touch(f)
 			changed = append(changed, f)
 			if err := l.flushFull(); err != nil {

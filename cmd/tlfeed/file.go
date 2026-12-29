@@ -61,6 +61,7 @@ type file struct {
 	gone        bool
 	stale       bool   // the last look could not read the file: the next pass looks again, and so does the next start
 	ack         stored // as the files table has it: the server confirmed this much
+	metaFailed  bool   // the sidecar did not read: it is read again every pass
 	metaSeen    bool
 	metaExists  bool
 	metaSize    int64

@@ -482,3 +482,106 @@ func TestOldCodexFolderIsWatchedWhenItReadsAgain(t *testing.T) {
 		t.Fatalf("loaded %v, watched %v", l.files[path] != nil, l.dirs.on[day])
 	}
 }
+
+// The metadata of a loaded subagent that does not read is named, also after a restart, and is taken once it reads.
+func TestLateUnreadableSubagentMetadataIsNamedAndTaken(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			h := newHarness(t)
+			sub := filepath.Join(h.home, ".claude", "projects", "project", "session", "subagents", "agent-a1b2c3d4e5.jsonl")
+			meta := strings.TrimSuffix(sub, ".jsonl") + ".meta.json"
+			write(t, sub, []byte(messageLine("child", "x")))
+			l, _ := h.started(nil)
+			if err := l.pass(true); err != nil { // the subagent is loaded without metadata
+				t.Fatal(err)
+			}
+			write(t, meta, []byte(`{"description":"late","agentType":"kind"}`))
+			if err := os.Chmod(meta, 0); err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				l, _ = h.started(nil)
+			}
+			for range 2 {
+				if err := l.pass(false); err != nil {
+					t.Fatal(err)
+				}
+				if got := l.unreadPaths(); len(got) != 1 || !strings.Contains(got[sub], meta) {
+					t.Fatalf("unread = %v; want %s with the metadata file named", got, sub)
+				}
+			}
+			if err := os.Chmod(meta, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.pass(false); err != nil {
+				t.Fatal(err)
+			}
+			if f := l.files[sub]; f.src.Description != "late" || f.src.Agent.Type != "kind" || len(l.unreadPaths()) != 0 {
+				t.Fatalf("source %+v, unread %v", f.src, l.unreadPaths())
+			}
+			if rows := h.fake.latestFiles(); len(rows) != 1 || rows[0][fileCol["description"]] != "late" {
+				t.Fatalf("files rows %v", rows)
+			}
+		})
+	}
+}
+
+// A subagent whose folder a file has replaced has no metadata to read.
+func TestUnreadableSubagentMetadataOfReplacedFolderIsForgotten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	h := newHarness(t)
+	folder := filepath.Join(h.home, ".claude", "projects", "project", "session", "subagents")
+	sub := filepath.Join(folder, "agent-a1b2c3d4e5.jsonl")
+	write(t, sub, []byte(messageLine("child", "x")))
+	l, _ := h.started(nil)
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	f := l.files[sub]
+	f.metaFailed = true
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	write(t, folder, []byte("a file"))
+	if filled, err := l.refreshSubMeta(f); filled || err != nil || f.metaFailed {
+		t.Fatalf("filled %v, error %v, still failed %v", filled, err, f.metaFailed)
+	}
+}
+
+// A loaded transcript whose folder was closed and then replaced by a file is gone, not unread.
+func TestKnownTranscriptOfFolderReplacedByFileIsForgotten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	h := newHarness(t)
+	folder := filepath.Join(h.home, ".claude", "projects", "project")
+	write(t, filepath.Join(folder, "a.jsonl"), []byte(messageLine("text", "x")))
+	l, _ := h.started(nil)
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(true); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.unreadPaths()) != 1 {
+		t.Fatalf("unread %v", l.unreadPaths())
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(folder, filepath.Join(h.home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, folder, []byte("a file"))
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.unreadPaths(); len(got) != 0 {
+		t.Fatalf("unread %v", got)
+	}
+}

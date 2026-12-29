@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -309,7 +307,7 @@ func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
 func (l *loader) completePass(start time.Time) {
 	maps.DeleteFunc(l.unread, func(path, _ string) bool {
 		_, err := os.Stat(path)
-		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
+		return transcript.Absent(err) // gone, maybe before the loader knew it: nothing visits it again
 	})
 	lag, _, _ := l.lag()
 	l.st.completedPass(start, lag, l.unreadPaths())
@@ -318,6 +316,7 @@ func (l *loader) completePass(start time.Time) {
 // unreadPaths is the folders and the files that do not read; a folder stands for all below it.
 func (l *loader) unreadPaths() map[string]string {
 	out := maps.Clone(l.dirs.unread)
+	maps.Copy(out, l.metaUnread)
 	maps.Copy(out, l.unread)
 	maps.DeleteFunc(out, func(path, _ string) bool {
 		for dir := range l.dirs.unread {
