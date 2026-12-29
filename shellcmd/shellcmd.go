@@ -10566,7 +10566,7 @@ func expandShell(c cmd, name string, args []string, vars map[string]string, call
 
 func shellCommandStringIndex(shell string, args []string) int {
 	for i := 0; i < len(args); i++ {
-		isOption, values, _, command, _ := shellArgumentOption(shell, args[i])
+		isOption, values, _, command, _ := shellOptionAt(shell, args, i)
 		if !isOption {
 			return -1
 		}
@@ -10580,7 +10580,7 @@ func shellCommandStringIndex(shell string, args []string) int {
 			}
 			return -1
 		}
-		i += shellOptionValueCount(shell, args, i, values)
+		i += values
 	}
 	return -1
 }
