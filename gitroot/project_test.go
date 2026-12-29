@@ -3,8 +3,31 @@ package gitroot
 import (
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestCleanLocalEnvPreservingConfig(t *testing.T) {
+	clean, err := CleanLocalEnvPreservingConfig([]string{
+		"GIT_DIR=/foreign", "GIT_WORK_TREE=/foreign", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_PARAMETERS=",
+		"GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*", "PATH=/bin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(clean, "\n")
+	for _, kept := range []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_PARAMETERS=", "PATH=/bin"} {
+		if !slices.Contains(clean, kept) {
+			t.Errorf("lost %q in %v", kept, clean)
+		}
+	}
+	for _, removed := range []string{"GIT_DIR=", "GIT_WORK_TREE="} {
+		if strings.Contains(joined, removed) {
+			t.Errorf("kept repository binding %q in %v", removed, clean)
+		}
+	}
+}
 
 // TestProjectWithForeignGitDir: a hook of git runs its commands with GIT_DIR of its own repository, and the answer is
 // about the path that was asked for.

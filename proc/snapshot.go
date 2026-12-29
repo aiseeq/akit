@@ -134,16 +134,7 @@ func BootTime(procRoot string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("время загрузки: %w", err)
 	}
-	for l := range strings.SplitSeq(string(b), "\n") {
-		if v, ok := strings.CutPrefix(l, "btime "); ok {
-			sec, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-			if err != nil {
-				return time.Time{}, fmt.Errorf("btime: %w", err)
-			}
-			return time.Unix(sec, 0), nil
-		}
-	}
-	return time.Time{}, errors.New("в /proc/stat нет btime")
+	return ParseBootTime(b)
 }
 
 // Read читает один процесс; boot — из BootTime. Процесс завершился — ошибка,

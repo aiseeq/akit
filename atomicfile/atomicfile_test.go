@@ -69,6 +69,22 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+func TestOriginalName(t *testing.T) {
+	for name, want := range map[string]string{
+		".state[1].json.tmp-101": "state[1].json",
+		".cache.gob.tmp-987654":  "cache.gob",
+	} {
+		if got, ok := OriginalName(name); !ok || got != want {
+			t.Errorf("OriginalName(%q) = %q, %v; want %q", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"state.json.tmp-101", ".state.tmp-", ".state.tmp-note", ".tmp-101"} {
+		if got, ok := OriginalName(name); ok {
+			t.Errorf("OriginalName(%q) = %q, true", name, got)
+		}
+	}
+}
+
 func TestWriteRemovesOnlyAbandonedFilesOfItsPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state[1].json") // a name with the signs of a glob

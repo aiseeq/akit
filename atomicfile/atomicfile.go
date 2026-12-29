@@ -17,6 +17,22 @@ import (
 // staleAge is the age of a temporary file whose writer was killed: a write takes seconds.
 const staleAge = time.Hour
 
+// tempMark is in the name of a temporary file, .NAME.tmp-DIGITS, before the digits of os.CreateTemp.
+const tempMark = ".tmp-"
+
+// OriginalName tells the name of the file that the temporary file called name was made for by Write or WriteSync.
+func OriginalName(name string) (string, bool) {
+	at := strings.LastIndex(name, tempMark)
+	if at <= 1 || name[0] != '.' {
+		return "", false
+	}
+	random := name[at+len(tempMark):]
+	if random == "" || strings.Trim(random, "0123456789") != "" {
+		return "", false
+	}
+	return name[1:at], true
+}
+
 // Write replaces path with data. After a power loss the file may be empty or cut: use WriteSync where the reader does
 // not notice that or the content cannot be made again. On an error the old file stays.
 func Write(path string, data []byte, perm fs.FileMode) error {
@@ -57,17 +73,17 @@ func buffered(fill func(io.Writer) error) func(io.Writer) error {
 }
 
 func write(path string, perm fs.FileMode, sync bool, fill func(io.Writer) error) error {
-	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp-"
+	dir, name := filepath.Dir(path), filepath.Base(path)
 	folder, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	if sweepDue(folder.Size()) {
-		if err := sweep(dir, prefix); err != nil {
+		if err := sweep(dir, name); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 	}
-	tmp, err := os.CreateTemp(dir, prefix+"*")
+	tmp, err := os.CreateTemp(dir, "."+name+tempMark+"*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -102,7 +118,7 @@ func sweepDue(size int64) bool { return size <= alwaysSwept || rand.Int64N(size)
 
 // sweep removes the temporary files that killed writers of the same path left. What it may not see or remove stays:
 // that is no reason to refuse the write.
-func sweep(dir, prefix string) error {
+func sweep(dir, name string) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrPermission) {
 		return nil
@@ -111,8 +127,7 @@ func sweep(dir, prefix string) error {
 		return fmt.Errorf("look for abandoned temporary files: %w", err)
 	}
 	for _, entry := range entries {
-		random, ours := strings.CutPrefix(entry.Name(), prefix)
-		if !ours || random == "" || strings.Trim(random, "0123456789") != "" || !entry.Type().IsRegular() {
+		if original, ours := OriginalName(entry.Name()); !ours || original != name || !entry.Type().IsRegular() {
 			continue
 		}
 		info, err := entry.Info()

@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -33,13 +32,11 @@ func readCgroupProcsWith(root string, readDir func(string) ([]os.DirEntry, error
 			}
 			return fmt.Errorf("read %s/cgroup.procs: %w", path, cgroupReadError(err))
 		}
-		for field := range strings.FieldsSeq(string(data)) {
-			pid, err := strconv.Atoi(field)
-			if err != nil || pid < 1 {
-				return fmt.Errorf("invalid PID %q in %s/cgroup.procs", field, path)
-			}
-			pids = append(pids, pid)
+		members, err := ParseCgroupPIDs(data)
+		if err != nil {
+			return fmt.Errorf("%w in %s/cgroup.procs", err, path)
 		}
+		pids = append(pids, members...)
 		entries, err := readDir(path)
 		if err != nil {
 			if !requested && vanishedCgroup(err) {
