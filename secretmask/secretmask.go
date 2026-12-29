@@ -4527,6 +4527,9 @@ func (w *shellWords) next() (int, int, bool) {
 		if c := text[at]; c == ' ' || c == '\t' || c == '\n' || c == '\r' || strings.HasPrefix(text[at:], "\\\n") || literalSpaceAt(text, at) > 0 {
 			break
 		}
+		if text[at] == '\\' && at+1 < len(text) && strings.IndexByte("\\ \t", text[at+1]) >= 0 {
+			at++ // an escaped blank is a part of the word
+		}
 		at++
 	}
 	w.at = at
