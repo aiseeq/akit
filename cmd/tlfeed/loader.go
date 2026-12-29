@@ -935,7 +935,7 @@ func (l *loader) nextVer() uint64 {
 // load reads the complete lines of the file past what is loaded, parses them and adds their rows to the batch.
 func (l *loader) load(f *file) error {
 	if f.size <= f.ingested && f.evLines >= f.lines {
-		f.complete = f.ingested
+		f.complete, f.stale = f.ingested, false // nothing to read, and the loaded end has just been seen in place
 		return nil
 	}
 	f.grown = l.now()

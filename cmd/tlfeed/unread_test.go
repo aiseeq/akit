@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -57,16 +59,42 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 		}
 		return got.Unread
 	}
+	// row checks the files row of known: size and time are those of the file, the inode is known when the file has read
+	row := func(read bool) {
+		t.Helper()
+		st, err := os.Stat(known)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := h.fileRow(l.files[known].id)
+		size, inode := got[fileCol["size"]], got[fileCol["inode"]]
+		if size != strconv.FormatInt(st.Size(), 10) || read != (inode == strconv.FormatUint(transcript.Inode(st), 10)) || !read && inode != "0" {
+			t.Fatalf("files row: size %s, inode %s; the file has %d and %d, read %v", size, inode, st.Size(), transcript.Inode(st), read)
+		}
+	}
 	state(unknown)
+	row(true)
 	appendTo(t, known, []byte(messageLine("after", "x")))
 	mode(known, 0)
 	first := state(known, unknown)
 	if again := state(known, unknown); !again[0].Since.Equal(first[0].Since) {
 		t.Fatalf("the first failure moved from %v to %v", first[0].Since, again[0].Since)
 	}
+	row(false)
 	mode(known, 0o600)
 	state(unknown)
 	h.same(l, known)
+	row(true)
+	// a new time and the same bytes: nothing to load once it reads again
+	if err := os.Chtimes(known, time.Time{}, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	mode(known, 0)
+	state(known, unknown)
+	row(false)
+	mode(known, 0o600)
+	state(unknown)
+	row(true)
 
 	restart := func() {
 		t.Helper()
@@ -93,12 +121,15 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 	write(t, known, bytes.Replace(data, []byte("after"), []byte("later"), 1))
 	mode(known, 0)
 	state(known, unknown)
+	row(false)
 	restart()
 	state(known, unknown)
+	row(false)
 	mode(known, 0o600)
 	restart()
 	state(unknown)
 	h.same(l, known)
+	row(true)
 	// gone while nobody looked, before the loader ever knew it
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)
