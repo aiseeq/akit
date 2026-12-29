@@ -10,6 +10,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,12 @@ func Accounts(home string) ([]Account, error) {
 			name = "-" + DefaultAccount
 		}
 		if name, dashed := strings.CutPrefix(name, "-"); ok && dashed && name != "" && !strings.ContainsAny(name, `*?[\`) {
+			if at := slices.IndexFunc(out, func(a Account) bool { return a.Name == name }); at >= 0 {
+				if out[at].Home != dir {
+					err = errors.Join(err, fmt.Errorf("codex accounts: %s and %s are both %s", out[at].Home, dir, name))
+				}
+				continue
+			}
 			out = append(out, Account{Name: name, Home: dir, Auth: filepath.Join(dir, "auth.json")})
 		}
 	}

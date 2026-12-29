@@ -40,6 +40,12 @@ func TestAccounts(t *testing.T) {
 		"~/.codex-*/sessions\n~/.codex-/sessions\n~/.codexical/sessions\n~/.codex-beta/archive\n~/bench/.codex-run/sessions\n/srv/.codex-other/sessions\n")
 	check(at(DefaultAccount, ".codex"), at("zeta", ".codex-zeta"), at("alpha", ".codex-alpha"))
 
+	write("~/.codex/sessions\n~/.codex/sessions\n")
+	check(at(DefaultAccount, ".codex"))
+	write("~/.codex/sessions\n~/.codex-" + DefaultAccount + "/sessions\n")
+	if got, err := Accounts(home); err == nil || !slices.Equal(got, []Account{at(DefaultAccount, ".codex")}) {
+		t.Errorf("two folders of one name: %+v, %v; want the error and the first", got, err)
+	}
 	write("sessions\n~/.codex/sessions\n")
 	if got, err := Accounts(home); err == nil || !slices.Equal(got, []Account{at(DefaultAccount, ".codex")}) {
 		t.Errorf("a wrong line: %+v, %v; want the error and the other login", got, err)
