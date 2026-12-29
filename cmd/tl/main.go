@@ -141,14 +141,14 @@ blobs_left in its state file. Other files of a session folder, such as its title
 Exit: 0 done, 2 usage or no such session, 4 refused, no answer of the database, a read or write error.
 
 traces prints one JSON object and reads only files, not the database. ID is a full session ID; its transcript
-may be gone already ("transcript": false). Paths are absolute with symbolic links resolved, folders that do
+may be gone already ("transcript": false). Paths are absolute, those of temporary folders with symbolic links resolved; folders that do
 not exist are left out. Without an ID only codexFolders and registry are filled. The answer is true at the
 moment it is given: ask right before removing, not once for a long cleaning.
   sessions[].folders   the temporary folders of ID: s/<number>, the older <project>/<ID>, and those its
                 transcripts name. "removable" is true when a folder may go together with ID: it is ID's own
                 and nobody else is in it. "others" says who is, by "why": same-number (another known session
                 with this number), owner (the folder is of that session, ID is its fork), works-here (a
-                session that is not dead names it in its transcripts). A folder that is not ID's own is
+                session that is not dead has this folder or one inside it, by its ID or its transcripts). A folder that is not ID's own is
                 never removable, also when its owner is unknown.
   codexFolders  where the loader reads codex rollouts: of worker tasks and of ~/.config/akit/codex-roots
   registry      records of ~/.claude/sessions with "state" alive, dead or unknown: take unknown for alive

@@ -112,6 +112,7 @@ func tracesMain(args []string, home string, stdout, stderr io.Writer) int {
 type tracer struct {
 	report tracesReport
 	live   []string                             // sessions not known to be dead
+	works  map[string][]string                  // by live session: the real folders of its ID and those it names
 	heard  []string                             // the sessions of the registry and those asked for
 	known  session.Scratchpads                  // sessions with a transcript or a folder
 	named  map[string][]session.NamedScratchpad // by session: of the live ones and of those asked for
@@ -146,6 +147,21 @@ func traces(home string, ids, tmp []string) tracesReport {
 	t.readNamed(home, projects, ids)
 	t.known, err = session.ReadScratchpads(projects)
 	t.failed(err)
+	t.works = map[string][]string{}
+	for _, live := range t.live {
+		own, err := session.ScratchpadFolders(roots, live)
+		t.failed(err)
+		for _, named := range t.named[live] {
+			own = append(own, named.Folder)
+		}
+		for _, path := range own {
+			real, err := realFolder(path)
+			t.failed(err)
+			if real != "" {
+				t.works[live] = append(t.works[live], real)
+			}
+		}
+	}
 	for _, id := range ids {
 		t.session(projects, roots, id)
 	}
@@ -308,12 +324,8 @@ func (t *tracer) others(id string, folder *tracedFolder) []tracedOther {
 		}
 	}
 	for _, live := range t.live {
-		for _, named := range t.named[live] {
-			real, err := realFolder(named.Folder)
-			t.failed(err)
-			if real == folder.Path {
-				add(live, "works-here")
-			}
+		if slices.ContainsFunc(t.works[live], func(work string) bool { return work == folder.Path || strings.HasPrefix(work, folder.Path+"/") }) {
+			add(live, "works-here")
 		}
 	}
 	return others

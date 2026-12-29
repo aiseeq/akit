@@ -81,7 +81,7 @@ func ScratchpadFolders(roots []string, id string) ([]string, error) {
 			errs = append(errs, fmt.Errorf("temporary folders: %w", err))
 		}
 		for _, entry := range entries {
-			if entry.IsDir() && strings.HasPrefix(entry.Name(), "-") {
+			if !entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "-") { // a link to a folder too
 				add(filepath.Join(root, entry.Name(), id))
 			}
 		}

@@ -121,16 +121,19 @@ func expandFolders(pattern string) ([]string, error) {
 	}), errors.Join(errs...)
 }
 
-// readableFolder: path is a folder; an error when there is something that cannot be opened.
+// readableFolder: path is a folder; an error when there is something that cannot be listed and entered.
 func readableFolder(path string) (bool, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
-	if absent(err) {
+	info, err := os.Stat(path)
+	if absent(err) || err == nil && !info.IsDir() {
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("open: %w", err)
+	if err == nil {
+		err = syscall.Access(path, 5) // R_OK | X_OK
 	}
-	return true, f.Close()
+	if err != nil {
+		return false, fmt.Errorf("open %s: %w", path, err)
+	}
+	return true, nil
 }
 
 // absent: there is no such folder, or a file stands in its place.

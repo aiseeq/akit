@@ -37,10 +37,12 @@ func TestCodexFoldersTellsOfAFolderItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := filepath.Join(home, ".codex", "sessions")
-	if err := os.Chmod(last, 0); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := CodexFolders(home); !errors.Is(err, os.ErrPermission) || slices.Contains(got, last) {
-		t.Errorf("with a closed last folder: %q, %v", got, err)
+	for _, mode := range []os.FileMode{0, 0o400} { // 0400: the names are seen, the rollouts are not
+		if err := os.Chmod(last, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := CodexFolders(home); !errors.Is(err, os.ErrPermission) || slices.Contains(got, last) {
+			t.Errorf("with a last folder of mode %o: %q, %v", mode, got, err)
+		}
 	}
 }

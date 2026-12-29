@@ -191,7 +191,7 @@ func TestTracesTwoSessionsWithOneNumber(t *testing.T) {
 	}
 	h.live(second) // it has just started and has no transcript
 	report = h.traces(0, first)
-	wantFolders(t, &report, folder+" same-number:"+second)
+	wantFolders(t, &report, folder+" same-number:"+second+" works-here:"+second)
 }
 
 func TestTracesRegistry(t *testing.T) {
@@ -267,7 +267,39 @@ func TestTracesSymbolicLinksDoNotHideALiveSession(t *testing.T) {
 		h.link(folder, h.numbered(tracedParent))
 		h.live(tracedFork)
 		report := h.traces(0, tracedParent)
-		wantFolders(t, &report, folder+" owner:"+tracedFork)
+		wantFolders(t, &report, folder+" owner:"+tracedFork+" works-here:"+tracedFork)
+	})
+	t.Run("from the folder of another session", func(t *testing.T) {
+		h := newTracesHome(t)
+		folder := h.dir(h.numbered(tracedParent))
+		h.link(folder, h.numbered(tracedFork))
+		h.live(tracedFork)
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" works-here:"+tracedFork)
+	})
+	t.Run("to a folder inside", func(t *testing.T) {
+		h := newTracesHome(t)
+		folder := h.dir(h.numbered(tracedParent))
+		inside := h.dir(filepath.Join(folder, "tmp", filepath.Base(h.tmp), "s", session.ScratchpadNumber(tracedFork)))
+		h.transcript(tracedFork, inside)
+		h.live(tracedFork)
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" works-here:"+tracedFork)
+	})
+	t.Run("to a project of the older layout", func(t *testing.T) {
+		h := newTracesHome(t)
+		folder := h.dir(filepath.Join(h.home, "storage", tracedParent))
+		h.link(filepath.Dir(folder), filepath.Join(h.tmp, "-p"))
+		report := h.traces(0, tracedParent)
+		wantFolders(t, &report, folder+" +")
+	})
+	t.Run("to the folder of a session with the same number", func(t *testing.T) {
+		h := newTracesHome(t)
+		const first, second = "00000000-0000-4000-8000-00000007472a", "00000000-0000-4000-8000-00000010360e"
+		folder := h.dir(h.numbered(first))
+		h.link(h.dir(filepath.Join(h.home, "moved")), filepath.Join(session.ProjectsDir(h.home), "-p", second))
+		report := h.traces(0, first)
+		wantFolders(t, &report, folder+" same-number:"+second)
 	})
 	t.Run("to a folder of the user", func(t *testing.T) {
 		h := newTracesHome(t)

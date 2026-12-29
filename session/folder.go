@@ -111,7 +111,7 @@ func ReadScratchpads(projects string) (Scratchpads, error) {
 		}
 		for _, entry := range entries {
 			name, transcript := strings.CutSuffix(strings.ToLower(entry.Name()), ".jsonl")
-			if IsID(name) && (entry.IsDir() && !transcript || !entry.IsDir() && transcript) {
+			if IsID(name) && (!transcript || !entry.IsDir()) {
 				if err := pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder}); err != nil {
 					return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
 				}
