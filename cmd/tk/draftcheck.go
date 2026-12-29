@@ -873,10 +873,7 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 	if answered, code := signalOpen(dir, &o, out, errout); answered {
 		return code
 	}
-	if code, repeated := judge.repeatNew(dir, main, d, o, out, errout); repeated {
-		return code
-	}
-	if code := refuseTakenNameLocked(dir, o, errout); code != 0 {
+	if code := refuseTakenNameLocked(dir, d, o, errout); code != 0 {
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
 	}
@@ -893,38 +890,9 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 	o.draftNote = answer.note(d)
 	slug, code := createFromDraft(d, o, errout, create)
 	if answer.interrupted && slug != "" {
-		fmt.Fprintf(errout, "tk: %s создан, ожидание проверки прервано: итог отдаст tk start %[1]s\n", slug)
+		fmt.Fprintf(errout, "tk: %s создан, ожидание проверки прервано: %s\n", slug, verdictHint(dir, slug, o))
 	}
 	return code
-}
-
-// repeatNew gives a repeated tk new the verdict its first run did not stay for: that run has left the ticket.
-func (j *draftJudge) repeatNew(dir, main string, d draft, o options, out, errout io.Writer) (code int, repeated bool) {
-	if o.signal != "" {
-		return 0, false
-	}
-	release, err := lockForCommand(dir, o.cmd)
-	if err != nil {
-		return fail(errout, err), true
-	}
-	t, err := find(dir, o.id)
-	release()
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, false
-	}
-	if err != nil {
-		return reportFindError(err, o, errout), true
-	}
-	last, _ := lastMark(t.body, d)
-	if t.slug != d.slug || t.status != "открыт" || draftHash(t.body) != d.hash || !last.interrupted() {
-		return 0, false
-	}
-	o.cmd = "start" // what the messages tell to repeat after an edit of the ticket
-	if code := j.pass(t, newDraft(dir, main, t.slug, t.body), o, errout); code != 0 {
-		return code, true
-	}
-	fmt.Fprintln(out, t.path)
-	return 0, true
 }
 
 // returnDraft leaves the draft and the remarks to its author.
@@ -950,7 +918,7 @@ func returnDraft(d draft, o options, answer draftAnswer, errout io.Writer) int {
 	return exitDraft
 }
 
-func refuseTakenNameLocked(dir string, o options, errout io.Writer) int {
+func refuseTakenNameLocked(dir string, d draft, o options, errout io.Writer) int {
 	if o.signal != "" {
 		return 0 // create finds a free name, or the ticket for the note
 	}
@@ -959,7 +927,25 @@ func refuseTakenNameLocked(dir string, o options, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	defer release()
-	return refuseTakenName(dir, o.id, errout)
+	code := refuseTakenName(dir, o.id, errout)
+	if code == 0 {
+		return 0
+	}
+	if t, err := find(dir, o.id); err == nil {
+		if last, _ := lastMark(t.body, d); last.interrupted() {
+			fmt.Fprintf(errout, "tk: ожидание его проверки было прервано: %s\n", verdictHint(dir, t.slug, o))
+		}
+	}
+	return code
+}
+
+// verdictHint tells where the verdict of an interrupted check is given; a namesake here is not the ticket of o.to.
+func verdictHint(dir, slug string, o options) string {
+	hint := "итог отдаст tk start " + slug
+	if o.to != "" {
+		hint += " в папке " + filepath.Dir(filepath.Dir(dir))
+	}
+	return hint
 }
 
 // printRemarks shows the remarks of a check that has let the work go.

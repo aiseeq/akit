@@ -1317,6 +1317,12 @@ func TestInterruptedWaitIsNotAFailedCheck(t *testing.T) {
 	w.create(0, "task")
 	first := request()
 	w.wantIn(w.err, "tk start task")
+	w.create(exitNone, "task") // the same command again leads to the verdict and changes nothing
+	w.wantIn(w.err, "already exists", "прервано", "tk start task")
+	w.create(exitNone, "task", "--title", "another statement")
+	if strings.Contains(w.err, "прервано") {
+		t.Fatalf("another statement is taken for the interrupted one: %s", w.err)
+	}
 	for range uncheckedTries {
 		w.run(exitNone, "start", "task")
 		w.wantIn(w.err, "повтори tk start task")
@@ -1325,17 +1331,18 @@ func TestInterruptedWaitIsNotAFailedCheck(t *testing.T) {
 			t.Fatalf("the request has changed:\n%s\n%s", first, again)
 		}
 	}
-	w.create(exitNone, "task") // the same tk new again waits for the same answer
 	w.hook("")
-	w.create(exitNone, "task", "--title", "another statement")
-	w.wantIn(w.err, "already exists")
-	w.answer(publishAnswer)
-	w.create(0, "task")
-	w.wantIn(w.out, "-task.md")
-	w.wantIn(w.ticket("task"), markPublish, "Статус: открыт")
+	w.answer(fixAnswer)
+	w.run(exitDraft, "start", "task")
 	if again := request(); again != first {
 		t.Fatalf("the request has changed:\n%s\n%s", first, again)
 	}
+	w.hook(fmt.Sprintf("kill -HUP %d\nsleep 3\n", os.Getpid()))
+	other := filepath.Join(w.home, "git", "other")
+	w.must(os.MkdirAll(other, 0o755))
+	w.must(exec.Command("git", "-C", other, "init", "-q").Run())
+	w.create(0, "far", "--to", "other")
+	w.wantIn(w.err, "tk start far в папке "+other)
 }
 
 func TestWordsOfTheCheckDoNotBreakThePlan(t *testing.T) {
