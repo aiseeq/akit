@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/graftjournal"
 )
 
 // The full check of done is not repeated for code that has already passed one: done accepts any green graft gate, of a
@@ -24,7 +26,7 @@ import (
 // add to the wait. The journal is read from journalAge back, so a failure its run had before the gate is seen too.
 const (
 	passAge    = 36 * time.Hour
-	journalAge = "48h"
+	journalAge = 48 * time.Hour
 )
 
 // gateRecord is the part of a line of graft's journal done reads. Commit is there only when the gate checked that
@@ -77,11 +79,23 @@ func passedCheck(root string) (string, error) {
 	return fmt.Sprintf("graft gate: зачтён graft %s, %s, %s", cmp.Or(last.Top, "gate"), last.Commit[:min(8, len(last.Commit))], last.Time.Local().Format("2006-01-02 15:04")), nil
 }
 
-// graftJournal returns the lines graft has recorded lately, oldest first. Where they are kept is graft's own business.
+// graftJournal returns the lines on gates and merges graft has recorded lately, oldest first. Where they are kept is
+// graft's own business. A line graft leaves out proves nothing, like a torn one in lastGate: it is not counted.
 func graftJournal(root string) ([]byte, error) {
-	cmd := exec.Command("graft", "stats", "--journal", "stats", "--since", journalAge)
-	cmd.Dir = root
-	return commandOutput(cmd, "graft stats")
+	var records []byte
+	q := graftjournal.Query{Journal: "stats", Since: time.Now().Add(-journalAge), Dir: root}
+	_, err := graftjournal.Read(context.Background(), q, func(line []byte) error {
+		if ofGate(line) {
+			records = append(records, line...)
+		}
+		return nil
+	})
+	return records, err
+}
+
+// ofGate tells a line lastGate may need from the many others of the journal without reading it as JSON.
+func ofGate(line []byte) bool {
+	return bytes.Contains(line, []byte(`"gate"`)) || bytes.Contains(line, []byte(`"merge"`))
 }
 
 // commandOutput runs the command and returns its stdout; name and the first line of stderr make the error.
@@ -104,7 +118,7 @@ func lastGate(root, head string, records []byte, since time.Time) (gateRecord, e
 	for line := range bytes.Lines(records) {
 		g := gateRecord{Exit: -1}
 		// A torn or foreign line proves nothing: the gate runs if no other is found.
-		if !bytes.Contains(line, []byte(`"gate"`)) && !bytes.Contains(line, []byte(`"merge"`)) || json.Unmarshal(line, &g) != nil {
+		if !ofGate(line) || json.Unmarshal(line, &g) != nil {
 			continue
 		}
 		// While a release is frozen graft lets a gate pass over a failed advisory task. A merge runs more checks after

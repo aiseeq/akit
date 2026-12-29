@@ -22,6 +22,10 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `grown` tells whether a file that was read in part has only grown since: keep the `grown.Mark` of what was read (`grown.Of`), ask `mark.Check` before reading on, and get appended, rewritten, another file or unknown.
 
+`graftjournal.Read` gives the lines of `graft stats --journal` one by one, without keeping the output, with a deadline that holds also when a descendant of graft keeps the output open, and counts the lines that graft or the caller left out.
+
+`workerjob.Created` reads the time a worker job was created from the name of its folder.
+
 `codexlimit` provides `Accounts` for the Codex logins of a host (`~/.codex`, `~/.codex-NAME`) whose sessions `~/.config/akit/codex-roots` names, `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
 
 ## pstop
@@ -75,7 +79,8 @@ the shell has `-c` or a script file. `Calls` and `Find` return calls found outsi
 script with a `NestedError` that identifies the script and unwraps its parse error.
 `Unwrap` finds the program among the words of a command line behind `env`, `sudo`, `xargs` and other wrappers;
 `ShellScript` tells what a shell runs with its arguments: the text of `-c`, a script file or standard input;
-`GitSubcommand` finds the subcommand of git after its global options. `Call.Writes` returns the files a call writes by
+`GitSubcommand` finds the subcommand of git after its global options, and `GitValueOptions` lists those of them whose
+value may be the next word, for a caller that is a shell script. `Call.Writes` returns the files a call writes by
 redirections and by `-i` of sed, perl and ruby; `InPlaceFiles` answers the latter by a name and arguments.
 `WrapperOptions` reads the options of a wrapper with their values, as the directory of `env -C` or `-S` of `sudo`, and
 tells where they end. `SourceFile` finds the file `source` runs, `ParseKill` the signal and the targets of `kill`,

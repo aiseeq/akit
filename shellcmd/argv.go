@@ -93,6 +93,10 @@ var gitValueOptions = []string{
 	"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file",
 }
 
+// GitValueOptions returns the options of git itself whose value may be the next word, for a caller that has to look for
+// the subcommand where GitSubcommand cannot be called, as a shell script does.
+func GitValueOptions() []string { return slices.Clone(gitValueOptions) }
+
 // GitSubcommand returns the index in args, the arguments of git, of the
 // subcommand after the options of git itself. It is len(args) when there is
 // none, also for an option with which git prints and exits: --version, --help,

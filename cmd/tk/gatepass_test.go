@@ -250,7 +250,7 @@ func TestDoneGatesWithoutTheJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, bin, strings.Replace(read(t, bin), "exit 0; fi", "echo 'graft: no journal' >&2; exit 1; fi", 1))
+	writeTestFile(t, bin, strings.Replace(read(t, bin), "exit 0;; esac", "echo 'graft: no journal' >&2; exit 1;; esac", 1))
 	code, stderr, body := r.done(t, options{})
 	if code != 0 || !strings.Contains(body, "graft gate: ok, ") || !strings.Contains(stderr, "graft: no journal") {
 		t.Fatalf("no journal: code=%d stderr=%q body=%s", code, stderr, body)

@@ -247,6 +247,22 @@ func TestGitSubcommand(t *testing.T) {
 	}
 }
 
+func TestGitValueOptionsAreThoseGitSubcommandSkips(t *testing.T) {
+	options := GitValueOptions()
+	if !slices.Contains(options, "--shallow-file") {
+		t.Errorf("options %q", options)
+	}
+	for _, option := range options {
+		if got := GitSubcommand([]string{option, "value", "push"}); got != 2 {
+			t.Errorf("the subcommand after %s is at %d, want 2", option, got)
+		}
+	}
+	options[0] = "changed"
+	if GitValueOptions()[0] == "changed" {
+		t.Error("the caller changes the list of the package")
+	}
+}
+
 func TestWordValue(t *testing.T) {
 	for _, tc := range []struct {
 		src, want string

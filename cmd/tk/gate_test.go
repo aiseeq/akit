@@ -45,7 +45,7 @@ func newGateRepo(t *testing.T, ticket, script string) gateRepo {
 	gitBefore(t, r.root, "commit", "-qm", "synthetic project")
 	bin := filepath.Join(base, "bin")
 	writeTestFile(t, filepath.Join(bin, "graft"), "#!/bin/sh\n"+
-		"if [ \"$*\" = 'stats --journal stats --since "+journalAge+"' ]; then cat '"+r.journalPath()+"' 2>/dev/null; exit 0; fi\n"+
+		"case \"$*\" in 'stats --journal stats --since '*) cat '"+r.journalPath()+"' 2>/dev/null; exit 0;; esac\n"+
 		"echo \"$PWD $*\" >>'"+r.calls+"'\n"+script)
 	if err := os.Chmod(filepath.Join(bin, "graft"), 0o755); err != nil {
 		t.Fatal(err)
