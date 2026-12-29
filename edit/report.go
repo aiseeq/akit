@@ -48,7 +48,7 @@ func (p *Plan) Mismatches() []string {
 				msg += "; near-misses ignoring indentation/whitespace at " + hitList(r.Hints)
 			}
 		case len(r.Hints) > 0:
-			msg += " in " + strings.Join(r.Edit.Files, ", ") + "; matches ignoring indentation/whitespace at " + hitList(r.Hints)
+			msg += " in " + strings.Join(r.Edit.Files, ", ") + "; matches ignoring indentation/whitespace at " + hitList(r.Hints) + p.closest(r)
 		case r.escaped.found > 0:
 			msg += " in " + strings.Join(r.Edit.Files, ", ") + r.escaped.answer()
 		default:
@@ -57,6 +57,7 @@ func (p *Plan) Mismatches() []string {
 			if where == firstLineNowhere { // первая строка нашлась как есть — знаки с чертой в ней верны
 				msg += r.escaped.answer()
 			}
+			msg += p.closest(r)
 		}
 		out = append(out, msg)
 	}

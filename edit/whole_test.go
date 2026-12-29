@@ -66,7 +66,7 @@ func TestLinesAreOfTheTextOnDisk(t *testing.T) {
 		want string
 	}{
 		"more than expected": {one("f", "c", "x\ny"), "expected 1, found 2 at f:3,5"},
-		"near miss":          {one("f", "d d", "x"), "matches ignoring indentation/whitespace at f:4"},
+		"near miss":          {one("f", "d d", "x"), "matches ignoring indentation/whitespace at f:4; closest text, f:4:\n    4\td  d"},
 		"first line":         {one("f", "b\nz", "x"), `first line "b" found at f:2`},
 		"typed escapes":      {one("f", `b\nc`, "x"), "1 match at f:2; type OLD and NEW exactly as in the file, best as a block in a heredoc (<<'EOF')"},
 		"in the new text":    {one("f", "A3\nz", "x"), `first line "A3" found at f:1`},
