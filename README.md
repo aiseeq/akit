@@ -513,7 +513,7 @@ A line longer than 256 MiB, a message with hundreds of pictures, is stored witho
 it, or as a record of its length when it is too long without them too; `cut_lines` in the state file counts such lines,
 `tl` says so in a call about the transcript, and a restored file differs from the original there.
 `unread` in the state file lists the transcripts that are there and could not be read at the last look: `lag_bytes` does
-not count them, so `tl`, `prior` and `user-word` name them after the freshness line, and the answer may lack their newest lines.
+not count them, so `tl`, `prior` and `user-word` tell of them after the freshness line, and the answer may lack their newest lines.
 It is null until a run has looked at every file, and the three say that the answer may be incomplete then too.
 
     tl restore 1a2b3c4d --list             # what the database holds of it

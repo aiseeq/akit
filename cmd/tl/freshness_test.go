@@ -28,10 +28,10 @@ func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
 	if got := unknown.Freshness("tl", at); !strings.Contains(got, "полнота ответа не проверена") {
 		t.Fatalf("a loader that has not looked yet: %q", got)
 	}
-	for _, path := range []string{"/a", "/b", "/c", "/d", "/e"} {
-		st.Unread = append(st.Unread, transcriptdb.UnreadFile{Path: path, Since: at, Error: "denied"})
+	for _, path := range []string{"/a", "/b"} {
+		st.Unread = append(st.Unread, transcriptdb.UnreadFile{Path: path, Error: "denied"})
 	}
-	want := "tl: ответ может быть неполным, не читаются транскрипты: /a (с 2026-11-24 23:59: denied); /b (с 2026-11-24 23:59: denied); /c (с 2026-11-24 23:59: denied); ещё 2, все — в unread файла \n"
+	want := "tl: ответ может быть неполным, не читаются транскрипты (2), первый: /a: denied; все — в unread файла state.json tlfeed\n"
 	if got := st.Freshness("tl", at); !strings.HasSuffix(got, "\n"+want) {
 		t.Fatalf("freshness %q, want the line %q", got, want)
 	}

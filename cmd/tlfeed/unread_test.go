@@ -33,7 +33,7 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 	mode(unknown, 0)
 	l := h.loader(nil)
 	l.st = newStatus(filepath.Join(t.TempDir(), "state.json"))
-	state := func(want ...string) []transcriptdb.UnreadFile {
+	state := func(want ...string) {
 		t.Helper()
 		if err := l.pass(false); err != nil {
 			t.Fatal(err)
@@ -53,14 +53,13 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 			t.Fatalf("state %s, want unread %q; log: %s", raw, want, h.log.String())
 		}
 		for i, f := range got.Unread {
-			if f.Path != want[i] || f.Error != "permission denied" || f.Since.IsZero() {
+			if f.Path != want[i] || f.Error != "permission denied" {
 				t.Fatalf("unread %+v, want %s", f, want[i])
 			}
 		}
-		return got.Unread
 	}
-	// row checks the files row of known: size and time are those of the file, the inode is known when the file has read
-	row := func(read bool) {
+	// row checks the files row of known: size, time and inode are always those of the file
+	row := func(stale bool) {
 		t.Helper()
 		st, err := os.Stat(known)
 		if err != nil {
@@ -68,33 +67,31 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 		}
 		got := h.fileRow(l.files[known].id)
 		size, inode := got[fileCol["size"]], got[fileCol["inode"]]
-		if size != strconv.FormatInt(st.Size(), 10) || read != (inode == strconv.FormatUint(transcript.Inode(st), 10)) || !read && inode != "0" {
-			t.Fatalf("files row: size %s, inode %s; the file has %d and %d, read %v", size, inode, st.Size(), transcript.Inode(st), read)
+		if size != strconv.FormatInt(st.Size(), 10) || inode != strconv.FormatUint(transcript.Inode(st), 10) || got[fileCol["stale"]] != strconv.FormatBool(stale) {
+			t.Fatalf("files row: size %s, inode %s, stale %s; the file has %d and %d, want stale %v", size, inode, got[fileCol["stale"]], st.Size(), transcript.Inode(st), stale)
 		}
 	}
 	state(unknown)
-	row(true)
+	row(false)
 	appendTo(t, known, []byte(messageLine("after", "x")))
 	mode(known, 0)
-	first := state(known, unknown)
-	if again := state(known, unknown); !again[0].Since.Equal(first[0].Since) {
-		t.Fatalf("the first failure moved from %v to %v", first[0].Since, again[0].Since)
-	}
-	row(false)
+	state(known, unknown)
+	state(known, unknown)
+	row(true)
 	mode(known, 0o600)
 	state(unknown)
 	h.same(l, known)
-	row(true)
+	row(false)
 	// a new time and the same bytes: nothing to load once it reads again
 	if err := os.Chtimes(known, time.Time{}, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	mode(known, 0)
 	state(known, unknown)
-	row(false)
+	row(true)
 	mode(known, 0o600)
 	state(unknown)
-	row(true)
+	row(false)
 
 	restart := func() {
 		t.Helper()
@@ -121,15 +118,46 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 	write(t, known, bytes.Replace(data, []byte("after"), []byte("later"), 1))
 	mode(known, 0)
 	state(known, unknown)
-	row(false)
+	row(true)
 	restart()
 	state(known, unknown)
-	row(false)
+	row(true)
 	mode(known, 0o600)
 	restart()
 	state(unknown)
 	h.same(l, known)
+	row(false)
+	// a last line without its end: nothing to load once it reads again
+	appendTo(t, known, []byte("{"))
+	mode(known, 0)
+	state(known, unknown)
 	row(true)
+	mode(known, 0o600)
+	state(unknown)
+	row(false)
+	// lines that came while the loader was down do not hold the boundary of the others
+	appendTo(t, known, []byte("}\n"+messageLine("more", "x")))
+	mode(known, 0)
+	restart()
+	was := l.st.dbThrough
+	state(known, unknown)
+	row(true)
+	if lag, _, _ := l.lag(); lag != 0 || !l.st.dbThrough.After(was) {
+		t.Fatalf("an unread file: lag %d, the boundary went from %v to %v", lag, was, l.st.dbThrough)
+	}
+	// renamed while the loader was down: the same file goes on, no line twice
+	id, moved := l.files[known].id, filepath.Join(filepath.Dir(path), "44444444-3333-4444-8555-666666666666.jsonl")
+	mode(known, 0o600)
+	if err := os.Rename(known, moved); err != nil {
+		t.Fatal(err)
+	}
+	known = moved
+	restart()
+	state(unknown)
+	if h.same(l, known); l.files[known].id != id {
+		t.Fatalf("id %d after the rename, want %d", l.files[known].id, id)
+	}
+	row(false)
 	// gone while nobody looked, before the loader ever knew it
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)

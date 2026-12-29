@@ -58,7 +58,8 @@ func parseFileRow(home string, r []string) (f *file, ver uint64, dirty bool, err
 	f = &file{id: p.uint(c("file_id")), name: r[c("name")], size: int64(p.uint(c("size"))), ingested: int64(p.uint(c("ingested"))),
 		lines: p.int(c("lines")), evLines: p.int(c("ev_lines")), mtime: p.time(c("mtime")), inode: p.uint(c("inode")),
 		first: p.time(c("first_ts")), last: p.time(c("last_ts")), bad: p.int(c("bad")), tail: p.uint(c("tail")),
-		gen: p.uint(c("gen")), ulLines: p.int(c("ul_lines")), ulSweep: p.uint(c("ul_sweep")) != 0, account: r[c("account")], elFrom: uint32(p.uint(c("el_from"))), cut: p.int(c("cut_lines"))}
+		gen: p.uint(c("gen")), ulLines: p.int(c("ul_lines")), ulSweep: p.uint(c("ul_sweep")) != 0, account: r[c("account")], elFrom: uint32(p.uint(c("el_from"))), cut: p.int(c("cut_lines")),
+		stale: r[c("stale")] == "true"}
 	f.start.at, f.start.lines = p.time(c("start_ts")), p.int(c("start_lines"))
 	f.start.found = !f.start.at.IsZero()
 	dirty = p.uint(c("dirty")) != 0
@@ -302,7 +303,7 @@ func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
 // so complete lines written before the boundary are confirmed when lag is zero. Worker task folders outside inotify's recent 48-hour window are found
 // only by the sweep, so this timestamp does not guarantee freshness for them (up to --sweep late).
 func (l *loader) completePass(start time.Time) {
-	maps.DeleteFunc(l.unread, func(path string, _ transcriptdb.UnreadFile) bool {
+	maps.DeleteFunc(l.unread, func(path, _ string) bool {
 		_, err := os.Stat(path)
 		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
 	})

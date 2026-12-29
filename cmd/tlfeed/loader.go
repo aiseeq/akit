@@ -57,10 +57,10 @@ type loader struct {
 	lockFile      *os.File // the lock of the database, held for the life of the process
 	st            *status
 	batch         batch
-	blobs         blobs                              // files stored whole (blobs.go)
-	unread        map[string]transcriptdb.UnreadFile // by path: the last look at the file ended with a read error
-	readErr       error                              // of the file visit looks at now
-	buf           []byte                             // of pieces, shared by the files of one pass; let go after it
+	blobs         blobs             // files stored whole (blobs.go)
+	unread        map[string]string // by path: the error the last look at the file ended with
+	readErr       error             // of the file visit looks at now
+	buf           []byte            // of pieces, shared by the files of one pass; let go after it
 	ver           uint64
 	sweep         int
 	run           string // id of this run in the query_id of its writes
@@ -108,7 +108,7 @@ type cwdResult struct {
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
-	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]transcriptdb.UnreadFile{}, blobs: newBlobs(),
+	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]string{}, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
@@ -489,14 +489,12 @@ func (l *loader) describe(f *file, src transcript.Source) error {
 // visit looks at one path, loads what is new in it and records whether the file reads.
 func (l *loader) visit(path string) error {
 	l.readErr = nil
-	was := l.files[path]
-	wasStale := was != nil && was.stale
 	if err := l.visitPath(path); err != nil {
 		return err
 	}
 	if f := l.files[path]; f != nil {
 		f.stale = f.stale || l.readErr != nil
-		if f.id != 0 && f.stale != wasStale {
+		if f.id != 0 && f.stale != f.ack.stale {
 			l.batch.touch(f)
 		}
 	}
@@ -504,15 +502,11 @@ func (l *loader) visit(path string) error {
 		delete(l.unread, path)
 		return nil
 	}
-	since := l.now()
-	if was, ok := l.unread[path]; ok {
-		since = was.Since
-	}
 	why := l.readErr
 	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) {
 		why = pathErr.Err // the path is told already
 	}
-	l.unread[path] = transcriptdb.UnreadFile{Path: path, Since: since, Error: why.Error()}
+	l.unread[path] = why.Error()
 	return nil
 }
 
@@ -1024,7 +1018,7 @@ func (l *loader) loadOnce(f *file) error {
 			return nil
 		}
 		if !has { // only an incomplete line was added: no parser is built for it
-			f.complete = f.ingested
+			f.complete, f.stale = f.ingested, false
 			return nil
 		}
 	}
@@ -1414,14 +1408,19 @@ func (l *loader) insert(table, columns string, body *bytes.Buffer, rows int, tok
 	return nil
 }
 
-// lag — bytes of complete lines in known files that the server has not confirmed, the files and their cut lines.
+// lag — bytes of complete lines in known files that the server has not confirmed, the files and their cut lines. How many
+// lines a file has past the loaded ones is not known while it does not read: it is among the unread and holds no boundary.
 func (l *loader) lag() (lag int64, n, cut int) {
 	for _, f := range l.all {
 		if f.gone {
 			continue
 		}
 		n++
-		lag += max(f.complete-f.ack.ingested, 0)
+		complete := f.complete
+		if f.stale {
+			complete = f.ingested
+		}
+		lag += max(complete-f.ack.ingested, 0)
 		cut += f.ack.cut
 	}
 	return lag, n, cut

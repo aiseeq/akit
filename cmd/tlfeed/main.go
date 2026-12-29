@@ -110,7 +110,8 @@ other files inside them; files.cut_lines has them by transcript), error (last er
 metadata that wait to be looked at or stored; null until they are listed after a start), blob_error (those
 the last try did not store, or empty; each is tried again in 5 minutes; --once does not try again: it ends with
 an error, at once when an insert of them gets no answer), wait_error (the last refused insert into
-wait_complete_files, or empty).
+wait_complete_files, or empty), unread (transcripts that the last look could not read, each with its error;
+lag_bytes does not count what they may have; null until a run has looked at every file).
 `
 
 var dbName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

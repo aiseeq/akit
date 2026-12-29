@@ -103,7 +103,7 @@ const (
 		"prompt_id, account, limits"
 	fileColumns = "file_id, path, kind, project, session, parent, name, description, size, ingested, lines, ev_lines, mtime, inode, " +
 		"first_ts, last_ts, start_ts, start_lines, bad, tail, gen, dirty, ver, cwd, ul_lines, ul_sweep, account, agent_id, agent_type, " +
-		"parent_agent_id, tool_use_id, is_fork, el_from, cut_lines"
+		"parent_agent_id, tool_use_id, is_fork, el_from, cut_lines, stale"
 	waitColumns = "ver, file_id, line, seq, rec, ts, started, call_id, message_id, who, sidechain, bg, poll, running, session, command, err_text, ts_ns, started_ns, gen"
 	// usageColumns — the columns of usage as usage_mv fills them from events
 	usageColumns = "file_id, ts, session, project, model, reply_id, request_id, in_tok, out_tok, cache_read, cache_write, cache_write_5m, " +
@@ -242,16 +242,11 @@ func subMS(t time.Time) uint64 { return uint64(t.Nanosecond() % int(time.Millise
 
 // fileRow — the state of a file after this pass. A dirty row is written before rows past its lines and ev_lines
 // are sent: if the loader stops before the clean row, the next start deletes them and loads them again. Its size
-// is 0, so that the next start looks at the file whatever its size. A file whose last read failed has no inode: the
-// next start looks at it too, and its size and time are true for those who read the table.
+// is 0, so that the next start looks at the file whatever its size.
 func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	size, flag := uint64(max(f.size, 0)), uint64(0)
 	if dirty {
 		size, flag = 0, 1
-	}
-	inode := f.inode
-	if f.stale {
-		inode = 0
 	}
 	r := row{b}
 	r.num(f.id)
@@ -267,7 +262,7 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.num(uint64(f.lines))
 	r.num(uint64(f.evLines))
 	r.ms(f.mtime)
-	r.num(inode)
+	r.num(f.inode)
 	r.ms(f.first)
 	r.ms(f.last)
 	if f.start.found {
@@ -297,7 +292,8 @@ func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	r.str(a.ToolUseID)
 	r.flag(a.Fork)
 	r.num(uint64(f.elFrom))
-	r.b.WriteString(strconv.Itoa(f.cut))
+	r.num(uint64(f.cut))
+	r.b.WriteString(strconv.FormatBool(f.stale))
 	r.end()
 }
 

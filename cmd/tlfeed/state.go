@@ -118,10 +118,10 @@ func (s *status) set(lag int64, files, cutLines int) {
 	s.mu.Unlock()
 }
 
-func (s *status) completedPass(start time.Time, lag int64, unread map[string]transcriptdb.UnreadFile) {
+func (s *status) completedPass(start time.Time, lag int64, unread map[string]string) {
 	list := make([]transcriptdb.UnreadFile, 0, len(unread))
 	for _, path := range slices.Sorted(maps.Keys(unread)) {
-		list = append(list, unread[path])
+		list = append(list, transcriptdb.UnreadFile{Path: path, Error: unread[path]})
 	}
 	s.mu.Lock()
 	s.unread = list

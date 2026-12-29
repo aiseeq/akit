@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -19,14 +18,12 @@ type State struct {
 	// Unread are the transcripts the loader could not read at its last look: the database may lack their newest lines
 	// even before DBThrough. Nil: not known, the loader has just started or is older than this field.
 	Unread []UnreadFile `json:"unread"`
-	path   string       // of the state file
 }
 
 // UnreadFile is a transcript that is there and does not read.
 type UnreadFile struct {
-	Path  string    `json:"path"`
-	Since time.Time `json:"since"` // the first failure in a row
-	Error string    `json:"error"`
+	Path  string `json:"path"`
+	Error string `json:"error"`
 }
 
 // CheckHealth validates the same tlfeed state file used by every transcript database client.
@@ -35,8 +32,8 @@ func CheckHealth(home string) (State, error) {
 	if base == "" {
 		base = filepath.Join(home, ".local", "state")
 	}
-	st := State{path: filepath.Join(base, "akit", "tlfeed", "state.json")}
-	if err := readState(st.path, &st); err != nil {
+	var st State
+	if err := readState(filepath.Join(base, "akit", "tlfeed", "state.json"), &st); err != nil {
 		return State{}, err
 	}
 	if err := checkRunning(st.Heartbeat, st.Error, time.Now()); err != nil {
@@ -128,10 +125,7 @@ func checkRunning(heartbeat, failure string, now time.Time) error {
 	return nil
 }
 
-// unreadShown is how many unread transcripts Freshness names.
-const unreadShown = 3
-
-// Freshness is FreshnessLine and, when some transcripts do not read, a line that names them.
+// Freshness is FreshnessLine and, when some transcripts do not read, a line that says so and names the first.
 func (st State) Freshness(tool string, now time.Time) string {
 	line := FreshnessLine(tool, st.DBThrough, now)
 	if st.Unread == nil {
@@ -140,14 +134,8 @@ func (st State) Freshness(tool string, now time.Time) string {
 	if len(st.Unread) == 0 {
 		return line
 	}
-	named := make([]string, 0, unreadShown+1)
-	for _, f := range st.Unread[:min(len(st.Unread), unreadShown)] {
-		named = append(named, fmt.Sprintf("%s (с %s: %s)", f.Path, f.Since.Local().Format("2006-01-02 15:04"), f.Error))
-	}
-	if left := len(st.Unread) - unreadShown; left > 0 {
-		named = append(named, fmt.Sprintf("ещё %d, все — в unread файла %s", left, st.path))
-	}
-	return line + fmt.Sprintf("%s: ответ может быть неполным, не читаются транскрипты: %s\n", tool, strings.Join(named, "; "))
+	return line + fmt.Sprintf("%s: ответ может быть неполным, не читаются транскрипты (%d), первый: %s: %s; все — в unread файла state.json tlfeed\n",
+		tool, len(st.Unread), st.Unread[0].Path, st.Unread[0].Error)
 }
 
 // FreshnessLine formats the status line emitted after a successful database answer.

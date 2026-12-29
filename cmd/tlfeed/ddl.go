@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS {db}.files
     -- lines up to this one have no rows in event_lines yet; the default, all of them: a loader without the table wrote the row
     el_from UInt32 DEFAULT 4294967295,
     cut_lines UInt32 DEFAULT 0,           -- lines too long for raw, there without the pictures and other files inside them
+    stale Bool DEFAULT false,             -- the last look could not read the file: size and mtime are of lines raw may lack
     -- a reader of what changed since a version skips the granules without it; an older table gets the index built in merge.go
     INDEX ver_mm ver TYPE minmax GRANULARITY 1
 )
@@ -134,6 +135,7 @@ ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS tool_use_id String DEFAULT '' AF
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS is_fork Bool DEFAULT false AFTER tool_use_id;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS el_from UInt32 DEFAULT 4294967295 AFTER is_fork;
 ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS cut_lines UInt32 DEFAULT 0 AFTER el_from;
+ALTER TABLE {db}.files ADD COLUMN IF NOT EXISTS stale Bool DEFAULT false AFTER cut_lines;
 ALTER TABLE {db}.files ADD INDEX IF NOT EXISTS ver_mm ver TYPE minmax GRANULARITY 1;
 
 CREATE TABLE IF NOT EXISTS {db}.raw

@@ -76,19 +76,20 @@ type stored struct {
 	ingested                int64
 	tail                    uint64
 	cut                     int
+	stale                   bool
 	start                   startScan
 }
 
 // commit records the present state as the one in the files table.
 func (f *file) commit() {
-	f.ack = stored{lines: f.lines, evLines: f.evLines, elFrom: f.elFrom, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, cut: f.cut, start: f.start}
+	f.ack = stored{lines: f.lines, evLines: f.evLines, elFrom: f.elFrom, ulLines: f.ulLines, ulSweep: f.ulSweep, ingested: f.ingested, tail: f.tail, cut: f.cut, stale: f.stale, start: f.start}
 }
 
 // committed — the file as the files table has it.
 func (f *file) committed() *file {
 	c := *f
 	c.lines, c.evLines, c.ingested, c.tail, c.start = f.ack.lines, f.ack.evLines, f.ack.ingested, f.ack.tail, f.ack.start
-	c.elFrom, c.ulLines, c.ulSweep, c.cut = f.ack.elFrom, f.ack.ulLines, f.ack.ulSweep, f.ack.cut
+	c.elFrom, c.ulLines, c.ulSweep, c.cut, c.stale = f.ack.elFrom, f.ack.ulLines, f.ack.ulSweep, f.ack.cut, f.ack.stale
 	return &c
 }
 
