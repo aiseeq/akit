@@ -939,6 +939,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		return 0, err
 	}
 	e.dbState = state
+	unread := unreadAsked(state, opts.args, e.home)
 	c, err := e.client()
 	if err != nil {
 		return 0, err
@@ -954,10 +955,34 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		code, err = runDB(context.Background(), c, opts, e, refs, stdout, stderr)
 	}
 	if err != nil {
+		if unread != "" {
+			err = fmt.Errorf("%w; %s", err, unread) // why the database may not have it
+		}
 		return 0, err
 	}
 	fmt.Fprint(stderr, e.dbState.Freshness("tl", time.Now()))
+	if unread != "" {
+		fmt.Fprintf(stderr, "tl: %s\n", unread)
+	}
 	return code, nil
+}
+
+// unreadAsked names the transcripts of the arguments that tlfeed cannot read, however long the list of the unread is.
+func unreadAsked(st transcriptdb.State, args []string, home string) string {
+	var out []string
+	for _, f := range st.Unread {
+		if slices.ContainsFunc(args, func(arg string) bool {
+			if id, _, ok, err := transcript.ParseEventRef(arg); ok && err == nil {
+				arg = id
+			}
+			arg = transcript.RefName(arg, home)
+			// six characters is the shortest id a SESSION may be given by
+			return arg == f.Path || len(arg) >= 6 && strings.Contains(filepath.Base(f.Path), arg)
+		}) {
+			out = append(out, fmt.Sprintf("не читается запрошенный транскрипт %s: %s", f.Path, f.Error))
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 func missingExplicitPath(args []string, home string) string {

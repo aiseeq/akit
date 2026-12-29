@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,5 +37,44 @@ func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
 	want := "tl: ответ может быть неполным, не читаются транскрипты (2), первый: /a: denied; все — в unread файла state.json tlfeed\n"
 	if got := st.Freshness("tl", at); !strings.HasSuffix(got, "\n"+want) {
 		t.Fatalf("freshness %q, want the line %q", got, want)
+	}
+}
+
+// The unread list names one transcript; the one that was asked for is named whatever its place, also when the database
+// has nothing of it.
+func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
+	t.Parallel()
+	e, paths, _ := dbCorpus(t)
+	raw, err := os.ReadFile(dbStatePath(e.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st dbState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	st.Unread = []transcriptdb.UnreadFile{{Path: "/a/first.jsonl", Error: "denied"}, {Path: paths[1], Error: "permission denied"}}
+	if raw, err = json.Marshal(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbStatePath(e.home), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch := newFakeCH(t, paths, map[string]int{})
+	e.serve(t, ch)
+	want := "не читается запрошенный транскрипт " + paths[1] + ": permission denied"
+	id := strings.TrimSuffix(filepath.Base(paths[1]), ".jsonl")
+	for _, arg := range []string{id[:8], id[:8] + ":1", paths[1]} {
+		if code, _, stderr := runTL(t, e, arg, "--role", "all"); code == exitUsage || !strings.Contains(stderr, want) {
+			t.Errorf("%s: %d %q", arg, code, stderr)
+		}
+	}
+	first := strings.TrimSuffix(filepath.Base(paths[0]), ".jsonl")
+	if code, _, stderr := runTL(t, e, first[:8], "--role", "all"); code != 0 || strings.Contains(stderr, "запрошенный") {
+		t.Errorf("a transcript that reads: %d %q", code, stderr)
+	}
+	ch.files = ch.files[:1]
+	if code, _, stderr := runTL(t, e, id[:8], "--role", "all"); code != exitUsage || !strings.Contains(stderr, want) {
+		t.Errorf("not in the database: %d %q", code, stderr)
 	}
 }
