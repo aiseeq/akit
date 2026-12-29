@@ -515,6 +515,12 @@ it, or as a record of its length when it is too long without them too; `cut_line
     tl restore 1a2b3c4d --list             # what the database holds of it
     tl restore 1a2b3c4d                    # back to where it was
 
+`tl traces ID...` prints JSON for a program that removes a session: its temporary folders, each with a mark whether it
+may go with the session and who else is in it, the folders with Codex rollouts, and the registry of sessions with
+`alive`, `dead` or `unknown`. It reads files only. What could not be read is in `errors`, and the exit code is then 4.
+The same answers in Go: `session.NamedScratchpads`, `ScratchpadFolders`, `ScratchpadRoots` and `Registry.Liveness`,
+`transcript.CodexFolders`.
+
 `--open-questions SESSION` prints one row for each question sentence, with its time, `открыт` or
 `закрыт` status, the time of the first user reply for a closed question, an excerpt ending at `?`,
 and a link to the event. Questions are sentences with `?` in the last prose paragraph of a main-session

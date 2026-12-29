@@ -37,6 +37,7 @@ Usage:
   tl --all [flags]            all Claude Code transcripts (default --since 7d)
   tl REF [REF...]              events in full; REF is id:line, id:a-b, id:a..b or id:a,b,c
   tl restore SESSION [--to DIR | --list]  write a transcript back from the database
+  tl traces [--tmp DIR]... [ID...]        JSON: what a session leaves on disk, for a program that removes it
   tl --version                 print the build version
   tl --help-json               print machine-readable help
 
@@ -139,6 +140,23 @@ A transcript loaded in part is refused. The loader need not run, but it must hav
 blobs_left in its state file. Other files of a session folder, such as its title, are not stored.
 Exit: 0 done, 2 usage or no such session, 4 refused, no answer of the database, a read or write error.
 
+traces prints one JSON object and reads only files, not the database. ID is a full session ID; its transcript
+may be gone already ("transcript": false). Paths are absolute, folders that do not exist are left out.
+  sessions[].folders   the temporary folders of ID: s/<number>, the older <project>/<ID>, and those its
+                transcripts name. "removable" is true when a folder may go together with ID: it is ID's own
+                and nobody else is in it. "others" says who is, by "why": same-number (another known session
+                with this number), owner (the folder is of that session, ID is its fork), works-here (a
+                session that is not dead names it in its transcripts). A folder that is not ID's own is
+                never removable, also when its owner is unknown.
+  codexFolders  where the loader reads codex rollouts: of worker tasks and of ~/.config/akit/codex-roots
+  registry      records of ~/.claude/sessions with "state" alive, dead or unknown: take unknown for alive
+  scratchpadRoots  the folders claude-<uid> looked into: in CLAUDE_CODE_TMPDIR (environment and
+                settings.json), in /tmp and in each --tmp DIR
+  errors        what could not be read; then nothing is removable and the exit code is 4
+The first call reads the transcripts of all live sessions, gigabytes of them; what was read is kept in
+~/.local/state/akit/named-scratchpads.json, of sessions that are not dead only, and later calls take seconds.
+Exit: 0 done, 2 usage, 4 something could not be read (the object is printed all the same).
+
 Roles: user — typed by the human; ask — the human's answer in a question
 dialog; peer — a message from another session; agent — the agent's text;
 think — the agent's thinking (often empty: not saved); cmd — a tool call (Bash
@@ -225,7 +243,8 @@ var machineHelp = func() clihelp.Help {
 	help := clihelp.NewRoot("tl", flags, valueFlags, "args", "read session events or references with optional filters. Exit: 0 found, 1 none, 2 usage, no such session or a refusal of the database, 3 too few events for the percentile of a wait, 4 read or write error.")
 	help.Commands[0].NoDashdash = true
 	help.Commands = append(help.Commands, clihelp.Command{Path: []string{"restore"}, Flags: strings.Fields("-h --help --to --list"),
-		ValueFlags: []string{"--to"}, Rest: "args", Desc: "write a session, a subagent or a codex rollout back from the database; --list prints what it holds", NoDashdash: true})
+		ValueFlags: []string{"--to"}, Rest: "args", Desc: "write a session, a subagent or a codex rollout back from the database; --list prints what it holds", NoDashdash: true}, clihelp.Command{Path: []string{"traces"}, Flags: strings.Fields("-h --help --tmp"), ValueFlags: []string{"--tmp"}, Rest: "args",
+		Desc: "JSON for a program: the temporary folders of sessions, the codex folders and the registry of sessions. Exit: 0 done, 2 usage, 4 something could not be read", NoDashdash: true})
 	return help
 }()
 
@@ -245,9 +264,10 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	restore := len(args) > 0 && args[0] == "restore"
+	traces := len(args) > 0 && args[0] == "traces"
 	var opts options
 	var err error
-	if !restore { // restore has flags of its own
+	if !restore && !traces { // they have flags of their own
 		opts, err = parseArgs(args, now)
 	}
 	if errors.Is(err, errHelp) {
@@ -269,6 +289,9 @@ func start(args []string, now time.Time, stdout, stderr io.Writer) int {
 	if err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: %v\n", err))
 		return exitUsage
+	}
+	if traces {
+		return tracesMain(args[1:], home, stdout, stderr)
 	}
 	if err := useMaskKey(maskKeyPath(home)); err != nil {
 		printMasked(stderr, fmt.Sprintf("tl: %v\n", err))

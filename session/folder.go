@@ -55,26 +55,34 @@ type Scratchpad struct {
 // ParseScratchpad reads a path that goes through a folder claude-<uid>; false when that tells neither a session nor a
 // project. In the older layout a path that is in no session's folder still tells the Project.
 func ParseScratchpad(path string) (Scratchpad, bool) {
+	pad, _, ok := scratchpadOf(path)
+	return pad, ok
+}
+
+// scratchpadOf is ParseScratchpad with the folder of the session: the part of the path up to its name, empty when the
+// path is in no session's folder.
+func scratchpadOf(path string) (pad Scratchpad, folder string, ok bool) {
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
 	for i, part := range parts {
 		uid, ok := strings.CutPrefix(part, "claude-")
 		if !ok || !digits(uid) || len(parts) < i+2 {
 			continue
 		}
-		folder, name := parts[i+1], ""
+		project, name := parts[i+1], ""
 		if len(parts) > i+2 {
 			name = parts[i+2]
 		}
+		own := filepath.FromSlash(strings.Join(parts[:min(i+3, len(parts))], "/"))
 		switch {
-		case folder == "s" && len(name) == numberDigits && digits(name):
-			return Scratchpad{Number: name}, true
-		case strings.HasPrefix(folder, "-") && isID(name):
-			return Scratchpad{ID: strings.ToLower(name), Project: folder}, true
-		case strings.HasPrefix(folder, "-"):
-			return Scratchpad{Project: folder}, true
+		case project == "s" && len(name) == numberDigits && digits(name):
+			return Scratchpad{Number: name}, own, true
+		case strings.HasPrefix(project, "-") && IsID(name):
+			return Scratchpad{ID: strings.ToLower(name), Project: project}, own, true
+		case strings.HasPrefix(project, "-"):
+			return Scratchpad{Project: project}, "", true
 		}
 	}
-	return Scratchpad{}, false
+	return Scratchpad{}, "", false
 }
 
 // Scratchpads are the sessions with a transcript or a folder of their own in ProjectsDir, by ScratchpadNumber: a
@@ -101,7 +109,7 @@ func ReadScratchpads(projects string) (Scratchpads, error) {
 		}
 		for _, entry := range entries {
 			name, transcript := strings.CutSuffix(strings.ToLower(entry.Name()), ".jsonl")
-			if isID(name) && (entry.IsDir() && !transcript || entry.Type().IsRegular() && transcript) {
+			if IsID(name) && (entry.IsDir() && !transcript || entry.Type().IsRegular() && transcript) {
 				if err := pads.add(projects, Scratchpad{Number: ScratchpadNumber(name), ID: name, Project: folder.Name()}); err != nil {
 					return nil, fmt.Errorf("sessions of the scratchpads: %w", err)
 				}
@@ -160,8 +168,8 @@ func digits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
-// isID: s is a UUID, as the session IDs are.
-func isID(s string) bool {
+// IsID reports whether s is a UUID, as the session IDs are, in either case of letters.
+func IsID(s string) bool {
 	if len(s) != 36 {
 		return false
 	}

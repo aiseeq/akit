@@ -11,9 +11,9 @@ import (
 
 func TestMachineHelp(t *testing.T) {
 	t.Parallel()
-	root, restore := machineHelp, machineHelp // each command has its own flags and parser
-	root.Commands, restore.Commands = root.Commands[:1], root.Commands[1:]
-	clihelp.CheckSource(t, ".", root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
+	root, restore, traces := machineHelp, machineHelp, machineHelp // each command has its own flags and parser
+	root.Commands, restore.Commands, traces.Commands = root.Commands[:1], root.Commands[1:2], root.Commands[2:]
+	clihelp.CheckSource(t, ".", root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--tmp": "flag of traces", "--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
 	if machineHelp.Commands[0].Rest != "args" || !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe positional session or reference arguments")
 	}
@@ -40,6 +40,19 @@ func TestMachineHelp(t *testing.T) {
 		return []string{"id", f}
 	}, func(f string) []string { return []string{"id", f} }, func(a []string) error {
 		if _, err := parseRestoreArgs(a); !errors.Is(err, errHelp) {
+			return err
+		}
+		return nil
+	})
+	const id = "11111111-2222-3333-4444-555555555555"
+	clihelp.CheckSource(t, ".", traces, []string{"parseTracesArgs"}, map[string]string{"-": "prefix used to identify flags"})
+	clihelp.CheckFlags(t, traces, func(f string) []string {
+		if f == "--tmp" {
+			return []string{id, f, "/dir"}
+		}
+		return []string{id, f}
+	}, func(f string) []string { return []string{id, f} }, func(a []string) error {
+		if _, _, err := parseTracesArgs(a); !errors.Is(err, errHelp) {
 			return err
 		}
 		return nil

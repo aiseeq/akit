@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/aiseeq/akit/v2/proc"
 )
@@ -88,13 +89,48 @@ func (r Registry) List() ([]Info, error) {
 	return out, errors.Join(errs...)
 }
 
-// IsAlive — процесс pid жив и стартовал в procStart.
-func (r Registry) IsAlive(pid int, procStart string) bool {
+// Liveness — что известно о процессе записи реестра.
+type Liveness int
+
+const (
+	// Unknown — в записи нет pid или procStart либо /proc не прочитался: сессия может быть жива.
+	Unknown Liveness = iota
+	// Alive — процесс pid жив и стартовал в procStart.
+	Alive
+	// Dead — процесса нет или pid занят другим.
+	Dead
+)
+
+func (l Liveness) String() string {
+	switch l {
+	case Alive:
+		return "alive"
+	case Dead:
+		return "dead"
+	}
+	return "unknown"
+}
+
+// Liveness — жив ли процесс pid, который стартовал в procStart.
+func (r Registry) Liveness(pid int, procStart string) Liveness {
 	if pid <= 0 || procStart == "" {
-		return false
+		return Unknown
 	}
 	st, err := proc.ReadStat(r.ProcRoot, pid)
-	return err == nil && st.Start == procStart
+	switch {
+	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH): // ESRCH: процесс кончился во время чтения
+		return Dead
+	case err != nil:
+		return Unknown
+	case st.Start != procStart:
+		return Dead
+	}
+	return Alive
+}
+
+// IsAlive — процесс pid жив и стартовал в procStart.
+func (r Registry) IsAlive(pid int, procStart string) bool {
+	return r.Liveness(pid, procStart) == Alive
 }
 
 // Alive — живые сессии по имени; при совпадении имён берётся самая свежая.

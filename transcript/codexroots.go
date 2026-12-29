@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -66,6 +68,61 @@ func CodexRoots(home string) ([]string, error) {
 	}
 	return roots, nil
 }
+
+// CodexFolders are the existing folders the loader reads Codex rollouts from: those of worker tasks (WorkerSessions) and
+// of CodexRoots, with the globs expanded. What could not be read, a line of the file or a folder on the way, is in the
+// error; the other folders are returned with it.
+func CodexFolders(home string) ([]string, error) {
+	roots, err := CodexRoots(home)
+	errs := []error{err}
+	var folders []string
+	for _, root := range append([]string{WorkerSessions(home)}, roots...) {
+		found, err := expandFolders(root)
+		errs = append(errs, err)
+		folders = append(folders, found...)
+	}
+	slices.Sort(folders)
+	return slices.Compact(folders), errors.Join(errs...)
+}
+
+// expandFolders is filepath.Glob for folders that does not pass over a folder it cannot read.
+func expandFolders(pattern string) ([]string, error) {
+	base := CodexRootBase(pattern)
+	folders := []string{base}
+	var errs []error
+	for segment := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(pattern)[len(base):], "/"), "/") {
+		if segment == "" {
+			continue
+		}
+		var next []string
+		for _, folder := range folders {
+			entries, err := os.ReadDir(folder)
+			if err != nil && !absent(err) {
+				errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, err))
+			}
+			for _, entry := range entries {
+				ok, err := filepath.Match(segment, entry.Name())
+				if err != nil {
+					return nil, fmt.Errorf("codex folders %s: %w", pattern, err)
+				}
+				if ok {
+					next = append(next, filepath.Join(folder, entry.Name()))
+				}
+			}
+		}
+		folders = next
+	}
+	return slices.DeleteFunc(folders, func(folder string) bool {
+		info, err := os.Stat(folder)
+		if err != nil && !absent(err) {
+			errs = append(errs, fmt.Errorf("codex folders %s: %w", pattern, err))
+		}
+		return err != nil || !info.IsDir()
+	}), errors.Join(errs...)
+}
+
+// absent: there is no such folder, or a file stands in its place.
+func absent(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }
 
 // CodexRolloutPattern is the glob of the rollouts under a Codex session folder: Codex files them by day.
 func CodexRolloutPattern(root string) string {
