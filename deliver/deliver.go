@@ -85,8 +85,8 @@ func ToSession(reg session.Registry, to session.Info, from, body string, auth bo
 	return Send(from, to.SocketPath, token, body)
 }
 
-// FirstAvailable sends the message, with the key of the session, to the first of names that lives and takes it, and
-// returns that name.
+// FirstAvailable sends the message, with the key of the session, to the first of names that lives and whose
+// socket takes it, and returns that name. The session itself answers nothing, as with ToSession.
 func FirstAvailable(reg session.Registry, names []string, from, body string) (string, error) {
 	alive, listErr := reg.Alive()
 	var errs []error

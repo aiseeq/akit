@@ -181,6 +181,8 @@ func TestFirstAvailable(t *testing.T) {
 	write(filepath.Join(reg.Dir, "13.ab.key"), `{"peerToken":"tok"}`)
 	add("14", "spare", "s.sock", true)
 
+	write(filepath.Join(reg.Dir, "15.json"), `{"pid":`) // a part of the registry that does not read holds nobody up
+
 	got := listen(t, "s.sock")
 	name, err := FirstAvailable(reg, []string{"absent", "dead", "deaf", "ready", "spare"}, "sender", "hello")
 	if err != nil || name != "ready" {

@@ -8,14 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // WeekMins is the length of a weekly rate limit window in minutes.
@@ -31,34 +30,27 @@ type Account struct {
 	Auth string
 }
 
-// Accounts lists the logins of the home folder: ~/.codex, there or not, then every folder ~/.codex-NAME by name.
+// Accounts lists the logins of the home folder in the order of transcript.CodexRootsFile: ~/.codex and the folders
+// ~/.codex-NAME whose sessions it names, there or not. Without that file it is ~/.codex alone. A line of the file that is
+// wrong is in the error, the logins of the others are returned with it.
 func Accounts(home string) ([]Account, error) {
-	account := func(name, folder string) Account {
-		dir := filepath.Join(home, folder)
-		return Account{Name: name, Home: dir, Auth: filepath.Join(dir, "auth.json")}
-	}
-	out := []Account{account(DefaultAccount, ".codex")}
-	entries, err := os.ReadDir(home)
-	if err != nil {
-		return nil, fmt.Errorf("codex accounts: %w", err)
-	}
-	for _, e := range entries {
-		name, ok := strings.CutPrefix(e.Name(), ".codex-")
-		if !ok || name == "" || name == DefaultAccount {
+	roots, err := transcript.CodexRoots(home)
+	var out []Account
+	for _, root := range roots {
+		dir, last := filepath.Split(root)
+		dir = filepath.Clean(dir)
+		if last != "sessions" || filepath.Dir(dir) != filepath.Clean(home) {
 			continue
 		}
-		st, err := os.Stat(filepath.Join(home, e.Name())) // the folder may be a link
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		name, ok := strings.CutPrefix(filepath.Base(dir), ".codex")
+		if name == "" {
+			name = "-" + DefaultAccount
 		}
-		if err != nil {
-			return nil, fmt.Errorf("codex accounts: %w", err)
-		}
-		if st.IsDir() {
-			out = append(out, account(name, e.Name()))
+		if name, dashed := strings.CutPrefix(name, "-"); ok && dashed && name != "" && !strings.ContainsAny(name, `*?[\`) {
+			out = append(out, Account{Name: name, Home: dir, Auth: filepath.Join(dir, "auth.json")})
 		}
 	}
-	return out, nil
+	return out, err
 }
 
 // Resets describes credits that can reset the current rate limit window early.

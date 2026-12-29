@@ -22,7 +22,7 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `grown` tells whether a file that was read in part has only grown since: keep the `grown.Mark` of what was read (`grown.Of`), ask `mark.Check` before reading on, and get appended, rewritten, another file or unknown.
 
-`codexlimit` provides `Accounts` for the Codex logins of a host (`~/.codex`, `~/.codex-NAME`), `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
+`codexlimit` provides `Accounts` for the Codex logins of a host (`~/.codex`, `~/.codex-NAME`) whose sessions `~/.config/akit/codex-roots` names, `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
 
 ## pstop
 
