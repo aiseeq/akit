@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/transcript"
 )
 
 // Task describes a background task started by the current session process.
@@ -204,12 +206,12 @@ func (s *Tasks) consumeTaskBlocks(recordType string, at time.Time, result json.R
 			call := taskCall{Name: b.Name, At: at}
 			switch b.Name {
 			case "Bash", "Agent", "Task", "Workflow", "Monitor", "TaskStop", "SendMessage":
-				input, err := taskFields(b.Input)
+				input, err := transcript.ParseObject(b.Input)
 				if err != nil {
 					return fmt.Errorf("decode task input: %w", err)
 				}
-				call.Description = shortTaskDescription(cmp.Or(input.text("description"), input.text("prompt"), input.text("command"), input.text("summary")))
-				call.TaskID = input.text("task_id")
+				call.Description = shortTaskDescription(cmp.Or(input.String("description"), input.String("prompt"), input.String("command"), input.String("summary")))
+				call.TaskID = input.String("task_id")
 			}
 			s.Calls[b.ID] = call
 		}
@@ -229,7 +231,7 @@ func (s *Tasks) consumeTaskBlocks(recordType string, at time.Time, result json.R
 }
 
 func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMessage) error {
-	res, err := taskFields(result)
+	res, err := transcript.ParseObject(result)
 	if err != nil {
 		return fmt.Errorf("decode task result: %w", err)
 	}
@@ -242,11 +244,11 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 			}
 		}
 	}
-	add(res.text("backgroundTaskId"), call.Name == "Workflow", res.text("backgroundOutputPath"))
-	if res.flag("isAsync") {
-		add(res.text("agentId"), true, "")
+	add(res.String("backgroundTaskId"), call.Name == "Workflow", res.String("backgroundOutputPath"))
+	if res.Bool("isAsync") {
+		add(res.String("agentId"), true, "")
 	}
-	if resumed := res.text("resumedAgentId"); resumed != "" {
+	if resumed := res.String("resumedAgentId"); resumed != "" {
 		// the answer names an agent that had ended when the message came, so a notice before it is of the run before
 		delete(s.Closed, resumed)
 		old, ok := s.Items[resumed]
@@ -275,13 +277,13 @@ func (s *Tasks) consumeTaskResult(call taskCall, b taskBlock, result json.RawMes
 	return nil
 }
 
-func (s *Tasks) monitorTask(call taskCall, res taskObject, content string) error {
+func (s *Tasks) monitorTask(call taskCall, res transcript.Object, content string) error {
 	m := monitorStart.FindStringSubmatch(content)
 	if m == nil {
 		return nil
 	}
 	item := Task{ID: m[1], Tool: call.Name, Description: call.Description}
-	if ms := res.number("timeoutMs"); ms > 0 && !res.flag("persistent") {
+	if ms := res.Int64("timeoutMs"); ms > 0 && !res.Bool("persistent") {
 		item.Expires = call.At.Add(time.Duration(ms) * time.Millisecond)
 	} else if m[2] != "" {
 		ttl, err := time.ParseDuration(strings.ReplaceAll(m[2], " ", ""))
@@ -297,49 +299,15 @@ func (s *Tasks) monitorTask(call taskCall, res taskObject, content string) error
 	return nil
 }
 
-func (s *Tasks) stopTask(id string, res taskObject, content string) {
+func (s *Tasks) stopTask(id string, res transcript.Object, content string) {
 	stopped := id != "" && (content == "<tool_use_error>No task found with ID: "+id+"</tool_use_error>" || strings.HasPrefix(content, "<tool_use_error>Task "+id+" is not running (status: "))
-	if res.text("task_id") != "" && strings.Contains(res.text("message"), "Successfully") {
-		id = res.text("task_id")
+	if res.String("task_id") != "" && strings.Contains(res.String("message"), "Successfully") {
+		id = res.String("task_id")
 		stopped = true
 	}
 	if stopped {
 		s.close(id, true)
 	}
-}
-
-type taskObject map[string]json.RawMessage
-
-func taskFields(raw json.RawMessage) (taskObject, error) {
-	fields := taskObject{}
-	if len(raw) == 0 || raw[0] != '{' {
-		return fields, nil
-	}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, fmt.Errorf("decode task fields: %w", err)
-	}
-	return fields, nil
-}
-
-func (o taskObject) text(key string) string {
-	var value string
-	if json.Unmarshal(o[key], &value) == nil {
-		return value
-	}
-	return ""
-}
-
-func (o taskObject) number(key string) int64 {
-	var value int64
-	if json.Unmarshal(o[key], &value) == nil {
-		return value
-	}
-	return 0
-}
-
-func (o taskObject) flag(key string) bool {
-	var value bool
-	return json.Unmarshal(o[key], &value) == nil && value
 }
 
 func shortTaskDescription(text string) string {

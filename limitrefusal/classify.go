@@ -9,7 +9,7 @@ var (
 	// accepted request, and ratelimit/ is a path.
 	tempoPattern = regexp.MustCompile(`(?i)rate limit|rate[-_]?limit(?:ed|[-_]?error|[-_]?exceeded(?:error)?|[-_]?reached)?(?:[^\w/-]|$)|\b429\b|` +
 		`too many requests|freeusagelimit|free usage exceeded`)
-	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|quota`)
+	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|session limit|quota`)
 	gatewayBalancePattern = regexp.MustCompile(`(?i)\b402\b|insufficient_funds`)
 )
 

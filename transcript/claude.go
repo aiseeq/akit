@@ -567,6 +567,22 @@ var fromName = newLazyRegexp(`^\s*(?:Another Claude session sent a message:\s*)?
 // fromAddr — адрес отправителя в теге письма.
 var fromAddr = newLazyRegexp(`<cross-session-message[^>]*?\sfrom="([^"]*)"`)
 
+// PeerMessage extracts a cross-session envelope and its sender, including trailing newlines.
+func PeerMessage(text string) (name, from, body string, ok bool) {
+	text = strings.TrimSpace(text)
+	m := fromName.FindStringSubmatchIndex(text)
+	if m == nil {
+		return "", "", text, false
+	}
+	name = text[m[2]:m[3]]
+	if a := fromAddr.FindStringSubmatch(text[:m[1]]); a != nil {
+		from = a[1]
+	}
+	body = strings.TrimSpace(text[m[1]:])
+	body = strings.TrimSpace(strings.TrimSuffix(body, "</cross-session-message>"))
+	return name, from, body, true
+}
+
 // reminder — напоминание обвязки Claude Code внутри реплики: его никто не набирал.
 const (
 	ReminderOpen  = "<system-reminder>"
@@ -592,15 +608,8 @@ func fromOrigin(kind string, raw json.RawMessage, ev func(Role, string, string) 
 	case "peer":
 		removed = true
 		text = strings.TrimSpace(reminder.ReplaceAllString(text, ""))
-		who, from := "", ""
-		if m := fromName.FindStringSubmatchIndex(text); m != nil {
-			who = text[m[2]:m[3]]
-			if a := fromAddr.FindStringSubmatch(text[:m[1]]); a != nil {
-				from = a[1]
-			}
-			text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[m[1]:]), "</cross-session-message>"))
-		}
-		e = ev(Peer, who, text)
+		who, from, body, _ := PeerMessage(text)
+		e = ev(Peer, who, body)
 		e.From = from
 	default:
 		e = ev(Note, kind, text)

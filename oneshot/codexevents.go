@@ -36,8 +36,14 @@ type CodexError struct {
 // CodexItem is a step of a turn: a message, a reasoning, a command, an error.
 type CodexItem struct {
 	Type    string `json:"type"`
+	Phase   string `json:"phase"`
 	Text    string `json:"text"`
 	Message string `json:"message"`
+}
+
+// IsCodexAnswer reports whether an event carries a final agent message rather than commentary.
+func IsCodexAnswer(e CodexEvent) bool {
+	return e.Type == "item.completed" && e.Item.Type == "agent_message" && e.Item.Phase != "commentary"
 }
 
 // CodexPayload is a record of the session log inside an event.

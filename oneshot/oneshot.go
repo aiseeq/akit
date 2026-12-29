@@ -206,7 +206,7 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 		if why := r.reason(); r.IsError && why != "" && ctx.Err() == nil {
 			return "", u, &Refusal{CLI: "claude", Message: why, Err: err}
 		}
-		return "", u, cliError("claude", err, short(stderr))
+		return "", u, cliError("claude", err, reasons(short(stderr), plainOutput(out)))
 	}
 	if parseErr != nil {
 		return "", price.Usage{}, fmt.Errorf("oneshot: claude output is not JSON: %w", parseErr)
@@ -319,7 +319,7 @@ func askCodex(ctx context.Context, req Request, id, tmp string) (string, price.U
 	out, stderr, err := run(ctx, req, "codex", append(args, "-"))
 	events, parseErr := parseCodex(out)
 	if err != nil {
-		why := events.exitReason(stderr, parseErr)
+		why := reasons(events.exitReason(stderr, parseErr), plainOutput(out))
 		// Отказ codex всегда закрывает событием turn.failed. Без него процесс оборвался сам, а события error —
 		// переподключения перед этим.
 		if refusal := events.refusal(); len(events.failed) > 0 && refusal != "" && ctx.Err() == nil {
@@ -379,7 +379,7 @@ func parseCodex(out []byte) (codexEvents, error) {
 		}
 		switch e.Type {
 		case "item.completed":
-			if e.Item.Type == "agent_message" {
+			if IsCodexAnswer(e) {
 				ev.msg = e.Item.Text
 			}
 		case "turn.completed":
@@ -498,6 +498,22 @@ func (e *streamError) Unwrap() error { return e.err }
 // cliError — сбой запуска CLI с его причиной, уже сокращённой вызывающим.
 func cliError(name string, err error, why string) error {
 	return fmt.Errorf("oneshot: %s: %w: %s", name, err, why)
+}
+
+// reasons — непустые части причины одной строкой.
+func reasons(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "; ")
+}
+
+// plainOutput — строки stdout не в JSON: ими CLI называет сбой, до событий которого не дошёл.
+func plainOutput(out []byte) string {
+	var plain []string
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); line != "" && !json.Valid([]byte(line)) {
+			plain = append(plain, line)
+		}
+	}
+	return short(strings.Join(plain, "\n"))
 }
 
 // short — хвост сообщения CLI не длиннее 300 рун, без секретов: ошибку вызывающий пишет в журнал. Маска идёт до среза:

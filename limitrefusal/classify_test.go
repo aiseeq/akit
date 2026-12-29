@@ -39,6 +39,7 @@ func TestSourceSamples(t *testing.T) {
 		want   Classification
 	}{
 		{"llmark credits", "out of credits", Classification{AccountCredits: true}},
+		{"session limit", "You've hit your session limit", Classification{AccountCredits: true}},
 		{"llmark credits", "You've hit your usage limit", Classification{AccountCredits: true}},
 		{"llmark credits", "exceeded your quota", Classification{AccountCredits: true}},
 		{"llmark tempo mixed", "429: out of credits", Classification{Tempo: true}},

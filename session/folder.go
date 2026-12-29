@@ -94,6 +94,23 @@ func scratchpadOf(path string) (pad Scratchpad, folder string, ok bool) {
 // session is there more than once when it went on in another project, the last changed one first.
 type Scratchpads map[string][]Scratchpad
 
+// ScratchpadCandidates derives numbered scratchpad owners from transcript paths without reading the filesystem.
+func ScratchpadCandidates(paths []string) Scratchpads {
+	pads := Scratchpads{}
+	for _, path := range paths {
+		id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		if !IsID(id) {
+			continue
+		}
+		project := filepath.Base(filepath.Dir(path))
+		pad := Scratchpad{Number: ScratchpadNumber(id), ID: strings.ToLower(id), Project: project}
+		if !slices.Contains(pads[pad.Number], pad) {
+			pads[pad.Number] = append(pads[pad.Number], pad)
+		}
+	}
+	return pads
+}
+
 // ReadScratchpads lists the sessions in projects. It reads the names of the files, not the files.
 func ReadScratchpads(projects string) (Scratchpads, error) {
 	folders, err := projectFolders(projects)
@@ -245,4 +262,14 @@ func ProjectInPath(home, path string) (name, space string) {
 		return parts[r.part], r.space
 	}
 	return "", ""
+}
+
+// ProjectPathForFolder returns the first known path whose encoded folder matches folder.
+func ProjectPathForFolder(folder string, paths ...string) (string, bool) {
+	for _, path := range paths {
+		if ProjectFolder(path) == folder {
+			return path, true
+		}
+	}
+	return "", false
 }

@@ -40,6 +40,9 @@ type payload struct {
 	CompletedAtMS int64             `json:"completed_at_ms"`
 }
 
+// CodexOriginatorIsUser reports whether a Codex session was started in its interactive terminal.
+func CodexOriginatorIsUser(originator string) bool { return originator == "codex-tui" }
+
 // CodexCommandResult — завершение одной команды оболочки из item_completed.
 type CodexCommandResult struct {
 	Line               int
