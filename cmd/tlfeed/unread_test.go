@@ -498,12 +498,15 @@ func TestLateUnreadableSubagentMetadataIsNamedAndTaken(t *testing.T) {
 			if err := l.pass(true); err != nil { // the subagent is loaded without metadata
 				t.Fatal(err)
 			}
-			write(t, meta, []byte(`{"description":"late","agentType":"kind"}`))
+			write(t, meta, []byte(`{"description":"late","toolUseId":"call"}`))
 			if err := os.Chmod(meta, 0); err != nil {
 				t.Fatal(err)
 			}
 			if restart {
 				l, _ = h.started(nil)
+				if got := l.unreadPaths(); len(got) != 1 || got[sub] == "" { // the first freshness boundary comes before any pass
+					t.Fatalf("unread after a restart = %v; want %s", got, sub)
+				}
 			}
 			for range 2 {
 				if err := l.pass(false); err != nil {
@@ -519,10 +522,10 @@ func TestLateUnreadableSubagentMetadataIsNamedAndTaken(t *testing.T) {
 			if err := l.pass(false); err != nil {
 				t.Fatal(err)
 			}
-			if f := l.files[sub]; f.src.Description != "late" || f.src.Agent.Type != "kind" || len(l.unreadPaths()) != 0 {
+			if f := l.files[sub]; f.src.Description != "late" || f.src.Agent.ToolUseID != "call" || len(l.unreadPaths()) != 0 {
 				t.Fatalf("source %+v, unread %v", f.src, l.unreadPaths())
 			}
-			if rows := h.fake.latestFiles(); len(rows) != 1 || rows[0][fileCol["description"]] != "late" {
+			if rows := h.fake.latestFiles(); len(rows) != 1 || rows[0][fileCol["description"]] != "late" || rows[0][fileCol["tool_use_id"]] != "call" {
 				t.Fatalf("files rows %v", rows)
 			}
 		})
@@ -583,5 +586,33 @@ func TestKnownTranscriptOfFolderReplacedByFileIsForgotten(t *testing.T) {
 	}
 	if got := l.unreadPaths(); len(got) != 0 {
 		t.Fatalf("unread %v", got)
+	}
+}
+
+// The agent of a subagent is taken as a whole whatever was known of it, and a sidecar cut short takes nothing away.
+func TestLateSubagentMetadataIsTakenWhole(t *testing.T) {
+	h := newHarness(t)
+	sub := filepath.Join(h.home, ".claude", "projects", "project", "session", "subagents", "agent-a1b2c3d4e5.jsonl")
+	meta := strings.TrimSuffix(sub, ".jsonl") + ".meta.json"
+	write(t, sub, []byte(messageLine("child", "x")))
+	write(t, meta, []byte(`{"agentType":"kind"}`))
+	l, _ := h.started(nil)
+	for _, step := range []struct{ sidecar, description, call string }{
+		{`{"agentType":"kind"}`, "", ""},
+		{`{"agentType":"kind","toolUseId":"call"}`, "", "call"},
+		{`{"agentType":`, "", "call"},
+		{`{"agentType":"kind","toolUseId":"call","parentAgentId":"up","isFork":true,"description":"late"}`, "late", "call"},
+	} {
+		write(t, meta, []byte(step.sidecar))
+		if err := l.pass(true); err != nil {
+			t.Fatal(err)
+		}
+		f, rows := l.files[sub], h.fake.latestFiles()
+		if f.src.Description != step.description || f.src.Agent.Type != "kind" || f.src.Agent.ToolUseID != step.call || len(rows) != 1 || rows[0][fileCol["tool_use_id"]] != step.call {
+			t.Fatalf("after %s: source %+v, rows %v", step.sidecar, f.src, rows)
+		}
+	}
+	if a := l.files[sub].src.Agent; a.ParentAgent != "up" || !a.Fork {
+		t.Fatalf("agent %+v", a)
 	}
 }

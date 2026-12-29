@@ -438,7 +438,7 @@ func SubSource(path string) (Source, error) {
 		if json.Unmarshal(data, &meta) == nil {
 			src.Description, src.Agent = meta.Description, meta.AgentMeta
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if !Absent(err) {
 		return Source{}, fmt.Errorf("subagent metadata %s: %w", path, err)
 	}
 	return src, nil
