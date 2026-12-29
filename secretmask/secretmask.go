@@ -4052,14 +4052,14 @@ func unquoteWord(word string) string {
 		return word
 	}
 	value := word
-	err := syntax.NewParser().Words(strings.NewReader(word), func(w *syntax.Word) bool {
+	for w, err := range syntax.NewParser().WordsSeq(strings.NewReader(word)) {
+		if err != nil { //nolint:silent-error-handling // A word cut in the middle of quotes has no other value than its text.
+			return word
+		}
 		if text, literal := shellcmd.WordValue(w); literal {
 			value = text
 		}
-		return false
-	})
-	if err != nil { //nolint:silent-error-handling // A word cut in the middle of quotes has no other value than its text.
-		return word
+		break
 	}
 	return value
 }
