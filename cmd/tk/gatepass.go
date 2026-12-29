@@ -55,7 +55,8 @@ func passedCheck(root string) (string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("read the gate done has passed: %w", err)
 	}
-	last, err := lastGate(root, head, own, time.Time{})
+	since := time.Now().Add(-passAge) // for both: an older pass of done would hide a red gate the journal no longer shows
+	last, err := lastGate(root, head, own, since)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +64,7 @@ func passedCheck(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	gate, err := lastGate(root, head, journal, time.Now().Add(-passAge))
+	gate, err := lastGate(root, head, journal, since)
 	if err != nil {
 		return "", err
 	}

@@ -160,6 +160,21 @@ func TestDoneGatesCodePastTheCheck(t *testing.T) {
 			}
 			r.commitFile(t, "b.go", "package main\n")
 		}},
+		{"done's own gate and a red one after it, both past the age limit", func(t *testing.T, r gateRepo) {
+			old := gateOf(r.head(t))
+			old.Time = old.Time.Add(-passAge - 4*time.Hour)
+			path, err := gatePassPath(r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line, err := json.Marshal(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, path, string(line)+"\n")
+			old.Time, old.Exit = old.Time.Add(3*time.Hour), 1
+			r.journal(t, old)
+		}},
 		{"red gate after done's own", func(t *testing.T, r gateRepo) {
 			if err := writeGatePass(r.root, r.head(t)); err != nil {
 				t.Fatal(err)
