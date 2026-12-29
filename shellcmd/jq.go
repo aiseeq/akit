@@ -14,7 +14,7 @@ type Jq struct {
 	ReadsAside bool     // files given to --slurpfile and the like are read whatever the input
 }
 
-// jqValues are the options of jq that take the arguments after them, with their number; -1 — all operands.
+// jqValues are the options of jq that take the arguments after them, with their number; -1 — all operands but the program.
 var jqValues = map[string]int{"L": 1, "library-path": 1, "indent": 1, "arg": 2, "argjson": 2, "slurpfile": 2, "rawfile": 2,
 	"argfile": 2, "args": -1, "jsonargs": -1}
 
@@ -35,7 +35,8 @@ func ParseJq(args []string) Jq {
 }
 
 // SplitOptions tells the options of a call, without dashes and values, from its operands; a group of short options is
-// one by one. values has the options that take the arguments after them, with their number; -1 — all operands.
+// one by one. values has the options that take the arguments after them, with their number; -1 — all the
+// operands after it, but the first of the call: that one is the program wherever it stands.
 func SplitOptions(args []string, values map[string]int) (options, operands []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -46,7 +47,10 @@ func SplitOptions(args []string, values map[string]int) (options, operands []str
 			name, _, attached := strings.Cut(arg[2:], "=")
 			options = append(options, name)
 			if values[name] < 0 {
-				rest, _ := SplitOptions(args[i+1:], values)
+				rest, taken := SplitOptions(args[i+1:], values)
+				if len(operands) == 0 && len(taken) > 0 {
+					operands = taken[:1]
+				}
 				return append(options, rest...), operands
 			}
 			if !attached {

@@ -939,7 +939,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		return 0, err
 	}
 	e.dbState = state
-	unread := unreadAsked(state, opts.args, e.home)
+	unread := unreadAsked(state, opts.args, refs, e.home)
 	c, err := e.client()
 	if err != nil {
 		return 0, err
@@ -967,18 +967,31 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 	return code, nil
 }
 
-// unreadAsked names the transcripts of the arguments that tlfeed cannot read, however long the list of the unread is.
-func unreadAsked(st transcriptdb.State, args []string, home string) string {
+// unreadAsked names the transcripts asked for that tlfeed cannot read, however long the list of the unread is.
+func unreadAsked(st transcriptdb.State, args []string, refs []eventRef, home string) string {
+	if len(st.Unread) == 0 {
+		return ""
+	}
+	unread := make([]source, len(st.Unread))
+	for i, f := range st.Unread {
+		unread[i] = transcript.NewSource(f.Path)
+	}
+	if len(refs) > 0 {
+		args = nil
+		for _, ref := range refs {
+			args = append(args, ref.id)
+		}
+	}
+	asked := map[string]bool{}
+	roots := transcript.EventRoots{Home: home, DatabaseSemantics: true, RequireLiveCandidate: true}
+	for _, arg := range slices.Compact(args) {
+		if src, _, err := transcript.ResolveEventRef(transcript.RefName(arg, home), roots, unread); err == nil {
+			asked[src.Path] = true
+		}
+	}
 	var out []string
 	for _, f := range st.Unread {
-		if slices.ContainsFunc(args, func(arg string) bool {
-			if id, _, ok, err := transcript.ParseEventRef(arg); ok && err == nil {
-				arg = id
-			}
-			arg = transcript.RefName(arg, home)
-			// six characters is the shortest id a SESSION may be given by
-			return arg == f.Path || len(arg) >= 6 && strings.Contains(filepath.Base(f.Path), arg)
-		}) {
+		if asked[f.Path] {
 			out = append(out, fmt.Sprintf("не читается запрошенный транскрипт %s: %s", f.Path, f.Error))
 		}
 	}

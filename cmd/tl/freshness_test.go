@@ -53,7 +53,8 @@ func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatal(err)
 	}
-	st.Unread = []transcriptdb.UnreadFile{{Path: "/a/first.jsonl", Error: "denied"}, {Path: paths[1], Error: "permission denied"}}
+	st.Unread = []transcriptdb.UnreadFile{{Path: "/a/first.jsonl", Error: "denied"}, {Path: paths[1], Error: "permission denied"},
+		{Path: "/a/aaaabbbb-cccc-4000-8000-0000" + sessionID[:8] + ".jsonl", Error: "denied"}}
 	if raw, err = json.Marshal(st); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
 	e.serve(t, ch)
 	want := "не читается запрошенный транскрипт " + paths[1] + ": permission denied"
 	id := strings.TrimSuffix(filepath.Base(paths[1]), ".jsonl")
-	for _, arg := range []string{id[:8], id[:8] + ":1", paths[1]} {
+	for _, arg := range []string{id[:8], id[:8] + ":1", id[:8] + ":1-2", id[:8] + ":1..2", "id:" + id[:8] + ":1,2", paths[1]} {
 		if code, _, stderr := runTL(t, e, arg, "--role", "all"); code == exitUsage || !strings.Contains(stderr, want) {
 			t.Errorf("%s: %d %q", arg, code, stderr)
 		}
