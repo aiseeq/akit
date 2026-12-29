@@ -206,6 +206,26 @@ func TestPgrepPattern(t *testing.T) {
 	}
 }
 
+func TestParsePgrepInverse(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]PgrepArgs{
+		"pgrep -v -f x":              {Pattern: 2, Full: true, Inverse: true},
+		"pgrep -fv x":                {Pattern: 1, Full: true, Inverse: true},
+		"pgrep --inverse -f x":       {Pattern: 2, Full: true, Inverse: true},
+		"pgrep --inv -f x":           {Pattern: 2, Full: true, Inverse: true},
+		"pgrep -f x -v":              {Pattern: 1, Full: true, Inverse: true},
+		"pgrep -f -d -v x":           {Pattern: 3, Full: true},
+		"pgrep -f x -dv":             {Pattern: 1, Full: true},
+		"pgrep --env --inverse -f x": {Pattern: 3, Full: true},
+		"pgrep -f -- -v":             {Pattern: 2, Full: true},
+	} {
+		words := strings.Fields(command)
+		if got := ParsePgrep(words[0], words[1:]); got != want {
+			t.Errorf("ParsePgrep(%q) = %+v, want %+v", command, got, want)
+		}
+	}
+}
+
 func TestRedirWrites(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

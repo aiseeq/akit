@@ -257,12 +257,21 @@ var (
 // pgrepValueLetters are the short options of pgrep, pkill and pidwait with a value.
 const pgrepValueLetters = "dFgGOPpqrstuU"
 
-// PgrepPattern reads the arguments of pgrep, pkill or pidwait: index is the
-// word of the pattern, the number of arguments when there is none, full tells
-// of -f, which matches the whole command line, and ignoreAncestors of -A, which
-// leaves out the processes above pgrep. Options may follow the pattern.
-func PgrepPattern(name string, args []string) (index int, full, ignoreAncestors bool) {
-	index = len(args)
+// PgrepArgs is what the arguments of pgrep, pkill or pidwait ask for.
+type PgrepArgs struct {
+	// Pattern is the index of the word of the pattern, the number of arguments when there is none.
+	Pattern int
+	// Full tells of -f, which matches the whole command line.
+	Full bool
+	// IgnoreAncestors tells of -A, which leaves out the processes above pgrep.
+	IgnoreAncestors bool
+	// Inverse tells of -v, which takes the processes that do not match. pkill has only --inverse and refuses the letter.
+	Inverse bool
+}
+
+// ParsePgrep reads the arguments of pgrep, pkill or pidwait. Options may follow the pattern.
+func ParsePgrep(name string, args []string) PgrepArgs {
+	pgrep := PgrepArgs{Pattern: len(args)}
 	signal := -1
 	if name == "pkill" {
 		signal = pkillSignal(args)
@@ -274,16 +283,20 @@ func PgrepPattern(name string, args []string) (index int, full, ignoreAncestors 
 		case value:
 			value = false
 		case ended || len(arg) < 2 || arg[0] != '-':
-			index = min(index, i)
+			pgrep.Pattern = min(pgrep.Pattern, i)
 		case arg == "--":
 			ended = true
 		default:
-			var f, a bool
-			f, a, value = pgrepOption(arg)
-			full, ignoreAncestors = full || f, ignoreAncestors || a
+			value = pgrep.option(arg)
 		}
 	}
-	return index, full, ignoreAncestors
+	return pgrep
+}
+
+// PgrepPattern is Pattern, Full and IgnoreAncestors of ParsePgrep.
+func PgrepPattern(name string, args []string) (index int, full, ignoreAncestors bool) {
+	pgrep := ParsePgrep(name, args)
+	return pgrep.Pattern, pgrep.Full, pgrep.IgnoreAncestors
 }
 
 // pkillSignal is the word such as -9 or -INT, wherever it stands, that pkill takes out before it reads the options, -1
@@ -300,19 +313,23 @@ func pkillSignal(args []string) int {
 	return -1
 }
 
-// pgrepOption reads one word of options; value tells that the next word is a value.
-func pgrepOption(arg string) (full, ignoreAncestors, value bool) {
+// option reads one word of options; value tells that the next word is a value.
+func (p *PgrepArgs) option(arg string) (value bool) {
 	if strings.HasPrefix(arg, "--") {
 		key, _, attached := strings.Cut(arg, "=")
 		option, _ := optionByPrefix(key, pgrepValues(), pgrepFlags(), nil)
-		return option == "--full", option == "--ignore-ancestors", pgrepValues()[option] && !attached
+		p.Full = p.Full || option == "--full"
+		p.IgnoreAncestors = p.IgnoreAncestors || option == "--ignore-ancestors"
+		p.Inverse = p.Inverse || option == "--inverse"
+		return pgrepValues()[option] && !attached
 	}
 	for j := 1; j < len(arg); j++ {
 		if strings.IndexByte(pgrepValueLetters, arg[j]) >= 0 {
-			return full, ignoreAncestors, j == len(arg)-1
+			return j == len(arg)-1
 		}
-		full = full || arg[j] == 'f'
-		ignoreAncestors = ignoreAncestors || arg[j] == 'A'
+		p.Full = p.Full || arg[j] == 'f'
+		p.IgnoreAncestors = p.IgnoreAncestors || arg[j] == 'A'
+		p.Inverse = p.Inverse || arg[j] == 'v'
 	}
-	return full, ignoreAncestors, false
+	return false
 }
