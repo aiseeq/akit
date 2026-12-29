@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,8 +58,10 @@ type loader struct {
 	lockFile      *os.File // the lock of the database, held for the life of the process
 	st            *status
 	batch         batch
-	blobs         blobs  // files stored whole (blobs.go)
-	buf           []byte // of pieces, shared by the files of one pass; let go after it
+	blobs         blobs                              // files stored whole (blobs.go)
+	unread        map[string]transcriptdb.UnreadFile // by path: the last look at the file ended with a read error
+	readErr       error                              // of the file visit looks at now
+	buf           []byte                             // of pieces, shared by the files of one pass; let go after it
 	ver           uint64
 	sweep         int
 	run           string // id of this run in the query_id of its writes
@@ -484,8 +487,32 @@ func (l *loader) describe(f *file, src transcript.Source) error {
 	return f.describe(l.cfg.home, src)
 }
 
-// visit looks at one path and loads what is new in it.
+// visit looks at one path, loads what is new in it and records whether the file reads.
 func (l *loader) visit(path string) error {
+	l.readErr = nil
+	if err := l.visitPath(path); err != nil {
+		return err
+	}
+	if l.readErr == nil {
+		delete(l.unread, path)
+		return nil
+	}
+	since := l.now()
+	if was, ok := l.unread[path]; ok {
+		since = was.Since
+	}
+	if l.unread == nil {
+		l.unread = map[string]transcriptdb.UnreadFile{}
+	}
+	why := l.readErr
+	if pathErr := (*fs.PathError)(nil); errors.As(why, &pathErr) {
+		why = pathErr.Err // the path is told already
+	}
+	l.unread[path] = transcriptdb.UnreadFile{Path: path, Since: since, Error: why.Error()}
+	return nil
+}
+
+func (l *loader) visitPath(path string) error {
 	started := time.Now()
 	st, err := os.Stat(path)
 	l.firstStat += time.Since(started)
@@ -502,7 +529,7 @@ func (l *loader) visit(path string) error {
 	f, err := l.lookup(path, st)
 	l.firstLookup += time.Since(started)
 	if err != nil {
-		l.logf("%v", err)
+		l.fileErr(path, err)
 		return nil
 	}
 	if st.Size() == f.size && st.ModTime().UnixMilli() == f.mtime.UnixMilli() && transcript.Inode(st) == f.inode && f.complete <= f.ingested && f.evLines >= f.lines && !f.stale {
@@ -530,10 +557,11 @@ func (l *loader) visit(path string) error {
 	return err
 }
 
-// fileErr logs a transcript that cannot be read; one that is gone is not an error: transcripts come and go.
+// fileErr logs and records a transcript that cannot be read; one that is gone is not an error: transcripts come and go.
 func (l *loader) fileErr(path string, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		l.logf("%s: %v", path, err)
+		l.readErr = err
 	}
 }
 
@@ -557,10 +585,10 @@ func (l *loader) lookup(path string, st os.FileInfo) (*file, error) {
 		src, err := l.readSource(path)
 		l.firstSourceRead += time.Since(started)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, err
 		}
 		if f, err = l.known(path, transcript.Inode(st), st.Size(), nil); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, err
 		}
 		if f != nil {
 			if err := l.moveTo(f, src); err != nil {
@@ -1011,7 +1039,7 @@ func (l *loader) loadOnce(f *file) error {
 		if errors.Is(err, transcript.ErrFollowRestart) || errors.Is(err, errStopped) {
 			return err
 		}
-		l.logf("%s: %v", path, err)
+		l.fileErr(path, err)
 		f.follow, f.parsed, f.stale = nil, 0, true
 		return nil
 	}
@@ -1397,6 +1425,7 @@ func (l *loader) lag() (lag int64, n, cut int) {
 
 func (l *loader) report() {
 	l.st.set(l.lag())
+	l.st.setUnread(slices.SortedFunc(maps.Values(l.unread), func(a, b transcriptdb.UnreadFile) int { return strings.Compare(a.Path, b.Path) }))
 }
 
 // visitAll visits paths in order and queues those of files stored whole; a stop request ends it between files.

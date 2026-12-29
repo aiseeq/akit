@@ -348,7 +348,7 @@ func TestPriorDatabasePrintsAsFiles(t *testing.T) {
 			t.Errorf("%q: no reply the database answers in\n%s", words, want)
 		}
 		var stderr bytes.Buffer
-		activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+		activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 		mu.Lock()
 		scanned = nil
 		mu.Unlock()

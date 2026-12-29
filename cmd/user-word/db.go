@@ -23,14 +23,14 @@ import (
 )
 
 type wordDB struct {
-	client  *transcriptdb.Client
-	through time.Time
-	stderr  io.Writer
-	fresh   sync.Once
-	failed  atomic.Bool // база отказала
-	trial   sync.Mutex
-	proved  bool                         // под trial: база отдала транскрипт
-	known   map[string]transcriptdb.File // транскрипты Claude, прочитанные sessionFiles
+	client *transcriptdb.Client
+	state  transcriptdb.State
+	stderr io.Writer
+	fresh  sync.Once
+	failed atomic.Bool // база отказала
+	trial  sync.Mutex
+	proved bool                         // под trial: база отдала транскрипт
+	known  map[string]transcriptdb.File // транскрипты Claude, прочитанные sessionFiles
 }
 
 var activeWordDB *wordDB
@@ -38,7 +38,7 @@ var activeWordDB *wordDB
 func initWordDB(e env, stderr io.Writer) {
 	activeWordDB = nil
 	if c, st := transcriptdb.Backend(context.Background(), "user-word", e.home, stderr); c != nil {
-		activeWordDB = &wordDB{client: c, through: st.DBThrough, stderr: stderr}
+		activeWordDB = &wordDB{client: c, state: st, stderr: stderr}
 	}
 }
 
@@ -51,7 +51,7 @@ func (d *wordDB) query(name, sql string, params map[string]string) ([][]string, 
 }
 
 func (d *wordDB) answered() {
-	d.fresh.Do(func() { fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("user-word", d.through, time.Now())) })
+	d.fresh.Do(func() { fmt.Fprint(d.stderr, d.state.Freshness("user-word", time.Now())) })
 }
 
 // userWordRoles — роли слов пользователя (transcript.UserWordRoles) значением параметра Array(String) запроса.

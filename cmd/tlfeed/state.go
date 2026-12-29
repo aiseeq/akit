@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 // stateFile — what a supervisor reads to tell a working loader from a stuck one. Rewritten atomically.
@@ -25,6 +26,8 @@ type stateFile struct {
 	BlobsLeft *int   `json:"blobs_left"`  // files stored whole that wait to be looked at or stored; null until they are listed
 	BlobError string `json:"blob_error"`  // files stored whole that the last try did not store, empty when none
 	PID       int    `json:"pid"`
+	// Unread are the files whose last read failed: lag_bytes does not count what was not read.
+	Unread []transcriptdb.UnreadFile `json:"unread,omitempty"`
 }
 
 const stampFormat = "2006-01-02T15:04:05.000Z07:00"
@@ -44,6 +47,7 @@ type status struct {
 	blobErr   string
 	dbThrough time.Time
 	home      string
+	unread    []transcriptdb.UnreadFile
 }
 
 // newStatus keeps the last row time of a previous run: a restart is not a load.
@@ -111,6 +115,12 @@ func (s *status) set(lag int64, files, cutLines int) {
 	s.mu.Unlock()
 }
 
+func (s *status) setUnread(files []transcriptdb.UnreadFile) {
+	s.mu.Lock()
+	s.unread = files
+	s.mu.Unlock()
+}
+
 func (s *status) completedPass(start time.Time, lag int64) {
 	if lag != 0 {
 		return
@@ -134,7 +144,7 @@ func (s *status) write(now time.Time) error {
 	}
 	s.mu.Lock()
 	st := stateFile{Heartbeat: stamp(now), DBThrough: stamp(s.dbThrough), Home: s.home, LastRowAt: stamp(s.lastRow), LagBytes: s.lag, Files: s.files, CutLines: s.cutLines, Error: s.err, WaitError: s.waitErr,
-		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, PID: s.pid}
+		BlobsLeft: s.blobsLeft, BlobError: s.blobErr, PID: s.pid, Unread: s.unread}
 	s.mu.Unlock()
 	data, err := json.Marshal(st)
 	if err != nil {

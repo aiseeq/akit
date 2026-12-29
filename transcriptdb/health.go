@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -15,6 +16,16 @@ type State struct {
 	DBThrough time.Time `json:"db_through"`
 	Home      string    `json:"home"`
 	Error     string    `json:"error"`
+	// Unread are the transcripts the loader could not read at its last look: the database may lack their newest lines
+	// even before DBThrough.
+	Unread []UnreadFile `json:"unread,omitempty"`
+}
+
+// UnreadFile is a transcript that is there and does not read.
+type UnreadFile struct {
+	Path  string    `json:"path"`
+	Since time.Time `json:"since"` // the first failure in a row
+	Error string    `json:"error"`
 }
 
 // CheckHealth validates the same tlfeed state file used by every transcript database client.
@@ -109,6 +120,25 @@ func checkRunning(heartbeat, failure string, now time.Time) error {
 		return fmt.Errorf("tlfeed reports an error: %s", failure)
 	}
 	return nil
+}
+
+// unreadShown is how many unread transcripts Freshness names.
+const unreadShown = 3
+
+// Freshness is FreshnessLine and, when some transcripts do not read, a line that names them.
+func (st State) Freshness(tool string, now time.Time) string {
+	line := FreshnessLine(tool, st.DBThrough, now)
+	if len(st.Unread) == 0 {
+		return line
+	}
+	named := make([]string, 0, unreadShown+1)
+	for _, f := range st.Unread[:min(len(st.Unread), unreadShown)] {
+		named = append(named, fmt.Sprintf("%s (с %s: %s)", f.Path, f.Since.Local().Format("2006-01-02 15:04"), f.Error))
+	}
+	if left := len(st.Unread) - unreadShown; left > 0 {
+		named = append(named, fmt.Sprintf("ещё %d", left))
+	}
+	return line + fmt.Sprintf("%s: ответ может быть неполным, не читаются транскрипты: %s\n", tool, strings.Join(named, "; "))
 }
 
 // FreshnessLine formats the status line emitted after a successful database answer.

@@ -16,10 +16,10 @@ import (
 // транскриптов, которых уже нет, и консолей, которых в базе нет; база заменяет поиск номера строки реплики в
 // транскрипте - чтение транскриптов с диска.
 type priorDB struct {
-	client  *transcriptdb.Client
-	through time.Time
-	stderr  io.Writer
-	dated   sync.Once
+	client *transcriptdb.Client
+	state  transcriptdb.State
+	stderr io.Writer
+	dated  sync.Once
 }
 
 var activePriorDB *priorDB
@@ -29,12 +29,12 @@ func priorBackend(home string, stderr io.Writer) *priorDB {
 	if c == nil {
 		return nil
 	}
-	return &priorDB{client: c, through: state.DBThrough, stderr: stderr}
+	return &priorDB{client: c, state: state, stderr: stderr}
 }
 
 // fresh — строка свежести в stderr, как у tl; одна, сколько бы раз ответ ни собирался.
 func (d *priorDB) fresh() {
-	d.dated.Do(func() { fmt.Fprint(d.stderr, transcriptdb.FreshnessLine("prior", d.through, time.Now())) })
+	d.dated.Do(func() { fmt.Fprint(d.stderr, d.state.Freshness("prior", time.Now())) })
 }
 
 // replyLineWindow — сколько строк до первого события с тем же временем просматривается в поиске первой строки с

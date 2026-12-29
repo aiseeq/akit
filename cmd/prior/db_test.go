@@ -108,7 +108,7 @@ func TestPriorReplyLinesFromDatabase(t *testing.T) {
 	}))
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	got := unmarked(replyLines(runPrior(t, home, "ключслово")))
 	if _, err := os.Stat(cachePath("reply-prewarm.json")); !errors.Is(err, fs.ErrNotExist) {
@@ -139,7 +139,7 @@ func TestPriorReplyLinesFromDatabaseWithoutTranscriptFile(t *testing.T) {
 	server := httptest.NewServer(ch)
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
 	lines := unmarked(replyLines(out))
@@ -176,7 +176,7 @@ func TestPriorReplyPathsReturnsEveryDatabasePath(t *testing.T) {
 	server := httptest.NewServer(ch)
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
 	if !strings.Contains(out, "транскриптов сессии 1234abcd найдено 2") {
@@ -214,7 +214,7 @@ func TestPriorLooksUpOnlyPrintedReplyIDsInOneQuery(t *testing.T) {
 	server := httptest.NewServer(ch)
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
 	var printed []string
@@ -241,7 +241,7 @@ func TestPriorReplyPathsFailureFallsBackToFiles(t *testing.T) {
 	}))
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	out := runPrior(t, home, "ключслово")
 	if len(replyLines(out)) != 3 || !strings.Contains(stderr.String(), transcriptdb.FilesInstead) || activePriorDB != nil {
@@ -284,7 +284,7 @@ func TestPriorDatabaseNoRepliesPrintsFreshness(t *testing.T) {
 	}))
 	defer server.Close()
 	var stderr bytes.Buffer
-	activePriorDB = &priorDB{client: dbClient(t, server.URL), through: time.Now(), stderr: &stderr}
+	activePriorDB = &priorDB{client: dbClient(t, server.URL), state: transcriptdb.State{DBThrough: time.Now()}, stderr: &stderr}
 	defer func() { activePriorDB = nil }()
 	if got := sectionOf(runPrior(t, home, "несуществующееслово"), "реплики"); len(got) == 0 || got[len(got)-1] != "(нет)" {
 		t.Errorf("replies section %q", got)

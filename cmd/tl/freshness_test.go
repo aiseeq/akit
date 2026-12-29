@@ -17,3 +17,18 @@ func TestFreshnessLineUsesFullDateAcrossMidnight(t *testing.T) {
 		t.Fatalf("freshness line = %q, want date across midnight: %q", got, want)
 	}
 }
+
+func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
+	at := time.Date(2026, 11, 24, 23, 59, 0, 0, time.Local)
+	st := transcriptdb.State{DBThrough: at}
+	if got, want := st.Freshness("tl", at), transcriptdb.FreshnessLine("tl", at, at); got != want {
+		t.Fatalf("all read: %q, want %q", got, want)
+	}
+	for _, path := range []string{"/a", "/b", "/c", "/d", "/e"} {
+		st.Unread = append(st.Unread, transcriptdb.UnreadFile{Path: path, Since: at, Error: "denied"})
+	}
+	want := "tl: ответ может быть неполным, не читаются транскрипты: /a (с 2026-11-24 23:59: denied); /b (с 2026-11-24 23:59: denied); /c (с 2026-11-24 23:59: denied); ещё 2\n"
+	if got := st.Freshness("tl", at); !strings.HasSuffix(got, "\n"+want) {
+		t.Fatalf("freshness %q, want the line %q", got, want)
+	}
+}

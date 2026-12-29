@@ -318,7 +318,7 @@ type env struct {
 	configHome string
 	sessionID  string
 	now        time.Time
-	dbThrough  time.Time // freshness boundary from tlfeed state.json
+	dbState    transcriptdb.State // of tlfeed: how fresh the answer is
 	dbTrace    io.Writer
 	connect    func() (*chClient, error) // nil: newCHClientFromEnv
 }
@@ -938,7 +938,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
-	e.dbThrough = state.DBThrough
+	e.dbState = state
 	c, err := e.client()
 	if err != nil {
 		return 0, err
@@ -956,7 +956,7 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
-	fmt.Fprint(stderr, transcriptdb.FreshnessLine("tl", e.dbThrough, time.Now()))
+	fmt.Fprint(stderr, e.dbState.Freshness("tl", time.Now()))
 	return code, nil
 }
 
