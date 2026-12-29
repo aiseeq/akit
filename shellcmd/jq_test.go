@@ -24,6 +24,9 @@ func TestParseJq(t *testing.T) {
 		{[]string{"-n", "--arg", "x", "input", "$x", "f"}, []string{"f"}, false, false},
 		{[]string{"$ARGS", "--args", "f"}, nil, true, false},
 		{[]string{"-n", "--jsonargs", "inputs + $ARGS.positional[0]", "1"}, nil, true, false},
+		{[]string{"-n", "--args", "-(inputs)", "1"}, nil, true, false},
+		{[]string{"-n", "--args", "-1", "inputs", "f"}, nil, false, false},
+		{[]string{"-n", "--args", "-1", "-r", "--", "-x"}, nil, false, false},
 		{[]string{"--args", "-n", "--", ".a", "f"}, nil, false, false},
 	} {
 		if jq := ParseJq(tc.args); !slices.Equal(jq.Files, tc.files) || jq.ReadsInput != tc.input || jq.ReadsAside != tc.aside {

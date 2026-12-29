@@ -939,7 +939,6 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		return 0, err
 	}
 	e.dbState = state
-	unread := unreadAsked(state, opts.args, refs, e.home)
 	c, err := e.client()
 	if err != nil {
 		return 0, err
@@ -955,47 +954,13 @@ func runOutputDB(opts options, e env, refs []eventRef, stdout, stderr io.Writer)
 		code, err = runDB(context.Background(), c, opts, e, refs, stdout, stderr)
 	}
 	if err != nil {
-		if unread != "" {
+		if unread := state.UnreadList(); unread != "" {
 			err = fmt.Errorf("%w; %s", err, unread) // why the database may not have it
 		}
 		return 0, err
 	}
 	fmt.Fprint(stderr, e.dbState.Freshness("tl", time.Now()))
-	if unread != "" {
-		fmt.Fprintf(stderr, "tl: %s\n", unread)
-	}
 	return code, nil
-}
-
-// unreadAsked names the transcripts asked for that tlfeed cannot read, however long the list of the unread is.
-func unreadAsked(st transcriptdb.State, args []string, refs []eventRef, home string) string {
-	if len(st.Unread) == 0 {
-		return ""
-	}
-	unread := make([]source, len(st.Unread))
-	for i, f := range st.Unread {
-		unread[i] = transcript.NewSource(f.Path)
-	}
-	if len(refs) > 0 {
-		args = nil
-		for _, ref := range refs {
-			args = append(args, ref.id)
-		}
-	}
-	asked := map[string]bool{}
-	roots := transcript.EventRoots{Home: home, DatabaseSemantics: true, RequireLiveCandidate: true}
-	for _, arg := range slices.Compact(args) {
-		if src, _, err := transcript.ResolveEventRef(transcript.RefName(arg, home), roots, unread); err == nil {
-			asked[src.Path] = true
-		}
-	}
-	var out []string
-	for _, f := range st.Unread {
-		if asked[f.Path] {
-			out = append(out, fmt.Sprintf("не читается запрошенный транскрипт %s: %s", f.Path, f.Error))
-		}
-	}
-	return strings.Join(out, "; ")
 }
 
 func missingExplicitPath(args []string, home string) string {

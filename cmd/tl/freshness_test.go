@@ -34,15 +34,15 @@ func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
 	for _, path := range []string{"/a", "/b"} {
 		st.Unread = append(st.Unread, transcriptdb.UnreadFile{Path: path, Error: "denied"})
 	}
-	want := "tl: ответ может быть неполным, не читаются транскрипты (2), первый: /a: denied; все — в unread файла state.json tlfeed\n"
+	want := "tl: ответ может быть неполным, не читаются транскрипты (2): /a: denied; /b: denied\n"
 	if got := st.Freshness("tl", at); !strings.HasSuffix(got, "\n"+want) {
 		t.Fatalf("freshness %q, want the line %q", got, want)
 	}
 }
 
-// The unread list names one transcript; the one that was asked for is named whatever its place, also when the database
-// has nothing of it.
-func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
+// Every transcript that does not read is named, so the reader sees the one asked for, also when the database has nothing
+// of it.
+func TestUnreadTranscriptsAreNamed(t *testing.T) {
 	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	raw, err := os.ReadFile(dbStatePath(e.home))
@@ -53,8 +53,7 @@ func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatal(err)
 	}
-	st.Unread = []transcriptdb.UnreadFile{{Path: "/a/first.jsonl", Error: "denied"}, {Path: paths[1], Error: "permission denied"},
-		{Path: "/a/aaaabbbb-cccc-4000-8000-0000" + sessionID[:8] + ".jsonl", Error: "denied"}}
+	st.Unread = []transcriptdb.UnreadFile{{Path: "/a/first.jsonl", Error: "denied"}, {Path: paths[1], Error: "permission denied"}}
 	if raw, err = json.Marshal(st); err != nil {
 		t.Fatal(err)
 	}
@@ -63,19 +62,13 @@ func TestUnreadTranscriptAskedForIsNamed(t *testing.T) {
 	}
 	ch := newFakeCH(t, paths, map[string]int{})
 	e.serve(t, ch)
-	want := "не читается запрошенный транскрипт " + paths[1] + ": permission denied"
-	id := strings.TrimSuffix(filepath.Base(paths[1]), ".jsonl")
-	for _, arg := range []string{id[:8], id[:8] + ":1", id[:8] + ":1-2", id[:8] + ":1..2", "id:" + id[:8] + ":1,2", paths[1]} {
-		if code, _, stderr := runTL(t, e, arg, "--role", "all"); code == exitUsage || !strings.Contains(stderr, want) {
-			t.Errorf("%s: %d %q", arg, code, stderr)
-		}
-	}
-	first := strings.TrimSuffix(filepath.Base(paths[0]), ".jsonl")
-	if code, _, stderr := runTL(t, e, first[:8], "--role", "all"); code != 0 || strings.Contains(stderr, "запрошенный") {
-		t.Errorf("a transcript that reads: %d %q", code, stderr)
+	want := "не читаются транскрипты (2): /a/first.jsonl: denied; " + paths[1] + ": permission denied"
+	id := strings.TrimSuffix(filepath.Base(paths[1]), ".jsonl")[:8]
+	if code, _, stderr := runTL(t, e, id, id, "--role", "all"); code != 0 || strings.Count(stderr, want) != 1 {
+		t.Errorf("in the database: %d %q", code, stderr)
 	}
 	ch.files = ch.files[:1]
-	if code, _, stderr := runTL(t, e, id[:8], "--role", "all"); code != exitUsage || !strings.Contains(stderr, want) {
+	if code, _, stderr := runTL(t, e, id, "--role", "all"); code != exitUsage || strings.Count(stderr, want) != 1 {
 		t.Errorf("not in the database: %d %q", code, stderr)
 	}
 }

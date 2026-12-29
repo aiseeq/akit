@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -125,17 +126,29 @@ func checkRunning(heartbeat, failure string, now time.Time) error {
 	return nil
 }
 
-// Freshness is FreshnessLine and, when some transcripts do not read, a line that says so and names the first.
+// Freshness is FreshnessLine and, when some transcripts do not read, a line that says so and names them.
 func (st State) Freshness(tool string, now time.Time) string {
 	line := FreshnessLine(tool, st.DBThrough, now)
 	if st.Unread == nil {
 		return line + tool + ": полнота ответа не проверена: tlfeed ещё не прочитал все транскрипты после запуска\n"
 	}
-	if len(st.Unread) == 0 {
-		return line
+	if unread := st.UnreadList(); unread != "" {
+		line += fmt.Sprintf("%s: ответ может быть неполным, %s\n", tool, unread)
 	}
-	return line + fmt.Sprintf("%s: ответ может быть неполным, не читаются транскрипты (%d), первый: %s: %s; все — в unread файла state.json tlfeed\n",
-		tool, len(st.Unread), st.Unread[0].Path, st.Unread[0].Error)
+	return line
+}
+
+// UnreadList names every transcript and folder tlfeed cannot read, empty when there is none: the reader sees whether
+// the one asked for is there. A folder takes one place whatever it holds.
+func (st State) UnreadList() string {
+	if len(st.Unread) == 0 {
+		return ""
+	}
+	names := make([]string, len(st.Unread))
+	for i, f := range st.Unread {
+		names[i] = f.Path + ": " + f.Error
+	}
+	return fmt.Sprintf("не читаются транскрипты (%d): %s", len(names), strings.Join(names, "; "))
 }
 
 // FreshnessLine formats the status line emitted after a successful database answer.
