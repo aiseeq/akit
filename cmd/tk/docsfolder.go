@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 // newTicketProject is the project whose docs/tasks takes a ticket meant for path:
@@ -95,7 +97,7 @@ func docsFolderOwner(path string) (docsOwner, error) {
 	if err != nil || !nestedTickets {
 		return docsOwner{project: parent}, err
 	}
-	queueTickets, err := hasTickets(queue, filepath.Join(queue, "archive"), queue+"-archive")
+	queueTickets, err := hasTickets(append([]string{queue}, ticketref.FolderArchives(queue)...)...)
 	if err != nil || !queueTickets {
 		return docsOwner{}, err
 	}

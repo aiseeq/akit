@@ -992,7 +992,7 @@ func TestJqNullInputReadsNothing(t *testing.T) {
 			t.Errorf("%q classified as transcript search: habit %q ways %v", cmd, got, u.shellWays(cmd))
 		}
 	}
-	for _, cmd := range []string{"jq -n --slurpfile x " + file + " '$x'", "jq -n --rawfile x " + file + " '$x'", "jq -n 'input' " + file, "jq -n 'inputs' " + file} {
+	for _, cmd := range []string{"jq -n --slurpfile x " + file + " '$x'", "jq -n --rawfile x " + file + " '$x'", "jq -n 'input' " + file, "jq -n 'inputs' " + file, "jq -n -L lib inputs " + file, "jq -n --library-path lib inputs " + file} {
 		if got := u.habitType(cmd); got != "habit-transcript" || !u.hasTranscriptSearch(cmd) {
 			t.Errorf("%q: habit %q, ways %v; want transcript search", cmd, got, u.shellWays(cmd))
 		}

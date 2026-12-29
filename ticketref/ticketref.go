@@ -178,9 +178,14 @@ func ArchiveDirs(project string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	legacy := filepath.Join(project, "docs/tasks-archive")
-	if current == legacy {
-		return []string{current, filepath.Join(project, "docs/tasks", "archive")}, nil
+	dirs := FolderArchives(filepath.Join(project, "docs/tasks"))
+	if dirs[0] != current {
+		slices.Reverse(dirs)
 	}
-	return []string{current, legacy}, nil
+	return dirs, nil
+}
+
+// FolderArchives lists where the archive of a folder of tickets may be: inside it and beside it.
+func FolderArchives(tasks string) []string {
+	return []string{filepath.Join(tasks, "archive"), filepath.Clean(tasks) + "-archive"}
 }

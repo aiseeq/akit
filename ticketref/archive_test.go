@@ -28,4 +28,7 @@ func TestArchiveDirsListsTheCurrentPlaceFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(inside, beside)
+	if got := FolderArchives("/srv/tickets/demo/"); !slices.Equal(got, []string{"/srv/tickets/demo/archive", "/srv/tickets/demo-archive"}) {
+		t.Fatalf("FolderArchives = %q", got)
+	}
 }
