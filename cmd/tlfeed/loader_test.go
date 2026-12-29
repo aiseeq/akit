@@ -927,15 +927,15 @@ func TestStateFile(t *testing.T) {
 func TestStateDBThroughOnlyMovesOnZeroLag(t *testing.T) {
 	s := newStatus("")
 	t0 := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
-	s.completedPass(t0, 9)
+	s.completedPass(t0, 9, nil)
 	if !s.dbThrough.IsZero() {
 		t.Fatalf("db_through advanced with lag: %v", s.dbThrough)
 	}
-	s.completedPass(t0, 0)
+	s.completedPass(t0, 0, nil)
 	if !s.dbThrough.Equal(t0) {
 		t.Fatalf("db_through %v, want %v", s.dbThrough, t0)
 	}
-	s.completedPass(t0.Add(time.Second), 1)
+	s.completedPass(t0.Add(time.Second), 1, nil)
 	if !s.dbThrough.Equal(t0) {
 		t.Fatalf("db_through advanced after failed boundary: %v", s.dbThrough)
 	}
@@ -972,7 +972,7 @@ func TestFailedFullListingDoesNotAdvanceBoundaryAndRetries(t *testing.T) {
 	write(t, path, data)
 	st := newStatus("")
 	old := time.Now().Add(-time.Hour)
-	st.completedPass(old, 0)
+	st.completedPass(old, 0, nil)
 	stop := make(chan struct{})
 	badHome := h.home + "["
 	l := newLoader(config{home: badHome, db: "tq", tick: time.Second, idle: time.Hour, sweep: time.Hour, rescan: time.Hour,
@@ -1133,7 +1133,7 @@ func TestPassLeavesLaterEventsToTheNext(t *testing.T) {
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	clock := base
 	l.now = func() time.Time { return clock }
-	l.st.completedPass(base.Add(-time.Hour), 0)
+	l.st.completedPass(base.Add(-time.Hour), 0, nil)
 	event := func(path string) []watchEvent {
 		return []watchEvent{{dir: filepath.Dir(path), name: filepath.Base(path)}}
 	}
@@ -1190,7 +1190,7 @@ func TestPassOverflowListsInTheSamePass(t *testing.T) {
 	l := h.loader(nil)
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return base }
-	l.st.completedPass(base.Add(-time.Hour), 0)
+	l.st.completedPass(base.Add(-time.Hour), 0, nil)
 	path := claudePath(h.home)
 	write(t, path, sample(t, "claude.jsonl"))
 	l.dirs.w = &passWatcher{overflow: true}

@@ -17,8 +17,8 @@ type State struct {
 	Home      string    `json:"home"`
 	Error     string    `json:"error"`
 	// Unread are the transcripts the loader could not read at its last look: the database may lack their newest lines
-	// even before DBThrough.
-	Unread []UnreadFile `json:"unread,omitempty"`
+	// even before DBThrough. Nil: not known, the loader has just started or is older than this field.
+	Unread []UnreadFile `json:"unread"`
 	path   string       // of the state file
 }
 
@@ -134,6 +134,9 @@ const unreadShown = 3
 // Freshness is FreshnessLine and, when some transcripts do not read, a line that names them.
 func (st State) Freshness(tool string, now time.Time) string {
 	line := FreshnessLine(tool, st.DBThrough, now)
+	if st.Unread == nil {
+		return line + tool + ": полнота ответа не проверена: tlfeed ещё не прочитал все транскрипты после запуска\n"
+	}
 	if len(st.Unread) == 0 {
 		return line
 	}

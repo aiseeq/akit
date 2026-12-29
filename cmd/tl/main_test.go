@@ -48,7 +48,7 @@ func fakeHome(t *testing.T) env {
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state, _ := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: home})
+	state, _ := json.Marshal(dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Unread: []transcriptdb.UnreadFile{}, Home: home})
 	if err := os.WriteFile(statePath, state, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestReadDBStateHealth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	valid := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: home}
+	valid := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Unread: []transcriptdb.UnreadFile{}, Home: home}
 	if _, err := transcriptdb.CheckHealth(home); err == nil {
 		t.Fatal("missing state accepted")
 	}
@@ -195,7 +195,7 @@ func TestUnhealthyDBStateRefusesWithoutReadingFiles(t *testing.T) {
 	t.Parallel()
 	e := fakeHome(t)
 	statePath := dbStatePath(e.home)
-	base := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
+	base := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Unread: []transcriptdb.UnreadFile{}, Home: e.home}
 	for _, tc := range []struct {
 		name    string
 		mutate  func(*dbState)

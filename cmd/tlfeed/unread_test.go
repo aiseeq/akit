@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -30,10 +31,9 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 	mode(unknown, 0)
 	l := h.loader(nil)
 	l.st = newStatus(filepath.Join(t.TempDir(), "state.json"))
-	full := false
 	state := func(want ...string) []transcriptdb.UnreadFile {
 		t.Helper()
-		if err := l.pass(full); err != nil {
+		if err := l.pass(false); err != nil {
 			t.Fatal(err)
 		}
 		if err := l.st.write(time.Now()); err != nil {
@@ -65,32 +65,43 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 		t.Fatalf("the first failure moved from %v to %v", first[0].Since, again[0].Since)
 	}
 	mode(known, 0o600)
-	since := state(unknown)[0].Since
+	state(unknown)
 	h.same(l, known)
 
-	// a restart keeps the boundary, so it keeps the warning until its own look
-	st := newStatus(l.st.path)
-	st.forHome("")
-	if len(st.unread) != 1 || st.dbThrough.IsZero() {
-		t.Fatalf("after a restart: unread %v, boundary %v", st.unread, st.dbThrough)
-	}
 	restart := func() {
+		t.Helper()
+		st := newStatus(l.st.path)
+		st.forHome("")
+		if st.unread != nil || st.dbThrough.IsZero() {
+			t.Fatalf("after a restart: unread %v, boundary %v; want them unknown and kept", st.unread, st.dbThrough)
+		}
 		l = newLoader(l.cfg, l.srv, l.stop, l.log, st)
 		l.dirs.w = noWatch{}
-		if _, err := l.start(); err != nil {
+		paths, err := l.start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.visitAll(paths); err != nil {
 			t.Fatal(err)
 		}
 	}
-	restart()
-	full = true
-	if again := state(unknown); !again[0].Since.Equal(since) {
-		t.Fatalf("the restart moved the first failure from %v to %v", since, again[0].Since)
+	// other bytes of the same length: the row has met the new time of the file, not its content
+	data, err := os.ReadFile(known)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// gone while nobody looked: with its folder, before the file was ever known
+	write(t, known, bytes.Replace(data, []byte("after"), []byte("later"), 1))
+	mode(known, 0)
+	state(known, unknown)
+	restart()
+	state(known, unknown)
+	mode(known, 0o600)
+	restart()
+	state(unknown)
+	h.same(l, known)
+	// gone while nobody looked, before the loader ever knew it
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)
 	}
-	full, st = false, newStatus(l.st.path)
-	restart()
 	state()
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
 func TestDBFilePredicateCarriesProjectCWDAndLiveSession(t *testing.T) {
@@ -391,7 +392,7 @@ func TestProbeHomeNamedSubagents(t *testing.T) {
 	e := fakeHome(t)
 	e.home = filepath.Join(e.home, "subagents", "h")
 	statePath := dbStatePath(e.home)
-	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
+	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Unread: []transcriptdb.UnreadFile{}, Home: e.home}
 	raw, _ := json.Marshal(state)
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		t.Fatal(err)

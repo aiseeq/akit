@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -295,13 +297,17 @@ func (l *loader) listPass(full, lost bool, want map[string]bool) bool {
 	return true
 }
 
-// completePass records a conservative freshness boundary. Changes to watched folders arrive through inotify;
+// completePass records a conservative freshness boundary and the files that did not read. Changes to watched folders arrive through inotify;
 // the pass takes the boundary before it synchronously drains the nonblocking fd, then visits those events,
 // so complete lines written before the boundary are confirmed when lag is zero. Worker task folders outside inotify's recent 48-hour window are found
 // only by the sweep, so this timestamp does not guarantee freshness for them (up to --sweep late).
 func (l *loader) completePass(start time.Time) {
+	maps.DeleteFunc(l.unread, func(path string, _ transcriptdb.UnreadFile) bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
+	})
 	lag, _, _ := l.lag()
-	l.st.completedPass(start, lag)
+	l.st.completedPass(start, lag, l.unread)
 }
 
 // held adds the files with a parser to want and returns the folders where their growth and their subagents show.

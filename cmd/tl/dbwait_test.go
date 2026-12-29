@@ -651,7 +651,7 @@ func TestDBOnlyWaitReadsLoadedLinesOfDirtyTranscript(t *testing.T) {
 				t.Fatal(err)
 			}
 			through := time.Now().Add(-time.Minute).Truncate(time.Second)
-			state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Home: e.home}
+			state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Unread: []transcriptdb.UnreadFile{}, Home: e.home}
 			data, _ := json.Marshal(state)
 			statePath := dbStatePath(e.home)
 			if err := os.WriteFile(statePath, data, 0o600); err != nil {

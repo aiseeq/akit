@@ -59,7 +59,7 @@ type file struct {
 	badBase     int              // bad lines among those the parser skipped (transcript.Follow.SkipThrough)
 	grown       time.Time
 	gone        bool
-	stale       bool   // the last look could not read the file: the next pass looks again
+	stale       bool   // the last look could not read the file: the next pass looks again, and so does the next start
 	ack         stored // as the files table has it: the server confirmed this much
 	metaSeen    bool
 	metaExists  bool

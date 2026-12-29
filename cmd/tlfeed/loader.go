@@ -108,7 +108,7 @@ type cwdResult struct {
 }
 
 func newLoader(cfg config, srv *server, stop <-chan struct{}, log io.Writer, st *status) *loader {
-	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: st.unreadByPath(), blobs: newBlobs(),
+	l := &loader{cfg: cfg, srv: srv, stop: stop, log: log, now: time.Now, files: map[string]*file{}, parsers: map[*file]bool{}, ids: map[uint64]bool{}, st: st, unread: map[string]transcriptdb.UnreadFile{}, blobs: newBlobs(),
 		backoff: time.Second, readSource: transcript.SourceAt}
 	l.dirs = newDirs(cfg.home, l.logf)
 	l.run = fmt.Sprintf("%x", time.Now().UnixNano())
@@ -489,8 +489,16 @@ func (l *loader) describe(f *file, src transcript.Source) error {
 // visit looks at one path, loads what is new in it and records whether the file reads.
 func (l *loader) visit(path string) error {
 	l.readErr = nil
+	was := l.files[path]
+	wasStale := was != nil && was.stale
 	if err := l.visitPath(path); err != nil {
 		return err
+	}
+	if f := l.files[path]; f != nil {
+		f.stale = f.stale || l.readErr != nil
+		if f.id != 0 && f.stale != wasStale {
+			l.batch.touch(f)
+		}
 	}
 	if l.readErr == nil {
 		delete(l.unread, path)
@@ -1421,11 +1429,6 @@ func (l *loader) lag() (lag int64, n, cut int) {
 
 func (l *loader) report() {
 	l.st.set(l.lag())
-	maps.DeleteFunc(l.unread, func(path string, _ transcriptdb.UnreadFile) bool {
-		_, err := os.Stat(path)
-		return errors.Is(err, fs.ErrNotExist) // gone, maybe before the loader knew it: nothing visits it again
-	})
-	l.st.setUnread(l.unread)
 }
 
 // visitAll visits paths in order and queues those of files stored whole; a stop request ends it between files.

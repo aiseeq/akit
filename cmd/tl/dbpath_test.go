@@ -1955,7 +1955,7 @@ func TestDBFreshnessLineAndNoTranscriptReads(t *testing.T) {
 	ch := newFakeCH(t, paths, unloaded)
 	e.serve(t, ch)
 	through := time.Now().Add(-time.Minute).Truncate(time.Second)
-	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Home: e.home}
+	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: through, Unread: []transcriptdb.UnreadFile{}, Home: e.home}
 	b, _ := json.Marshal(state)
 	statePath := dbStatePath(e.home)
 	if err := os.WriteFile(statePath, b, 0o600); err != nil {
@@ -2323,7 +2323,7 @@ func TestDBUsageIncompleteSessionRefuses(t *testing.T) {
 	ch := newFakeCH(t, append(paths, rollout), map[string]int{})
 	ch.legacyUsage = true
 	e.serve(t, ch)
-	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Home: e.home}
+	state := dbState{Heartbeat: time.Now().Format(time.RFC3339Nano), DBThrough: time.Now(), Unread: []transcriptdb.UnreadFile{}, Home: e.home}
 	b, _ := json.Marshal(state)
 	statePath := dbStatePath(e.home)
 	if err := os.WriteFile(statePath, b, 0o600); err != nil {

@@ -242,11 +242,14 @@ func subMS(t time.Time) uint64 { return uint64(t.Nanosecond() % int(time.Millise
 
 // fileRow — the state of a file after this pass. A dirty row is written before rows past its lines and ev_lines
 // are sent: if the loader stops before the clean row, the next start deletes them and loads them again. Its size
-// is 0, so that the next start looks at the file whatever its size.
+// is 0, so that the next start looks at the file whatever its size; so is that of a file whose last read failed.
 func fileRow(b *bytes.Buffer, f *file, ver uint64, dirty bool) {
 	size, flag := uint64(max(f.size, 0)), uint64(0)
 	if dirty {
-		size, flag = 0, 1
+		flag = 1
+	}
+	if dirty || f.stale {
+		size = 0
 	}
 	r := row{b}
 	r.num(f.id)
