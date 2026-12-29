@@ -10,20 +10,22 @@ import (
 )
 
 const (
-	closestSimilar = 0.75     // с какого сходства строка файла считается изменённой строкой OLD
+	closestWhole   = 1000000  // сходство одинаковых строк; целое, чтобы сумма не зависела от порядка строк
+	closestSimilar = 750000   // с какого сходства строка файла считается изменённой строкой OLD
 	closestLines   = 12       // сколько строк места показывать
 	closestShort   = 3        // строка короче («}», «);») места не определяет
 	closestBefore  = 40       // сколько знаков показать до расхождения в длинной строке
 	closestRunes   = 300      // сколько знаков строки сравнивать
 	closestPairs   = 20000    // сколько похожих строк рассматривать: в файле из повторов место не назвать
-	closestWork    = 30 << 20 // предел сравнений знаков на одну правку: отказ не должен ждать
+	closestWork    = 40 << 20 // предел работы на одну правку, в сравнениях знаков: отказ не должен ждать
+	closestPair    = 32       // во сколько сравнений знаков обходится пара строк, у которых мало общих знаков
 )
 
 // closestPlace — строки файла на диске, где OLD разошёлся с текстом: от first до last, с единицы.
 type closestPlace struct {
 	name        string
 	first, last int
-	score       float64
+	score       int
 	gap         int // на сколько строк место длиннее или короче OLD
 }
 
@@ -43,11 +45,33 @@ func (p *Plan) closest(r *Result) string {
 		old = strings.NewReplacer(`\n`, "\n", `\t`, "\t").Replace(old)
 	}
 	want := newWanted(old)
-	place, ok := p.closestPlace(r, want)
+	place, ok := closestPlace{}, false
+	if len(r.Hints) > 0 { // место уже найдено без учёта пробелов, похожие строки могли бы увести от него
+		place, ok = p.loosePlace(r, old, len(want.all))
+	} else {
+		place, ok = p.closestPlace(r, want)
+	}
 	if !ok {
 		return ""
 	}
 	return place.show(diskText(p.files[place.name]), want.all)
+}
+
+// loosePlace — единственное место файлов на диске, где текст из lines строк сходится без учёта пробелов.
+func (p *Plan) loosePlace(r *Result, old string, lines int) (place closestPlace, ok bool) {
+	found := 0
+	for _, name := range r.Edit.Files {
+		f := p.files[name]
+		at, blank := looseLines(f.orig, old)
+		if found += len(at); found > 1 {
+			return place, false
+		}
+		if len(at) == 1 {
+			first := max(at[0]-blank, 1)
+			place = closestPlace{name: name, first: first, last: min(first+lines-1, len(diskText(f)))}
+		}
+	}
+	return place, found == 1
 }
 
 func (p *Plan) closestPlace(r *Result, want wanted) (best closestPlace, ok bool) {
@@ -72,12 +96,12 @@ func diskText(f *file) []string {
 
 // wanted — строки OLD, по которым ищется место.
 type wanted struct {
-	all   []string // от первой непустой до последней
-	lines []line   // те из них, что определяют место
-	need  int      // сколько из lines должно найтись
+	all   []string
+	lines []line // те из них, что определяют место
+	need  int    // сколько из lines должно найтись
 }
 
-// line — строка без отступа и лишних пробелов; at — её номер от первой непустой строки OLD.
+// line — строка без отступа и лишних пробелов; at — её номер в OLD.
 type line struct {
 	at    int
 	text  string
@@ -96,28 +120,19 @@ func newLine(at int, text string) line {
 }
 
 func newWanted(old string) wanted {
-	var w wanted
-	all := strings.Split(old, "\n")
-	blank := func(s string) bool { return strings.TrimSpace(s) == "" }
-	for len(all) > 0 && blank(all[0]) {
-		all = all[1:]
-	}
-	for len(all) > 0 && blank(all[len(all)-1]) {
-		all = all[:len(all)-1]
-	}
-	for i, s := range all {
+	w := wanted{all: strings.Split(strings.TrimSuffix(old, "\n"), "\n")}
+	for i, s := range w.all {
 		if l := newLine(i, s); len(l.runes) >= closestShort {
 			w.lines = append(w.lines, l)
 		}
 	}
-	w.all, w.need = all, (len(w.lines)+1)/2
+	w.need = (len(w.lines) + 1) / 2
 	return w
 }
 
 // pair — строка OLD (номер в wanted.lines) и похожая на неё строка файла.
 type pair struct {
-	want, line int
-	score      float64
+	want, line, score int
 }
 
 // places — места файла, где по порядку нашлось не меньше need строк OLD.
@@ -168,11 +183,14 @@ func (w wanted) pairs(text []string, work *int) []pair {
 	for i := range w.lines {
 		if at := exact[w.lines[i].text]; len(at) > 0 {
 			for _, k := range at[:min(len(at), closestPairs+1-min(len(out), closestPairs))] {
-				out = append(out, pair{want: i, line: k, score: 1})
+				out = append(out, pair{want: i, line: k, score: closestWhole})
 			}
 			continue
 		}
 		for k := range lines {
+			if *work <= 0 {
+				return nil
+			}
 			if s := similarity(&w.lines[i], &lines[k], work); s >= closestSimilar {
 				out = append(out, pair{want: i, line: k, score: s})
 			}
@@ -182,11 +200,12 @@ func (w wanted) pairs(text []string, work *int) []pair {
 	return out
 }
 
-// similarity — доля знаков, которые не надо менять, чтобы получить одну строку из другой; 0, если она ниже
-// closestSimilar или work исчерпан.
-func similarity(a, b *line, work *int) float64 {
+// similarity — доля знаков, которые не надо менять, чтобы получить одну строку из другой, от closestWhole; 0, если она
+// ниже closestSimilar или work исчерпан.
+func similarity(a, b *line, work *int) int {
+	*work -= closestPair
 	long := max(len(a.runes), len(b.runes))
-	limit := long - int(closestSimilar*float64(long)) // больше замен сходство не допускает
+	limit := long - closestSimilar*long/closestWhole // больше замен сходство не допускает
 	common := 0
 	for i := range a.seen {
 		common += int(min(a.seen[i], b.seen[i]))
@@ -213,13 +232,15 @@ func similarity(a, b *line, work *int) float64 {
 			row[j+1] = min(cost, diagonal+1, row[j]+1)
 		}
 	}
-	return 1 - float64(row[len(b.runes)])/float64(long)
+	return closestWhole - row[len(b.runes)]*closestWhole/long
 }
 
 // show печатает место от первой строки, где оно отличается от OLD: одинаковое начало агенту известно.
 func (c closestPlace) show(text, old []string) string {
-	text = slices.Clone(text[c.first-1 : min(c.last, len(text))])
+	atEnd, breaks := c.last == len(text), false
+	text = slices.Clone(text[c.first-1 : c.last])
 	for i := range text {
+		breaks = breaks || strings.HasSuffix(text[i], "\r")
 		text[i] = strings.TrimSuffix(text[i], "\r")
 	}
 	apart := 0
@@ -232,7 +253,10 @@ func (c closestPlace) show(text, old []string) string {
 		fmt.Fprintf(&b, "-%d", c.first+len(text)-1)
 	}
 	if text[apart] == old[apart] {
-		return b.String() + ", is the same, and the file ends there"
+		if atEnd && len(text) <= len(old) && !breaks {
+			return b.String() + ", is the same, and the file ends there"
+		}
+		return b.String() + ", differs in line breaks only"
 	}
 	if apart > 0 {
 		fmt.Fprintf(&b, ", differs from line %d", c.first+apart)

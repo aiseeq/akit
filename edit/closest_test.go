@@ -43,6 +43,11 @@ func TestRefusalShowsTheClosestText(t *testing.T) {
 		"two such places in a row":   {"unique anchor line\nunique anchor line\n", "unique anchor line\ncompletely unrelated text", ""},
 		"the nearer of two":          {"alpha one\nalpha one\nbeta two\n", "alpha one\nbeta three\nbeta two", "; closest text, f:1-3, differs from line 2:\n    2\talpha one\n    3\tbeta two"},
 		"the end of the file":        {"first\nalpha words\n", "alpha words\nmissing extra", "; closest text, f:2, is the same, and the file ends there"},
+		"a blank line at the end":    {"alpha words\nmore\n", "alpha words\n\n", "; closest text, f:1-2, differs from line 2:\n    2\tmore"},
+		"a blank line at the start":  {"more\nalpha words\n", "\n\nalpha words\n", "; closest text, f:1-2:\n    1\tmore\n    2\talpha words"},
+		"line breaks of two kinds":   {"alpha words\r\nbeta words\nmore\n", "alpha words\nbeta words\n", "; closest text, f:1-2, differs in line breaks only"},
+		"spaces alone, a like line":  {"prefix alpha beta suffix\nalpha beto\n", "alpha  beta", "; closest text, f:1:\n    1\tprefix alpha beta suffix"},
+		"spaces alone, two places":   {"alpha beta\nalpha beta\n", "alpha  beta", ""},
 		"bytes out of UTF-8":         {"prefix \xff something\n", "prefix X something", `; closest text, f:1:` + "\n    1\t" + `"prefix \xff something"`},
 		"no line break at the end":   {"alpha words", "alpha wards", "; closest text, f:1:\n    1\talpha words"},
 		"an empty file":              {"", "alpha words", ""},
@@ -61,6 +66,16 @@ func TestRefusalShowsTheClosestText(t *testing.T) {
 				t.Errorf("%s\nwant the end %s", m[0], c.want)
 			}
 		})
+	}
+}
+
+// The order of the lines does not decide between places that are equally alike.
+func TestClosestTextOfTwoFilesAlike(t *testing.T) {
+	t.Chdir(writeFiles(t, map[string]string{"f": "aaaaaaaaax\nbbbbbbx\nccccccccxx\n", "g": "aaaaaaaaxx\nbbbbbbx\ncccccccccx\n"}))
+	e := one("f", "aaaaaaaaaa\nbbbbbbb\ncccccccccc", "x")
+	e.Files = []string{"f", "g"}
+	if m := build(t, e).Mismatches(); len(m) != 1 || strings.Contains(m[0], "closest") {
+		t.Errorf("%q, want no text", m)
 	}
 }
 
@@ -88,12 +103,18 @@ func TestClosestTextOfALargeFileIsQuick(t *testing.T) {
 	for i := range 40 {
 		fmt.Fprintf(&old, "value %05d of the long table with many alike rows in it\n", i)
 	}
-	t.Chdir(writeFiles(t, map[string]string{"alike": alike.String(), "apart": apart.String(), "repeated": strings.Repeat("alpha line\n", 20000)}))
-	for name, old := range map[string]string{"alike": old.String(), "apart": old.String(), "repeated": strings.Repeat("alpha line\n", 39) + "zebra text"} {
+	t.Chdir(writeFiles(t, map[string]string{
+		"alike": alike.String(), "apart": apart.String(), "repeated": strings.Repeat("alpha line\n", 20000),
+		"unlike": strings.Repeat("zzzz\n", 20000), "half alike": strings.Repeat("abc12345\n", 100000),
+	}))
+	for name, old := range map[string]string{
+		"alike": old.String(), "apart": old.String(), "repeated": strings.Repeat("alpha line\n", 39) + "zebra text",
+		"unlike": strings.Repeat("yyyy\n", 1999) + "extra", "half alike": strings.Repeat("abc23456\n", 399) + "extra",
+	} {
 		plan := build(t, one(name, old, "x"))
 		start := time.Now()
 		plan.Mismatches()
-		if took := time.Since(start); took > 2*time.Second {
+		if took := time.Since(start); took > time.Second {
 			t.Errorf("%s: %v", name, took)
 		} else {
 			t.Logf("%s: %v", name, took)
