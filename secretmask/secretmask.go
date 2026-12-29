@@ -4011,7 +4011,7 @@ func toolPasswordMatches(text string, segments [][2]int, groups anchorGroup) []c
 func sudoStdinMatches(text string, segment [2]int, matches *[]contextMatch) {
 	part := text[segment[0]:segment[1]]
 	command, ok := findCommandWord(part, "sudo", false)
-	if !ok || !sudoReadsStdin(wordsAfter(part, command.end), part) {
+	if !ok || !sudoReadsStdin(part, command.end) {
 		return
 	}
 	pipe := skipJSONSpaceBack(text, segment[0]+command.start) - 1
@@ -4064,20 +4064,27 @@ func unquoteWord(word string) string {
 	return value
 }
 
-// sudoReadsStdin: the options of sudo, before its command, hold -S or --stdin.
-func sudoReadsStdin(words *shellWords, part string) bool {
-	var args []string
-	for {
-		start, end, ok := words.next()
-		if !ok {
-			break
+// sudoReadsStdin: the options of sudo, before its command, hold -S or --stdin, whichever way escaped blanks are read.
+func sudoReadsStdin(part string, at int) bool {
+	for _, escapes := range []bool{false, true} {
+		words := wordsAfter(part, at)
+		words.escapes = escapes
+		var args []string
+		for {
+			start, end, ok := words.next()
+			if !ok {
+				break
+			}
+			args = append(args, unquoteWord(part[start:end])) // '-S' is -S for sudo
 		}
-		args = append(args, unquoteWord(part[start:end])) // '-S' is -S for sudo
+		options, _ := shellcmd.WrapperOptions("sudo", args)
+		if slices.ContainsFunc(options, func(option shellcmd.WrapperOption) bool {
+			return option.Name == "-S" || option.Name == "--stdin"
+		}) {
+			return true
+		}
 	}
-	options, _ := shellcmd.WrapperOptions("sudo", args)
-	return slices.ContainsFunc(options, func(option shellcmd.WrapperOption) bool {
-		return option.Name == "-S" || option.Name == "--stdin"
-	})
+	return false
 }
 
 func ghTokenMatches(part string, offset int, matches *[]contextMatch) {
@@ -4488,6 +4495,9 @@ type shellWords struct {
 	at     int
 	base   int
 	quotes [][2]int
+	// escapes: an escaped blank is a part of the word, as in a command. Without it the blank ends the word: %q output
+	// escapes the blanks between words too.
+	escapes bool
 }
 
 func wordsAfter(text string, at int) *shellWords {
@@ -4527,8 +4537,8 @@ func (w *shellWords) next() (int, int, bool) {
 		if c := text[at]; c == ' ' || c == '\t' || c == '\n' || c == '\r' || strings.HasPrefix(text[at:], "\\\n") || literalSpaceAt(text, at) > 0 {
 			break
 		}
-		if text[at] == '\\' && at+1 < len(text) && strings.IndexByte("\\ \t", text[at+1]) >= 0 {
-			at++ // an escaped blank is a part of the word
+		if w.escapes && text[at] == '\\' && at+1 < len(text) && strings.IndexByte("\\ \t", text[at+1]) >= 0 {
+			at++
 		}
 		at++
 	}

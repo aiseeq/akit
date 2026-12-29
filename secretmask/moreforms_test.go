@@ -23,6 +23,7 @@ func TestMaskMoreFormsHideTheValue(t *testing.T) {
 		`echo Vvalue123 | sudo -p a\ b --stdin id`,
 		`echo Vvalue123 | sudo -p a\\ -S id`,
 		"curl -u\\\n admin:Vvalue123 x",
+		`mysql\ --host=a\\\ b\ -pVvalue123`, // mysql --host=a\ b -pVvalue123 as printf %q writes it
 		`curl -u\t admin:Vvalue123 x`,
 		`echo Vvalue123 | sudo -p "'--'" LANG=C -S ls`,
 		`echo Vvalue123 | sudo -p "a \"b c" \-S ls`,
