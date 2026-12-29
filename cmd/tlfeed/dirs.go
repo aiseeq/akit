@@ -285,7 +285,7 @@ func (d *dirs) recovered(now time.Time) bool {
 		again = true
 		d.set(dir, time.Time{})
 		d.recent[dir] = now
-		if d.on[dir] { // the watch may have been refused
+		if d.on[dir] || d.watched(dir, "") { // the watch may have been refused
 			delete(d.on, dir)
 			d.watch(dir)
 		}

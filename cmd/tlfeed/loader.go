@@ -572,7 +572,9 @@ func (l *loader) visitPath(path string) error {
 // fileErr logs and records a transcript that cannot be read; one that is gone is not an error: transcripts come and go.
 func (l *loader) fileErr(path string, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
-		l.logf("%s: %v", path, err)
+		if l.unread[path] == "" { // it is visited every pass until it reads
+			l.logf("%s: %v", path, err)
+		}
 		l.readErr = err
 	}
 }

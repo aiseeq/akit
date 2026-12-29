@@ -249,6 +249,9 @@ func (l *loader) pass(full bool) error {
 			want[p] = true
 		}
 	}
+	for path := range l.unread {
+		want[path] = true
+	}
 	l.sweepSlice(want, now)
 	complete := l.listPass(full, lost, want)
 	if err := l.visitAll(slices.Sorted(maps.Keys(want))); err != nil {
@@ -315,15 +318,15 @@ func (l *loader) completePass(start time.Time) {
 // unreadPaths is the folders and the files that do not read; a folder stands for all below it.
 func (l *loader) unreadPaths() map[string]string {
 	out := maps.Clone(l.dirs.unread)
-	for path, why := range l.unread {
-		below := false
+	maps.Copy(out, l.unread)
+	maps.DeleteFunc(out, func(path, _ string) bool {
 		for dir := range l.dirs.unread {
-			below = below || strings.HasPrefix(path, dir+string(filepath.Separator))
+			if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+				return true
+			}
 		}
-		if !below {
-			out[path] = why
-		}
-	}
+		return false
+	})
 	return out
 }
 

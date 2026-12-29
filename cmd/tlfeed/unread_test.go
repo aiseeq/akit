@@ -316,7 +316,7 @@ func TestUnreadableSubagentMetadataHoldsBackItsTranscriptOnly(t *testing.T) {
 	if err := os.Chmod(meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.pass(true); err != nil {
+	if err := l.pass(false); err != nil {
 		t.Fatal(err)
 	}
 	if f := l.files[sub]; f == nil || f.src.Description != "task" || len(l.unread) != 0 {
@@ -443,5 +443,42 @@ func TestFolderClosedLaterStandsForItsTranscripts(t *testing.T) {
 	}
 	if got := l.unreadPaths(); len(l.unread) != 2 || len(got) != 1 || got[folder] == "" {
 		t.Fatalf("unread %v of %v; want only %s", got, l.unread, folder)
+	}
+	l.dirs.unread[filepath.Join(folder, "session")] = "closed before the folder above it"
+	if got := l.unreadPaths(); len(got) != 1 {
+		t.Fatalf("unread %v; want only %s", got, folder)
+	}
+}
+
+func TestOldCodexFolderIsWatchedWhenItReadsAgain(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	h := newHarness(t)
+	day := filepath.Join(h.home, ".codex", "sessions", "2026", "01", "02")
+	path := filepath.Join(day, "rollout-2026-01-02T03-04-05-0000aaaa-bbbb-7ccc-8ddd-eeeeffff0000.jsonl")
+	write(t, path, []byte(messageLine("codex", "x")))
+	old := time.Now().AddDate(0, -6, 0)
+	for _, p := range []string{path, day, filepath.Dir(day), filepath.Dir(filepath.Dir(day))} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(day, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(day, 0o700) })
+	l, _ := h.started(nil)
+	if got := l.unreadPaths(); len(got) != 1 || got[day] == "" {
+		t.Fatalf("unread %v; want %s", got, day)
+	}
+	if err := os.Chmod(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pass(false); err != nil {
+		t.Fatal(err)
+	}
+	if l.files[path] == nil || !l.dirs.on[day] {
+		t.Fatalf("loaded %v, watched %v", l.files[path] != nil, l.dirs.on[day])
 	}
 }
