@@ -50,6 +50,10 @@ const (
 // uncheckedTries is how many failed checks of one statement let a start through without another call.
 const uncheckedTries = 2
 
+// interruptedCheck is the reason of a check whose answer nobody stayed for. The check has not failed: its command may go
+// on, and the same request, which tk start makes too, gets the answer.
+const interruptedCheck = "прервано"
+
 // previousDraftAge is how long a returned draft counts as the previous version of the next one of the same name: a later
 // one may be another task.
 const previousDraftAge = 24 * time.Hour
@@ -413,7 +417,7 @@ func (j *draftJudge) ask(ctx context.Context, d draft, previous *previousDraft) 
 			answer = draftAnswer{failure: "непонятный ответ проверяющего: " + oneLine(err.Error())}
 		}
 	case ctx.Err() != nil:
-		answer = draftAnswer{failure: "прервано", interrupted: true}
+		answer = draftAnswer{failure: interruptedCheck, interrupted: true}
 	case errors.Is(limited.Err(), context.DeadlineExceeded):
 		answer.failure = fmt.Sprintf("нет ответа за %s", j.timeout)
 	default:
@@ -492,7 +496,7 @@ func lastMark(body string, d draft) (last draftMark, failures int) {
 			continue
 		}
 		last = mark
-		if mark.kind == markUnchecked {
+		if mark.kind == markUnchecked && !strings.HasSuffix(mark.record, "]: "+interruptedCheck) {
 			failures++
 		}
 	}
@@ -880,7 +884,10 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 	}
 	printRemarks(answer, errout)
 	o.draftNote = answer.note(d)
-	_, code := createFromDraft(d, o, errout, create)
+	slug, code := createFromDraft(d, o, errout, create)
+	if answer.interrupted && slug != "" {
+		fmt.Fprintf(errout, "tk: %s создан, ожидание проверки прервано: итог отдаст tk start %[1]s\n", slug)
+	}
 	return code
 }
 
@@ -1175,8 +1182,8 @@ func (j *draftJudge) pass(t task, d draft, o options, errout io.Writer) int {
 		return printReturned(t.slug, o, note, errout)
 	}
 	printRemarks(answer, errout)
-	if o.cmd == "transfer" && answer.interrupted {
-		fmt.Fprintf(errout, "tk: перенос %s прерван, тикет на месте\n", t.slug)
+	if answer.interrupted {
+		fmt.Fprintf(errout, "tk: ожидание прервано, %s на месте: повтори tk %s %[1]s, итог проверки придёт тогда\n", t.slug, o.cmd)
 		return exitNone
 	}
 	return 0

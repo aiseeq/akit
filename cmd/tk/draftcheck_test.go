@@ -1300,6 +1300,39 @@ func TestHangupLeavesTheTicket(t *testing.T) {
 	w.wantIn(w.err, filepath.Join("tk", "drafts"))
 }
 
+func TestInterruptedWaitIsNotAFailedCheck(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("the hangup signal is ignored here")
+	}
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGHUP)
+	defer signal.Stop(guard)
+	w := newDraftWorld(t)
+	request := func() string {
+		data, err := os.ReadFile(filepath.Join(w.home, "last"))
+		w.must(err)
+		return string(data)
+	}
+	w.hook(fmt.Sprintf("kill -HUP %d\nsleep 3\n", os.Getpid()))
+	w.create(0, "task")
+	first := request()
+	w.wantIn(w.err, "tk start task")
+	for range uncheckedTries {
+		w.run(exitNone, "start", "task")
+		w.wantIn(w.err, "повтори tk start task")
+		w.wantIn(w.ticket("task"), "Статус: открыт")
+		if again := request(); again != first {
+			t.Fatalf("the request has changed:\n%s\n%s", first, again)
+		}
+	}
+	w.hook("")
+	w.answer(fixAnswer)
+	w.run(exitDraft, "start", "task")
+	if again := request(); again != first {
+		t.Fatalf("the request has changed:\n%s\n%s", first, again)
+	}
+}
+
 func TestWordsOfTheCheckDoNotBreakThePlan(t *testing.T) {
 	w := newDraftWorld(t)
 	w.answer(`{"verdict":"publish","summary":"old: план — A: добавлен обязательный пункт tests: true"}`)
