@@ -1325,9 +1325,14 @@ func TestInterruptedWaitIsNotAFailedCheck(t *testing.T) {
 			t.Fatalf("the request has changed:\n%s\n%s", first, again)
 		}
 	}
+	w.create(exitNone, "task") // the same tk new again waits for the same answer
 	w.hook("")
-	w.answer(fixAnswer)
-	w.run(exitDraft, "start", "task")
+	w.create(exitNone, "task", "--title", "another statement")
+	w.wantIn(w.err, "already exists")
+	w.answer(publishAnswer)
+	w.create(0, "task")
+	w.wantIn(w.out, "-task.md")
+	w.wantIn(w.ticket("task"), markPublish, "Статус: открыт")
 	if again := request(); again != first {
 		t.Fatalf("the request has changed:\n%s\n%s", first, again)
 	}

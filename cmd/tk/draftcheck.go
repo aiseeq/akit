@@ -474,6 +474,10 @@ func (m draftMark) passed() bool {
 	return m.kind == markPublish || m.kind == markQuestion || m.kind == markDespite
 }
 
+func (m draftMark) interrupted() bool {
+	return m.kind == markUnchecked && strings.HasSuffix(m.record, "]: "+interruptedCheck)
+}
+
 // remarks are the lines of the record that begin with prefix; "" takes all but the first line.
 func (m draftMark) remarks(prefix string) []string {
 	var lines []string
@@ -496,7 +500,7 @@ func lastMark(body string, d draft) (last draftMark, failures int) {
 			continue
 		}
 		last = mark
-		if mark.kind == markUnchecked && !strings.HasSuffix(mark.record, "]: "+interruptedCheck) {
+		if mark.kind == markUnchecked && !mark.interrupted() {
 			failures++
 		}
 	}
@@ -869,6 +873,9 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 	if answered, code := signalOpen(dir, &o, out, errout); answered {
 		return code
 	}
+	if code, repeated := judge.repeatNew(dir, main, d, o, out, errout); repeated {
+		return code
+	}
 	if code := refuseTakenNameLocked(dir, o, errout); code != 0 {
 		fmt.Fprintf(errout, "tk: черновик остался в %s\n", d.file)
 		return code
@@ -889,6 +896,35 @@ func createWithDraftCheck(dir, main string, o options, out, errout io.Writer, cr
 		fmt.Fprintf(errout, "tk: %s создан, ожидание проверки прервано: итог отдаст tk start %[1]s\n", slug)
 	}
 	return code
+}
+
+// repeatNew gives a repeated tk new the verdict its first run did not stay for: that run has left the ticket.
+func (j *draftJudge) repeatNew(dir, main string, d draft, o options, out, errout io.Writer) (code int, repeated bool) {
+	if o.signal != "" {
+		return 0, false
+	}
+	release, err := lockForCommand(dir, o.cmd)
+	if err != nil {
+		return fail(errout, err), true
+	}
+	t, err := find(dir, o.id)
+	release()
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, false
+	}
+	if err != nil {
+		return reportFindError(err, o, errout), true
+	}
+	last, _ := lastMark(t.body, d)
+	if t.slug != d.slug || t.status != "открыт" || draftHash(t.body) != d.hash || !last.interrupted() {
+		return 0, false
+	}
+	o.cmd = "start" // what the messages tell to repeat after an edit of the ticket
+	if code := j.pass(t, newDraft(dir, main, t.slug, t.body), o, errout); code != 0 {
+		return code, true
+	}
+	fmt.Fprintln(out, t.path)
+	return 0, true
 }
 
 // returnDraft leaves the draft and the remarks to its author.
