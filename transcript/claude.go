@@ -568,7 +568,35 @@ var (
 	fromAddr = newLazyRegexp(`\sfrom="([^"]*)"`)
 )
 
-// PeerMessage takes a message of another session out of its envelope. Reminders of the harness are cut from the text;
+// Notes Claude Code adds to a message of another session: one after the envelope of a message that begins a turn, one
+// at the end of the text when the sender has read Artifacts of other people.
+const (
+	peerEnd  = "</cross-session-message>"
+	peerNote = "This came from another Claude session"
+)
+
+var artifactNote = newLazyRegexp(`(?:^|\n)<artifact-content-authored-by-others/>\s*\n` +
+	`The session that sent this message has handled Artifact content[^\n]*$`)
+
+// peerBody is the text of an envelope without its closing tag and the notes of Claude Code. A tag or a note quoted in
+// the text stays: the tag of the envelope is the last one, with no line but the note after it.
+func peerBody(text string) string {
+	if i := strings.LastIndex(text, peerEnd); i >= 0 && onlyPeerNotes(text[i+len(peerEnd):]) {
+		text = text[:i]
+	}
+	return strings.TrimSpace(artifactNote.ReplaceAllString(strings.TrimSpace(text), ""))
+}
+
+func onlyPeerNotes(text string) bool {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, peerNote) {
+			return false
+		}
+	}
+	return true
+}
+
+// PeerMessage takes a message of another session out of its envelope. Reminders and notes of the harness are cut from the text;
 // name and from are empty when the tag does not give them, and ok is false when there is no envelope.
 func PeerMessage(text string) (name, from, body string, ok bool) {
 	text = strings.TrimSpace(reminder.ReplaceAllString(text, ""))
@@ -583,7 +611,7 @@ func PeerMessage(text string) (name, from, body string, ok bool) {
 	if a := fromAddr.FindStringSubmatch(tag); a != nil {
 		from = a[1]
 	}
-	return name, from, strings.TrimSpace(strings.TrimSuffix(text[m[1]:], "</cross-session-message>")), true
+	return name, from, peerBody(text[m[1]:]), true
 }
 
 // reminder — напоминание обвязки Claude Code внутри реплики: его никто не набирал.
