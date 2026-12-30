@@ -440,7 +440,8 @@ waiting tickets whose deadline has passed, plus older waits without a readable d
 `28.10 09:00`, a date, RFC3339; `UTC` after it means UTC), any text after it is a note. A clock time without a date
 gets today's date when written. A new `tk wait` needs a readable date or time at the start. A wait for its own queue or after its own ticket prints a finding and is recorded; `tk set ID --blocks X` can express a dependency. An older undated condition stays visible in `tk ls --due` with `требует даты`; `tk next` gives a wait whose date has come, or whose every blocker and every named ticket it finds has a closing journal entry later than the wait entry; it names what fired (`сработало: закрыт X`, the list `triggered_by` with `--json`) and, unless the wait is a date alone, says that the rest of the condition is not checked. Empty acceptance sections are marked `no-check`.
 When `.glint.yaml` exists at the task base, `tk done` checks all glint severities; findings block
-completion unless `--glint-debt SLUG` links them to an open ticket. With a root `.glint-baseline`,
+completion unless `--glint-debt SLUG` links them to an open ticket. That covers medium and low ones: a high or
+critical finding needs an open ticket of its own, which names it by the line the refusal prints. With a root `.glint-baseline`,
 that option reports new findings and records their count while allowing completion; create the list
 with `glint check . -s low --write-baseline .glint-baseline`.
 `tk ls --root DIR` lists tasks for DIR and its first-level repositories, skipping linked worktrees;

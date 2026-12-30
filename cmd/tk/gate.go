@@ -46,6 +46,7 @@ var gateStopGrace = 10 * time.Second
 type doneChecks struct {
 	glintFindings int
 	glintNew      int
+	glintOwn      []string // the tickets of the high and critical findings
 	gate          string
 	notes         string // the notes the journal got while the checks ran
 }

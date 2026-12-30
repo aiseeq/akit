@@ -101,7 +101,8 @@ Flags:
   --note TEXT    review: add a review note to the journal; signal: what an open ticket gets (required, may have several lines)
   --check TEXT   done: describe independent verification (a missing check is reported)
   --doer NAME    done: specify the executor of an older ticket
-  --glint-debt S done: link findings to an open ticket; .glint-baseline reports new findings
+  --glint-debt S done: link medium and low findings to an open ticket; .glint-baseline reports new findings.
+                 A high or critical one needs an open ticket of its own: the refusal prints the line for its text
                  done runs the plan, then graft gate when the project has .graft.yaml,
                  then glint -s low, in the worktree tk is called from (another project's ticket: in that
                  project). A red gate keeps the ticket open: stderr names
@@ -4161,6 +4162,8 @@ type glintFinding struct {
 	Severity string `json:"severity"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
 }
 
 func checkGlint(root string, flags ...string) (glintReport, error) {
@@ -4214,12 +4217,11 @@ func openDebtTicket(dir, slug string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	switch t.status {
-	case "открыт", "в работе", "ждёт", "на проверке":
-		return true, nil
-	default:
-		return false, nil
-	}
+	return openStatus(t.status), nil
+}
+
+func openStatus(status string) bool {
+	return slices.Contains([]string{"открыт", "в работе", "ждёт", "на проверке"}, status)
 }
 
 func prepareDone(t *task, o options, errout io.Writer) int {
@@ -4258,30 +4260,45 @@ func prepareDone(t *task, o options, errout io.Writer) int {
 	return 0
 }
 
-// glintStep — шаг glint в done: находки любого уровня закрытие держат, пока их не связали с тикетом долга.
+// glintStep — шаг glint в done: находки закрытие держат, пока их не связали с тикетами: high и critical — каждую со своим
+// (splitGlintFindings), остальные — с тикетом долга.
 // Идёт и тогда, когда graft gate засчитан: влитие пропускает находки low и medium.
 // С тикетом долга новые против .glint-baseline находки только называются: закрытие они не держат.
-func glintStep(o options, errout io.Writer) (findings, added, code int) {
+func glintStep(t *task, o options, errout io.Writer) (checks doneChecks, code int) {
 	if o.baseRoot == "" {
-		return 0, 0, 0
+		return checks, 0
 	}
 	report, err := checkGlint(o.baseRoot)
 	if err != nil {
-		return 0, 0, fail(errout, err)
+		return checks, fail(errout, err)
 	}
 	if report.Summary == nil {
-		return 0, 0, 0
+		return checks, 0
 	}
-	findings = *report.Summary.Total
+	var tickets []task
+	if slices.ContainsFunc(*report.Issues, glintFinding.serious) {
+		if tickets, err = load(filepath.Dir(t.path)); err != nil {
+			return checks, fail(errout, err)
+		}
+	}
+	bare, own, lesser := splitGlintFindings(*report.Issues, tickets, t.slug)
+	if len(bare) > 0 {
+		refuseBareFindings(errout, bare)
+		code = exitNone
+	}
+	checks.glintFindings, checks.glintOwn = *report.Summary.Total, own
 	if o.glintDebt != "" {
-		return findings, reportGlintGrowth(errout, o.baseRoot), 0
+		if code == 0 {
+			checks.glintNew = reportGlintGrowth(errout, o.baseRoot)
+		}
+		return checks, code
 	}
-	if findings > 0 {
-		fmt.Fprintf(errout, "tk: glint: %d findings; fix them or pass --glint-debt SLUG (an open ticket for all of them)\n", findings)
-		listGlintFindings(errout, findings, *report.Issues)
-		return 0, 0, exitNone
+	if left := checks.glintFindings - len(own) - len(bare); left > 0 {
+		fmt.Fprintf(errout, "tk: glint: %d findings; fix them or pass --glint-debt SLUG (an open ticket for all of them)\n", left)
+		listGlintFindings(errout, left, lesser)
+		code = exitNone
 	}
-	return 0, 0, 0
+	return checks, code
 }
 
 // reportGlintGrowth names the findings .glint-baseline does not list and returns their number. It only reports: a list
@@ -4335,10 +4352,10 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 	if code != 0 {
 		return checks, nil, code
 	}
-	checks.gate = gate
-	if checks.glintFindings, checks.glintNew, code = glintStep(o, errout); code != 0 {
+	if checks, code = glintStep(t, o, errout); code != 0 {
 		return checks, nil, code
 	}
+	checks.gate = gate
 	release, err := lockTasks(filepath.Dir(t.path))
 	if err != nil {
 		return checks, nil, fail(errout, err)
@@ -4759,8 +4776,14 @@ func transitionJournal(o options, next string, checks doneChecks) string {
 		if checks.gate != "" {
 			line += "; " + checks.gate
 		}
-		if checks.glintFindings+checks.glintNew > 0 && o.glintDebt != "" {
-			line += fmt.Sprintf("; glint: %d findings, debt %s", checks.glintFindings, o.glintDebt)
+		if checks.glintFindings+checks.glintNew > 0 {
+			line += fmt.Sprintf("; glint: %d findings", checks.glintFindings)
+			if o.glintDebt != "" {
+				line += ", debt " + o.glintDebt
+			}
+			if len(checks.glintOwn) > 0 {
+				line += ", own tickets " + strings.Join(checks.glintOwn, " ")
+			}
 			if checks.glintNew > 0 {
 				line += fmt.Sprintf(", %d new", checks.glintNew)
 			}
