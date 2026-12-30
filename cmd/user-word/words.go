@@ -3667,6 +3667,8 @@ func transcriptChronological(f io.ReaderAt, size int64) (bool, []transcriptSampl
 	return true, checked, nil
 }
 
+// transcriptTimestampAt gives the stamp and the place of the record offset lies in or, when its first 4 KiB hold no
+// stamp, of the first later record whose do: records with pictures stamp after them and may stand many in a row.
 func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64, error) {
 	pos := offset
 	if pos > 0 {
@@ -3684,43 +3686,16 @@ func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64,
 			pos = start
 		}
 	}
-	if pos >= size {
-		return time.Time{}, pos, nil
-	}
-	var prefix [4096]byte
-	n, err := f.ReadAt(prefix[:], pos)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return time.Time{}, 0, err
-	}
-	stamp, err := transcriptTimestampPrefix(prefix[:n])
-	if err != nil {
-		return time.Time{}, 0, err
-	}
-	if stamp.IsZero() {
-		for {
-			if end := bytes.IndexByte(prefix[:n], '\n'); end >= 0 {
-				pos += int64(end + 1)
-				break
-			}
-			pos += int64(n)
-			if pos >= size || n == 0 { // n == 0: the file is cut since its size was taken
-				return time.Time{}, pos, nil
-			}
-			n, err = f.ReadAt(prefix[:], pos)
-			if err != nil && !errors.Is(err, io.EOF) {
-				return time.Time{}, 0, err
-			}
+	for pos < size {
+		stamp, err := transcriptRecordStamp(f, pos)
+		if err != nil || !stamp.IsZero() {
+			return stamp, pos, err // the rest of the record is not read: it may be megabytes
 		}
-		n, err = f.ReadAt(prefix[:], pos)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return time.Time{}, 0, err
-		}
-		stamp, err = transcriptTimestampPrefix(prefix[:n])
-		if err != nil {
+		if pos, err = transcriptRecordEnd(f, pos, size); err != nil {
 			return time.Time{}, 0, err
 		}
 	}
-	return stamp, pos, nil
+	return time.Time{}, pos, nil
 }
 
 func transcriptTimestamp(raw []byte) (time.Time, error) {
@@ -3811,31 +3786,43 @@ func transcriptRecordFrom(f io.ReaderAt, pos, size int64) (time.Time, int64, err
 	if pos >= size {
 		return time.Time{}, size, nil
 	}
-	var chunk [4 << 10]byte
-	n, err := f.ReadAt(chunk[:], pos)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return time.Time{}, 0, err
-	}
-	line := chunk[:n]
-	if i := bytes.IndexByte(line, '\n'); i >= 0 {
-		line = line[:i]
-	}
-	// the stamp of this record only: a short record without one is followed by the next in the same chunk
-	stamp, err := transcriptTimestampPrefix(line)
+	stamp, err := transcriptRecordStamp(f, pos)
 	if err != nil {
 		return time.Time{}, 0, err
 	}
-	end := pos
-	for n > 0 {
-		if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
-			return stamp, end + int64(i+1), nil
-		}
-		end += int64(n)
-		if n, err = f.ReadAt(chunk[:], end); err != nil && !errors.Is(err, io.EOF) {
-			return time.Time{}, 0, err
-		}
+	end, err := transcriptRecordEnd(f, pos, size)
+	return stamp, end, err
+}
+
+// transcriptRecordStamp gives the stamp in the first 4 KiB of the record that starts at pos: of this record only, a
+// short one without a stamp is followed by the next in the same chunk.
+func transcriptRecordStamp(f io.ReaderAt, pos int64) (time.Time, error) {
+	var chunk [4 << 10]byte
+	n, err := f.ReadAt(chunk[:], pos)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return time.Time{}, err
 	}
-	return stamp, size, nil
+	line, _, _ := bytes.Cut(chunk[:n], []byte{'\n'})
+	return transcriptTimestampPrefix(line)
+}
+
+// transcriptRecordEnd gives the offset after the record that starts at pos, size for the last one.
+func transcriptRecordEnd(f io.ReaderAt, pos, size int64) (int64, error) {
+	var chunk [4 << 10]byte
+	for pos < size {
+		n, err := f.ReadAt(chunk[:], pos)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if n == 0 { // the file is cut since its size was taken
+			break
+		}
+		if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
+			return pos + int64(i+1), nil
+		}
+		pos += int64(n)
+	}
+	return size, nil
 }
 
 func transcriptRecordAt(f io.ReaderAt, offset, size int64) (int64, time.Time, int64, error) {

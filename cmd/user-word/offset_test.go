@@ -108,3 +108,42 @@ func TestTranscriptRecordFromStampsOnlyItsRecord(t *testing.T) {
 		t.Fatalf("second record: %v %d %v", stamp, end, err)
 	}
 }
+
+// Records with pictures stamp after their content, and several may stand in a row, service records without any stamp
+// among them. A probe that lands in such a run takes the stamp of the first record after it: a transcript held to be
+// out of order is read whole.
+func TestTranscriptChronologicalSkipsUnstampedRun(t *testing.T) {
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	stamp := func(i int) string { return base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano) }
+	stamped := func(i int) string { return human(stamp(i), fmt.Sprintf("word %d", i)) + "\n" }
+	build := func(after int) string {
+		var b strings.Builder
+		for i := range 100 {
+			b.WriteString(stamped(i))
+		}
+		for i := range 30 {
+			fmt.Fprintf(&b, `{"type":"user","message":{"role":"user","content":%q},"timestamp":%q}`+"\n", strings.Repeat("y", 6000), stamp(100+i))
+			b.WriteString(`{"type":"summary","summary":"no stamp"}` + "\n")
+		}
+		for i := range 2000 {
+			b.WriteString(stamped(after + i))
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name  string
+		after int
+		want  bool
+	}{{"in order", 130, true}, {"out of order after the run", -5000, false}} {
+		data := build(tc.after)
+		ordered, samples, err := transcriptChronological(strings.NewReader(data), int64(len(data)))
+		if err != nil || ordered != tc.want {
+			t.Errorf("%s: ordered %v, %v; want %v", tc.name, ordered, err, tc.want)
+		}
+		for _, s := range samples {
+			if got, _, err := transcriptRecordFrom(strings.NewReader(data), s.offset, int64(len(data))); err != nil || !got.Equal(s.stamp) {
+				t.Errorf("%s: the record at %d is stamped %s, the sample says %s (%v)", tc.name, s.offset, got, s.stamp, err)
+			}
+		}
+	}
+}
