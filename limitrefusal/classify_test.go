@@ -21,6 +21,7 @@ func TestClassifyAcceptance(t *testing.T) {
 		{"disk quota of strerror", "cp: Disk quota exceeded", Classification{}},
 		{"disk and account quota", "disk quota exceeded; quota exceeded", Classification{AccountCredits: true}},
 		{"disk quota and usage limit", "usage limit; disk quota exceeded", Classification{AccountCredits: true}},
+		{"disk and quota on two lines", "no space on disk\nquota exceeded", Classification{AccountCredits: true}},
 		{"quota error name", "insufficient_quota", Classification{AccountCredits: true}},
 		{"current quota", "You exceeded your current quota", Classification{AccountCredits: true}},
 		{"bare quota", "quota exceeded", Classification{AccountCredits: true}},

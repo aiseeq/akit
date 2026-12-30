@@ -11,7 +11,7 @@ var (
 		`too many requests|freeusagelimit|free usage exceeded`)
 	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|session limit|quota`)
 	// A full disk is not a refusal of the provider.
-	diskQuotaPattern      = regexp.MustCompile(`(?i)disk\s+quota`)
+	diskQuotaPattern      = regexp.MustCompile(`(?i)disk quota\b`)
 	gatewayBalancePattern = regexp.MustCompile(`(?i)\b402\b|insufficient_funds`)
 )
 
