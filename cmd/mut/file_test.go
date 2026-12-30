@@ -34,6 +34,7 @@ func (f *fixture) touch(t *testing.T, name string) {
 // Other work in the tree, a commit first of all, must never meet a mutant: not while mut waits in the queue, not while
 // the tests run, not after a SIGKILL.
 func TestTheTreeNeverHoldsTheMutant(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, "cp calc.go seen; "+waitFor("running", "finish")+"; "+sumsRight)
 	f.plainGraft(t, waitFor("queued", "admitted"))
@@ -54,6 +55,7 @@ func TestTheTreeNeverHoldsTheMutant(t *testing.T) {
 
 // A mutant shows in whatever way the tests read its file.
 func TestFileReadWhileTheTestsRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, `package calc
 import ("os";"os/exec";"strings";"testing")
 func has(t *testing.T, text, want string) { t.Helper(); if !strings.Contains(text, want) { t.Fatalf("no %q in %q", want, text) } }
@@ -84,6 +86,7 @@ func TestScript(t *testing.T) { b, _ := exec.Command("./hello.sh").CombinedOutpu
 
 // Tests that write into the file write into the copy. Tests that replace it cannot, with the mutant or without it.
 func TestTestsThatChangeTheFile(t *testing.T) {
+	t.Parallel()
 	for check, want := range map[string]string{
 		"echo '// more' >> calc.go; true":                  "survived: ",
 		"cp calc.go new && mv new calc.go && " + sumsRight: "error: fails without the mutant: ",
@@ -107,6 +110,7 @@ func TestTestsThatChangeTheFile(t *testing.T) {
 
 // Git and editors replace a file, and the tests then read theirs.
 func TestFileReplacedDuringTheRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, waitFor("started", "finish"))
 	cmd, out := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
@@ -130,6 +134,7 @@ func TestFileReplacedDuringTheRun(t *testing.T) {
 
 // Nothing is written to the file, so mut needs no right to.
 func TestReadOnlyFile(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
 	if err := os.Chmod(f.path, 0444); err != nil {
@@ -143,6 +148,7 @@ func TestReadOnlyFile(t *testing.T) {
 
 // Two muts in one tree run at once, and each sees its own mutant only.
 func TestTwoMutsInOneTree(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, "if grep -q 'a - b' calc.go; then "+waitFor("started", "finish")+"; fi; "+sumsRight)
 	cmd, first := f.start(t, "a + b", "a - b", "calc.go", "--", "./...")
@@ -186,6 +192,7 @@ func TestSignalThatReachesGraftFirst(t *testing.T) {
 
 // These runs say nothing of the mutant: the memory went to other work, someone stopped the tests.
 func TestRunStoppedFromOutsideIsNotKilled(t *testing.T) {
+	t.Parallel()
 	failed := `printf '{"Action":"run","Package":"fixture","Test":"TestAdd"}\n{"Action":"fail","Package":"fixture","Test":"TestAdd"}\n{"Action":"fail","Package":"fixture"}\n'; `
 	for script, want := range map[string]string{
 		failed + "echo 'graft: the kernel killed 1 process(es) of heavy scope x during this step below its own ceiling 1G: at a memory limit above it or for lack of machine memory' >&2; exit 1": "error: the machine ran out of memory: the kernel killed 1 process",
@@ -203,6 +210,7 @@ func TestRunStoppedFromOutsideIsNotKilled(t *testing.T) {
 
 // A test with a red subtest may have another one that the mutant fails.
 func TestRedSubtestBesideTheOneThatTells(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){\nt.Run(\"red\", func(t *testing.T){t.Fatal()})\nt.Run(\"sum\", func(t *testing.T){if Add(2,3)!=5{t.Fatal()}})\n}\n")
 	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); code != 0 || !strings.HasPrefix(out, "killed: FAIL TestAdd (") {
 		t.Errorf("got %d %q", code, out)
@@ -215,6 +223,7 @@ func TestRedSubtestBesideTheOneThatTells(t *testing.T) {
 
 // Without the mutant a panic ends the package before TestRed: that it is red anyway is not known, so nothing is killed.
 func TestRedTestHiddenByAPanic(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){if Add(2,3)==5{panic(\"red\")}}\nfunc TestRed(t *testing.T){t.Fatal()}\n")
 	if out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./..."); code != 2 || !strings.HasPrefix(out, "error: fails without the mutant: ") {
 		t.Errorf("got %d %q", code, out)
@@ -223,6 +232,7 @@ func TestRedTestHiddenByAPanic(t *testing.T) {
 }
 
 func TestEmptyOldIsAnError(t *testing.T) {
+	t.Parallel()
 	if _, err := loadEdits(opts{positional: []string{"", "x", "calc.go"}}, nil); err == nil || err.Error() != "OLD is empty" {
 		t.Errorf("got %v", err)
 	}
@@ -230,6 +240,7 @@ func TestEmptyOldIsAnError(t *testing.T) {
 
 // graft must not wait for mut to read a line that is too long for it.
 func TestTooLongLineIsAnError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.graftScript(t, "head -c 17000000 /dev/zero | tr '\\0' x\necho\nhead -c 1000000 /dev/zero | tr '\\0' x\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -247,6 +258,7 @@ func TestTooLongLineIsAnError(t *testing.T) {
 
 // The first line of a package that ended without a failed test may be go test's own.
 func TestReasonOfAPackageWithoutAFailedTest(t *testing.T) {
+	t.Parallel()
 	for output, want := range map[string]string{
 		"exit status 3\n":   "killed: FAIL x: exit status 3",
 		"FAIL\tx\t0.020s\n": "killed: FAIL x: test process failed, last started TestA",

@@ -9,6 +9,7 @@ import (
 )
 
 func TestMachineHelp(t *testing.T) {
+	t.Parallel()
 	description := strings.Split(usage, "Exit:")[0]
 	if !strings.Contains(description, "graft exec --heavy") {
 		t.Fatal("general help description does not mention graft exec --heavy")

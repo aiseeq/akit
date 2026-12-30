@@ -29,6 +29,7 @@ const mutAsMain = "MUT_TEST_AS_MAIN"
 const mutantTakes = "MUT_TEST_MUTANT_TAKES"
 
 func TestLoadForeignSpec(t *testing.T) {
+	t.Parallel()
 	o := opts{testArgs: []string{"go", "test"}}
 	edits, err := loadEdits(o, strings.NewReader("FILE x.go\nOLD\nold\nNEW\nnew\n"))
 	if err != nil {
@@ -90,6 +91,7 @@ func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 
 // What graft says of its waits comes out while it runs: the script goes on once the test has seen it.
 func TestGraftWaitsAreToldAtOnce(t *testing.T) {
+	t.Parallel()
 	release := filepath.Join(t.TempDir(), "release")
 	group := strings.Repeat("SGVsbG8+", 9000)
 	lines := []string{
@@ -133,6 +135,7 @@ func TestGraftWaitsAreToldAtOnce(t *testing.T) {
 
 // mut itself tells the waits of both its graft runs, that of the group and that of the tests in it.
 func TestMutTellsTheWaitsOfGraft(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
 	release := filepath.Join(f.dir, "release")
@@ -291,6 +294,7 @@ func (f *fixture) unchanged(t *testing.T) {
 const goodTest = "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){if Add(2,3)!=5{t.Fatalf(\"got %d\",Add(2,3))}}\n"
 
 func TestGraftAdmitted(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("environment admission check runs in graft test-heavy")
 	}
@@ -334,6 +338,7 @@ func TestGraftAdmitted(t *testing.T) {
 }
 
 func TestKilled(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") || strings.Contains(out, "without the mutant") {
@@ -342,6 +347,7 @@ func TestKilled(t *testing.T) {
 	f.unchanged(t)
 }
 func TestSurvivedNoop(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "a + b", "b + a", "calc.go", "--", "./...")
 	if code != 1 || !strings.Contains(out, "survived: ok ") {
@@ -350,6 +356,7 @@ func TestSurvivedNoop(t *testing.T) {
 	f.unchanged(t)
 }
 func TestBuildFailed(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "a + b", "a +", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "build failed") {
@@ -360,6 +367,7 @@ func TestBuildFailed(t *testing.T) {
 
 // The words of a failed build in what a test prints are its output: the mutant is killed, not an error.
 func TestBuildFailedWordsInTestOutput(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport (\"fmt\"; \"testing\")\nfunc TestAdd(t *testing.T){if Add(2,3)!=5{fmt.Println(\"FAIL\\tx [build failed]\"); t.Error(\"FAIL x [setup failed]\")}}\n")
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd") {
@@ -370,6 +378,7 @@ func TestBuildFailedWordsInTestOutput(t *testing.T) {
 
 // go may name a failed build only in words, without the field of the event.
 func TestBuildFailedByWords(t *testing.T) {
+	t.Parallel()
 	for _, words := range []string{"[build failed]", "[setup failed]"} {
 		events := []event{{Action: "output", Package: "x", Output: "FAIL\tx " + words + "\n"}, {Action: "fail", Package: "x"}}
 		if v := classify(events, "", 1); v.Code != 2 || !strings.Contains(v.Text, "build failed") {
@@ -380,6 +389,7 @@ func TestBuildFailedByWords(t *testing.T) {
 
 // A package go could not set up is a failed build.
 func TestSetupFailed(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "package calc\n", "package calc\nimport _ \"nosuch\"\n", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "build failed") {
@@ -388,6 +398,7 @@ func TestSetupFailed(t *testing.T) {
 	f.unchanged(t)
 }
 func TestNoMatch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "missing", "x", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "error:") {
@@ -396,6 +407,7 @@ func TestNoMatch(t *testing.T) {
 	f.unchanged(t)
 }
 func TestNoTestRan(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "-run", "NoSuchTest", "./...")
 	if code != 2 || !strings.Contains(out, "no test ran") {
@@ -407,6 +419,7 @@ func TestNoTestRan(t *testing.T) {
 // go takes -C only as the first flag, so the flags of mut go after it; the mutated file is still named from the
 // folder of the call.
 func TestChdirStaysFirst(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	cmd := exec.Command(mutBinary, "a + b", "a - b", filepath.Join(filepath.Base(f.dir), "calc.go"), "--", "-C", filepath.Base(f.dir), "-run", "TestAdd", ".")
 	cmd.Dir = filepath.Dir(f.dir)
@@ -432,6 +445,7 @@ func TestChdirStaysFirst(t *testing.T) {
 
 // A run go or graft refused says why, not that -run matched nothing.
 func TestRefusedRunShowsReason(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	for _, c := range []struct {
 		args []string
@@ -458,6 +472,7 @@ func TestRefusedRunShowsReason(t *testing.T) {
 // A run whose tests were all skipped tested nothing: the mutant did not survive
 // them, and the answer names the skip reason.
 func TestAllSkipped(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){t.Skip(\"SAMPLE_VAR empty\")}\n")
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "every test skipped") || !strings.Contains(out, "SAMPLE_VAR empty") {
@@ -469,6 +484,7 @@ func TestAllSkipped(t *testing.T) {
 // A parent whose subtests were all skipped passes; whether it checked anything
 // itself is unknown, so a survivor says that only parents passed.
 func TestAllSubtestsSkipped(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){for _, n := range []string{\"one\", \"two\"} {t.Run(n, func(t *testing.T){t.SkipNow()})}}\n")
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 1 || !strings.Contains(out, "(only parent tests passed, 2 skipped: TestAdd/one TestAdd/two)") {
@@ -480,6 +496,7 @@ func TestAllSubtestsSkipped(t *testing.T) {
 // A parent that checks the code itself kills the mutant though its subtests
 // are skipped.
 func TestParentKillsBesideSkippedSubtests(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){if Add(1,2)!=3 {t.Fatal(\"sum\")}; t.Run(\"one\", func(t *testing.T){t.Skip(\"need SAMPLE_VAR\")})}\n")
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 0 || !strings.Contains(out, "killed: FAIL TestAdd (") {
@@ -490,6 +507,7 @@ func TestParentKillsBesideSkippedSubtests(t *testing.T) {
 
 // A skip that prints nothing is named as such.
 func TestSkipWithoutReason(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){t.SkipNow()}\n")
 	out, code := f.run(t, "a + b", "a - b", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "every test skipped (TestAdd: no reason printed)") {
@@ -501,6 +519,7 @@ func TestSkipWithoutReason(t *testing.T) {
 // A survivor beside skipped tests names them: the skipped one may be the test
 // that would have caught the mutant.
 func TestSurvivedBesideSkipped(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	skip := "package calc\nimport \"testing\"\nfunc TestSub(t *testing.T){t.Skip(\"no sample service\")}\n"
 	if err := os.WriteFile(filepath.Join(f.dir, "sub_test.go"), []byte(skip), 0644); err != nil {
@@ -514,6 +533,7 @@ func TestSurvivedBesideSkipped(t *testing.T) {
 }
 
 func TestFailsWithoutMutant(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "package calc\nimport \"testing\"\nfunc TestAdd(t *testing.T){t.Fatal(\"baseline\")}\n")
 	out, code := f.run(t, "a + b", "b + a", "calc.go", "--", "./...")
 	if code != 2 || !strings.Contains(out, "fails without the mutant") {
@@ -522,6 +542,7 @@ func TestFailsWithoutMutant(t *testing.T) {
 	f.unchanged(t)
 }
 func TestFailureNames(t *testing.T) {
+	t.Parallel()
 	got := failureNames([]failure{{PackageName: "a", TestName: "TestOne"}, {PackageName: "a"}, {PackageName: "b"}, {PackageName: "a", TestName: "TestTwo"}})
 	if want := "TestOne (a), b, TestTwo (a)"; got != want {
 		t.Errorf("%q, want %q", got, want)
@@ -529,6 +550,7 @@ func TestFailureNames(t *testing.T) {
 }
 
 func TestKilledBesideRedTest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	red := "package calc\nimport \"testing\"\nfunc TestAARed(t *testing.T) { t.Fatal(\"baseline red\") }\n"
 	if err := os.WriteFile(filepath.Join(f.dir, "a_test.go"), []byte(red), 0644); err != nil {
@@ -552,6 +574,7 @@ func TestKilledBesideRedTest(t *testing.T) {
 
 // mut -h prints the usage and exits 0 as a process of its own.
 func TestHelpExitsZero(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	out, code := f.run(t, "-h")
 	if code != 0 || !strings.Contains(out, "mut [-F SPEC]") {
@@ -581,6 +604,7 @@ func (f *fixture) start(t *testing.T, args ...string) (*exec.Cmd, *bytes.Buffer)
 }
 
 func TestInterrupt(t *testing.T) {
+	t.Parallel()
 	test := `package calc
 import("os";"time";"testing")
 func TestAdd(t *testing.T){os.WriteFile("started",[]byte("yes"),0600);for i:=0;i<300;i++{time.Sleep(100*time.Millisecond)}}
@@ -726,6 +750,7 @@ func waitForMarker(t *testing.T, path string) {
 }
 
 func TestSpecMultiple(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	spec := filepath.Join(f.dir, "spec")
 	body := "calc.go\n<<<<<<< SEARCH\na + b\n=======\na - b\n>>>>>>> REPLACE\n<<<<<<< SEARCH\na + b\n=======\nb + a\n>>>>>>> REPLACE\n"
@@ -743,6 +768,7 @@ func TestSpecMultiple(t *testing.T) {
 // The time limit of go test is off by default; the caller's own, in GOFLAGS or, later and so stronger, in the
 // arguments, stays.
 func TestTimeLimitOfTests(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		goFlags string
 		args    []string
@@ -815,6 +841,7 @@ func TestHang(t *testing.T){if hangs{fmt.Print(strings.Repeat("x", 1014));time.S
 }
 
 func TestMemoryCeiling(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	script := `#!/bin/sh
 case "$(cat calc.go)" in *"a - b"*) echo "graft: heavy scope x hit its memory ceiling 1G (default): the kernel killed 1 process(es) during this step" >&2; exit 1;; esac
@@ -834,6 +861,7 @@ exec "$@"
 
 // Tests on the project database get its DSN only through graft exec --test-db.
 func TestTestDBRunsThroughGraftTestDB(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, `[ -n "${TEST_DB_DSN-}" ] && `+sumsRight)
 	script := `#!/bin/sh
@@ -891,6 +919,7 @@ exec "$@"
 }
 
 func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--env"}, {"--env", "FOO=1"}, {"--env="}, {"--env", "1FOO"}, {"--env", "FOO-BAR"}} {
 		if _, err := parseArgs(append(args, "--", "./...")); err == nil {
 			t.Errorf("%q: no error", args)
@@ -905,6 +934,7 @@ func TestEnvRejectsAssignmentsAndBadNames(t *testing.T) {
 // A group queues once, with --local only for tests that need this machine; the baseline and every mutant stay where
 // the group is.
 func TestGraftArgv(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
 	spec := filepath.Join(f.dir, "spec")
@@ -962,6 +992,7 @@ exec "$@"
 
 // graft refuses such reasons too, but only after a wait in the queue.
 func TestPastLoadNeedsReason(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	started := filepath.Join(f.dir, "graft-started")
 	if err := os.WriteFile(filepath.Join(f.bin, "graft"), []byte("#!/bin/sh\n: > "+started+"\nexit 125\n"), 0755); err != nil {
@@ -984,6 +1015,7 @@ func TestPastLoadNeedsReason(t *testing.T) {
 }
 
 func TestValueFlags(t *testing.T) {
+	t.Parallel()
 	for args, want := range map[string]string{
 		"-F": "-F needs a value", "--env": "--env needs a variable name", "--past-load": "--past-load needs a reason",
 		"-x": "unknown flag -x", "--test-db=1": "unknown flag --test-db=1", "--local=1": "unknown flag --local=1",
@@ -1002,6 +1034,7 @@ func TestValueFlags(t *testing.T) {
 // The help shows only spec rules mut follows: no "sub FILE" form, and blocks do
 // not build on each other.
 func TestUsageHasNoSubOnlyRules(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"sub FILE", "previous blocks", "FILE..."} {
 		if strings.Contains(usage, s) {
 			t.Errorf("mut usage mentions %q", s)

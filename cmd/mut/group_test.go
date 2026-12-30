@@ -59,6 +59,7 @@ func (f *fixture) spec(t *testing.T, body string) string {
 }
 
 func TestGroupQueuesOnce(t *testing.T) {
+	t.Parallel()
 	red := "func TestRed(t *testing.T){t.Fatal(\"red without a mutant too\")}\n"
 	f := newFixture(t, goodTest+red)
 	spec := f.spec(t, fiveMutants)
@@ -81,6 +82,7 @@ func TestGroupQueuesOnce(t *testing.T) {
 
 // An inner mut that refuses before its start says why on stdout.
 func TestGroupThatDidNotStartIsExplained(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.fakeGo(t, sumsRight)
 	f.graftScript(t, "while [ \"$1\" != -- ]; do shift; done\nshift\n"+
@@ -93,6 +95,7 @@ func TestGroupThatDidNotStartIsExplained(t *testing.T) {
 
 // Whatever part of the mutants the time of a group allows, the groups together run each of them once.
 func TestGroupsOutOfTimeRunEachMutantOnce(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	queue, runs := filepath.Join(f.dir, "queue"), filepath.Join(f.dir, "runs")
 	f.fakeGo(t, "grep return calc.go >> '"+runs+"'; "+sumsRight)
@@ -144,6 +147,7 @@ func TestGroupsOutOfTimeRunEachMutantOnce(t *testing.T) {
 
 // The inner mut that ran out of its time leaves the rest to the next admission.
 func TestRestOfAGroupQueuesAgain(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	log := filepath.Join(f.dir, "groups")
 	f.graftScript(t, "while [ \"$1\" != --group ]; do shift; done\necho \"$2\" >> '"+log+"'\n"+
@@ -176,6 +180,7 @@ func TestRestOfAGroupQueuesAgain(t *testing.T) {
 }
 
 func TestJudgeStopsWhenItsTimeIsOver(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	r := runner{stdout: &out}
 	missing := edit.Edit{Files: []string{filepath.Join(t.TempDir(), "none.go")}, Old: "a", New: "b", Want: 1}
@@ -187,6 +192,7 @@ func TestJudgeStopsWhenItsTimeIsOver(t *testing.T) {
 
 // A graft that kills the inner mut leaves the other mutants without a verdict.
 func TestKilledGroupIsAnError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	f.graftScript(t, "echo '"+groupStarted+"'\necho 'calc.go:2 killed: FAIL TestAdd'\necho 'out of memory' >&2\nexit 137\n")
 	out, code := f.run(t, "--local", "-F", f.spec(t, fiveMutants), "--", "./...")
@@ -199,6 +205,7 @@ func TestKilledGroupIsAnError(t *testing.T) {
 // graft repeats a group: here if its tests wrote into the tree on the other machine, there if they used Git. Killed halfway, the second run is
 // an error whatever the first one said of its end.
 func TestRepeatedGroup(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, goodTest)
 	first := "echo '" + groupStarted + "'\necho first\necho '" + groupDone + "{\"Done\":5}'\necho '" + groupStarted + "'\n"
 	f.graftScript(t, first+"echo 'out of memory' >&2\nexit 137\n")
@@ -242,6 +249,7 @@ func TestRepeatedGroup(t *testing.T) {
 
 // The mutants of a call may take more than one command holds.
 func TestLongGroupIsSplit(t *testing.T) {
+	t.Parallel()
 	random := rand.New(rand.NewPCG(1, 2))
 	long := func(n int) string {
 		text := make([]byte, n)
@@ -268,6 +276,7 @@ func TestLongGroupIsSplit(t *testing.T) {
 }
 
 func TestGroupTimeLeavesTheRestAfterOneMutant(t *testing.T) {
+	t.Parallel()
 	if !groupCanContinue(0, groupTime) {
 		t.Fatal("group stopped before starting its first mutant")
 	}
