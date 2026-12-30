@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/pause"
 )
 
@@ -71,9 +72,10 @@ func noFolders(t *testing.T, parent string) {
 func TestRunGivesTheCommandItsServer(t *testing.T) {
 	t.Setenv("FAKE_SERVER", "good")
 	t.Setenv("TL_CLICKHOUSE_URL", "http://127.0.0.1:1")
-	t.Setenv("AKIT_CLICKHOUSE_URL", "http://127.0.0.1:1")
+	t.Setenv(dbtest.ServerEnv, "http://127.0.0.1:1")
+	t.Setenv("TRANSCRIPTDB_LIVE", "1")
 	parent, seen := t.TempDir(), filepath.Join(t.TempDir(), "env")
-	code, err := runFake(t.Context(), t, parent, "sh", "-c", `echo "$AKIT_CLICKHOUSE_URL $TL_CLICKHOUSE_URL $AKIT_CLICKHOUSE_BIN" > "$0"; exit 3`, seen)
+	code, err := runFake(t.Context(), t, parent, "sh", "-c", `echo "$`+dbtest.ServerEnv+` $TL_CLICKHOUSE_URL $AKIT_CLICKHOUSE_BIN $TRANSCRIPTDB_LIVE" > "$0"; exit 3`, seen)
 	if code != 3 || err != nil {
 		t.Fatalf("code %d, %v; want the code of the command", code, err)
 	}
@@ -116,6 +118,19 @@ func TestFindServerNamesWhatIsMissing(t *testing.T) {
 	t.Setenv("AKIT_CLICKHOUSE_BIN", filepath.Join(t.TempDir(), "absent"))
 	if bin, err := findServer(); err == nil || !strings.Contains(err.Error(), "AKIT_CLICKHOUSE_BIN") {
 		t.Errorf("%q, %v", bin, err)
+	}
+}
+
+func TestFindServerTakesANameInPath(t *testing.T) {
+	dir := t.TempDir()
+	want := filepath.Join(dir, "server-of-the-test")
+	if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("AKIT_CLICKHOUSE_BIN", filepath.Base(want))
+	if bin, err := findServer(); err != nil || bin != want {
+		t.Errorf("%q, %v; want %q", bin, err, want)
 	}
 }
 

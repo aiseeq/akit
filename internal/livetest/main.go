@@ -58,10 +58,11 @@ func program(ctx context.Context, threads int, tests string) (int, error) {
 
 func findServer() (string, error) {
 	if bin := os.Getenv("AKIT_CLICKHOUSE_BIN"); bin != "" {
-		if _, err := exec.LookPath(bin); err != nil {
+		found, err := exec.LookPath(bin)
+		if err != nil {
 			return "", fmt.Errorf("no ClickHouse server to test against: AKIT_CLICKHOUSE_BIN: %w", err)
 		}
-		return filepath.Abs(bin)
+		return filepath.Abs(found)
 	}
 	if bin, err := exec.LookPath("clickhouse"); err == nil {
 		return filepath.Abs(bin)

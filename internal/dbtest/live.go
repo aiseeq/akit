@@ -13,15 +13,18 @@ import (
 	"time"
 )
 
-// Live returns the address of the server a live test works with; without AKIT_CLICKHOUSE_URL the test is skipped. No
-// address is taken by default: the usual one belongs to the database of the machine. The task test-live chooses the tests
-// by name, so one with another name fails wherever it runs.
+// ServerEnv names the server of a live test, which writes to it. Only internal/livetest sets it, to a server of its own:
+// no other tool reads it, so an address left in a shell for one of them never points a test at the database of the machine.
+const ServerEnv = "AKIT_LIVETEST_SERVER"
+
+// Live returns the address of the server a live test works with; without ServerEnv the test is skipped. The task test-live
+// chooses the tests by name, so one with another name fails wherever it runs.
 func Live(t testing.TB) string {
 	t.Helper()
 	if !strings.HasPrefix(t.Name(), "TestLive") {
 		t.Fatalf("%s needs a server and is not named TestLive...: test-live would leave it out", t.Name())
 	}
-	base := os.Getenv("AKIT_CLICKHOUSE_URL")
+	base := os.Getenv(ServerEnv)
 	if base == "" {
 		t.Skip("needs a ClickHouse server for tests: graft test-live (go run ./internal/livetest) starts one")
 	}
@@ -68,26 +71,31 @@ func (l *Loader) Run(t testing.TB, mode ...string) {
 }
 
 // LoadSamples loads the transcripts claude.jsonl and codex.jsonl of the folder samples into a new database, each with a
-// line of 200 KB added and a last one that has no end yet, and returns the paths they were loaded from.
+// line of 200 KB added, and returns the paths they were loaded from. Each is there twice: whole, which is read from the
+// database, and with a last line that has no end yet, which Open reads from disk. The whole rollout is one of a worker.
 func LoadSamples(t testing.TB, base, samples string) []string {
 	t.Helper()
 	home := t.TempDir()
-	paths := []string{
-		filepath.Join(home, ".claude", "projects", "synthetic-project", "11111111-2222-4333-8444-555555555555.jsonl"),
-		filepath.Join(home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl"),
-	}
-	for i, name := range []string{"claude.jsonl", "codex.jsonl"} {
-		data, err := os.ReadFile(filepath.Join(samples, name))
+	claude, day := filepath.Join(home, ".claude", "projects", "synthetic-project"), filepath.Join("sessions", "2026", "10", "25")
+	var paths []string
+	for _, f := range []struct{ sample, path, tail string }{
+		{"claude.jsonl", filepath.Join(claude, "11111111-2222-4333-8444-555555555555.jsonl"), ""},
+		{"claude.jsonl", filepath.Join(claude, "11111111-2222-4333-8444-666666666666.jsonl"), `{"type":"no`},
+		{"codex.jsonl", filepath.Join(home, ".local", "state", "worker", "synthetic-task", "codex", day, "rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl"), ""},
+		{"codex.jsonl", filepath.Join(home, ".codex", day, "rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000002.jsonl"), `{"type":"no`},
+	} {
+		data, err := os.ReadFile(filepath.Join(samples, f.sample))
 		if err != nil {
 			t.Fatal(err)
 		}
-		data = append(data, `{"type":"note","text":"`+strings.Repeat("слово\\n", 200<<10/12)+"\"}\n"+`{"type":"no`...)
-		if err := os.MkdirAll(filepath.Dir(paths[i]), 0o700); err != nil {
+		data = append(data, `{"type":"note","text":"`+strings.Repeat("слово\\n", 200<<10/12)+"\"}\n"+f.tail...)
+		if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(paths[i], data, 0o600); err != nil {
+		if err := os.WriteFile(f.path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		paths = append(paths, f.path)
 	}
 	NewLoader(t, base, home).Run(t, "--once")
 	return paths

@@ -460,9 +460,9 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
-// TestLive зовёт настоящие CLI: ONESHOT_LIVE=opus,luna go test ./oneshot -run Live -v; ONESHOT_CODEX_HOME — учётка
+// TestModelsLive зовёт настоящие CLI: ONESHOT_LIVE=opus,luna go test ./oneshot -run Live -v; ONESHOT_CODEX_HOME — учётка
 // codex, только для моделей на codex.
-func TestLive(t *testing.T) {
+func TestModelsLive(t *testing.T) {
 	models := os.Getenv("ONESHOT_LIVE")
 	if models == "" {
 		t.Skip("ONESHOT_LIVE not set")

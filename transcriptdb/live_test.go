@@ -17,9 +17,9 @@ import (
 )
 
 // TestLiveLinesEqualFiles checks the package against a live database. The transcripts are those of the package transcript
-// with a long line and an unfinished last one, loaded by tlfeed. With TRANSCRIPTDB_LIVE=1 they are the paths listed in
-// the file named by TRANSCRIPTDB_LIVE_FILES (one per line) instead, and the database is that of the machine: the lines read through the package equal the bytes of the file on disk
-// over what the database has loaded (the first Ingested bytes: a file may grow during the check). A path missing
+// with a long line, whole and with an unfinished last line, loaded by tlfeed. With TRANSCRIPTDB_LIVE=1 they are the paths
+// listed in the file named by TRANSCRIPTDB_LIVE_FILES (one per line) instead, and the database is that of the machine.
+// The lines read through the package equal the bytes of the file on disk over what the database has loaded (the first Ingested bytes: a file may grow during the check). A path missing
 // on disk or in the database fails its subtest. The address comes from TL_CLICKHOUSE_URL and TL_CLICKHOUSE_DB.
 func TestLiveLinesEqualFiles(t *testing.T) {
 	if os.Getenv("TRANSCRIPTDB_LIVE") != "1" {

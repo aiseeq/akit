@@ -17,7 +17,7 @@ func TestLiveWaitCompletedSQL(t *testing.T) {
 	dbtest.Live(t)
 	bin := os.Getenv("AKIT_CLICKHOUSE_BIN") // each case has tables of its own in clickhouse local, with no server
 	if bin == "" {
-		t.Fatal("AKIT_CLICKHOUSE_URL without AKIT_CLICKHOUSE_BIN: the binary of ClickHouse")
+		t.Fatal("a server without AKIT_CLICKHOUSE_BIN: the binary of ClickHouse")
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	stamp := now.Format("2006-01-02 15:04:05")

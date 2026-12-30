@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -407,7 +408,10 @@ func (r *errorReader) Read(p []byte) (int, error) {
 // database of TL_CLICKHOUSE_URL has.
 func TestLiveReader(t *testing.T) {
 	if os.Getenv("TRANSCRIPT_READER_LIVE") != "1" {
-		liveReaderCompare(t, dbtest.LoadSamples(t, dbtest.Live(t), "testdata"))
+		streamed := liveReaderCompare(t, dbtest.LoadSamples(t, dbtest.Live(t), "testdata"))
+		if want := []string{"claude", "codex"}; !slices.Equal(streamed, want) {
+			t.Errorf("kinds of the transcripts read from the database, not from disk: %q, want %q", streamed, want)
+		}
 		return
 	}
 	list := os.Getenv("TRANSCRIPT_READER_LIVE_FILES")
@@ -425,7 +429,9 @@ func TestLiveReader(t *testing.T) {
 	liveReaderCompare(t, paths)
 }
 
-func liveReaderCompare(t *testing.T, paths []string) {
+// liveReaderCompare returns the kinds of the transcripts whose events came from the database: one it holds in part is read
+// from disk.
+func liveReaderCompare(t *testing.T, paths []string) (streamed []string) {
 	db, err := transcriptdb.NewFromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -441,6 +447,9 @@ func liveReaderCompare(t *testing.T, paths []string) {
 				t.Fatalf("database row count=%d", len(files))
 			}
 			f := files[0]
+			if !f.NeedsDiskRead() {
+				streamed = append(streamed, f.Kind)
+			}
 			snapshot := filepath.Join(t.TempDir(), filepath.Base(sourcePath))
 			source, err := os.Open(sourcePath)
 			if err != nil {
@@ -539,6 +548,7 @@ func liveReaderCompare(t *testing.T, paths []string) {
 			}
 		})
 	}
+	return streamed
 }
 
 var _ io.Reader = (*errorReader)(nil)

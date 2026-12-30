@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/filelock"
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/pause"
 	"github.com/aiseeq/akit/v2/proc"
 )
@@ -50,7 +51,7 @@ func newFolder(ctx context.Context, parent string) (dir string, release func() e
 	}
 	for _, path := range old {
 		held, err := hold(path)
-		if errors.Is(err, filelock.ErrBusy) {
+		if errors.Is(err, filelock.ErrBusy) || errors.Is(err, os.ErrNotExist) { // in use, or its run has just ended
 			continue
 		}
 		if err != nil {
@@ -212,12 +213,13 @@ func (s *server) said() string {
 	return string(text)
 }
 
-// test runs the command with every address of a database pointing at this server.
+// test runs the command with every address of a database pointing at this server, and without the modes that compare the
+// database of the machine with its files.
 func (s *server) test(ctx context.Context, command []string) (int, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "AKIT_CLICKHOUSE_URL="+s.url, "AKIT_CLICKHOUSE_BIN="+s.bin,
-		"TL_CLICKHOUSE_URL="+s.url, "TL_CLICKHOUSE_DB=default")
+	cmd.Env = append(os.Environ(), dbtest.ServerEnv+"="+s.url, "AKIT_CLICKHOUSE_BIN="+s.bin,
+		"TL_CLICKHOUSE_URL="+s.url, "TL_CLICKHOUSE_DB=default", "TRANSCRIPTDB_LIVE=", "TRANSCRIPT_READER_LIVE=")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := proc.CancelByStop(cmd, stopGrace, syscall.SIGINT); err != nil {
 		return failed, err
