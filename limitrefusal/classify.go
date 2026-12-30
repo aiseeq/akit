@@ -10,6 +10,8 @@ var (
 	tempoPattern = regexp.MustCompile(`(?i)rate limit|rate[-_]?limit(?:ed|[-_]?error|[-_]?exceeded(?:error)?|[-_]?reached)?(?:[^\w/-]|$)|\b429\b|` +
 		`too many requests|freeusagelimit|free usage exceeded`)
 	accountCreditsPattern = regexp.MustCompile(`(?i)out of credits|usage limit|session limit|quota`)
+	// A full disk is not a refusal of the provider.
+	diskQuotaPattern      = regexp.MustCompile(`(?i)disk\s+quota`)
 	gatewayBalancePattern = regexp.MustCompile(`(?i)\b402\b|insufficient_funds`)
 )
 
@@ -26,7 +28,7 @@ func Classify(text string) Classification {
 	tempo := tempoPattern.MatchString(text)
 	return Classification{
 		Tempo:          tempo,
-		AccountCredits: accountCreditsPattern.MatchString(text) && !tempo,
+		AccountCredits: !tempo && accountCreditsPattern.MatchString(diskQuotaPattern.ReplaceAllString(text, "disk")),
 		GatewayBalance: gatewayBalancePattern.MatchString(text),
 	}
 }

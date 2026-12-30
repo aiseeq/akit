@@ -16,6 +16,14 @@ func TestClassifyAcceptance(t *testing.T) {
 		{"gateway insufficient funds", "insufficient_funds", Classification{GatewayBalance: true}},
 		{"tempo alone", "429", Classification{Tempo: true}},
 		{"no limit", "request failed", Classification{}},
+		{"disk quota by its code", "EDQUOT: disk quota exceeded", Classification{}},
+		{"disk quota of a write", "write /tmp/x: disk quota exceeded", Classification{}},
+		{"disk quota of strerror", "cp: Disk quota exceeded", Classification{}},
+		{"disk and account quota", "disk quota exceeded; quota exceeded", Classification{AccountCredits: true}},
+		{"disk quota and usage limit", "usage limit; disk quota exceeded", Classification{AccountCredits: true}},
+		{"quota error name", "insufficient_quota", Classification{AccountCredits: true}},
+		{"current quota", "You exceeded your current quota", Classification{AccountCredits: true}},
+		{"bare quota", "quota exceeded", Classification{AccountCredits: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
