@@ -57,8 +57,8 @@ type Request struct {
 	// Команда — лидер своей группы процессов, с SameGroup — в группе вызывающего; менять её поля нельзя. nil — cmd.Run.
 	Run func(cmd *exec.Cmd) error
 	// SameGroup оставляет CLI в группе процессов вызывающего: Ctrl-C в терминале доходит и до CLI, даже если вызывающий
-	// вышел, не отменив ctx. Отмена ctx тогда останавливает только сам CLI, без его потомков. false — своя группа, и отмена
-	// останавливает её целиком.
+	// вышел, не отменив ctx. Отмена ctx и срок останавливают CLI с его потомками, остальных в группе не трогают. false —
+	// своя группа, и останавливается она целиком.
 	SameGroup bool
 	// Approved — файл одобренных моделей; пусто — models.ApprovedPath.
 	Approved string
@@ -99,8 +99,8 @@ func (e *Refusal) Unwrap() error { return e.Err }
 
 // Ask отдаёт запрос модели и ждёт её последний ответ. Отказ, названный в stdout, — *Refusal, с расходом в Result.
 // Ошибка CLI при ненулевом коде несёт текст отказа, если он есть, иначе хвост stderr; у codex при одних событиях
-// error — и то и другое, и это не *Refusal: ход оборвался, а не получил отказ. CLI идёт своей группой процессов:
-// отмена ctx и срок убивают её целиком.
+// error — и то и другое, и это не *Refusal: ход оборвался, а не получил отказ. Отмена ctx
+// и срок убивают CLI вместе с потомками; о группе процессов — Request.SameGroup.
 func Ask(ctx context.Context, req Request) (Result, error) {
 	path := req.Approved
 	if path == "" {
@@ -210,7 +210,13 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 		if why := r.reason(); r.IsError && why != "" && ctx.Err() == nil {
 			return "", u, &Refusal{CLI: "claude", Message: why, Err: err}
 		}
-		return "", u, cliError("claude", err, reasons(short(stderr), short(r.reason()), plainOutput(out)))
+		// Без is_error тот же текст может быть и готовым ответом, а ошибку пишут в журнал: он идёт в неё, только когда CLI
+		// сам вышел с ненулевым кодом, а не при сроке, отмене или сбое вызывающего.
+		var why string
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 && parseErr == nil {
+			why = short(r.reason())
+		}
+		return "", u, cliError("claude", err, reasons(short(stderr), why, plainOutput(out)))
 	}
 	if parseErr != nil {
 		return "", price.Usage{}, fmt.Errorf("oneshot: claude output is not JSON: %w", parseErr)

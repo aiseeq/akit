@@ -147,13 +147,19 @@ func script(t *testing.T, body string) string {
 	return path
 }
 
-func TestCancelStopsTheGroup(t *testing.T) {
+func TestCancelStopsTheDescendants(t *testing.T) {
+	t.Run("own group", func(t *testing.T) { cancelStopsTheDescendants(t, false) })
+	t.Run("same group", func(t *testing.T) { cancelStopsTheDescendants(t, true) })
+}
+
+func cancelStopsTheDescendants(t *testing.T, sameGroup bool) {
+	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	cli := script(t, "sleep 60 >/dev/null 2>&1 &\necho $! > "+pidFile+".new\nmv "+pidFile+".new "+pidFile+"\nwait")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	req := Request{Model: "opus", CLI: cli, Input: "x", Approved: approved(t)}
+	req := Request{Model: "opus", CLI: cli, Input: "x", SameGroup: sameGroup, Approved: approved(t)}
 	go func() { _, err := Ask(ctx, req); done <- err }()
 	var pid int
 	wait(t, "the child started", func() bool {
@@ -168,10 +174,13 @@ func TestCancelStopsTheGroup(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("err %v", err)
 	}
-	wait(t, "the grandchild is gone", func() bool {
-		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || bytes.Contains(stat, []byte(") Z "))
-	})
+	wait(t, "the grandchild is gone", func() bool { return gone(pid) })
+}
+
+// gone tells a process that has ended, a zombie too.
+func gone(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || bytes.Contains(stat, []byte(") Z "))
 }
 
 // The group decides whether Ctrl-C of the terminal reaches the CLI.
@@ -200,8 +209,8 @@ func TestCancelInTheSameGroupStopsOnlyTheCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := neighbour.Process.Signal(syscall.Signal(0)); err != nil {
-			t.Errorf("a neighbour in the group is gone: %v", err)
+		if gone(neighbour.Process.Pid) {
+			t.Error("a neighbour in the group is gone")
 		}
 		_ = neighbour.Process.Kill()
 		_ = neighbour.Wait()
@@ -248,6 +257,24 @@ func TestClaudeFailureKeepsTheTextOfItsJSON(t *testing.T) {
 		}
 		if refusal, ok := errors.AsType[*Refusal](err); ok {
 			t.Errorf("a refusal %q without is_error", refusal.Message)
+		}
+	}
+}
+
+// The text may be an answer, and callers log the error: only a failure of claude itself puts it there.
+func TestAnswerStaysOutOfOtherErrors(t *testing.T) {
+	const answer = `{"result":"the whole answer","usage":{"input_tokens":3}}`
+	slow := script(t, "echo '"+answer+"'; exec sleep 60")
+	quick := script(t, "echo '"+answer+"'")
+	for name, req := range map[string]Request{
+		"deadline":     {CLI: slow, Timeout: 300 * time.Millisecond},
+		"Run failed":   {CLI: quick, Run: func(cmd *exec.Cmd) error { return errors.Join(cmd.Run(), errors.New("no record")) }},
+		"broken shape": {CLI: script(t, `echo '{"result":"the whole answer","usage":{"input_tokens":"3"}}'; exit 1`)},
+		"killed":       {CLI: script(t, "echo '"+answer+"'; kill -KILL $$")},
+	} {
+		req.Model, req.Input, req.Approved = "opus", "x", approved(t)
+		if _, err := Ask(context.Background(), req); err == nil || strings.Contains(err.Error(), "whole answer") {
+			t.Errorf("%s: err %v", name, err)
 		}
 	}
 }
