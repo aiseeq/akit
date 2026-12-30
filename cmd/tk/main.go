@@ -103,6 +103,7 @@ Flags:
   --doer NAME    done: specify the executor of an older ticket
   --glint-debt S done: link medium and low findings to an open ticket; .glint-baseline reports new findings.
                  A high or critical one needs an open ticket of its own: the refusal prints the line for its text
+                 (not its journal); a ticket covers one finding, the ticket being closed none
                  done runs the plan, then graft gate when the project has .graft.yaml,
                  then glint -s low, in the worktree tk is called from (another project's ticket: in that
                  project). A red gate keeps the ticket open: stderr names
@@ -4164,6 +4165,9 @@ type glintFinding struct {
 	Line     int    `json:"line"`
 	Code     string `json:"code"`
 	Message  string `json:"message"`
+	Context  struct {
+		Function string `json:"function"`
+	} `json:"context"`
 }
 
 func checkGlint(root string, flags ...string) (glintReport, error) {
@@ -4359,6 +4363,10 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 	release, err := lockTasks(filepath.Dir(t.path))
 	if err != nil {
 		return checks, nil, fail(errout, err)
+	}
+	if code := ownTicketsOpen(filepath.Dir(t.path), checks.glintOwn, errout); code != 0 {
+		release()
+		return checks, nil, code
 	}
 	current, err := os.ReadFile(t.path)
 	if err != nil {

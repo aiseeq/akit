@@ -109,7 +109,9 @@ func TestDoneTakesOneSeriousFindingPerTicket(t *testing.T) {
 	second := first
 	second.Line = 30
 	other := glintFinding{Rule: "lost-error", Severity: "high", File: "b.go", Line: 7, Code: "_ = run()", Message: "lost"}
-	for name, pair := range map[string][2]glintFinding{"same text twice": {first, second}, "two files": {first, other}} {
+	inOther := second
+	inOther.Context.Function = "stop"
+	for name, pair := range map[string][2]glintFinding{"same text twice": {first, second}, "two files": {first, other}, "two functions": {first, inOther}} {
 		t.Run(name, func(t *testing.T) {
 			p := newGlintOwnProject(t)
 			p.finds(t, pair[0], pair[1])
@@ -152,11 +154,50 @@ func TestOwnFindingReadsTheTextOfTheTicketAlone(t *testing.T) {
 	for body, want := range map[string]string{
 		"# T\n\n## Что сделать\n" + line + "\n":        "rule a.go 0123456789ab",
 		"# T\n\n```\n  " + line + "\n```\n":            "rule a.go 0123456789ab",
+		"# T\n\n1. " + line + "\n":                     "rule a.go 0123456789ab",
+		"# T\n\n## Журнал  \n" + line + "\n":           "",
 		"# T\n\n## Журнал\n- note — x\n" + line + "\n": "",
 		"# T\n\nсм. " + line + "\n":                    "",
 	} {
 		if got := ownFinding(body); got != want {
 			t.Errorf("%q: %q, want %q", body, got, want)
 		}
+	}
+}
+
+// Once the finding of a ticket is fixed, the ticket is not the one of an equal line in another function.
+func TestDoneTellsEqualLinesOfTwoFunctionsApart(t *testing.T) {
+	p := newGlintOwnProject(t)
+	fixed := glintFinding{Rule: "lost-error", Severity: "high", File: "a.go", Line: 7, Code: "return false", Message: "lost"}
+	left := fixed
+	fixed.Context.Function, left.Context.Function = "start", "stop"
+	p.ticket(t, "own", "открыт", ownFindingPrefix+fixed.key())
+	p.finds(t, left)
+	if code, stderr, _ := p.done(t, "debt", ""); code == 0 {
+		t.Errorf("the ticket of the fixed finding answered for another: %q", stderr)
+	}
+}
+
+func TestDoneHoldsAFindingOfUnknownSeverity(t *testing.T) {
+	for _, severity := range []string{"", "HIGH", "fatal"} {
+		p := newGlintOwnProject(t)
+		p.finds(t, glintFinding{Rule: "lost-error", Severity: severity, File: "a.go", Line: 7})
+		if code, _, _ := p.done(t, "debt", ""); code == 0 {
+			t.Errorf("severity %q passed under the common debt", severity)
+		}
+	}
+}
+
+func TestDoneSeesTheTicketOfAFindingClosedDuringTheChecks(t *testing.T) {
+	p := newGlintOwnProject(t)
+	finding := glintFinding{Rule: "lost-error", Severity: "high", File: "a.go", Line: 7}
+	p.finds(t, finding)
+	p.ticket(t, "own", "открыт", ownFindingPrefix+finding.key())
+	// The comparison with the baseline runs after the tickets are read.
+	writeTestFile(t, filepath.Join(p.root, ".glint-baseline"), "accepted\n")
+	script := "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) sed -i 's/открыт/готово/' '" + filepath.Join(p.dir, "20200101-1202-MED-own.md") + "' ;; esac\n"
+	writeTestFile(t, filepath.Join(p.bin, "glint"), script+"cat '"+filepath.Join(p.bin, "answer.json")+"'\n")
+	if code, stderr, _ := p.done(t, "debt", ""); code == 0 || !strings.Contains(stderr, "own, the ticket of a high or critical finding, was closed") {
+		t.Errorf("code %d, %q", code, stderr)
 	}
 }

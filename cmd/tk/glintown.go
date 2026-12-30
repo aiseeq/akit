@@ -18,17 +18,25 @@ import (
 const ownFindingPrefix = "Находка glint: "
 
 var (
-	ownFindingRE   = regexp.MustCompile("^[-*>`\\s]*" + ownFindingPrefix + "([^`]+?)[`\\s]*$")
+	ownFindingRE   = regexp.MustCompile("^(?:[-*>`\\s]|[0-9]+[.)]\\s)*" + ownFindingPrefix + "([^`]+?)[`\\s]*$")
 	findingDigitRE = regexp.MustCompile(`[0-9]+`)
 )
 
-func (f glintFinding) serious() bool { return f.Severity == "high" || f.Severity == "critical" }
+// serious tells a high or critical finding. A severity unknown here is one too: a word glint has changed must not open done.
+func (f glintFinding) serious() bool {
+	return !slices.Contains([]string{"medium", "low", "info"}, strings.ToLower(f.Severity))
+}
 
 // key identifies the finding as a baseline of glint does: by the rule, the file, the text of the code line and the message
-// without its numbers. An edit above the line does not change it.
+// without its numbers; the function, where glint names it, tells equal lines apart. An edit above the line does not change
+// it. Findings equal in all of that share a key, and as many open tickets with it are needed.
 func (f glintFinding) key() string {
 	oneLine := func(text string) string { return strings.Join(strings.Fields(text), " ") }
-	sum := sha256.Sum256([]byte(oneLine(f.Code) + "\n" + findingDigitRE.ReplaceAllString(oneLine(f.Message), "#")))
+	text := oneLine(f.Code) + "\n" + findingDigitRE.ReplaceAllString(oneLine(f.Message), "#")
+	if f.Context.Function != "" {
+		text += "\n" + f.Context.Function
+	}
+	sum := sha256.Sum256([]byte(text))
 	return f.Rule + " " + f.File + " " + hex.EncodeToString(sum[:6])
 }
 
@@ -36,7 +44,7 @@ func (f glintFinding) key() string {
 // is for one finding; nor does the journal, which quotes the output of other work.
 func ownFinding(body string) string {
 	for line, code := range taskstate.Lines(body) {
-		if !code && line == "## Журнал" {
+		if !code && strings.TrimRight(line, " \t\r") == "## Журнал" {
 			break
 		}
 		if m := ownFindingRE.FindStringSubmatch(line); m != nil {
@@ -73,11 +81,27 @@ func splitGlintFindings(findings []glintFinding, tickets []task, closing string)
 
 func refuseBareFindings(w io.Writer, bare []glintFinding) {
 	const most = 20
-	fmt.Fprintf(w, "tk: glint: %d high or critical findings without an open ticket of their own; --glint-debt does not cover them. Fix each, or open a ticket for it with its line below in the text, one finding per ticket; a false finding gets a ticket in glint and an exception on its line\n", len(bare))
+	fmt.Fprintf(w, "tk: glint: %d high or critical findings without an open ticket of their own; --glint-debt does not cover them. Fix each, or open a ticket for it with its line below on a line of its own in the text, not in the journal; a ticket covers one finding, and the one being closed covers none. A false finding gets a ticket in glint and an exception on its line\n", len(bare))
 	for _, f := range bare[:min(len(bare), most)] {
 		fmt.Fprintf(w, "%s %s:%d %s\n  %s%s\n", f.Severity, f.File, f.Line, f.Rule, ownFindingPrefix, f.key())
 	}
 	if len(bare) > most {
 		fmt.Fprintf(w, "… and %d more\n", len(bare)-most)
 	}
+}
+
+// ownTicketsOpen checks again, under the lock of the folder, that the tickets of the serious findings are open: the checks
+// take minutes, and another tk may have closed one meanwhile.
+func ownTicketsOpen(dir string, own []string, errout io.Writer) int {
+	for _, slug := range own {
+		open, err := openDebtTicket(dir, slug)
+		if err != nil {
+			return fail(errout, err)
+		}
+		if !open {
+			fmt.Fprintf(errout, "tk: glint: %s, the ticket of a high or critical finding, was closed while the checks ran; run done again\n", slug)
+			return exitNone
+		}
+	}
+	return 0
 }
