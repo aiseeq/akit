@@ -4279,25 +4279,18 @@ func glintStep(t *task, o options, errout io.Writer) (checks doneChecks, code in
 	if report.Summary == nil {
 		return checks, 0
 	}
-	var tickets []task
-	if slices.ContainsFunc(*report.Issues, glintFinding.serious) {
-		if tickets, err = load(filepath.Dir(t.path)); err != nil {
-			return checks, fail(errout, err)
-		}
+	own, lesser, bare, code := linkSerious(t, *report.Issues, errout)
+	if code != 0 && bare == 0 {
+		return checks, code
 	}
-	bare, own, lesser := splitGlintFindings(*report.Issues, tickets, t.slug)
-	if len(bare) > 0 {
-		refuseBareFindings(errout, bare)
-		code = exitNone
-	}
-	checks.glintFindings, checks.glintOwn = *report.Summary.Total, own
+	checks.glintFindings, checks.glintOwn, checks.glintIssues = *report.Summary.Total, own, *report.Issues
 	if o.glintDebt != "" {
 		if code == 0 {
 			checks.glintNew = reportGlintGrowth(errout, o.baseRoot)
 		}
 		return checks, code
 	}
-	if left := checks.glintFindings - len(own) - len(bare); left > 0 {
+	if left := checks.glintFindings - len(own) - bare; left > 0 {
 		fmt.Fprintf(errout, "tk: glint: %d findings; fix them or pass --glint-debt SLUG (an open ticket for all of them)\n", left)
 		listGlintFindings(errout, left, lesser)
 		code = exitNone
@@ -4364,7 +4357,7 @@ func checkDone(t *task, o options, errout io.Writer) (doneChecks, func(), int) {
 	if err != nil {
 		return checks, nil, fail(errout, err)
 	}
-	if code := ownTicketsOpen(filepath.Dir(t.path), checks.glintOwn, errout); code != 0 {
+	if checks.glintOwn, _, _, code = linkSerious(t, checks.glintIssues, errout); code != 0 {
 		release()
 		return checks, nil, code
 	}

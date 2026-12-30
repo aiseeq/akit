@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -90,18 +91,20 @@ func refuseBareFindings(w io.Writer, bare []glintFinding) {
 	}
 }
 
-// ownTicketsOpen checks again, under the lock of the folder, that the tickets of the serious findings are open: the checks
-// take minutes, and another tk may have closed one meanwhile.
-func ownTicketsOpen(dir string, own []string, errout io.Writer) int {
-	for _, slug := range own {
-		open, err := openDebtTicket(dir, slug)
-		if err != nil {
-			return fail(errout, err)
-		}
-		if !open {
-			fmt.Fprintf(errout, "tk: glint: %s, the ticket of a high or critical finding, was closed while the checks ran; run done again\n", slug)
-			return exitNone
+// linkSerious links the serious findings to the open tickets of the folder of t and refuses those without one. done calls
+// it twice, the second time under the lock of the folder: the checks take minutes, and a ticket may change meanwhile.
+func linkSerious(t *task, findings []glintFinding, errout io.Writer) (own []string, lesser []glintFinding, bare, code int) {
+	var tickets []task
+	if slices.ContainsFunc(findings, glintFinding.serious) {
+		var err error
+		if tickets, err = load(filepath.Dir(t.path)); err != nil {
+			return nil, nil, 0, fail(errout, err)
 		}
 	}
-	return 0
+	unlinked, own, lesser := splitGlintFindings(findings, tickets, t.slug)
+	if len(unlinked) > 0 {
+		refuseBareFindings(errout, unlinked)
+		code = exitNone
+	}
+	return own, lesser, len(unlinked), code
 }

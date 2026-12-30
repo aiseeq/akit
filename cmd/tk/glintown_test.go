@@ -188,16 +188,25 @@ func TestDoneHoldsAFindingOfUnknownSeverity(t *testing.T) {
 	}
 }
 
-func TestDoneSeesTheTicketOfAFindingClosedDuringTheChecks(t *testing.T) {
-	p := newGlintOwnProject(t)
-	finding := glintFinding{Rule: "lost-error", Severity: "high", File: "a.go", Line: 7}
-	p.finds(t, finding)
-	p.ticket(t, "own", "открыт", ownFindingPrefix+finding.key())
-	// The comparison with the baseline runs after the tickets are read.
-	writeTestFile(t, filepath.Join(p.root, ".glint-baseline"), "accepted\n")
-	script := "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) sed -i 's/открыт/готово/' '" + filepath.Join(p.dir, "20200101-1202-MED-own.md") + "' ;; esac\n"
-	writeTestFile(t, filepath.Join(p.bin, "glint"), script+"cat '"+filepath.Join(p.bin, "answer.json")+"'\n")
-	if code, stderr, _ := p.done(t, "debt", ""); code == 0 || !strings.Contains(stderr, "own, the ticket of a high or critical finding, was closed") {
-		t.Errorf("code %d, %q", code, stderr)
+func TestDoneSeesTheTicketOfAFindingChangeDuringTheChecks(t *testing.T) {
+	for name, edit := range map[string]string{"closed": "s/открыт/готово/", "no longer names it": "/" + ownFindingPrefix + "/d"} {
+		t.Run(name, func(t *testing.T) {
+			p := newGlintOwnProject(t)
+			finding := glintFinding{Rule: "lost-error", Severity: "high", File: "a.go", Line: 7}
+			p.finds(t, finding)
+			p.ticket(t, "own", "открыт", ownFindingPrefix+finding.key())
+			// The comparison with the baseline runs after the tickets are read.
+			writeTestFile(t, filepath.Join(p.root, ".glint-baseline"), "accepted\n")
+			compared := filepath.Join(p.bin, "compared")
+			script := "#!/bin/sh\ncase \" $* \" in *\" --baseline \"*) touch '" + compared + "'; sed -i '" + edit + "' '" + filepath.Join(p.dir, "20200101-1202-MED-own.md") + "' ;; esac\n"
+			writeTestFile(t, filepath.Join(p.bin, "glint"), script+"cat '"+filepath.Join(p.bin, "answer.json")+"'\n")
+			code, stderr, _ := p.done(t, "debt", "")
+			if code == 0 || !strings.Contains(stderr, "high a.go:7 lost-error") {
+				t.Errorf("code %d, %q", code, stderr)
+			}
+			if _, err := os.Stat(compared); err != nil {
+				t.Errorf("the first look at the tickets refused already: %v", err)
+			}
+		})
 	}
 }
