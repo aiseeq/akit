@@ -116,9 +116,15 @@ func TestBriefQuoteContextSkipsEarlierTimestampAfterTarget(t *testing.T) {
 // и ответ через базу дала база: в stderr строка свежести и нет отката на файлы. Возвращает stdout через файлы.
 func sameThroughDatabase(t *testing.T, e env, args ...string) string {
 	t.Helper()
+	return sameThrough(t, e, func() { fakeCorpusDB(t, e) }, args...)
+}
+
+// sameThrough — то же через базу, которую включает useDB.
+func sameThrough(t *testing.T, e env, useDB func(), args ...string) string {
+	t.Helper()
 	t.Setenv("TL_BACKEND", "files")
 	codeFiles, outFiles, _ := runUW(t, e, args...)
-	fakeCorpusDB(t, e)
+	useDB()
 	codeDB, outDB, errDB := runUW(t, e, args...)
 	if codeDB != codeFiles || outDB != outFiles {
 		t.Errorf("%q: files code %d, database code %d\n--- files:\n%s--- database:\n%s", args, codeFiles, codeDB, outFiles, outDB)

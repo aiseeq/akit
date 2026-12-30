@@ -42,19 +42,7 @@ type Loader struct {
 func NewLoader(t testing.TB, base, home string) *Loader {
 	t.Helper()
 	l := &Loader{DB: fmt.Sprintf("live_test_%08x", rand.Uint32()), base: base, bin: BuildTlfeed(t), home: home, run: t.TempDir()}
-	t.Cleanup(func() {
-		client := http.Client{Timeout: time.Minute}
-		resp, err := client.Post(base+"/", "text/plain", strings.NewReader("DROP DATABASE IF EXISTS "+l.DB+" SYNC"))
-		if err != nil {
-			t.Errorf("drop %s: %v", l.DB, err)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			t.Errorf("drop %s: %s %s %v", l.DB, resp.Status, body, err)
-		}
-	})
+	t.Cleanup(func() { l.query(t, "DROP DATABASE IF EXISTS "+l.DB+" SYNC") })
 	t.Setenv("TL_CLICKHOUSE_URL", base)
 	t.Setenv("TL_CLICKHOUSE_DB", l.DB)
 	return l
@@ -68,6 +56,50 @@ func (l *Loader) Run(t testing.TB, mode ...string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("tlfeed %q: %v\n%s", mode, err, out)
 	}
+}
+
+// RunForTools loads the transcripts once and leaves the state file of the loader where the tools look for it: by it they
+// tell that the database is fresh and read it.
+func (l *Loader) RunForTools(t testing.TB) {
+	t.Helper()
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("TL_BACKEND", "db")
+	l.Run(t, "--once", "--state", filepath.Join(state, "akit", "tlfeed", "state.json"))
+}
+
+// CheckQueries fails the test unless the server has given rows to every one of these queries of the tool in the database of
+// l, and when it has refused any query of the tool there. The key is the name of a query, the value a piece of its SQL that
+// tells it from another query of the same name, or "".
+func (l *Loader) CheckQueries(t testing.TB, tool string, queries map[string]string) {
+	t.Helper()
+	l.query(t, "SYSTEM FLUSH LOGS")
+	of := " FROM system.query_log WHERE current_database = '" + l.DB + "' AND type != 'QueryStart' AND startsWith(log_comment, '" + tool + ":')"
+	if refused := l.query(t, "SELECT DISTINCT log_comment, exception"+of+" AND type != 'QueryFinish'"); refused != "" {
+		t.Errorf("the server refused:\n%s", refused)
+	}
+	for name, piece := range queries {
+		if l.query(t, "SELECT count()"+of+" AND type = 'QueryFinish' AND result_rows > 0 AND log_comment = '"+tool+":"+name+"' AND position(query, '"+piece+"') > 0") == "0\n" {
+			t.Errorf("the server gave no rows to %s:%s", tool, name)
+		}
+	}
+}
+
+// query runs one statement on the server and returns what it answers.
+func (l *Loader) query(t testing.TB, sql string) string {
+	t.Helper()
+	client := http.Client{Timeout: time.Minute}
+	resp, err := client.Post(l.base+"/", "text/plain", strings.NewReader(sql))
+	if err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	defer resp.Body.Close()
+	const most = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, most))
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) == most {
+		t.Fatalf("%s: %s, %d bytes: %.4096s %v", sql, resp.Status, len(body), body, err)
+	}
+	return string(body)
 }
 
 // LoadSamples loads the transcripts claude.jsonl and codex.jsonl of the folder samples into a new database, each with a
