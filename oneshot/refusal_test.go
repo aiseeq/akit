@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/price"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 func TestEffort(t *testing.T) {
@@ -212,7 +213,9 @@ func TestCancelInTheSameGroupStopsOnlyTheCLI(t *testing.T) {
 		if gone(neighbour.Process.Pid) {
 			t.Error("a neighbour in the group is gone")
 		}
-		_ = neighbour.Process.Kill()
+		if _, err := proc.StopCmd(neighbour, 0, syscall.SIGKILL); err != nil {
+			t.Errorf("stop the neighbour: %v", err)
+		}
 		_ = neighbour.Wait()
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
