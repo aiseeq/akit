@@ -174,6 +174,84 @@ func TestCancelStopsTheGroup(t *testing.T) {
 	})
 }
 
+// The group decides whether Ctrl-C of the terminal reaches the CLI.
+func TestGroupOfTheCLI(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		out := filepath.Join(t.TempDir(), "group")
+		cli := script(t, "echo $$ $(cut -d' ' -f5 /proc/$$/stat) > "+out+"\necho '{\"result\":\"ok\"}'")
+		if _, err := Ask(context.Background(), Request{Model: "opus", CLI: cli, Input: "x", SameGroup: same, Approved: approved(t)}); err != nil {
+			t.Fatal(err)
+		}
+		pid, group, _ := strings.Cut(strings.TrimSpace(read(t, out)), " ")
+		want := pid
+		if same {
+			want = strconv.Itoa(syscall.Getpgrp())
+		}
+		if group != want {
+			t.Errorf("SameGroup %v: the CLI %s is in the group %s, want %s", same, pid, group, want)
+		}
+	}
+}
+
+// The group is the caller's own here: the cancellation must stop the CLI and nothing else in it.
+func TestCancelInTheSameGroupStopsOnlyTheCLI(t *testing.T) {
+	neighbour := exec.Command("sleep", "60")
+	if err := neighbour.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := neighbour.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Errorf("a neighbour in the group is gone: %v", err)
+		}
+		_ = neighbour.Process.Kill()
+		_ = neighbour.Wait()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan *exec.Cmd, 1)
+	req := Request{Model: "opus", CLI: script(t, "exec sleep 60"), Input: "x", SameGroup: true, Approved: approved(t),
+		Run: func(cmd *exec.Cmd) error {
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			started <- cmd
+			return cmd.Wait()
+		}}
+	done := make(chan error, 1)
+	go func() { _, err := Ask(ctx, req); done <- err }()
+	cmd := <-started
+	if group, err := syscall.Getpgid(cmd.Process.Pid); err != nil || group != syscall.Getpgrp() {
+		t.Errorf("the CLI is in the group %d, %v; want the caller's %d", group, err, syscall.Getpgrp())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the cancellation did not stop the CLI")
+	}
+}
+
+// claude may exit with an error and an answer without is_error: its text is then the only reason there is.
+func TestClaudeFailureKeepsTheTextOfItsJSON(t *testing.T) {
+	for out, want := range map[string]string{
+		`{"result":"Claude AI usage limit reached"}`:                                     "usage limit",
+		`{"result":"","errors":["out of budget"]}`:                                       "out of budget",
+		`{"result":"token sk-ant-api03-` + strings.Repeat("Ab1", 31) + `-AAAAAAAA bad"}`: "bad",
+	} {
+		fakeFailing(t, "claude", out, "")
+		_, err := Ask(context.Background(), Request{Model: "opus", Input: "x", Approved: approved(t)})
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Ab1Ab1") {
+			t.Errorf("%s: err %v, want %q in it", out, err, want)
+		}
+		if refusal, ok := errors.AsType[*Refusal](err); ok {
+			t.Errorf("a refusal %q without is_error", refusal.Message)
+		}
+	}
+}
+
 func wait(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {

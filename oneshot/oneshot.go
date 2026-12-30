@@ -54,8 +54,12 @@ type Request struct {
 	// Ошибка записи — как у Stream. Пишут в них одновременно: общий получатель должен это выдерживать.
 	Stderr io.Writer
 	// Run запускает готовую команду и ждёт её конца, как cmd.Run: вызывающий может записать процесс у себя до ожидания.
-	// Команда — лидер своей группы процессов; менять её поля нельзя. nil — cmd.Run.
+	// Команда — лидер своей группы процессов, с SameGroup — в группе вызывающего; менять её поля нельзя. nil — cmd.Run.
 	Run func(cmd *exec.Cmd) error
+	// SameGroup оставляет CLI в группе процессов вызывающего: Ctrl-C в терминале доходит и до CLI, даже если вызывающий
+	// вышел, не отменив ctx. Отмена ctx тогда останавливает только сам CLI, без его потомков. false — своя группа, и отмена
+	// останавливает её целиком.
+	SameGroup bool
 	// Approved — файл одобренных моделей; пусто — models.ApprovedPath.
 	Approved string
 	// CodexHome — абсолютный путь, CODEX_HOME дочернего codex: так вызывающий выбирает учётку; пусто — окружение
@@ -206,7 +210,7 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 		if why := r.reason(); r.IsError && why != "" && ctx.Err() == nil {
 			return "", u, &Refusal{CLI: "claude", Message: why, Err: err}
 		}
-		return "", u, cliError("claude", err, reasons(short(stderr), plainOutput(out)))
+		return "", u, cliError("claude", err, reasons(short(stderr), short(r.reason()), plainOutput(out)))
 	}
 	if parseErr != nil {
 		return "", price.Usage{}, fmt.Errorf("oneshot: claude output is not JSON: %w", parseErr)
@@ -439,7 +443,7 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	if req.CodexHome != "" {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+req.CodexHome) // при повторе имени верх берёт последнее
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: !req.SameGroup}
 	if err := proc.CancelByStop(cmd, 0, syscall.SIGKILL); err != nil {
 		return nil, "", fmt.Errorf("prepare the stop: %w", err)
 	}
