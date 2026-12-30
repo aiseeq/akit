@@ -196,13 +196,13 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 	if req.Schema != "" {
 		args = append(args, "--json-schema", req.Schema)
 	}
-	out, stderr, err := run(ctx, req, "claude", args)
+	got, err := run(ctx, req, "claude", args)
 	var r claudeOutput
 	var parseErr error
 	if req.Stream != nil {
-		r, parseErr = mergeResults(out)
+		r, parseErr = mergeResults(got.stdout)
 	} else {
-		parseErr = json.Unmarshal(out, &r)
+		parseErr = json.Unmarshal(got.stdout, &r)
 	}
 	u := price.NewUsage(r.Usage.Input, r.Usage.Output, r.Usage.CacheRead, r.Usage.CacheWrite, 0, 0, false, "")
 	if err != nil {
@@ -213,10 +213,10 @@ func askClaude(ctx context.Context, req Request, id string) (string, price.Usage
 		// Без is_error тот же текст может быть и готовым ответом, а ошибку пишут в журнал: он идёт в неё, только когда CLI
 		// сам вышел с ненулевым кодом, а не при сроке, отмене или сбое вызывающего.
 		var why string
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 && parseErr == nil {
+		if got.failed && parseErr == nil {
 			why = short(r.reason())
 		}
-		return "", u, cliError("claude", err, reasons(short(stderr), why, plainOutput(out)))
+		return "", u, cliError("claude", err, reasons(short(got.stderr), why, plainOutput(got.stdout)))
 	}
 	if parseErr != nil {
 		return "", price.Usage{}, fmt.Errorf("oneshot: claude output is not JSON: %w", parseErr)
@@ -326,10 +326,10 @@ func askCodex(ctx context.Context, req Request, id, tmp string) (string, price.U
 		}
 		args = append(args, "--output-schema", p)
 	}
-	out, stderr, err := run(ctx, req, "codex", append(args, "-"))
-	events, parseErr := parseCodex(out)
+	got, err := run(ctx, req, "codex", append(args, "-"))
+	events, parseErr := parseCodex(got.stdout)
 	if err != nil {
-		why := reasons(events.exitReason(stderr, parseErr), plainOutput(out))
+		why := reasons(events.exitReason(got.stderr, parseErr), plainOutput(got.stdout))
 		// Отказ codex всегда закрывает событием turn.failed. Без него процесс оборвался сам, а события error —
 		// переподключения перед этим.
 		if refusal := events.refusal(); len(events.failed) > 0 && refusal != "" && ctx.Err() == nil {
@@ -436,8 +436,15 @@ func CleanEnv(source []string) []string {
 	return out
 }
 
+// output — что оставил CLI.
+type output struct {
+	stdout []byte
+	stderr string
+	failed bool // ошибка вызова — ненулевой код самого CLI, а не срок, сигнал, сбой записи или процесс, который запустил Run
+}
+
 // run запускает CLI запроса и отдаёт stdout и stderr и при сбое: причина бывает в любом из них.
-func run(ctx context.Context, req Request, name string, args []string) (out []byte, stderrText string, err error) {
+func run(ctx context.Context, req Request, name string, args []string) (output, error) {
 	cmd := exec.CommandContext(ctx, cmp.Or(req.CLI, name), args...)
 	cmd.Args[0] = name
 	cmd.Dir = req.Dir
@@ -451,7 +458,7 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: !req.SameGroup}
 	if err := proc.CancelByStop(cmd, 0, syscall.SIGKILL); err != nil {
-		return nil, "", fmt.Errorf("prepare the stop: %w", err)
+		return output{}, fmt.Errorf("prepare the stop: %w", err)
 	}
 	// Потомок вне группы мог бы держать stdout: без WaitDelay вызов ждал бы его.
 	cmd.WaitDelay = 2 * time.Second
@@ -464,6 +471,7 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 	if req.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(&stderr, req.Stderr)
 	}
+	var err error
 	if req.Run != nil {
 		err = req.Run(cmd)
 	} else {
@@ -475,7 +483,9 @@ func run(ctx context.Context, req Request, name string, args []string) (out []by
 			err = broken
 		}
 	}
-	return stdout.Bytes(), strings.TrimSpace(stderr.String()), err
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	failed := ok && exit.ProcessState == cmd.ProcessState && exit.ExitCode() > 0
+	return output{stdout.Bytes(), strings.TrimSpace(stderr.String()), failed}, err
 }
 
 // stream пишет в Request.Stream или Request.Stderr и обрывает вызов на ошибке записи: сам CLI о ней не узнает, пока не напишет ещё.

@@ -261,16 +261,23 @@ func TestClaudeFailureKeepsTheTextOfItsJSON(t *testing.T) {
 	}
 }
 
+type writer func([]byte) (int, error)
+
+func (w writer) Write(p []byte) (int, error) { return w(p) }
+
 // The text may be an answer, and callers log the error: only a failure of claude itself puts it there.
 func TestAnswerStaysOutOfOtherErrors(t *testing.T) {
-	const answer = `{"result":"the whole answer","usage":{"input_tokens":3}}`
+	const answer = `{"type":"result","result":"the whole answer","usage":{"input_tokens":3}}`
 	slow := script(t, "echo '"+answer+"'; exec sleep 60")
 	quick := script(t, "echo '"+answer+"'")
 	for name, req := range map[string]Request{
-		"deadline":     {CLI: slow, Timeout: 300 * time.Millisecond},
-		"Run failed":   {CLI: quick, Run: func(cmd *exec.Cmd) error { return errors.Join(cmd.Run(), errors.New("no record")) }},
-		"broken shape": {CLI: script(t, `echo '{"result":"the whole answer","usage":{"input_tokens":"3"}}'; exit 1`)},
-		"killed":       {CLI: script(t, "echo '"+answer+"'; kill -KILL $$")},
+		"deadline":   {CLI: slow, Timeout: 300 * time.Millisecond},
+		"Run failed": {CLI: quick, Run: func(cmd *exec.Cmd) error { return errors.Join(cmd.Run(), errors.New("no record")) }},
+		// Another process of the caller failed, not claude.
+		"Run's own child": {CLI: quick, Run: func(cmd *exec.Cmd) error { return errors.Join(cmd.Run(), exec.Command("false").Run()) }},
+		"Stream's child":  {CLI: quick, Stream: writer(func([]byte) (int, error) { return 0, exec.Command("false").Run() })},
+		"broken shape":    {CLI: script(t, `echo '{"result":"the whole answer","usage":{"input_tokens":"3"}}'; exit 1`)},
+		"killed":          {CLI: script(t, "echo '"+answer+"'; kill -KILL $$")},
 	} {
 		req.Model, req.Input, req.Approved = "opus", "x", approved(t)
 		if _, err := Ask(context.Background(), req); err == nil || strings.Contains(err.Error(), "whole answer") {
