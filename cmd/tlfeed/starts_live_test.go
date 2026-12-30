@@ -11,6 +11,7 @@ import (
 // Against a live server: a files table made before start_ts and start_lines takes them from the schema, in the
 // fresh layout, and its rows read as loaded before them: start_lines 0, which tl and --fill-starts take for unknown.
 func TestLiveFilesStartMigration(t *testing.T) {
+	t.Parallel()
 	srv, fresh := liveServer(t)
 	_, old := liveServer(t)
 	exec := func(q string) {

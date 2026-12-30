@@ -3,14 +3,11 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"fmt"
 	"io"
 	"io/fs"
-	"math/rand/v2"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -85,7 +82,7 @@ func shiftHome(t *testing.T, home string, from, to time.Time) {
 	}
 }
 
-// Against a live server (AKIT_CLICKHOUSE_TEST=1, as the tests of tlfeed, which fills the database here): the queries of
+// Against a live server, whose database tlfeed fills: the queries of
 // --wait and --wait-all run on the server over what the loader wrote and match the expected wait times; rows of other
 // generations change nothing. For --wait-all a call before the window that shares an id with one in it, or with such a
 // call, or a poll answered in it, is read from the records with it; a command line without records, as if loaded before
@@ -93,10 +90,7 @@ func shiftHome(t *testing.T, home string, from, to time.Time) {
 // lines, and one that does not leaves its transcript to the records. The corpus is moved to yesterday, so that the
 // loader keeps its rows within retention.
 func TestLiveDBWait(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e, files, _ := waitCorpus(t)
 	files["early-repeated"] = writeReviewClaude(t, e, "-home-x-proj", "00000042-0000-4000-8000-000000000001",
 		earlyUse("08:00:00", "m1", "k1"), earlyUse("10:20:00", "m2", "k1"), earlyOut("10:20:10", "k1"))
@@ -150,17 +144,10 @@ func TestLiveDBWait(t *testing.T) {
 		paths = append(paths, path)
 	}
 	ch := newFakeCH(t, paths, nil)
-	bin := dbtest.BuildTlfeed(t)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	feed := exec.CommandContext(context.Background(), bin, "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")
-	feed.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+t.TempDir(), "XDG_STATE_HOME="+t.TempDir())
-	if out, err := feed.CombinedOutput(); err != nil {
-		t.Fatalf("tlfeed --once: %v\n%s", err, out)
-	}
+	feed := dbtest.NewLoader(t, base, e.home)
+	db := feed.DB
+	feed.Run(t, "--once")
 	liveQuery(t, base, fmt.Sprintf("DELETE FROM %[1]s.wait_calls WHERE file_id IN (SELECT file_id FROM %[1]s.files FINAL WHERE match(path, '0000004[4-7]-0000-|0000005[01]-0000-')) AND line < 3", db))
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
 	e.connect = nil
 
 	forms := slices.Clone(waitForms)

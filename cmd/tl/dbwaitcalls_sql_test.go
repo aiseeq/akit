@@ -8,17 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
-func TestWaitCompletedSQLAgainstClickHouseLocal(t *testing.T) {
-	bin := os.Getenv("AKIT_CLICKHOUSE_BIN")
+func TestLiveWaitCompletedSQL(t *testing.T) {
+	dbtest.Live(t)
+	bin := os.Getenv("AKIT_CLICKHOUSE_BIN") // each case has tables of its own in clickhouse local, with no server
 	if bin == "" {
-		t.Skip("AKIT_CLICKHOUSE_BIN is unset")
-	}
-	if _, err := os.Stat(bin); err != nil {
-		t.Skipf("AKIT_CLICKHOUSE_BIN %q is unavailable: %v", bin, err)
+		t.Fatal("AKIT_CLICKHOUSE_URL without AKIT_CLICKHOUSE_BIN: the binary of ClickHouse")
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	stamp := now.Format("2006-01-02 15:04:05")
@@ -45,6 +44,7 @@ INSERT INTO raw (file_id, line, off, raw) VALUES (1, 2, 0, '{"type":"CommandExec
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var rawRead bool
 			d := &dbPath{e: env{now: now}, waitQueryTest: func(q chQuery) ([][]string, error) {
 				if q.Name != "wait-completed" {
@@ -53,8 +53,7 @@ INSERT INTO raw (file_id, line, off, raw) VALUES (1, 2, 0, '{"type":"CommandExec
 				if strings.Contains(q.SQL, "FROM raw") {
 					rawRead = true
 				}
-				sql := substituteWaitParams(q.SQL, q.Params["retained"])
-				out := runLocalSQL(t, bin, common+tc.setup+sql+" FORMAT TabSeparated")
+				out := runLocalSQL(t, bin, common+tc.setup+q.SQL+" FORMAT TabSeparated", q.Params)
 				var rows [][]string
 				for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 					if strings.TrimSpace(line) != "" {
@@ -63,7 +62,7 @@ INSERT INTO raw (file_id, line, off, raw) VALUES (1, 2, 0, '{"type":"CommandExec
 				}
 				return rows, nil
 			}}
-			files := []storedWaits{{waitFile: waitFile{src: source{Path: "rollout-test.jsonl"}, row: transcriptdb.File{ID: 1, Lines: 2}, gen: 7}, first: 1}}
+			files := []storedWaits{{waitFile: waitFile{src: source{Path: "rollout-test.jsonl"}, row: transcriptdb.File{ID: 1, Lines: 2, EvLines: 2}, gen: 7}, first: 1}}
 			complete, rest, err := d.waitCompleted(files)
 			if err != nil {
 				t.Fatal(err)
@@ -87,16 +86,13 @@ INSERT INTO events (ts, file_id, kind, line, role) VALUES ('%s', 1, 'codex', 2, 
 `, days, days, stamp)
 }
 
-func substituteWaitParams(sql, retained string) string {
-	return strings.NewReplacer(
-		"{files:Array(UInt64)}", "[1]", "{lines:Array(UInt64)}", "[2]", "{gens:Array(UInt64)}", "[7]",
-		"{ver:UInt16}", "1", "{first:Array(UInt64)}", "[1]", "{retained:DateTime64(3, 'UTC')}", "toDateTime64('"+retained+"', 3, 'UTC')",
-	).Replace(sql)
-}
-
-func runLocalSQL(t *testing.T, bin, query string) string {
+func runLocalSQL(t *testing.T, bin, query string, params map[string]string) string {
 	t.Helper()
-	cmd := exec.Command(bin, "local", "--multiquery", "--query", query)
+	args := []string{"local", "--multiquery", "--query", query}
+	for name, value := range params {
+		args = append(args, "--param_"+name+"="+value)
+	}
+	cmd := exec.Command(bin, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clickhouse local: %v\n%s", err, out)

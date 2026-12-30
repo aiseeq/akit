@@ -2,17 +2,16 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,10 +22,7 @@ import (
 // Against a live server: a search answers the same from event_lines as from raw, whether the loader wrote the rows with
 // the lines or filled them after a loader without the table.
 func TestLiveEventLines(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e := fakeHome(t)
 	e.now = time.Now().UTC().Truncate(time.Second)
 	at := e.now.Add(-20 * 24 * time.Hour)
@@ -43,64 +39,59 @@ func TestLiveEventLines(t *testing.T) {
 	writeWorkFile(t, path, rows)
 	setMtime(t, path, e.now.Add(-time.Minute))
 
-	bin := dbtest.BuildTlfeed(t)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	run := t.TempDir()
-	feed := func(mode string) {
-		t.Helper()
-		cmd := exec.Command(bin, mode, "--url", base, "--db", db, "--home", e.home, "--state", "")
-		cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+run, "XDG_STATE_HOME="+run)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("tlfeed %s: %v\n%s", mode, err, out)
-		}
-	}
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
+	feed := dbtest.NewLoader(t, base, e.home)
+	db := feed.DB
 	e.connect = nil
 	patterns := []string{"kill-guard", "kill.guard", "KILL_guard", "illguar", `quoted\\":\\"text`, `\\\\new`, "модел", "Удал.*модел", "удал(или|ены)", "straße", "strasse", "istanbul", "İstanbul", "ı",
 		"ſtrange", "strange", "kelvin", `\\there`, "/usr/", "100%", "_under_", "%", "🙂", "ёлка", `line\\nnext`, "git push", `git\s+push`, "push|модел", `"name":"Bash".*python`, `"model": ?"model-[a-z]+`,
 		`"signature":"`, "weigh", "longpath/end", "longpath", "(?-i)Kill_Guard", "(?-i)KILL_GUARD", "(?-i)модел", "(?-i)МОДЕЛ", "fi", "(?-i)FI", "nowhere-at-all", "x", ".",
 		"в git", "не в", "не", "id", "is it", "в main", "step 42", "42 of", "git    push", "git   push", ": is", ":b is", "push far", "git push|не в", "коммит.*не в", "не вв", "(?-i)не в", "NO SUCH"}
-	want := map[string]string{}
-	answer := func(stage, asked string) {
-		t.Helper()
-		for _, pattern := range patterns {
-			for _, since := range []string{"30d", "10d"} {
-				var trace bytes.Buffer
-				e.dbTrace = &trace
-				code, out, errOut := runTL(t, e, "--all", "--since", since, "--role", "all", "--max", "0", "--raw", pattern)
-				got := fmt.Sprintf("%d\n%s\n%s", code, out, errOut)
-				if key := since + pattern; want[key] == "" {
-					want[key] = got
-				} else if got != want[key] {
-					t.Errorf("%s, %s %q:\n%s\nwant\n%s", stage, since, pattern, got, want[key])
-				}
-				_, few, _ := runTL(t, e, "--all", "--since", since, "--role", "all", "--max", "2", "--raw", pattern)
-				all := listed(out)
-				if last := all[max(0, len(all)-2):]; !slices.Equal(listed(few), last) || strings.Contains(few, fmt.Sprintf("; %d earlier not shown", len(all)-2)) != (len(all) > 2) {
-					t.Errorf("%s, %s %q, --max 2: %s\nwant the end of\n%s", stage, since, pattern, few, out)
-				}
-				if code > exitNone || !strings.Contains(trace.String(), "tl: db "+asked) {
-					t.Errorf("%s, %s %q: code %d, want a query %s\n%s%s", stage, since, pattern, code, asked, errOut, trace.String())
-				}
-			}
+	var want sync.Map // the answer of the first stage to a pattern since a day
+	ask := func(t *testing.T, stage, asked, pattern, since string) {
+		e := e
+		var trace bytes.Buffer
+		e.dbTrace = &trace
+		code, out, errOut := runTL(t, e, "--all", "--since", since, "--role", "all", "--max", "0", "--raw", pattern)
+		got := fmt.Sprintf("%d\n%s\n%s", code, out, errOut)
+		if first, seen := want.LoadOrStore(since+pattern, got); seen && got != first {
+			t.Errorf("%s, %s %q:\n%s\nwant\n%s", stage, since, pattern, got, first)
+		}
+		_, few, _ := runTL(t, e, "--all", "--since", since, "--role", "all", "--max", "2", "--raw", pattern)
+		all := listed(out)
+		if last := all[max(0, len(all)-2):]; !slices.Equal(listed(few), last) || strings.Contains(few, fmt.Sprintf("; %d earlier not shown", len(all)-2)) != (len(all) > 2) {
+			t.Errorf("%s, %s %q, --max 2: %s\nwant the end of\n%s", stage, since, pattern, few, out)
+		}
+		if code > exitNone || !strings.Contains(trace.String(), "tl: db "+asked) {
+			t.Errorf("%s, %s %q: code %d, want a query %s\n%s%s", stage, since, pattern, code, asked, errOut, trace.String())
 		}
 	}
-	feed("--once")
+	// the patterns of a stage go side by side, the stages one after another: each changes the tables
+	answer := func(stage, asked string) {
+		t.Helper()
+		t.Run(stage, func(t *testing.T) {
+			for _, pattern := range patterns {
+				t.Run(pattern, func(t *testing.T) {
+					t.Parallel()
+					ask(t, stage, asked, pattern, "30d")
+					ask(t, stage, asked, pattern, "10d")
+				})
+			}
+		})
+	}
+	feed.Run(t, "--once")
 	liveQuery(t, base, fmt.Sprintf("INSERT INTO %[1]s.files SELECT * REPLACE (4294967295 AS el_from, ver + 1 AS ver) FROM %[1]s.files FINAL", db))
 	answer("not filled", "raw-lines")
 	liveQuery(t, base, "TRUNCATE TABLE "+db+".event_lines")
-	feed("--once")
+	feed.Run(t, "--once")
 	answer("filled", "event-lines")
-	feed("--check")
+	feed.Run(t, "--check")
 	liveQuery(t, base, "ALTER TABLE "+db+".event_lines MODIFY COMMENT ''")
 	liveQuery(t, base, "ALTER TABLE "+db+".event_lines DROP INDEX piece")
 	answer("before the index of pieces", "event-lines")
 	liveQuery(t, base, "DROP DATABASE "+db+" SYNC")
-	feed("--once")
+	feed.Run(t, "--once")
 	answer("written with the lines", "event-lines")
-	feed("--check")
+	feed.Run(t, "--check")
 	if got := liveQuery(t, base, "SELECT countIf(raw LIKE '%Qk9YQk9Y%'), countIf(raw LIKE '%weigh%') FROM "+db+".event_lines"); strings.TrimSpace(got) != "0\t1" {
 		t.Errorf("rows with base64 and with its line: %q, want 0 and 1", got)
 	}
@@ -108,10 +99,7 @@ func TestLiveEventLines(t *testing.T) {
 
 // Against a live server: the tokens of the indexes are those that the searches of tests take.
 func TestLiveLineTokens(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	rnd := rand.New(rand.NewPCG(3, 4))
 	parts := []string{" ", " ", ", ", `"`, `":`, `\n`, `\"`, "'", "[", "/", "-", "_", ".", ":", "a", "b", "git", "Push", "42", "7", "в", "Не", "—", "é", "🙂", "S", "Q", "\x02", "\x7f", "{", "`", "@"}
 	var lines []string
@@ -135,10 +123,7 @@ func TestLiveLineTokens(t *testing.T) {
 // TestLiveGrepOverTheIndex: over a table with the text index on hay a condition of --grep gives the events that Go's
 // regexp gives, whether it asks the dictionary of the index or reads hay.
 func TestLiveGrepOverTheIndex(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	db := fmt.Sprintf("tl_grep_%d", os.Getpid())
 	liveQuery(t, base, "CREATE DATABASE "+db)
 	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE "+db+" SYNC") })

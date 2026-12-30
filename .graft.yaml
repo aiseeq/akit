@@ -23,7 +23,7 @@ tasks:
     run:
       - go test -timeout 0 -short -p {threads} -json {args} ./...
   test-heavy:
-    desc: все тесты вместе с медленными, которые гейт пропускает по -short; порядок выпуска — поднять модули Go и закоммитить, прогнать test-heavy на чистом main, затем GRAFT_MODULES_HOLD=1 graft release и graft install
+    desc: все тесты вместе с медленными, которые гейт пропускает по -short; порядок выпуска — поднять модули Go и закоммитить, прогнать test-heavy и test-live на чистом main, затем GRAFT_MODULES_HOLD=1 graft release и graft install
     tests: go
     heavy: true
     remote: true
@@ -31,6 +31,13 @@ tasks:
     # Одна команда — одно ожидание очереди; без списка имён новый медленный тест не остаётся незапущенным.
     run:
       - go test -timeout 0 -p {threads} -json ./...
+  test-live:
+    desc: тесты TestLive* с настоящим ClickHouse; сервер временный, со своим портом и папкой, без него задача падает
+    tests: go
+    heavy: true
+    # Без remote: бинарник ClickHouse есть только на этой машине.
+    run:
+      - go run ./internal/livetest -p {threads}
   build:
     desc: собрать утилиты в bin/
     heavy: true
@@ -39,7 +46,7 @@ tasks:
   install:
     desc: поставить утилиты из bin/ в bin_dir (~/bin), только закоммиченное
     heavy: true
-    # Установка сверяет запись о прогоне test-heavy на этом дереве и сама тесты не гоняет.
+    # Установка сверяет записи о прогонах test-heavy и test-live на этом дереве и сама тесты не гоняет.
     verify: full
     deps: [build]
     run:
@@ -60,7 +67,7 @@ gate:
   - task: glint
 
 verify:
-  full: [test-heavy]
+  full: [test-heavy, test-live]
   subsets: [test]
 
 version:

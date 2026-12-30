@@ -2,12 +2,7 @@ package main
 
 import (
 	"bytes"
-	"cmp"
-	"context"
 	"fmt"
-	"math/rand/v2"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,10 +13,7 @@ import (
 
 // Each schema must give the same window. Only missing starts need raw lines.
 func TestLiveDBUntilStarts(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e := fakeHome(t)
 	day := time.Now().UTC().AddDate(0, 0, -1).Truncate(24 * time.Hour)
 	since, until := day.Add(9*time.Hour), day.Add(11*time.Hour+30*time.Minute)
@@ -46,20 +38,9 @@ func TestLiveDBUntilStarts(t *testing.T) {
 		setMtime(t, p, c.mtime)
 	}
 
-	bin := dbtest.BuildTlfeed(t)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	feed := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(context.Background(), bin, append(args, "--url", base, "--db", db, "--home", e.home, "--state", "")...)
-		cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+t.TempDir(), "XDG_STATE_HOME="+t.TempDir())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("tlfeed %q: %v\n%s", args, err, out)
-		}
-	}
-	feed("--once")
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
+	feed := dbtest.NewLoader(t, base, e.home)
+	db := feed.DB
+	feed.Run(t, "--once")
 	e.connect = nil
 
 	windows := [][2]time.Time{{since, until}, {since, until.Add(time.Hour)}, {since, until.Add(-2 * time.Hour)}, {until, until.Add(time.Second)}}
@@ -100,7 +81,7 @@ func TestLiveDBUntilStarts(t *testing.T) {
 	answer("stored", false)
 	liveQuery(t, base, fmt.Sprintf("INSERT INTO %[1]s.files SELECT * REPLACE (toDateTime64(0, 3, 'UTC') AS start_ts, 0 AS start_lines, ver + 1 AS ver) FROM %[1]s.files FINAL", db))
 	answer("unfilled", true)
-	feed("--fill-starts", "--fill-rate", "1000")
+	feed.Run(t, "--fill-starts", "--fill-rate", "1000")
 	answer("filled", false)
 	liveQuery(t, base, fmt.Sprintf("ALTER TABLE %s.files DROP COLUMN start_lines, DROP COLUMN start_ts", db))
 	answer("not migrated", true)

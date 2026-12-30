@@ -158,6 +158,7 @@ func TestOnceDoesNotMerge(t *testing.T) {
 // Against a live server: the merge leaves one row a file in one part, past the merge cap of the table. The next one
 // finds that part and leaves it, without an error; one row more makes it a merge again.
 func TestLiveFilesMerge(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := newHarness(t)
 	write(t, rolloutPath(h.home), waitRollout(waitBase))
@@ -224,6 +225,7 @@ func TestFilesIndexBuiltOnce(t *testing.T) {
 // loader. The rows stay, the next start leaves the part, and a read of what changed takes the granules with changes
 // alone, however large the table is.
 func TestLiveFilesIndex(t *testing.T) {
+	t.Parallel()
 	const rows = 65000
 	var small int64
 	for _, tc := range []struct {

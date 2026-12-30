@@ -1,12 +1,10 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,14 +19,7 @@ import (
 )
 
 func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := os.Getenv("AKIT_CLICKHOUSE_URL")
-	if base == "" {
-		base = "http://127.0.0.1:18123"
-	}
-	db := fmt.Sprintf("uptake_test_%d", time.Now().UnixNano())
+	base := dbtest.Live(t)
 	home := filepath.Join(t.TempDir(), "home")
 	tempRoot := t.TempDir()
 	t.Setenv("TMPDIR", tempRoot)
@@ -47,30 +38,8 @@ func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
 	writeCalls(path, "call-main")
 	subPath := filepath.Join(home, ".claude", "projects", "synthetic-project", "session", "subagents", "agent-0123456789abcdef.jsonl")
 	writeCalls(subPath, "call-sub")
-	cleanupDB := func() {
-		t.Helper()
-		resp, err := http.Post(base+"/", "text/plain", strings.NewReader("DROP DATABASE IF EXISTS "+db+" SYNC"))
-		if err != nil {
-			t.Logf("drop test database: %v", err)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= http.StatusBadRequest {
-			body, _ := io.ReadAll(resp.Body)
-			t.Logf("drop test database: %s: %s", resp.Status, body)
-		}
-	}
-	t.Cleanup(cleanupDB)
-
-	bin := dbtest.BuildTlfeed(t)
-	state := t.TempDir()
-	cmd := exec.Command(bin, "--once", "--url", base, "--db", db, "--home", home, "--state", "")
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+state, "XDG_STATE_HOME="+state)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tlfeed: %v\n%s", err, out)
-	}
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
+	feed := dbtest.NewLoader(t, base, home)
+	feed.Run(t, "--once")
 
 	since, until := at.Add(-time.Minute), at.Add(time.Minute)
 	run := func(label string) (map[string][]byte, string, string) {
@@ -107,12 +76,8 @@ func TestLiveUptakeReadsMissingTranscriptFromClickHouse(t *testing.T) {
 	disk, _, _ := run("disk")
 	partialPath := filepath.Join(home, ".claude", "projects", "synthetic-project", "partial-session.jsonl")
 	writeCalls(partialPath, "call-partial")
-	cmd = exec.Command(bin, "--once", "--url", base, "--db", db, "--home", home, "--state", "")
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+state, "XDG_STATE_HOME="+state)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tlfeed partial transcript: %v\n%s", err, out)
-	}
-	query := "ALTER TABLE " + db + ".files UPDATE ingested=8 WHERE path='" + partialPath + "' SETTINGS mutations_sync=2"
+	feed.Run(t, "--once")
+	query := "ALTER TABLE " + feed.DB + ".files UPDATE ingested=8 WHERE path='" + partialPath + "' SETTINGS mutations_sync=2"
 	resp, err := http.Post(base+"/", "text/plain", strings.NewReader(query))
 	if err != nil {
 		t.Fatalf("mark partial test transcript: %v", err)

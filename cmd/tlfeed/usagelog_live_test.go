@@ -113,6 +113,7 @@ func logRows(t *testing.T, srv *server, db string) string {
 // On synthetic events, the OR ranges and the compact multi-range predicate select the same rows, including both
 // interval boundaries and gaps within one file.
 func TestLiveFileKeysLineConditionMatchesORRanges(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	h.liveLoader(srv, db) // creates the test database tables through the normal test helper
@@ -174,6 +175,7 @@ func TestLiveFileKeysLineConditionMatchesORRanges(t *testing.T) {
 // and labels too, through growth of a reply between passes, a copy of replies in a subagent, a rewind that raises one
 // reply, lowers another and changes the model of a third, a cut file, a restart and a repeat of every batch.
 func TestLiveUsageLogMatchesUsage(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	u := &ulog{base: time.Now().UTC().Add(-50 * time.Hour).Truncate(time.Minute)}
@@ -317,6 +319,7 @@ func (d *discard) WriteHeader(int)             {}
 // adds no row: a reader that has read the last seq misses nothing. A reconcile whose answer was lost is tried again
 // and adds nothing twice.
 func TestLiveLateReconcileAddsNothingBehindTheCursor(t *testing.T) {
+	t.Parallel()
 	direct, db := liveServer(t)
 	target, _ := url.Parse(direct.base)
 	p := &heldLog{proxy: httputil.NewSingleHostReverseProxy(target), arrived: make(chan struct{}), release: make(chan struct{})}

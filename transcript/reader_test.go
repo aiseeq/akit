@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -401,9 +402,13 @@ func (r *errorReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func TestTranscriptLiveReader(t *testing.T) {
+// TestLiveReader: a transcript read from the database gives the events that its file gives. The transcripts are samples
+// loaded by tlfeed; with TRANSCRIPT_READER_LIVE=1, the paths in the file named by TRANSCRIPT_READER_LIVE_FILES, which the
+// database of TL_CLICKHOUSE_URL has.
+func TestLiveReader(t *testing.T) {
 	if os.Getenv("TRANSCRIPT_READER_LIVE") != "1" {
-		t.Skip("set TRANSCRIPT_READER_LIVE=1 to compare live transcript sources")
+		liveReaderCompare(t, dbtest.LoadSamples(t, dbtest.Live(t), "testdata"))
+		return
 	}
 	list := os.Getenv("TRANSCRIPT_READER_LIVE_FILES")
 	if list == "" {
@@ -417,6 +422,10 @@ func TestTranscriptLiveReader(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("TRANSCRIPT_READER_LIVE_FILES contains no paths")
 	}
+	liveReaderCompare(t, paths)
+}
+
+func liveReaderCompare(t *testing.T, paths []string) {
 	db, err := transcriptdb.NewFromEnv()
 	if err != nil {
 		t.Fatal(err)

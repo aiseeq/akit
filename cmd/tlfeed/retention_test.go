@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
 const literalEventTTL = "toDateTime(ts) + INTERVAL 90 DAY DELETE WHERE NOT (kind IN ('claude', 'sub') AND role IN ('user', 'ask'))"
@@ -477,14 +478,9 @@ func (f *fakeCH) usageFromEvents(query string) ([][]string, error) {
 	return out, nil
 }
 
-func TestRetentionPredicateAgainstClickHouse(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_READ_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_READ_TEST=1 to compare retention SQL with ClickHouse; run -run TestRetentionPredicateAgainstClickHouse")
-	}
-	addr := os.Getenv("AKIT_CLICKHOUSE_URL")
-	if addr == "" {
-		addr = "http://127.0.0.1:18123"
-	}
+func TestLiveRetentionPredicate(t *testing.T) {
+	t.Parallel()
+	addr := dbtest.Live(t)
 	cut := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	base := cut.Add(-90 * 24 * time.Hour)
 	var samples []time.Time

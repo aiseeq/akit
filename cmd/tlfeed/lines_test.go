@@ -198,6 +198,7 @@ func TestBase64Re(t *testing.T) {
 
 // Against a live server: the server cuts out the same.
 func TestLiveLineKept(t *testing.T) {
+	t.Parallel()
 	srv, _ := liveServer(t)
 	for _, test := range keptLines {
 		got, err := srv.query(context.Background(), "SELECT "+lineKept("'"+strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(test.line)+"'")+" FORMAT RawBLOB", time.Minute)

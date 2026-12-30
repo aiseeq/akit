@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -264,10 +263,7 @@ func TestRestoreArgs(t *testing.T) {
 // The whole way against a live server: the loader stores a session, a subagent and a rollout; they go from disk and
 // come back byte for byte; the loader then knows them again and loads no line twice.
 func TestLiveRestore(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e := fakeHome(t)
 	const id = "90000000-0000-4000-8000-000000000777"
 	session := filepath.Join(e.home, ".claude", "projects", "-home-x-restore", id)
@@ -290,18 +286,8 @@ func TestLiveRestore(t *testing.T) {
 	external := filepath.Join(e.home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-47-56-01a172ad-0000-7000-8000-000000000002.jsonl")
 	putFile(t, external, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"session_meta","payload":{"id":"01a172ad-0000-7000-8000-000000000002","cwd":"/y"}}`+"\n")
 
-	bin := dbtest.BuildTlfeed(t)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	run := t.TempDir()
-	feed := func() {
-		t.Helper()
-		cmd := exec.Command(bin, "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")
-		cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+run, "XDG_STATE_HOME="+run)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("tlfeed: %v\n%s", err, out)
-		}
-	}
+	feed := dbtest.NewLoader(t, base, e.home)
+	db := feed.DB
 	held := func() string {
 		t.Helper()
 		var out []string
@@ -312,12 +298,10 @@ func TestLiveRestore(t *testing.T) {
 		}
 		return strings.Join(out, "\n")
 	}
-	feed()
+	feed.Run(t, "--once")
 	putFile(t, filepath.Join(session, "tool-results", "b1.txt"), "the second version\n")
-	feed()
+	feed.Run(t, "--once")
 	before := held()
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
 	e.connect = nil
 	tl := func(want int, args ...string) string {
 		t.Helper()
@@ -347,7 +331,7 @@ func TestLiveRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	feed() // the loader sees them gone
+	feed.Run(t, "--once") // the loader sees them gone
 	tl(0, sub)
 	if got := tree(t, root); len(got) != 2 || got[sub] != files[sub] {
 		t.Fatalf("a subagent alone: %d files", len(got))
@@ -364,7 +348,7 @@ func TestLiveRestore(t *testing.T) {
 	if got := tree(t, filepath.Dir(external)); !maps.Equal(got, outside) {
 		t.Fatal("the rollout outside worker tasks came back different")
 	}
-	feed()
+	feed.Run(t, "--once")
 	if after := held(); after != before {
 		t.Fatalf("the tables before:\n%s\nafter the files came back:\n%s", before, after)
 	}

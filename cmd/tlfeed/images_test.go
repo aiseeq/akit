@@ -262,6 +262,7 @@ func TestFollowCutsImages(t *testing.T) {
 
 // Against a live server: which images are cut, when, and that a transcript is as good after it.
 func TestLiveImageCut(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	defer func(least int64, files int) { cutLeast, cutLookFiles = least, files }(cutLeast, cutLookFiles)
 	cutLeast, cutLookFiles = 1, 1

@@ -1,11 +1,7 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
-	"math/rand/v2"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,23 +104,12 @@ func TestLongListingReadsTheShownTextsAlone(t *testing.T) {
 
 // The same as TestContextGivesTheNeighbours against a server, which runs the SQL.
 func TestLiveContextGivesTheNeighbours(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e := fakeHome(t)
 	start := time.Now().Add(-3 * time.Hour).Truncate(time.Second).UTC()
 	e.now = start.Add(2 * time.Hour)
 	contextCorpus(t, e, start, 40, contextMarks...)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	cmd := exec.CommandContext(t.Context(), dbtest.BuildTlfeed(t), "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+t.TempDir(), "XDG_STATE_HOME="+t.TempDir())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tlfeed: %v\n%s", err, out)
-	}
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
+	dbtest.NewLoader(t, base, e.home).Run(t, "--once")
 	e.connect = nil
 	checkContext(t, e, start, 40)
 }

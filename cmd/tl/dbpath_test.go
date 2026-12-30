@@ -28,6 +28,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/price"
 	"github.com/aiseeq/akit/v2/transcript"
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
@@ -2645,12 +2646,11 @@ func TestChArrayParam(t *testing.T) {
 	}
 }
 
-// liveDB runs against a real server only when TL_LIVE_DB is set: the SQL the fake server does not run.
+// liveDB is the client of a live test that reads no table: the SQL the fake server does not run.
 func liveDB(t *testing.T) *chClient {
 	t.Helper()
-	if os.Getenv("TL_LIVE_DB") == "" {
-		t.Skip("TL_LIVE_DB is not set")
-	}
+	t.Setenv("TL_CLICKHOUSE_URL", dbtest.Live(t))
+	t.Setenv("TL_CLICKHOUSE_DB", "default")
 	c, err := newCHClientFromEnv()
 	if err != nil {
 		t.Fatal(err)

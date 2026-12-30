@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
@@ -54,17 +55,10 @@ func wholeBody(h http.Handler) http.Handler {
 	})
 }
 
-// liveServer — a ClickHouse server for the integration tests (AKIT_CLICKHOUSE_TEST=1, AKIT_CLICKHOUSE_URL or
-// the default port) and a fresh database tlfeed_test_<random>, dropped after the test.
+// liveServer — the ClickHouse server of the live tests (dbtest.Live) and a fresh database tlfeed_test_<random>, dropped after the test.
 func liveServer(t *testing.T) (*server, string) {
 	t.Helper()
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	addr := os.Getenv("AKIT_CLICKHOUSE_URL")
-	if addr == "" {
-		addr = "http://127.0.0.1:18123"
-	}
+	addr := dbtest.Live(t)
 	srv, err := newServer(addr)
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +114,7 @@ func verifyAll(t *testing.T, srv *server, db, home string) {
 // Against a live server: files rebuild from raw byte for byte and their events equal transcript.Read, through
 // growth mid-line, a repeated insert, a rewind and a rename; the views fill replies and usage.
 func TestLiveServer(t *testing.T) {
+	t.Parallel()
 	direct, db := liveServer(t)
 	target, _ := url.Parse(direct.base)
 	loss := &lossy{proxy: httputil.NewSingleHostReverseProxy(target)}
@@ -232,6 +227,7 @@ func replyLine(id string, at time.Time) string {
 // Against a live server: a rewind that drops replies drops their usage too, and a rename without growth moves
 // the files row to the new path, so --check finds the file.
 func TestLiveUsageAndRename(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	path := claudePath(h.home)
@@ -268,6 +264,7 @@ func TestLiveUsageAndRename(t *testing.T) {
 
 // Against a live server: a rewind of a transcript whose usage is older than retention removes its stale usage.
 func TestLiveOldUsageRewind(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	path := claudePath(h.home)
@@ -311,6 +308,7 @@ func (p *filesGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Against a live server: a new file whose raw and events are in, the loader stopped before its clean files row;
 // the next start, with the file grown and another new file in the same pass, rebuilds both byte for byte.
 func TestLiveStopBeforeFilesRow(t *testing.T) {
+	t.Parallel()
 	direct, db := liveServer(t)
 	target, _ := url.Parse(direct.base)
 	gate := &filesGate{proxy: httputil.NewSingleHostReverseProxy(target)}
@@ -360,6 +358,7 @@ func TestLiveStopBeforeFilesRow(t *testing.T) {
 
 // Against a live server: a raw line stored twice is a problem --check reports.
 func TestLiveCheckFindsDuplicateRaw(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	write(t, claudePath(h.home), sample(t, "claude.jsonl"))
@@ -377,6 +376,7 @@ func TestLiveCheckFindsDuplicateRaw(t *testing.T) {
 // columns of a fresh database in the same order and with the same types — so each migration finds the column it
 // goes after, whatever the order of the migrations.
 func TestLiveMigrationsGiveTheFreshLayout(t *testing.T) {
+	t.Parallel()
 	srv, fresh := liveServer(t)
 	_, old := liveServer(t)
 	exec := func(q string) {
@@ -438,6 +438,7 @@ func TestLiveMigrationsGiveTheFreshLayout(t *testing.T) {
 // Against a live server: a table made before the index of pieces gets it for the rows it had, a week at a time, and new
 // rows come while it is built.
 func TestLivePiecesBuilt(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	exec := func(q string) {
 		t.Helper()

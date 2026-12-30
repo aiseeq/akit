@@ -12,16 +12,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/dbtest"
 )
 
-// TestLiveLinesEqualFiles checks the package against a live database: for every path listed in the file named by
-// TRANSCRIPTDB_LIVE_FILES (one per line), the lines read through the package equal the bytes of the file on disk
+// TestLiveLinesEqualFiles checks the package against a live database. The transcripts are those of the package transcript
+// with a long line and an unfinished last one, loaded by tlfeed. With TRANSCRIPTDB_LIVE=1 they are the paths listed in
+// the file named by TRANSCRIPTDB_LIVE_FILES (one per line) instead, and the database is that of the machine: the lines read through the package equal the bytes of the file on disk
 // over what the database has loaded (the first Ingested bytes: a file may grow during the check). A path missing
-// on disk or in the database fails its subtest. Runs only with TRANSCRIPTDB_LIVE=1; the address comes from
-// TL_CLICKHOUSE_URL and TL_CLICKHOUSE_DB.
+// on disk or in the database fails its subtest. The address comes from TL_CLICKHOUSE_URL and TL_CLICKHOUSE_DB.
 func TestLiveLinesEqualFiles(t *testing.T) {
 	if os.Getenv("TRANSCRIPTDB_LIVE") != "1" {
-		t.Skip("set TRANSCRIPTDB_LIVE=1 and TRANSCRIPTDB_LIVE_FILES to compare with a live database")
+		liveCompareAll(t, dbtest.LoadSamples(t, dbtest.Live(t), "../transcript/testdata"))
+		return
 	}
 	list := os.Getenv("TRANSCRIPTDB_LIVE_FILES")
 	if list == "" {
@@ -40,6 +43,10 @@ func TestLiveLinesEqualFiles(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatalf("%s lists no paths", list)
 	}
+	liveCompareAll(t, paths)
+}
+
+func liveCompareAll(t *testing.T, paths []string) {
 	c, err := NewFromEnv()
 	if err != nil {
 		t.Fatal(err)

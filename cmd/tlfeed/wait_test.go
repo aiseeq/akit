@@ -809,6 +809,7 @@ func TestVerifyWaitsChangedMeanwhile(t *testing.T) {
 // Against a live server: rows of wait_calls are those of raw and of events through growth, a rewind and a restart after
 // a stop, verify finds a row lost and a row twice, and a table of another database stays as it is.
 func TestLiveWaitRows(t *testing.T) {
+	t.Parallel()
 	srv, db := liveServer(t)
 	h := &harness{t: t, home: t.TempDir()}
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
@@ -830,6 +831,18 @@ func TestLiveWaitRows(t *testing.T) {
 		}
 		if got := scalar(t, srv, "SELECT count() FROM "+db+".wait_calls"); got != rows {
 			t.Fatalf("%s wait_calls rows, want %s", got, rows)
+		}
+		// A refused insert of the marks stops no load: it is seen here alone. Only a rollout is marked, once its last
+		// line has an end.
+		if l.st.waitErr != "" {
+			t.Fatalf("the insert into wait_complete_files: %s", l.st.waitErr)
+		}
+		f, want := l.files[path], ""
+		if f.ingested == f.size {
+			want = fmt.Sprintf("%d\t%d\t%d\t%d", f.id, f.gen, f.lines, waitrec.Version)
+		}
+		if got := scalar(t, srv, "SELECT file_id, gen, lines, parser_ver FROM "+db+".wait_complete_files FINAL"); got != want {
+			t.Fatalf("wait_complete_files %q, want %q", got, want)
 		}
 	}
 	// the rows the lines loaded give: a result without an end among them, as Stored keeps it

@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<!-- The server of the live tests: its own port and folder, gone after the run. The limits a query or an insert can hit
+     and the deduplication of repeated inserts are those a server of tlfeed needs; the rest is small and quiet. -->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>0</console>
+        <log>{dir}/server.log</log>
+    </logger>
+    <listen_host>127.0.0.1</listen_host>
+    <http_port>{port}</http_port>
+    <path>{dir}/data/</path>
+    <tmp_path>{dir}/tmp/</tmp_path>
+    <user_files_path>{dir}/user_files/</user_files_path>
+    <format_schema_path>{dir}/format_schemas/</format_schema_path>
+
+    <max_server_memory_usage>3221225472</max_server_memory_usage>
+    <mark_cache_size>67108864</mark_cache_size>
+    <uncompressed_cache_size>67108864</uncompressed_cache_size>
+    <max_concurrent_queries>20</max_concurrent_queries>
+    <async_insert_threads>0</async_insert_threads>
+    <!-- tests count the statements of the loader by it; the other logs of the system are off -->
+    <query_log>
+        <database>system</database>
+        <table>query_log</table>
+        <flush_interval_milliseconds>30000</flush_interval_milliseconds>
+    </query_log>
+    <merge_tree>
+        <non_replicated_deduplication_window>10000</non_replicated_deduplication_window>
+    </merge_tree>
+
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>127.0.0.1</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </default>
+    </users>
+    <profiles>
+        <default>
+            <max_threads>8</max_threads>
+            <max_threads_min_free_memory_per_thread>268435456</max_threads_min_free_memory_per_thread>
+            <max_memory_usage>2147483648</max_memory_usage>
+            <max_temporary_data_on_disk_size_for_query>2147483648</max_temporary_data_on_disk_size_for_query>
+            <queue_max_wait_ms>10000</queue_max_wait_ms>
+            <!-- tl passes the ids of files as a query parameter in the URL: a month of them is over the defaults -->
+            <http_max_field_value_size>4194304</http_max_field_value_size>
+            <http_max_uri_size>8388608</http_max_uri_size>
+            <deduplicate_insert>enable</deduplicate_insert>
+            <use_statistics>0</use_statistics>
+        </default>
+    </profiles>
+    <quotas><default/></quotas>
+</clickhouse>

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -251,20 +248,12 @@ func TestLinkNamesGiveLinksOfAllNames(t *testing.T) {
 // Against a live server: linkNamesSQL gives the newest paths of the asked sessions, in a table with old versions of the
 // files, for one id and for so many that they go as a table.
 func TestLiveLinkNames(t *testing.T) {
-	if os.Getenv("AKIT_CLICKHOUSE_TEST") != "1" {
-		t.Skip("set AKIT_CLICKHOUSE_TEST=1 to run against a local ClickHouse server")
-	}
-	base := cmp.Or(os.Getenv("AKIT_CLICKHOUSE_URL"), "http://127.0.0.1:18123")
+	base := dbtest.Live(t)
 	e := reviewHome(t)
 	writeReviewClaude(t, e, "synthetic", "11111111-0000-4000-8000-000000000001", userRecord("2026-11-13T07:00:00Z", "one"))
-	bin := dbtest.BuildTlfeed(t)
-	db := fmt.Sprintf("tl_test_%08x", rand.Uint32())
-	t.Cleanup(func() { liveQuery(t, base, "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	cmd := exec.CommandContext(t.Context(), bin, "--once", "--url", base, "--db", db, "--home", e.home, "--state", "")
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+t.TempDir(), "XDG_STATE_HOME="+t.TempDir())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tlfeed: %v\n%s", err, out)
-	}
+	feed := dbtest.NewLoader(t, base, e.home)
+	db := feed.DB
+	feed.Run(t, "--once")
 	put := func(rows, id, path, session, kind string, ver int) {
 		t.Helper()
 		liveQuery(t, base, fmt.Sprintf("INSERT INTO %s.files (file_id, path, session, kind, ver) SELECT %s, %s, %s, '%s', %d FROM numbers(%s)", db, id, path, session, kind, ver, rows))
@@ -277,8 +266,6 @@ func TestLiveLinkNames(t *testing.T) {
 	put("1", "3", "'/named'", "'/named'", "claude", 1)
 	put("1", "4", "'/agent-abc'", "'abc'", "sub", 1)
 
-	t.Setenv("TL_CLICKHOUSE_URL", base)
-	t.Setenv("TL_CLICKHOUSE_DB", db)
 	c, err := newCHClientFromEnv()
 	if err != nil {
 		t.Fatal(err)
