@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,31 @@ func TestTranscriptChronologicalSkipsUnstampedRun(t *testing.T) {
 				t.Errorf("%s: the record at %d is stamped %s, the sample says %s (%v)", tc.name, s.offset, got, s.stamp, err)
 			}
 		}
+	}
+}
+
+// What the probes cannot tell is read whole: a run without stamps longer than a probe looks at, with a quote out of
+// order behind it, and a stamp that does not parse.
+func TestBriefUnknownOrderReadsWhole(t *testing.T) {
+	quote := human("2026-10-30T10:00:00Z", "Склад считаем по четвергам")
+	first := human("2026-10-28T10:00:00Z", "начало")
+	late := human("2026-10-31T10:00:00Z", "позже")
+	unstamped := fmt.Sprintf(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":%q}]},"timestamp":"2026-10-28T11:00:00Z"}`, strings.Repeat("x", 6000))
+	repeat := func(s string, n int) []string { return strings.Split(strings.Repeat(s+"\n", n-1)+s, "\n") }
+	for name, lines := range map[string][]string{
+		"a long run without stamps": slices.Concat([]string{first}, repeat(`{"type":"summary","summary":"no stamp"}`, 20000), []string{late, quote}),
+		"a stamp that does not parse": slices.Concat([]string{first}, repeat(unstamped, 60),
+			[]string{`{"type":"progress","timestamp":"bad"}`}, []string{quote}, repeat(unstamped, 60)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEnv(t)
+			writeTranscript(t, e.home, "-home-order", "0de40000-0000", lines...)
+			brief := writeBrief(t, t.TempDir(), "Пользователь 30.10: «Склад считаем по четвергам»\n")
+			code, out := briefRun(t, e, brief, "--until", "2026-10-30 17:00")
+			if code != 0 {
+				t.Errorf("code %d", code)
+			}
+			mustHave(t, name, out, "1 found")
+		})
 	}
 }

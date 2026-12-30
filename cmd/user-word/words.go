@@ -3655,6 +3655,10 @@ func transcriptChronological(f io.ReaderAt, size int64) (bool, []transcriptSampl
 	checked := make([]transcriptSample, 0, samples)
 	for i := range int64(samples) {
 		stamp, offset, err := transcriptTimestampAt(f, size*i/samples, size)
+		var bad *time.ParseError
+		if errors.As(err, &bad) {
+			return false, nil, nil
+		}
 		if err != nil {
 			return false, nil, err
 		}
@@ -3667,8 +3671,12 @@ func transcriptChronological(f io.ReaderAt, size int64) (bool, []transcriptSampl
 	return true, checked, nil
 }
 
+// transcriptProbeRecords is how many records a probe of the order looks at: the longest run without a stamp in the
+// first bytes seen in real transcripts is about 60. Past a longer one the order is unknown and the file is read whole.
+const transcriptProbeRecords = 256
+
 // transcriptTimestampAt gives the stamp and the place of the record offset lies in or, when its first 4 KiB hold no
-// stamp, of the first later record whose do: records with pictures stamp after them and may stand many in a row.
+// stamp, of the first of the next records whose do: records with pictures stamp after them and may stand many in a row.
 func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64, error) {
 	pos := offset
 	if pos > 0 {
@@ -3686,7 +3694,7 @@ func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64,
 			pos = start
 		}
 	}
-	for pos < size {
+	for i := 0; i < transcriptProbeRecords && pos < size; i++ {
 		stamp, err := transcriptRecordStamp(f, pos)
 		if err != nil || !stamp.IsZero() {
 			return stamp, pos, err // the rest of the record is not read: it may be megabytes
