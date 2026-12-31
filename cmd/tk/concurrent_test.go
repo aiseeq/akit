@@ -17,6 +17,7 @@ import (
 // Notes written at the same time must all land in the journal and leave a valid file: a plain
 // truncate-and-write lets a longer earlier write leave its tail behind and a later one drop the earlier note.
 func TestConcurrentNotesKeepEveryNote(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -75,6 +76,7 @@ func TestConcurrentNotesKeepEveryNote(t *testing.T) {
 // A symlinked ticket is updated at its target and the link survives; a hard-linked one is refused rather
 // than split by the rename.
 func TestWriteTaskKeepsLinks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "store", "20200101-1000-LOW-linked.md")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -211,6 +213,7 @@ func TestReadingAFolderSeesEveryTicketWhileOneIsRenamed(t *testing.T) {
 
 // A ticket that is a link to nothing is not a ticket that is not there.
 func TestATicketThatCannotBeReadIsNotReportedMissing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeRunMainTask(t, dir, "20260101-1000-MED-one.md", "# one\n\nСтатус: открыт\n\n## Журнал\n")
 	if err := os.Symlink("nothing", filepath.Join(dir, "20260101-1001-MED-gone.md")); err != nil {

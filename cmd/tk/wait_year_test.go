@@ -10,6 +10,7 @@ import (
 
 // A new wait written as «DD.MM» is stored with the nearest future year.
 func TestWaitWriteStoresYear(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		wait string
 		now  time.Time
@@ -47,6 +48,7 @@ func TestWaitWriteStoresYear(t *testing.T) {
 }
 
 func TestClockOnlyWaitPreservesWrittenText(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 15, 0, 0, 0, time.Local)
 	for _, input := range []string{"16:00 x", "16:00+03 x", "16:00 +03:00 x", "16:00Z x", "16:00, x", "16:00; x", "16:00. x"} {
 		stored := datedWait(input, now)
@@ -72,6 +74,7 @@ func TestClockOnlyWaitPreservesWrittenText(t *testing.T) {
 }
 
 func TestWaitFractionalSecondsErrorNamesCause(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{"2026-11-17 07:30:00.5 x", "2026-11-17 07:30:00,5 x"} {
 		var errout strings.Builder
 		_, err := transitionBody("# t\n\nСтатус: открыт\n", &options{cmd: "wait", until: input}, "ждёт", &errout)
@@ -82,6 +85,7 @@ func TestWaitFractionalSecondsErrorNamesCause(t *testing.T) {
 }
 
 func TestWaitTimeRangesUseOnlyTheirStart(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.Local)
 	for _, input := range []string{"17.11", "2026-11-17"} {
 		got, isRange, problem := waitDeadlineText(input)
@@ -257,6 +261,7 @@ func TestWaitTimeRangesUseOnlyTheirStart(t *testing.T) {
 
 // An old «Ждёт:» line without a year keeps the date its author meant across New Year.
 func TestWaitDueOldLineWithoutYear(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		wait     string
 		now, due time.Time

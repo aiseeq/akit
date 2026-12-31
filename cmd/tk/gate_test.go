@@ -295,6 +295,7 @@ func TestDoneNoGateSkipsWithReason(t *testing.T) {
 }
 
 func TestNoGateNeedsReasonAndDone(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"done", "change", "--check", "c", "--no-gate", ""},
 		{"done", "change", "--check", "c", "--no-gate", "  "},
@@ -329,6 +330,7 @@ func TestDoneRunsPlanThenGateThenGlint(t *testing.T) {
 }
 
 func TestHelpAndGuideDescribeDoneGate(t *testing.T) {
+	t.Parallel()
 	var help, guide, errOut bytes.Buffer
 	if code := runMain([]string{"-h"}, time.Now(), &help, &errOut); code != 0 {
 		t.Fatalf("tk -h code=%d stderr=%q", code, errOut.String())
@@ -373,6 +375,7 @@ func TestDoneRedGateStopsBeforeGlint(t *testing.T) {
 }
 
 func TestTailParsesThroughOwnParsers(t *testing.T) {
+	t.Parallel()
 	o, err := parseArgs([]string{"show", "change", "--tail", "3"})
 	if err != nil || !o.tailSet || o.tail != 3 {
 		t.Fatalf("parseArgs(show change --tail 3) = tail %d set %v, error %v; want tail 3", o.tail, o.tailSet, err)
@@ -380,6 +383,7 @@ func TestTailParsesThroughOwnParsers(t *testing.T) {
 }
 
 func TestNoGateRejectsFlagAsReason(t *testing.T) {
+	t.Parallel()
 	args := []string{"done", "change", "--no-gate", "--check", "y"}
 	o, err := parseArgs(args)
 	if err == nil || !strings.Contains(err.Error(), "--no-gate needs a reason") {

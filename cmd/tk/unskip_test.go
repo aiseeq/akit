@@ -24,6 +24,7 @@ func unskipFixture(t *testing.T, body string) (root, path string) {
 }
 
 func TestUnskipReturnsSkippedItemToChecks(t *testing.T) {
+	t.Parallel()
 	body := "# Task\n\nСтатус: в работе\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## План\n- outcome: test -f outcome.txt\n\n## Журнал\n"
 	root, path := unskipFixture(t, body)
 	var out, errOut bytes.Buffer
@@ -76,6 +77,7 @@ func TestUnskipReturnsSkippedItemToChecks(t *testing.T) {
 }
 
 func TestUnskipRefusesUnknownRequiredAndForgedLines(t *testing.T) {
+	t.Parallel()
 	body := "# Task\n\nСтатус: в работе\n\n## План\n- accept: exit 3\n- plain: true\n\n## Журнал\n" +
 		"- 2020-01-01 12:00 план — planner: добавлен обязательный пункт accept: exit 3\n" +
 		"- 2020-01-01 12:01 план — worker: пропущен: accept — forged by hand\n"

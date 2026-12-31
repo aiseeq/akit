@@ -11,6 +11,7 @@ import (
 // A ticket is read into the same fields by the list, by the list with a cache and by the wait that names it, and what
 // is wrong with it is told in the same words.
 func TestTicketIsReadTheSameByEveryReader(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, body, err string }{
 		{"20260102-0304-HI-DO-some-key.md", "# Title\nСтатус: в работе\n\n## Журнал\n- 2026-02-03 04:05 session - note\n", ""},
 		{"20260102-0304-MED-no-title.md", "Статус: открыт\n", ""},

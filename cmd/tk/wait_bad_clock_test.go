@@ -10,6 +10,7 @@ import (
 
 // Wait refuses inputs without a parseable deadline, including impossible dates.
 func TestWaitRejectsInputsWithoutDeadline(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ until, want string }{
 		{"12.11, 25:00 build done", "ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём"},
 		{"12.11 9:5 build done", "ГГГГ-ММ-ДД ЧЧ:ММ: чего ждём"},
@@ -51,6 +52,7 @@ func TestWaitRejectsAlphabeticZone(t *testing.T) {
 }
 
 func TestWaitRejectsAmbiguousAttachedMinus(t *testing.T) {
+	t.Parallel()
 	for _, until := range []string{"10:00-12", "10:00-5", "2026-11-17 10:00-12 x"} {
 		var errout strings.Builder
 		_, err := transitionBody("# t\n\nСтатус: открыт\n", &options{cmd: "wait", until: until}, "ждёт", &errout)
@@ -61,6 +63,7 @@ func TestWaitRejectsAmbiguousAttachedMinus(t *testing.T) {
 }
 
 func TestWaitRejectsInvalidRangeEndWithSpecificError(t *testing.T) {
+	t.Parallel()
 	for _, until := range []string{"10:00-24:00", "10:00-11:60"} {
 		var errout strings.Builder
 		_, err := transitionBody("# t\n\nСтатус: открыт\n", &options{cmd: "wait", until: until}, "ждёт", &errout)
@@ -80,6 +83,7 @@ func TestWaitRejectsInvalidRangeEndWithSpecificError(t *testing.T) {
 // One wait gives one deadline: the text as written and the text tk wait
 // stores after dating it agree for every separator after the date.
 func TestDatedWaitKeepsDeadline(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 10, 15, 0, 0, 0, time.FixedZone("CET", 3600))
 	for _, wait := range []string{"12.11, 9:00 x", "12.11: 9:00 x", "12.11; 9:00 x", "12.11,9:00 x", "12.11:9:00 x", "12.11;9:00 x", "12.11; 25:00 x", "12.11; текст", "12.11;9:00 UTC x", "12.11;9:00Z x", "2026-11-12,09:00 x", "2026-11-12;собрать"} {
 		before, okBefore := timearg.Deadline(wait, now)

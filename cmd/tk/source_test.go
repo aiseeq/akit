@@ -25,6 +25,7 @@ func TestTaskSourceLaunchAndValidation(t *testing.T) {
 }
 
 func TestTaskSourceRejectsUntrustedFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".tk-next-source")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\necho []\n"), 0o777); err != nil {
@@ -39,6 +40,7 @@ func TestTaskSourceRejectsUntrustedFile(t *testing.T) {
 }
 
 func TestTaskSourceOutputLimit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".tk-next-source")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nhead -c 1100000 /dev/zero | tr '\\000' ' '; echo '[]'\n"), 0o700); err != nil {
@@ -51,6 +53,7 @@ func TestTaskSourceOutputLimit(t *testing.T) {
 }
 
 func TestExternalCandidateGroups(t *testing.T) {
+	t.Parallel()
 	items := []externalTask{{Key: "med", Prio: "MED"}, {Key: "crit", Prio: "CRIT"}, {Key: "high", Prio: "HIGH"}}
 	sortExternal(items)
 	if got := []string{items[0].Key, items[1].Key, items[2].Key}; strings.Join(got, ",") != "crit,high,med" {
@@ -62,6 +65,7 @@ func TestExternalCandidateGroups(t *testing.T) {
 }
 
 func TestParseExternalTasksPartialAndFailures(t *testing.T) {
+	t.Parallel()
 	items, bad, _, failed := parseExternalTasks([]byte("[{\"key\":\"K\\n1\",\"title\":\"line\\ttitle\",\"prio\":\"LOW\"},{\"key\":\"bad\",\"title\":\"x\",\"prio\":\"MEDIUM\"}]"))
 	if failed || bad != 1 || len(items) != 1 || items[0].Key != "K 1" || items[0].Title != "line title" {
 		t.Fatalf("partial parse = %#v, bad %d, failed %v", items, bad, failed)
@@ -74,6 +78,7 @@ func TestParseExternalTasksPartialAndFailures(t *testing.T) {
 }
 
 func TestExternalCandidateGate(t *testing.T) {
+	t.Parallel()
 	closed := task{prio: "MED", status: "открыт", diff: "DO"}
 	if gateVisible(closed, queuegate.Scope{}) {
 		t.Fatal("unknown gate should hide HIGH")
@@ -87,6 +92,7 @@ func TestExternalCandidateGate(t *testing.T) {
 }
 
 func TestJournalEligibilityAndGateRoots(t *testing.T) {
+	t.Parallel()
 	now := time.Now().Add(-time.Minute).Format(time.RFC3339)
 	journal := task{status: "открыт", prio: "CRIT", body: "Вид: журнал\n"}
 	if eligibleForNext(journal, "") {
@@ -413,6 +419,7 @@ func TestExternalListOutsideProjectRoots(t *testing.T) {
 }
 
 func TestExternalNeedsJSONFlag(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"external"}); err == nil {
 		t.Fatal("external without --json accepted")
 	}
@@ -468,6 +475,7 @@ func TestNextShowsStartedExternalUnderClosedGate(t *testing.T) {
 }
 
 func TestExternalStartedOrder(t *testing.T) {
+	t.Parallel()
 	closed := queuegate.Scope{Valid: true, Live: true, Open: []string{}}
 	items := []externalTask{{Key: "new", Prio: "MED"}, {Key: "begun", Prio: "MED", Started: true}, {Key: "low-begun", Prio: "LOW", Started: true}, {Key: "high", Prio: "HIGH"}, {Key: "crit", Prio: "CRIT"}}
 	got := []string{}

@@ -29,6 +29,7 @@ func tkHelp(t *testing.T, args ...string) string {
 }
 
 func TestSubcommandHelpShowsItsOwnFlags(t *testing.T) {
+	t.Parallel()
 	whole := tkHelp(t, "-h")
 	for _, args := range [][]string{{"help"}, {"--help"}, {"unknown", "-h"}} {
 		if tkHelp(t, args...) != whole {
@@ -73,6 +74,7 @@ func TestSubcommandHelpShowsItsOwnFlags(t *testing.T) {
 }
 
 func TestNewHelpSaysWhatDraftsAreReturnedFor(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(helpText([]string{"new", "-h"}), newAdvice) {
 		t.Error("tk new -h does not say what most drafts are returned for")
 	}
@@ -82,6 +84,7 @@ func TestNewHelpSaysWhatDraftsAreReturnedFor(t *testing.T) {
 }
 
 func TestUsageErrorShowsTheUsageLineOfTheCommand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -112,6 +115,7 @@ func TestListIsLs(t *testing.T) {
 // Every command and flag the parser accepts is in the help and in the help of a command: a new one written without
 // a usage line, an entry or a label fails here.
 func TestHelpCoversTheParser(t *testing.T) {
+	t.Parallel()
 	commands, flags := parserWords(t)
 	if len(commands) < 20 || len(flags) < 30 {
 		t.Fatalf("the parser was not read: commands %v, flags %v", commands, flags)
@@ -194,6 +198,7 @@ func parserWords(t *testing.T) (commands, flags []string) {
 }
 
 func TestSubUsageDoesNotHideWhatIsNotLabelled(t *testing.T) {
+	t.Parallel()
 	const help = `tk
 
 Usage:

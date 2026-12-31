@@ -10,6 +10,7 @@ import (
 )
 
 func TestWrapLines(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, in, want string }{
 		{"short", "- коротко\n", "- коротко\n"},
 		{"word boundary", "- один два три четыре пять\n", "- один два три\n  четыре пять\n"},
@@ -17,6 +18,8 @@ func TestWrapLines(t *testing.T) {
 		{"long word", "- " + strings.Repeat("я", 30) + "\n", "- " + strings.Repeat("я", 18) + "\n  " + strings.Repeat("я", 12) + "\n"},
 		{"fence", "```\n" + strings.Repeat("x ", 15) + "\n```\nодин два три четыре пять\n", "```\n" + strings.Repeat("x ", 15) + "\n```\nодин два три четыре\n  пять\n"},
 		{"no trailing newline", "один два три четыре пять", "один два три четыре\n  пять"},
+		{"as wide as the screen", "один два три четыре1\n", "один два три четыре1\n"},
+		{"one rune wider", "один два три четыре12\n", "один два три\n  четыре12\n"},
 		{"deep indent", strings.Repeat(" ", 19) + "один два", strings.Repeat(" ", 19) + "один два"},
 	}
 	for _, tt := range tests {
@@ -29,6 +32,7 @@ func TestWrapLines(t *testing.T) {
 }
 
 func TestWrapLinesKeepsText(t *testing.T) {
+	t.Parallel()
 	long := "- 2026-01-01 10:00 note — a: " + strings.Repeat("слово ", 60) + "конец"
 	got := wrapLines(long+"\n", showWidth)
 	for line := range strings.SplitSeq(strings.TrimSuffix(got, "\n"), "\n") {
@@ -42,6 +46,7 @@ func TestWrapLinesKeepsText(t *testing.T) {
 }
 
 func TestShowIgnoresFencesInsideJournal(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	dir := filepath.Join(home, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -106,6 +111,7 @@ func TestShowWrapsLongLines(t *testing.T) {
 }
 
 func TestWrapJournalSectionBoundaries(t *testing.T) {
+	t.Parallel()
 	fence := strings.Repeat(string(rune(96)), 3)
 	long := strings.Repeat("word ", 40) + "end"
 	cases := []struct {

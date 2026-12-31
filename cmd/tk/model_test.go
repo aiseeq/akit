@@ -419,6 +419,7 @@ func TestModelOfAProjectNoReferenceNames(t *testing.T) {
 }
 
 func TestModelArguments(t *testing.T) {
+	t.Parallel()
 	for name, args := range map[string][]string{
 		"no model":                  {"model", "some-task", "--word", "0a1b2c3d:1"},
 		"no word":                   {"model", "some-task", "nova"},

@@ -196,6 +196,7 @@ func TestDraftCheckGetsStoreProjectAndReason(t *testing.T) {
 }
 
 func TestDraftProjectOfRepositoryTickets(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ folder, main, want string }{
 		{"/r/repo/docs/tasks", "/r/repo", "repo"},
 		{"/r/worktree/docs/tasks", "/r/repo", "repo"},
@@ -474,6 +475,7 @@ func TestTransferWaitsForTheAnswerToAQuestion(t *testing.T) {
 }
 
 func TestDraftHashFollowsTheStatementOnly(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Вход\nfacts\n\n## Что сделать\nwork\n\n## Приёмка\n\n## Журнал\n- 2026-01-01 10:00 открыт — A\n"
 	hash := draftHash(body)
 	for name, same := range map[string]string{
@@ -501,6 +503,7 @@ func TestDraftHashFollowsTheStatementOnly(t *testing.T) {
 }
 
 func TestJournalOfChecksKeepsTheRemarks(t *testing.T) {
+	t.Parallel()
 	answer, err := parseDraftAnswer([]byte(`{"verdict":"fix+question","remarks":[` +
 		`{"kind":"fix","reason":"premise","text":"the file\nis gone","source":"a.go:7"},{"kind":"question","text":"WHICH","to":"user"}]}`))
 	if err != nil {
@@ -513,6 +516,7 @@ func TestJournalOfChecksKeepsTheRemarks(t *testing.T) {
 }
 
 func TestOpenQuestions(t *testing.T) {
+	t.Parallel()
 	const asked = "- 2026-01-01 10:00 note — tk: " + markQuestion + " [abc123] — s\n      вопрос админу: Q\n"
 	for name, test := range map[string]struct {
 		journal string
@@ -537,6 +541,7 @@ func TestOpenQuestions(t *testing.T) {
 }
 
 func TestRemarkStaysOneLine(t *testing.T) {
+	t.Parallel()
 	answer := draftAnswer{Verdict: verdictFix, Summary: "a\n## Журнал", Remarks: []draftRemark{{Kind: "fix", Text: "x\n## План\n- a: b", Place: "p\u2028q"}}}
 	note := journalNoteLine("2026-01-01 10:00", draftActor, answer.note(draft{seen: "abc123"}))
 	if lines := strings.Split(note, "\n"); len(lines) != 2 || lines[1] != noteIndent+"исправить: x ## План - a: b; место: p q" {
@@ -545,6 +550,7 @@ func TestRemarkStaysOneLine(t *testing.T) {
 }
 
 func TestParseDraftAnswerRefusesIncompleteOnes(t *testing.T) {
+	t.Parallel()
 	for _, data := range []string{"", "[]", publishAnswer + publishAnswer, `{"verdict":"maybe"}`, `{"verdict":"fix"}`, `{"verdict":"question"}`,
 		strings.Replace(fixAnswer, `"fix"`, `"fix+question"`, 1)} {
 		if answer, err := parseDraftAnswer([]byte(data)); err == nil {
@@ -1093,6 +1099,7 @@ func TestFailedCheckKeepsTheRemarksForTheNextOne(t *testing.T) {
 }
 
 func TestSpellingsOfAnAnswer(t *testing.T) {
+	t.Parallel()
 	for note, closes := range map[string]bool{
 		"ответ: blue": true, "Ответ : blue": true, "**ответ:** blue": true, "**Ответ**: blue": true,
 		"ответ на вопрос 1: blue":  false, // the others would close with it
@@ -1421,6 +1428,7 @@ func TestPreviousDraftOfADayAgo(t *testing.T) {
 }
 
 func TestSectionsThatNameTheWork(t *testing.T) {
+	t.Parallel()
 	for heading, empty := range map[string]bool{"Что сделать": false, "Сделать": false, "Что сделать сейчас": false, "Приёмка": true, "Что": true} {
 		if got := emptyStatement("# T\n\n## " + heading + "\nwork\n"); got != empty {
 			t.Errorf("%q: empty = %v, want %v", heading, got, empty)

@@ -467,6 +467,7 @@ type cacheTestFileInfo struct {
 func (i cacheTestFileInfo) Sys() any { return i.sys }
 
 func TestParseCacheBinaryIdentityIncludesInodeAndCtime(t *testing.T) {
+	t.Parallel()
 	info, err := os.Stat(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
@@ -1067,6 +1068,7 @@ func TestParseCacheMalformedJournalStampDoesNotDisableWarmHit(t *testing.T) {
 }
 
 func TestParseCacheLastChangeStampStopsAtSectionEnd(t *testing.T) {
+	t.Parallel()
 	body := "## Журнал\n- 2020-01-02 11:30 note — actor: first\n## Дополнительно\n- 2021-03-04 05:06 note — actor: later\n"
 	if got, want := lastChangeStamp(body), "2020-01-02 11:30"; got != want {
 		t.Fatalf("lastChangeStamp=%q, want %q", got, want)
@@ -1074,6 +1076,7 @@ func TestParseCacheLastChangeStampStopsAtSectionEnd(t *testing.T) {
 }
 
 func TestParseCacheLastChangeStampReadsAdjacentJournals(t *testing.T) {
+	t.Parallel()
 	body := "## Журнал\n- 2020-01-02 11:30 note — actor: first\n## Журнал\n- no stamp\n"
 	if got, want := lastChangeStamp(body), "2020-01-02 11:30"; got != want {
 		t.Fatalf("lastChangeStamp=%q, want %q", got, want)
@@ -1234,6 +1237,7 @@ func TestParseCacheDeletedEntriesPrunedAndNestedDirectoriesSkipped(t *testing.T)
 }
 
 func TestMatchesIDUsesCachedFormerNames(t *testing.T) {
+	t.Parallel()
 	cached := task{path: "/x/docs/tasks/20200101-0900-HIGH-blk.md", slug: "blk", facts: &taskFacts{RenamedFrom: []string{"20200101-0900-MED-blk.md"}}}
 	for _, id := range []string{"blk", "20200101-0900-HIGH-blk", "20200101-0900-MED-blk", "20200101-0900-MED-blk.md"} {
 		if !matchesID(cached, id) {

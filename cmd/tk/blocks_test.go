@@ -18,6 +18,7 @@ import (
 )
 
 func TestCloseBlockingRelations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, closedSlug, closedBody, neighborSlug, neighborBody, wantOut, wantRemoved string
 	}{
@@ -69,6 +70,7 @@ func TestCloseBlockingRelations(t *testing.T) {
 }
 
 func TestAttachBlocksWalksEveryCycleLink(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	x := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\nЗаблокирован: missing\nЗаблокирован: t\n")
 	blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\n")
@@ -83,6 +85,7 @@ func TestAttachBlocksWalksEveryCycleLink(t *testing.T) {
 }
 
 func TestLintReportsBlockerBelowBlockedTicket(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	ticket := blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\nБлокирует: t\n")
@@ -96,6 +99,7 @@ func TestLintReportsBlockerBelowBlockedTicket(t *testing.T) {
 }
 
 func TestLoweringBlockedPriorityNote(t *testing.T) {
+	t.Parallel()
 	_, dir := blockTestProject(t)
 	ticket := blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
 	blockTestWrite(t, dir, "x", "HIGH", "# x\n\nСтатус: открыт\nБлокирует: t\n")
@@ -168,6 +172,7 @@ func TestRaiseLogsBlockedTicketReferenceFromBlocker(t *testing.T) {
 }
 
 func TestPropagationSkipsArchivedNeighbor(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	archive, err := ticketref.ArchiveDir(root)
 	if err != nil {
@@ -191,6 +196,7 @@ func TestPropagationSkipsArchivedNeighbor(t *testing.T) {
 }
 
 func TestParallelAttachBlocksIsIdempotent(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	x := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\n")
 	blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\n")
@@ -220,6 +226,7 @@ func TestParallelAttachBlocksIsIdempotent(t *testing.T) {
 }
 
 func TestParallelSetBlocksPreservesBothEdges(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\n")
 	blockTestWrite(t, dir, "x1", "MED", "# x1\n\nСтатус: открыт\n")
@@ -256,6 +263,7 @@ func TestParallelSetBlocksPreservesBothEdges(t *testing.T) {
 }
 
 func TestRaiseKeepsConcurrentNeighborNotes(t *testing.T) {
+	t.Parallel()
 	_, dir := blockTestProject(t)
 	ticket := blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\n")
@@ -578,6 +586,7 @@ func TestUnblockTransferredKeyEdges(t *testing.T) {
 }
 
 func TestJiraKeySyntax(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"ABC-123", "ABC_DEF-123", "A-1"} {
 		if !jiraKeyRE.MatchString(key) {
 			t.Errorf("Jira key %q rejected", key)
@@ -648,6 +657,7 @@ func TestNextOrdersLocalBlockerAndRanksJSON(t *testing.T) {
 // A closed or archived blocker whose link is still in the header blocks nothing;
 // tickets created at the same time go by slug.
 func TestNextIgnoresClosedLocalBlockerAndBreaksTiesBySlug(t *testing.T) {
+	t.Parallel()
 	at := time.Unix(10, 0)
 	tasks := []task{
 		{slug: "b-held", status: "открыт", prio: "MED", body: "Заблокирован: done", created: at},
@@ -689,6 +699,7 @@ func TestNextDemotesForeignAndJiraBlockedTickets(t *testing.T) {
 }
 
 func TestNextOrderingUsesBlockDepthAndIgnoresInputOrder(t *testing.T) {
+	t.Parallel()
 	tasks := []task{
 		{slug: "x", status: "открыт", prio: "MED", body: "Заблокирован: y", created: time.Unix(1, 0)},
 		{slug: "y", status: "открыт", prio: "MED", body: "Заблокирован: z", created: time.Unix(3, 0)},
@@ -717,6 +728,7 @@ func TestNextOrderingUsesBlockDepthAndIgnoresInputOrder(t *testing.T) {
 }
 
 func TestNextBlockDepthHandlesCyclesDeterministically(t *testing.T) {
+	t.Parallel()
 	tasks := []task{
 		{slug: "a", status: "открыт", prio: "MED", body: "Заблокирован: b", created: time.Unix(1, 0)},
 		{slug: "b", status: "открыт", prio: "MED", body: "Заблокирован: a", created: time.Unix(2, 0)},
@@ -796,6 +808,7 @@ func blockTestWrite(t *testing.T, dir, slug, prio, body string) task {
 }
 
 func TestAttachBlocksRejectsClosedTargetWithoutWrites(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -828,6 +841,7 @@ func TestAttachBlocksRejectsClosedTargetWithoutWrites(t *testing.T) {
 }
 
 func TestAttachBlocksAddsHeaderToLegacyTicket(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blocker := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\n")
 	legacyPath := filepath.Join(dir, "20260101-0000-MED-legacy.md")
@@ -845,6 +859,7 @@ func TestAttachBlocksAddsHeaderToLegacyTicket(t *testing.T) {
 }
 
 func TestRemoveBlocksUsesSourceOfTruthAndMissingTarget(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	x := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\n")
 	ticket := blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
@@ -869,6 +884,7 @@ func TestRemoveBlocksUsesSourceOfTruthAndMissingTarget(t *testing.T) {
 }
 
 func TestRemoveBlocksWriteFailureKeepsReverseReference(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	x := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\nБлокирует: t\n")
 	ticket := blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
@@ -887,6 +903,7 @@ func TestRemoveBlocksWriteFailureKeepsReverseReference(t *testing.T) {
 }
 
 func TestSetPreflightsAllTargetsBeforePriorityChanges(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	path := filepath.Join(dir, "20260101-0000-MED-x.md")
 	body := "# x\n\nСтатус: открыт\n"
@@ -910,6 +927,7 @@ func TestSetPreflightsAllTargetsBeforePriorityChanges(t *testing.T) {
 }
 
 func TestNewPreflightsClosedTargetBeforeCreatingFiles(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "closed", "MED", "# closed\n\nСтатус: отклонён\n")
 	o, err := parseArgs([]string{"new", "fresh", "--prio", "MED", "--blocks", "closed", "--by", "tester"})
@@ -927,6 +945,7 @@ func TestNewPreflightsClosedTargetBeforeCreatingFiles(t *testing.T) {
 }
 
 func TestWorktreeProjectUsesTicketFolderAndRejectsCrossProjectRefs(t *testing.T) {
+	t.Parallel()
 	worktree, dir := blockTestProject(t)
 	main := t.TempDir()
 	x := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\n")
@@ -942,6 +961,7 @@ func TestWorktreeProjectUsesTicketFolderAndRejectsCrossProjectRefs(t *testing.T)
 }
 
 func TestCloseBlockRelationsRepeatIsSilent(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	closed := blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: готово\nБлокирует: t\n")
 	blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\nЗаблокирован: x\n")
@@ -956,6 +976,7 @@ func TestCloseBlockRelationsRepeatIsSilent(t *testing.T) {
 }
 
 func TestManualPriorityFloorAndSameCommandUnblock(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	path := filepath.Join(dir, "20260101-0000-HIGH-x.md")
 	if err := os.WriteFile(path, []byte("# x\n\nСтатус: открыт\nБлокирует: t\nПричина: r\n\n## Приёмка\n- check\n"), 0644); err != nil {
@@ -990,6 +1011,7 @@ func TestManualPriorityFloorAndSameCommandUnblock(t *testing.T) {
 }
 
 func TestManualPriorityFloorAllowsClosedArchivedAndMissingBlockers(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	for _, slug := range []string{"closed", "archived", "missing"} {
 		if slug == "closed" {
@@ -1105,6 +1127,7 @@ func TestAttachmentPreflightsReverseReferenceForSetAndNew(t *testing.T) {
 }
 
 func TestAttachBlocksLinksASourceWithoutHeader(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	sourcePath := filepath.Join(dir, "20260101-0000-MED-x.md")
 	sourceBody := "plain legacy content\n"
@@ -1129,6 +1152,7 @@ func TestAttachBlocksLinksASourceWithoutHeader(t *testing.T) {
 }
 
 func TestSetBlocksRefreshesPathAndPrintsFinalName(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\nПричина: synthetic\n")
 	blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\n")
@@ -1149,6 +1173,7 @@ func TestSetBlocksRefreshesPathAndPrintsFinalName(t *testing.T) {
 }
 
 func TestNewBlocksPrintsFinalRaisedName(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\n")
 	o, err := parseArgs([]string{"new", "fresh", "--prio", "LOW", "--blocks", "t", "--by", "tester"})
@@ -1169,6 +1194,7 @@ func TestNewBlocksPrintsFinalRaisedName(t *testing.T) {
 }
 
 func TestStartHintUsesRetaggedName(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\nПричина: synthetic\n\n## Что сделать\n\n## Приёмка\n- check\n\n## Журнал\n")
 	o, err := parseArgs([]string{"start", "x", "--prio", "HIGH", "--why", "synthetic", "--by", "tester"})
@@ -1185,6 +1211,7 @@ func TestStartHintUsesRetaggedName(t *testing.T) {
 }
 
 func TestLintDoesNotRequireReverseReferenceForClosedBlocker(t *testing.T) {
+	t.Parallel()
 	_, dir := blockTestProject(t)
 	ticket := blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: готово\nЗаблокирован: x\n")
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\n")
@@ -1200,6 +1227,7 @@ func TestLintDoesNotRequireReverseReferenceForClosedBlocker(t *testing.T) {
 }
 
 func TestLintReportsUnresolvedBlockingReference(t *testing.T) {
+	t.Parallel()
 	_, dir := blockTestProject(t)
 	ticket := blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\nЗаблокирован: foreign/project/ticket\n")
 	issues, err := lintTicket(ticket.path, "t.md")
@@ -1213,6 +1241,7 @@ func TestLintReportsUnresolvedBlockingReference(t *testing.T) {
 }
 
 func TestSetBlocksPrintsTheNameBeforeRaises(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\nПричина: synthetic\n")
 	blockTestWrite(t, dir, "t", "HIGH", "# t\n\nСтатус: открыт\n")
@@ -1231,6 +1260,7 @@ func TestSetBlocksPrintsTheNameBeforeRaises(t *testing.T) {
 }
 
 func TestNewBlocksKeepsTheCreateError(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "x", "MED", "# x\n\nСтатус: открыт\n")
 	blockTestWrite(t, dir, "t", "MED", "# t\n\nСтатус: открыт\n")
@@ -1248,6 +1278,7 @@ func TestNewBlocksKeepsTheCreateError(t *testing.T) {
 }
 
 func TestTransferredRecordTakesTheLatestBySlugAndExactByStem(t *testing.T) {
+	t.Parallel()
 	rows := []transferRecord{{Slug: "x", Stem: "20260101-0000-MED-x", Key: "old"}, {Slug: "x", Stem: "20260202-0000-MED-x", Key: "new"}}
 	if row, ok := transferredRecord(rows, "x"); !ok || row.Key != "new" {
 		t.Fatalf("by slug: %+v %v", row, ok)
@@ -1258,6 +1289,7 @@ func TestTransferredRecordTakesTheLatestBySlugAndExactByStem(t *testing.T) {
 }
 
 func TestFailedLinkStillNamesTheRaisedFile(t *testing.T) {
+	t.Parallel()
 	root, dir := blockTestProject(t)
 	blockTestWrite(t, dir, "x", "LOW", "# x\n\nСтатус: открыт\nПричина: synthetic\n")
 	blockTestWrite(t, dir, "t1", "HIGH", "# t1\n\nСтатус: открыт\n")

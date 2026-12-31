@@ -8,6 +8,7 @@ import (
 // A wait for today stays today, even when its clock has passed; a full date or a
 // glued word is not rewritten as a day and month.
 func TestWaitWriteTodayAndFullDates(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.Local)
 	for _, c := range []struct{ wait, want string }{
 		{"10.11: x", "2026-11-10: x"},

@@ -13,6 +13,7 @@ import (
 )
 
 func TestGuidePrintsBothSections(t *testing.T) {
+	t.Parallel()
 	var out, errout bytes.Buffer
 	if code := runMain([]string{"guide"}, time.Now(), &out, &errout); code != 0 {
 		t.Fatalf("guide code=%d stderr=%q", code, errout.String())
@@ -45,6 +46,7 @@ func TestGuidePrintsBothSections(t *testing.T) {
 }
 
 func TestGuideHelpAndExtraArguments(t *testing.T) {
+	t.Parallel()
 	var guideHelp, guideErr bytes.Buffer
 	if code := runMain([]string{"guide", "-h"}, time.Now(), &guideHelp, &guideErr); code != 0 {
 		t.Fatalf("guide -h code=%d stderr=%q", code, guideErr.String())

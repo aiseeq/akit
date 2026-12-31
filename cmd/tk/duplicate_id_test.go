@@ -305,6 +305,7 @@ func TestQualifiedShowJournalHintKeepsProject(t *testing.T) {
 }
 
 func TestQualifiedReferenceRefusesPathRepositoryNames(t *testing.T) {
+	t.Parallel()
 	for _, ref := range []string{"git//shared-key", "git/./shared-key", "git/../shared-key"} {
 		if _, _, err := referenceLocation("", ref); err == nil {
 			t.Errorf("referenceLocation(%q) accepted a path form", ref)

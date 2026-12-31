@@ -13,6 +13,7 @@ const quotedFields = "\n## Описание\n# пример\nСтатус: го�
 
 // What tk writes into the header it reads back, and a section that quotes header fields stays as it is.
 func TestHeaderFieldsStayInTheHeader(t *testing.T) {
+	t.Parallel()
 	field := func(prefix, value string) func(string) string {
 		return func(body string) string { return headerValue(body, prefix) + "|" + value }
 	}

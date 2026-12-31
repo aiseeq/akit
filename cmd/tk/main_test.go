@@ -51,6 +51,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestTaskReposMissingRootIsError(t *testing.T) {
+	t.Parallel()
 	base := filepath.Join(t.TempDir(), "missing")
 	_, err := taskRepos("ignored", base)
 	if err == nil || !errors.Is(err, os.ErrNotExist) {
@@ -63,6 +64,7 @@ func TestTaskReposMissingRootIsError(t *testing.T) {
 }
 
 func TestTaskReposENOTDIRIsError(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
 	if err := os.Mkdir(repo, 0o755); err != nil {
@@ -96,6 +98,7 @@ func TestPrepareActorWithoutSessionNeedsBy(t *testing.T) {
 }
 
 func TestParseOptions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		args    []string
@@ -133,6 +136,7 @@ func TestParseOptions(t *testing.T) {
 }
 
 func TestValidateCommand(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                      string
 		o                         options
@@ -167,6 +171,7 @@ func TestValidateCommand(t *testing.T) {
 }
 
 func TestValidateNew(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name              string
 		o                 options
@@ -197,6 +202,7 @@ func TestValidateNew(t *testing.T) {
 }
 
 func TestSetTextWithoutSectionHeadingsFails(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Что сделать\nold\n\n## Приёмка\ncheck\n\n## Журнал\n"
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-t.md")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -210,6 +216,7 @@ func TestSetTextWithoutSectionHeadingsFails(t *testing.T) {
 }
 
 func TestSetAddsMissingSectionsInTemplateOrder(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Журнал\n- existing\n"
 	text := "## План\nplan\n\n## Приёмка\ncheck\n\n## Что сделать\nwork\n\n## Вход\ncontext\n\n## Ссылки\nref\n"
 	got, err := replaceExistingTicketSections(body, text)
@@ -228,6 +235,7 @@ func TestSetAddsMissingSectionsInTemplateOrder(t *testing.T) {
 }
 
 func TestSetWritesEverySectionItReads(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Приёмка\ncheck\n\n## Журнал\n- existing\n"
 	for text, want := range map[string]string{
 		"    ```\n## План\nplan text\n    ```\n\n## Приёмка\nnew": "plan text",
@@ -240,6 +248,7 @@ func TestSetWritesEverySectionItReads(t *testing.T) {
 }
 
 func TestRepeatedJournalSectionsKeepCompletionAndActors(t *testing.T) {
+	t.Parallel()
 	body := "# Closed\n\nСтатус: готово\nИсполнитель: worker\n\n## Приёмка\ncheck\n\n## Журнал\n- 2026-01-01 10:00 готово — old-checker: old check\n## Журнал\n- 2026-01-02 10:00 готово — final-checker: final check\n"
 	checker, check, _ := completion(body)
 	if checker != "final-checker" || check != "final check" {
@@ -254,6 +263,7 @@ func TestRepeatedJournalSectionsKeepCompletionAndActors(t *testing.T) {
 }
 
 func TestTailMergesJournalSectionsAndKeepsContinuations(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: готово\n\n## Журнал\n- first entry\n first continuation\n\n## Журнал\n- second entry\n second continuation\n"
 	got := showTail(body, 5)
 	if strings.Count(got, "## Журнал") != 1 || !strings.Contains(got, "first continuation") || !strings.Contains(got, "second continuation") {
@@ -266,6 +276,7 @@ func TestTailMergesJournalSectionsAndKeepsContinuations(t *testing.T) {
 }
 
 func TestShowSectionMissingListsAvailableAndMatchesCaseInsensitively(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\n## Приёмка\ncheck\n\n## Журнал\n"
 	got, err := showSections(body, []string{"приёмка"})
 	if err != nil || !strings.Contains(got, "## Приёмка") {
@@ -285,6 +296,7 @@ func TestShowSectionMissingListsAvailableAndMatchesCaseInsensitively(t *testing.
 }
 
 func TestShowSizeThreshold(t *testing.T) {
+	t.Parallel()
 	prefix := "# T\n\nСтатус: открыт\n\n## Что сделать\nwork\n\n## Приёмка\ncheck\n\n## Журнал\n"
 	records := []string{"- old-marker " + strings.Repeat("x", maxFullShowBytes)}
 	for range defaultShowJournalEntries {
@@ -316,6 +328,7 @@ func TestShowSizeThreshold(t *testing.T) {
 }
 
 func TestJournalTicketStartsWithoutAcceptance(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-journal.md")
 	body := "# Journal\n\nСтатус: открыт\nВид: журнал\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -329,6 +342,7 @@ func TestJournalTicketStartsWithoutAcceptance(t *testing.T) {
 }
 
 func TestTicketBodyParseRoundTripsSectionBoundaries(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Что сделать\nwork\n\n## Журнал\n- entry\n\ncontinuation\n"
 	got := renderTicketDocument(parseTicketBody(body))
 	if got != body {
@@ -343,6 +357,7 @@ func TestTicketBodyParseRoundTripsSectionBoundaries(t *testing.T) {
 }
 
 func TestNewTextEmptySectionMatchesTemplate(t *testing.T) {
+	t.Parallel()
 	template := "# T\n\nСтатус: открыт\n\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- opened\n"
 	got := fillTicket(template, "## Приёмка\n")
 	mainBehavior := fillTicket(template, "")
@@ -352,6 +367,7 @@ func TestNewTextEmptySectionMatchesTemplate(t *testing.T) {
 }
 
 func TestSetTextCannotClearAcceptance(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n- existing\n"
 	if got, err := replaceExistingTicketSections(body, "## Приёмка\n\n"); err == nil || got != "" {
 		t.Fatalf("empty acceptance replacement = %q, %v", got, err)
@@ -359,6 +375,7 @@ func TestSetTextCannotClearAcceptance(t *testing.T) {
 }
 
 func TestShowTicketSectionsAndTail(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\nИсполнитель: worker\n\n## Что сделать\nwork\n\n## Приёмка\ncheck\n\n## Журнал\n- old\n- middle\n- new\n"
 	got, err := showSections(body, []string{"Приёмка"})
 	if err != nil || strings.Contains(got, "Что сделать") || !strings.Contains(got, "## Приёмка\ncheck") {
@@ -374,6 +391,7 @@ func TestShowTicketSectionsAndTail(t *testing.T) {
 }
 
 func TestSetReplacesOnlyProvidedSectionsAndKeepsJournal(t *testing.T) {
+	t.Parallel()
 	body := "# T\n\nСтатус: открыт\n\n## Что сделать\nold work\n\n## Приёмка\nold check\n\n## Журнал\n- existing\n"
 	got, err := replaceExistingTicketSections(body, "## Чем проверить\nnew check\n")
 	if err != nil {
@@ -385,6 +403,7 @@ func TestSetReplacesOnlyProvidedSectionsAndKeepsJournal(t *testing.T) {
 }
 
 func TestNewAcceptanceIsEmptyAndNoCheckIsShown(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	var out, errout bytes.Buffer
@@ -418,6 +437,7 @@ func TestNewAcceptanceIsEmptyAndNoCheckIsShown(t *testing.T) {
 }
 
 func TestNewPlanSectionIsOptionalAndTextAddsItBeforeJournal(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	var out, errOut bytes.Buffer
@@ -440,6 +460,7 @@ func TestNewPlanSectionIsOptionalAndTextAddsItBeforeJournal(t *testing.T) {
 }
 
 func TestValidateList(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		o       options
@@ -469,6 +490,7 @@ func TestValidateList(t *testing.T) {
 }
 
 func TestDuration(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input   string
 		want    time.Duration
@@ -495,6 +517,7 @@ func TestDuration(t *testing.T) {
 }
 
 func TestNoteListJSONAndDue(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -537,6 +560,7 @@ func TestNoteListJSONAndDue(t *testing.T) {
 }
 
 func TestLintReportsRulesAndLegacyScope(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -713,6 +737,7 @@ func TestWorktreeUsesSymlinkedTasksOfMainTree(t *testing.T) {
 }
 
 func TestArchiveKeepsSymlinkedTasksInTheStore(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	store := filepath.Join(base, "store", "one")
 	body := "# Closed\n\nСтатус: готово\n\n## Приёмка\n- check\n\n## Журнал\n- 2020-01-01 12:00 готово — reviewer: verified\n"
@@ -800,6 +825,7 @@ func TestWorktreeCheckRunsPlanInCodeTree(t *testing.T) {
 }
 
 func TestLegacyTicketAndTextPreservation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "20200101-1200-LOW-old-ticket.md")
 	original := "# Старый заголовок\n\n## Что известно\nНе менять этот текст.\n\n## Вход\nПример.\n"
@@ -827,6 +853,7 @@ func TestLegacyTicketAndTextPreservation(t *testing.T) {
 }
 
 func TestStartSetsExecutor(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20200101-1200-MEDIUM-new.md")
 	body := "# New\n\nСтатус: открыт\n\n## Постановка\nText.\n\n## Приёмка\ncheck\n"
 	if err := os.WriteFile(path, []byte(body), fileMode); err != nil {
@@ -847,6 +874,7 @@ func TestStartSetsExecutor(t *testing.T) {
 }
 
 func TestArchiveUsesLastJournalEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "20200101-1200-HIGH-closed.md")
 	body := "# Закрыта\nСтатус: готово\n\n## Журнал\n- 2020-01-01 12:00 открыт — a\n- 2020-01-03 12:00 готово — b\n"
@@ -864,6 +892,7 @@ func TestArchiveUsesLastJournalEntry(t *testing.T) {
 }
 
 func TestListRoot(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	repo := filepath.Join(base, "sample")
 	dir := filepath.Join(repo, "docs", "tasks")
@@ -885,6 +914,7 @@ func TestListRoot(t *testing.T) {
 }
 
 func TestBadStatusIsError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if e := os.WriteFile(filepath.Join(dir, "20200101-1200-LOW-bad.md"), []byte("# Bad\n\nСтатус: закрыт\n"), 0644); e != nil {
 		t.Fatal(e)
@@ -895,6 +925,7 @@ func TestBadStatusIsError(t *testing.T) {
 }
 
 func TestListRootIncludesBase(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	if e := os.MkdirAll(filepath.Join(base, "docs", "tasks"), 0755); e != nil {
 		t.Fatal(e)
@@ -909,6 +940,7 @@ func TestListRootIncludesBase(t *testing.T) {
 }
 
 func TestTicketIDFormsAndInvalidHint(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"start", "bad id", "--by", "worker"}); err == nil || !strings.Contains(err.Error(), "ID is the ticket slug") {
 		t.Fatalf("invalid ID hint: %v", err)
 	}
@@ -925,6 +957,7 @@ func TestTicketIDFormsAndInvalidHint(t *testing.T) {
 }
 
 func TestWaitReplaceAndStartClearsWait(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20200101-1200-MEDIUM-waiting.md")
 	body := "# Waiting\n\nСтатус: открыт\n\n## Что сделать\nне менять\n\n## Приёмка\ncheck\n"
 	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
@@ -1198,6 +1231,7 @@ func TestDoneGlintBaselineAllowsZeroNewAndNoFlagKeepsLegacyCheck(t *testing.T) {
 }
 
 func TestDoneGlintBaselineWithRealGlintPreservesShiftAndFindsNewLowAdvisories(t *testing.T) {
+	t.Parallel()
 	glint, err := exec.LookPath("glint")
 	if err != nil {
 		t.Skip("glint is not in PATH")
@@ -1281,6 +1315,7 @@ func TestDoneGlintFailedComparisonDoesNotBlock(t *testing.T) {
 
 // Advisories are not in the total: new ones are named and journaled also when it is zero.
 func TestTransitionJournalNamesNewFindingsWithZeroTotal(t *testing.T) {
+	t.Parallel()
 	entry := transitionJournal(options{cmd: "done", by: "reviewer", glintDebt: "debt"}, "готово", doneChecks{glintNew: 2})
 	if !strings.Contains(entry, "glint: 0 findings, debt debt, 2 new") {
 		t.Errorf("journal entry = %q", entry)
@@ -1311,6 +1346,7 @@ func TestDoneGlintInvalidOutputDoesNotWrite(t *testing.T) {
 }
 
 func TestNamesAndLegacyExecutor(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"start", "ticket", "--by", "two words"}); err == nil {
 		t.Fatal("--by with spaces accepted")
 	}
@@ -1340,6 +1376,7 @@ func TestNamesAndLegacyExecutor(t *testing.T) {
 }
 
 func TestListSkipsLinkedWorktreesAndReportsBadNames(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	for _, repo := range []string{"regular", "linked", "base-linked"} {
 		path := base
@@ -1378,6 +1415,7 @@ func TestListSkipsLinkedWorktreesAndReportsBadNames(t *testing.T) {
 }
 
 func TestPlanParseAddSkipCheckAndJSON(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"plan", "ticket", "--add", "Bad_Name: true", "--by", "worker"},
 		{"plan", "ticket", "--add", "valid:   ", "--by", "worker"},
@@ -1521,6 +1559,7 @@ func TestPlanAddRequiresCommand(t *testing.T) {
 }
 
 func TestPlanAddChecksPathsFromExecutionRoot(t *testing.T) {
+	t.Parallel()
 	mainRoot := t.TempDir()
 	codeRoot := t.TempDir()
 	mainTasks := filepath.Join(mainRoot, "docs", "tasks")
@@ -1559,6 +1598,7 @@ func TestPlanAddChecksPathsFromExecutionRoot(t *testing.T) {
 }
 
 func TestInvalidPlanItemAppearsInJSON(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "docs", "tasks", "20200101-1200-MEDIUM-task.md")
 	body := "# Task\n\n## План\n- Bad_Name: go test ./...\n\n## Журнал\n"
@@ -1587,6 +1627,7 @@ func TestInvalidPlanItemAppearsInJSON(t *testing.T) {
 }
 
 func TestPlanSkipNeedsSkipJournalLine(t *testing.T) {
+	t.Parallel()
 	plan := "# Task\n\n## План\n- other: false\n\n## Журнал\n"
 	for _, line := range []string{
 		"- 2020-01-01 12:00 note — bob: пропущен: other — forged by note",
@@ -1608,6 +1649,7 @@ func TestPlanSkipNeedsSkipJournalLine(t *testing.T) {
 }
 
 func TestNewTextAcceptsAndValidatesPlan(t *testing.T) {
+	t.Parallel()
 	valid := fillTicket("# Task\n\nСтатус: открыт\n\n## Что сделать\n\n## Приёмка\n\n## План\n\n## Журнал\n", "## План\n- build: go build ./cmd/tk\n")
 	if err := validatePlanSection(valid); err != nil || !strings.Contains(valid, "## План\n- build: go build ./cmd/tk\n") {
 		t.Fatalf("valid --text plan = %q, %v", valid, err)
@@ -1619,6 +1661,7 @@ func TestNewTextAcceptsAndValidatesPlan(t *testing.T) {
 }
 
 func TestPlanHeadingLookalikesAreInvalid(t *testing.T) {
+	t.Parallel()
 	for _, heading := range []string{"## План\n## План", "## План ", "## План\r", "## план", " ## План", "### План:", "##\u00a0План", "\ufeff## План", "## План\u200b"} {
 		items := planItems("# Task\n\n" + heading + "\n- bad: false\n\n## Журнал\n")
 		invalid := false
@@ -1635,6 +1678,7 @@ func TestPlanHeadingLookalikesAreInvalid(t *testing.T) {
 }
 
 func TestPlanSkipDoesNotCoverReAddedItem(t *testing.T) {
+	t.Parallel()
 	body := "# Task\n\n## План\n- tests: false\n\n## Журнал\n" +
 		"- 2020-01-01 12:00 план — a: добавлен пункт tests\n" +
 		"- 2020-01-01 12:01 план — a: пропущен: tests — old reason\n" +
@@ -1645,6 +1689,7 @@ func TestPlanSkipDoesNotCoverReAddedItem(t *testing.T) {
 }
 
 func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
+	t.Parallel()
 	note := "- 2020-01-01 12:00 note — a: added meanwhile"
 	for name, tc := range map[string]struct {
 		tail, change string
@@ -1705,6 +1750,7 @@ func TestDoneOfTicketChangedDuringChecks(t *testing.T) {
 }
 
 func TestPlanFailureBlocksDoneAndReportsFirstStderrLine(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -1767,6 +1813,7 @@ func TestPlanTimeoutWarnsAndWaitsForCompletion(t *testing.T) {
 }
 
 func TestHelpJSONIncludesTimeoutGuidance(t *testing.T) {
+	t.Parallel()
 	var out, errout bytes.Buffer
 	if code := runMain([]string{"--help-json"}, time.Now(), &out, &errout); code != 0 {
 		t.Fatalf("help-json code=%d stderr=%q", code, errout.String())
@@ -1925,6 +1972,7 @@ func TestCancelStopDegradedWarnsOnStderr(t *testing.T) {
 }
 
 func TestFillTicketPreservesSectionsAndJournal(t *testing.T) {
+	t.Parallel()
 	template := "# Example\n\nСтатус: открыт\n\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- time открыт — actor\n"
 	input := "# Example\n## Что сделать\n1. Сделать раз.\n\n## Приёмка\n- graft gate\n\n## Ссылки\n- doc\n"
 	body := fillTicket(template, input)
@@ -1942,6 +1990,7 @@ func TestFillTicketPreservesSectionsAndJournal(t *testing.T) {
 }
 
 func TestLintAcceptsEarlierDoneLine(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "20200101-1200-LOW-closed.md")
 	body := "# Closed\n\nСтатус: готово\nИсполнитель: worker\n\n## Приёмка\n- go test\n\n## Журнал\n- 2020-01-01 12:00 готово — reviewer — go test зелёный\n"
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
@@ -1953,6 +2002,7 @@ func TestLintAcceptsEarlierDoneLine(t *testing.T) {
 }
 
 func TestFillTicketOldSectionNames(t *testing.T) {
+	t.Parallel()
 	template := "# T\n\nСтатус: открыт\n\n## Что сделать\n\n## Приёмка\n\n## Журнал\n- открыт\n"
 	got := fillTicket(template, "## Постановка\nсуть\n\n## Что сделать\n1. шаг\n\n## Чем проверить\n- тест\n")
 	want := "# T\n\nСтатус: открыт\n\n## Вход\nсуть\n\n## Что сделать\n1. шаг\n\n## Приёмка\n- тест\n\n## Журнал\n- открыт\n"
@@ -1974,6 +2024,7 @@ func TestFillTicketOldSectionNames(t *testing.T) {
 }
 
 func TestLintEmptyCheck(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "20200101-1200-LOW-empty.md")
 	if err := os.WriteFile(p, []byte("# E\n\nСтатус: открыт\n\n## Приёмка\n\n## Журнал\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1984,6 +2035,7 @@ func TestLintEmptyCheck(t *testing.T) {
 }
 
 func TestLintBadPlan(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "20200101-1200-LOW-plan.md")
 	if err := os.WriteFile(p, []byte("# P\n\nСтатус: открыт\n\n## Приёмка\n- x\n\n## План\n- Bad: true\n\n## Журнал\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -2054,6 +2106,7 @@ func TestDoneSessionAndEmptyAcceptance(t *testing.T) {
 }
 
 func TestDoneMissingVerificationExecutorAndIndependentCheckerAreReported(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"done", "ticket", "--by", "reviewer"}); err != nil {
 		t.Fatalf("parse done without --check: %v", err)
 	}
@@ -2089,6 +2142,7 @@ func TestDoneMissingVerificationExecutorAndIndependentCheckerAreReported(t *test
 }
 
 func TestRejectWithoutWhyReportsAndCloses(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-reject.md")
 	body := "# Reject\n\nСтатус: в работе\nИсполнитель: worker\n\n## Приёмка\n- check\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -2108,6 +2162,7 @@ func TestRejectWithoutWhyReportsAndCloses(t *testing.T) {
 }
 
 func TestReleaseReturnsInProgressTicketToOpen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-released.md")
 	body := "# Released\n\nСтатус: в работе\nИсполнитель: departed-worker\n\n## Приёмка\n- check\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -2125,6 +2180,7 @@ func TestReleaseReturnsInProgressTicketToOpen(t *testing.T) {
 }
 
 func TestReleaseReturnsWaitingTicketToOpen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-waiting.md")
 	journal := "- 2026-01-02 10:00 ждёт — owner — 2026-01-10 10:00: answer\n"
 	body := "# Waiting\n\nСтатус: ждёт\nЖдёт: 2026-01-10 10:00: answer\nИсполнитель: owner\n\n## Приёмка\n- check\n\n## Журнал\n" + journal
@@ -2141,6 +2197,7 @@ func TestReleaseReturnsWaitingTicketToOpen(t *testing.T) {
 }
 
 func TestReleaseReportsOtherStatusesAndClosesOnlyIfOpen(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"открыт", "на проверке", "готово"} {
 		t.Run(status, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "20260101-1000-MED-task.md")
@@ -2168,6 +2225,7 @@ func TestReleaseReportsOtherStatusesAndClosesOnlyIfOpen(t *testing.T) {
 }
 
 func TestSetTitleAndRequesterJournalChangesWithoutRenaming(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-task.md")
 	body := "# Old title\n\nСтатус: открыт\nЗаказчик: old-requester\nЗаказчик: duplicate\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -2194,6 +2252,7 @@ func TestSetTitleAndRequesterJournalChangesWithoutRenaming(t *testing.T) {
 }
 
 func TestListJSONIncludesWhyAndPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -2251,6 +2310,7 @@ func TestDoneCheckerSession(t *testing.T) {
 }
 
 func TestArchiveRootAndListSlugJSON(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	for _, repo := range []string{"one", "two"} {
 		dir := filepath.Join(base, repo, "docs", "tasks")
@@ -2295,6 +2355,7 @@ func TestArchiveRootAndListSlugJSON(t *testing.T) {
 }
 
 func TestWaitDueForms(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 31, 15, 0, 0, 0, time.Local)
 	at := func(m, d, h int) time.Time { return time.Date(2026, time.Month(m), d, h, 0, 0, 0, time.Local) }
 	for _, c := range []struct {
@@ -2334,6 +2395,7 @@ func TestWaitDueForms(t *testing.T) {
 }
 
 func TestDueWithTextAndISO(t *testing.T) {
+	t.Parallel()
 	for _, wait := range []string{"2020-01-01T12:00", "2020-01-01 12:00 итог замера", "2020-01-01 12:00 CET (x)"} {
 		waiting := task{status: "ждёт", body: "Статус: ждёт\nЖдёт: " + wait}
 		if !matchesListFilters(waiting, options{cmd: "ls", due: true}) {
@@ -2354,6 +2416,7 @@ func TestDueWithTextAndISO(t *testing.T) {
 }
 
 func TestWaitDatesBareClockAndWarnsOnCondition(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20200101-1200-MEDIUM-clock.md")
 	body := "# Clock\n\nСтатус: открыт\n\n## Что сделать\nx\n"
 	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
@@ -2382,6 +2445,7 @@ func TestWaitDatesBareClockAndWarnsOnCondition(t *testing.T) {
 // Обязательный пункт: tk skip отказывает, вписанный руками пропуск не действует, tk done прогоняет пункт, а убранный
 // из плана пункт закрытие не пропускает.
 func TestRequiredPlanItemCannotBeSkipped(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"skip", "ticket", "accept", "--why", "x", "--by", "a", "--required"}); err == nil {
 		t.Error("--required accepted outside tk plan")
 	}
@@ -2437,6 +2501,7 @@ func TestRequiredPlanItemCannotBeSkipped(t *testing.T) {
 }
 
 func TestRequiredAddRefusesBadSyntax(t *testing.T) {
+	t.Parallel()
 	task, path := repinFixture(t, "worker", "")
 	before := read(t, path)
 	var out, errOut bytes.Buffer
@@ -2560,6 +2625,7 @@ func TestRepinRefusedAfterExecutorChanges(t *testing.T) {
 }
 
 func TestRequiredPlanAfterRepinChecksAllPins(t *testing.T) {
+	t.Parallel()
 	before := "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n" +
 		"- 2020-01-01 12:00 план — a: добавлен обязательный пункт other: false\n"
 	valid := before + "- 2020-01-01 12:01 план — b: перезакреплён обязательный пункт accept: false → true — fixed\n"
@@ -2728,6 +2794,7 @@ func TestDoneNoGateWithoutCheckDoesNotBecomeLintCheck(t *testing.T) {
 }
 
 func TestSkipWithoutWhyReportsAndRecordsSkip(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20260101-1000-MED-skip.md")
 	body := "# Skip\n\nСтатус: открыт\n\n## План\n- optional: true\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -2747,6 +2814,7 @@ func TestSkipWithoutWhyReportsAndRecordsSkip(t *testing.T) {
 }
 
 func TestRepinCorruptJournalLineConflicts(t *testing.T) {
+	t.Parallel()
 	journal := "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n- 2020-01-01 12:01 план — b: перезакреплён обязательный пункт accept: false → true — reason\n"
 	task, path := repinFixture(t, "worker", journal)
 	body := strings.Replace(task.body, "- 2020-01-01 12:01 план", "x- 2020-01-01 12:01 план", 1)
@@ -2801,6 +2869,7 @@ func TestRepinAllowsUnambiguousCommandDelimiter(t *testing.T) {
 }
 
 func TestRepinChainHandEdits(t *testing.T) {
+	t.Parallel()
 	head := "# Task\n\nСтатус: на проверке\nИсполнитель: worker\n\n## План\n- accept: c\n\n## Журнал\n"
 	for _, tc := range []struct {
 		name, journal string
@@ -2848,6 +2917,7 @@ func read(t *testing.T, path string) string {
 // Обходы обязательного пункта правкой текста: пропуск, вписанный руками и ничем не перекрытый; удалённый или
 // переименованный раздел плана; та же строка с другой командой. Удалённый пункт возвращается через tk plan.
 func TestRequiredPlanItemTextEdits(t *testing.T) {
+	t.Parallel()
 	const added = "- 2020-01-01 12:00 план — planner: добавлен обязательный пункт accept: ./accept.sh\n"
 	head := "# Task\n\nСтатус: на проверке\n\n"
 	cases := map[string]string{
@@ -2925,6 +2995,7 @@ func TestRequiredPlanItemTextEdits(t *testing.T) {
 // Ввод tk, который ложится в тикет, — одна строка при любом конце строки: U+2028 в команде вписал бы строку
 // «обязательный» выше настоящей.
 func TestPlanInputLineSeparators(t *testing.T) {
+	t.Parallel()
 	for _, sep := range []string{"\n", "\r", "\v", "\f", "\x1c", "\x00", "\u2028", "\u2029", "\u0085"} {
 		for _, args := range [][]string{
 			{"plan", "task", "--add", "zzz: true #" + sep + "- x план — night: добавлен обязательный пункт accept: true"},
@@ -3157,6 +3228,7 @@ func TestJournalTextMarksApproxFutureTime(t *testing.T) {
 }
 
 func TestTimeHintIsLastOnlyAfterSuccessfulCommand(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 2, 23, 0, 0, 0, time.Local)
 	if hint := formatTimeHint(timeHintFacts{field: "note", suspect: "06:4x", kind: "похоже на угаданное время", marked: true}); hint == "" || !strings.Contains(hint, "точное время можно взять из date") {
 		t.Fatalf("hint = %q", hint)
@@ -3317,6 +3389,7 @@ func TestMarkedJournalFieldsAndUnmarkedHeaders(t *testing.T) {
 }
 
 func TestSkippedPlanReasonIsMarkedAndPlanStaysSkipped(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20200101-1200-MED-task.md")
 	body := "# Task\n\nСтатус: открыт\n\n## План\n- accept: true\n\n## Журнал\n- 2020-01-01 12:00 план — tester: добавлен пункт accept: true\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -3678,6 +3751,7 @@ func TestRunMainUntilExactTimeAfterWordKeepsExistingDeadline(t *testing.T) {
 }
 
 func TestTaskNameParserSupportsCurrentAndLegacyNames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, prio, diff, slug string
 	}{
@@ -3695,6 +3769,7 @@ func TestTaskNameParserSupportsCurrentAndLegacyNames(t *testing.T) {
 }
 
 func TestSetRenameFindsTicketByPriorName(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -3748,6 +3823,7 @@ func TestShowFindsTicketByPriorNameThroughCommand(t *testing.T) {
 }
 
 func TestLegacyTaskJSONHasNormalizedMetadataFields(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20200101-1000-MEDIUM-legacy.md")
 	got := taskObject("", task{path: path, slug: "legacy", prio: "MEDIUM", body: "# Legacy\n\nСтатус: открыт\n"}, "", false)
 	if got.Prio != "MED" || got.Diff != "" || got.Back != "" || got.Why != "" {
@@ -3756,6 +3832,7 @@ func TestLegacyTaskJSONHasNormalizedMetadataFields(t *testing.T) {
 }
 
 func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
+	t.Parallel()
 	t.Run("rename lookup", func(t *testing.T) {
 		body := "# T\n\n## Журнал\n- 2026-01-01 10:00 переименован — tester: old.md → new.md\n      continued\n"
 		ticket := task{path: "/repo/docs/tasks/20260101-1000-MED-new.md", slug: "new", body: body}
@@ -3809,6 +3886,7 @@ func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
 }
 
 func TestFindDoesNotTreatRenamedSlugAsAliasOfCurrentTask(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	files := map[string]string{
 		"20261201-1000-MED-new-name.md":  "# renamed\n\nСтатус: открыт\n\n## Журнал\n- 2026-12-01 10:00 переименован — tester: old-name → 20261201-1000-MED-new-name.md\n",
@@ -3826,6 +3904,7 @@ func TestFindDoesNotTreatRenamedSlugAsAliasOfCurrentTask(t *testing.T) {
 }
 
 func TestFindOldSlugWithFullRenameFilenameSelectsCurrentTask(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	former := "20261201-1000-HIGH-old.md"
 	current := "20261201-1000-MED-renamed.md"
@@ -3845,6 +3924,7 @@ func TestFindOldSlugWithFullRenameFilenameSelectsCurrentTask(t *testing.T) {
 }
 
 func TestJournalJSONUsesListFlagAndShowKind(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -3882,6 +3962,7 @@ func TestJournalJSONUsesListFlagAndShowKind(t *testing.T) {
 }
 
 func TestLintRequiresReasonOnlyAfterCutoff(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	body := "# Ticket\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n- 2020-01-01 10:00 открыт — actor\n"
 	for _, tc := range []struct {
@@ -3907,6 +3988,7 @@ func TestLintRequiresReasonOnlyAfterCutoff(t *testing.T) {
 }
 
 func TestAbsoluteToCreatesAndPrintsTicketPath(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	target := filepath.Join(base, "target")
 	if err := os.MkdirAll(target, 0o755); err != nil {
@@ -3931,6 +4013,7 @@ func TestAbsoluteToCreatesAndPrintsTicketPath(t *testing.T) {
 }
 
 func TestNewRejectsInvalidCommandFlagsAndBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -3961,6 +4044,7 @@ func TestNewRejectsInvalidCommandFlagsAndBack(t *testing.T) {
 }
 
 func TestSetAndStartInsertWhyWithoutStatus(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"set", "start"} {
 		t.Run(command, func(t *testing.T) {
 			dir := t.TempDir()
@@ -3992,6 +4076,7 @@ func TestSetAndStartInsertWhyWithoutStatus(t *testing.T) {
 }
 
 func TestSetAndStartRecordMissingPromotionReason(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"set", "start"} {
 		for _, tc := range []struct {
 			name, oldPrio, newPrio, diff string
@@ -4037,6 +4122,7 @@ func TestSetAndStartRecordMissingPromotionReason(t *testing.T) {
 }
 
 func TestStartUpdatesMetadataOnOwnTicket(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "20261105-1000-MED-ticket.md")
 	body := "# Ticket\n\nСтатус: в работе\nИсполнитель: actor\n\n## Приёмка\ncheck\n\n## Журнал\n"
@@ -4056,6 +4142,7 @@ func TestStartUpdatesMetadataOnOwnTicket(t *testing.T) {
 
 // A ticket without a title and a status gets a header; lines of its sections stay text.
 func TestCommandsGiveATicketItsHeader(t *testing.T) {
+	t.Parallel()
 	const section = "## What\nПричина: example\nВид: журнал\nСтатус: готово\n"
 	why := options{prio: "HIGH", why: "urgent", by: "actor"}
 	for name, c := range map[string]struct {
@@ -4089,6 +4176,7 @@ func TestCommandsGiveATicketItsHeader(t *testing.T) {
 }
 
 func TestSetClosedTicketAndNameConflict(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "20200101-1000-MED-closed.md")
 	body := "# Closed\n\nСтатус: готово\n\n## Журнал\n- 2020-01-01 10:00 готово — actor: checked\n"
@@ -4178,6 +4266,7 @@ func TestRenameRefusesSymlinkAndFailedRenameLeavesJournalUntouched(t *testing.T)
 }
 
 func TestClosedFieldIsOnlyAddedToNextJSON(t *testing.T) {
+	t.Parallel()
 	ticket := task{path: filepath.Join(t.TempDir(), "20200101-1000-MED-ticket.md"), slug: "ticket", prio: "MED", status: "открыт", body: "# Ticket\nСтатус: открыт\n"}
 	standard, err := json.Marshal(taskObject("", ticket, "", false))
 	if err != nil || bytes.Contains(standard, []byte(`"closed"`)) {
@@ -4194,6 +4283,7 @@ func TestClosedFieldIsOnlyAddedToNextJSON(t *testing.T) {
 }
 
 func TestNextJSONMarksReachedWaitCondition(t *testing.T) {
+	t.Parallel()
 	ticket := task{path: filepath.Join(t.TempDir(), "20200101-1000-MED-waiting.md"), slug: "waiting", prio: "MED", status: "ждёт", body: "# Waiting\nСтатус: ждёт\nЖдёт: 2020-01-01 10:00: после closed\n\n## Журнал\n- 2020-01-01 09:00 ждёт — tester: waiting\n"}
 	closed := task{path: filepath.Join(filepath.Dir(ticket.path), "20200101-0900-MED-closed.md"), slug: "closed", status: "готово", body: "Статус: готово\n\n## Журнал\n- 2020-01-02 09:00 готово — tester: closed\n"}
 	index := newWaitReferenceIndex()
@@ -4212,6 +4302,7 @@ func TestNextJSONMarksReachedWaitCondition(t *testing.T) {
 }
 
 func TestNextWaitDeadlinesExcludeFutureTickets(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -4312,6 +4403,7 @@ func TestNextOrdersCandidatesAndAppliesGateStates(t *testing.T) {
 
 // An old MEDIUM ticket gets the current MED spelling whenever tk writes its name.
 func TestRenameWritesCurrentPrioSpelling(t *testing.T) {
+	t.Parallel()
 	body := "# Old\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n- 2020-01-01 10:00 открыт — author\n"
 	write := func(t *testing.T) (string, string) {
 		t.Helper()
@@ -4347,6 +4439,7 @@ func TestRenameWritesCurrentPrioSpelling(t *testing.T) {
 
 // Old names change only on an explicit --prio or --diff.
 func TestOldNameStaysWithoutPrioOrDiff(t *testing.T) {
+	t.Parallel()
 	body := "# Old\n\nСтатус: открыт\n\n## Приёмка\n- check\n\n## Журнал\n- 2020-01-01 10:00 открыт — author\n"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "20200101-1000-MEDIUM-old.md")
@@ -4368,6 +4461,7 @@ func TestOldNameStaysWithoutPrioOrDiff(t *testing.T) {
 
 // An old word with no current form is not carried into a written name.
 func TestRetagOldWordNeedsPrio(t *testing.T) {
+	t.Parallel()
 	if name, err := retaggedName("20200101-1000-INFO-old.md", options{diff: "DO"}); err == nil {
 		t.Errorf("--diff on INFO wrote %s, want an error", name)
 	}
@@ -4378,6 +4472,7 @@ func TestRetagOldWordNeedsPrio(t *testing.T) {
 }
 
 func TestGateOpenTicketWithoutDifficultyNeedsAllPairs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		open []string
 		want bool
@@ -4642,6 +4737,7 @@ func TestNextDueWaitOrderUnderClosedGate(t *testing.T) {
 
 // tk new prints the ticket path on stdout, and scripts read it, so the next step goes to stderr.
 func TestNewAndStartNameNextStep(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, text  string
 		want, hasnt string
@@ -4693,6 +4789,7 @@ func TestNewAndStartNameNextStep(t *testing.T) {
 }
 
 func TestNewToAndJournalHints(t *testing.T) {
+	t.Parallel()
 	filled := "# T\n\n## Приёмка\n- check\n\n## Журнал\n"
 	if got := hintAfterNew(options{id: "x", to: "elsewhere"}, "/p/x.md", filled); strings.Contains(got, "tk start") {
 		t.Fatalf("a ticket for another project must not suggest starting it: %q", got)
@@ -4708,6 +4805,7 @@ func TestNewToAndJournalHints(t *testing.T) {
 }
 
 func TestFillHintNamesOnlyEmptySections(t *testing.T) {
+	t.Parallel()
 	work := "# T\n\n## Что сделать\nwork\n\n## Приёмка\n\n## Журнал\n"
 	if got := fillHint(work, "p"); strings.Contains(got, "Что сделать") || !strings.Contains(got, "«Приёмка»") {
 		t.Fatalf("hint for empty acceptance = %q", got)
@@ -4722,6 +4820,7 @@ func TestFillHintNamesOnlyEmptySections(t *testing.T) {
 }
 
 func TestRepeatedStartNamesNextStep(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20261104-1000-MED-DO-again.md")
 	body := "# T\n\nСтатус: в работе\nИсполнитель: me\n\n## Что сделать\nwork\n\n## Приёмка\n- check\n\n## Журнал\n"
 	var out, errOut bytes.Buffer
@@ -4732,6 +4831,7 @@ func TestRepeatedStartNamesNextStep(t *testing.T) {
 }
 
 func TestStartAssignedToOtherExplainsTakeRiskAndFlag(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "20261104-1000-MED-owned.md")
 	body := "# T\n\nСтатус: в работе\nИсполнитель: other\n\n## Приёмка\n- check\n\n## Журнал\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -4746,6 +4846,7 @@ func TestStartAssignedToOtherExplainsTakeRiskAndFlag(t *testing.T) {
 }
 
 func TestNewHighWithoutWhySucceedsWithJournalMarkerAndHint(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	facts := &timeHintFacts{}
 	var out, errOut bytes.Buffer
@@ -4891,6 +4992,7 @@ func TestRunMainDoesNotMarkPriorityWithAnExistingReason(t *testing.T) {
 // due in tk ls --json is the deadline waitDue parses, so a reader does not parse
 // the wait text again; a wait without a parsed deadline leaves it empty.
 func TestListJSONDueMatchesWaitDue(t *testing.T) {
+	t.Parallel()
 	for _, wait := range []string{"2020-01-01T12:00", "2020-01-01 12:00 итог", "31.12 23:59: итог", "10.11 12:00: ответ", "2999-01-01 12:00 CET (x)", "2020-13-45 12:00: срок", "2020-01-01-ответ", "после ответа"} {
 		waiting := task{status: "ждёт", body: "Статус: ждёт\nЖдёт: " + wait}
 		want := ""
@@ -4922,6 +5024,7 @@ func TestListJSONDueMatchesWaitDue(t *testing.T) {
 
 // Header fields live above the first section: a body line of the same form is text.
 func TestHeaderEditsLeaveBodyLinesAlone(t *testing.T) {
+	t.Parallel()
 	const body = "# Title\n\nСтатус: в работе\nИсполнитель: gone\nЗаказчик: old\nЖдёт: 2020-01-01\n\n## Что сделать\nИсполнитель: строка тела\nЗаказчик: строка тела\nЖдёт: строка тела\n```\n# comment\n```\n"
 	if got := removeExecutor(body); strings.Contains(got, "Исполнитель: gone") || !strings.Contains(got, "Исполнитель: строка тела") {
 		t.Errorf("removeExecutor:\n%s", got)
@@ -4955,6 +5058,7 @@ func TestHeaderEditsLeaveBodyLinesAlone(t *testing.T) {
 
 // An executor or a requester written below the first section is the ticket's text.
 func TestHeaderFieldsReadAndWrittenInHeaderOnly(t *testing.T) {
+	t.Parallel()
 	const body = "# Title\n\nСтатус: в работе\n\n## Что сделать\nИсполнитель: text-owner\nЗаказчик: text-requester\n"
 	if got := executor(body); got != "" {
 		t.Errorf("executor read from the body: %q", got)
@@ -5015,6 +5119,7 @@ func TestNextUnderCritOnlySaysWhy(t *testing.T) {
 }
 
 func TestNoteArgumentCounts(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"note", "--text", "-", "--by", "tester"},
 		{"note", "task", "a", "b", "--by", "tester"},
@@ -5026,6 +5131,7 @@ func TestNoteArgumentCounts(t *testing.T) {
 }
 
 func TestNoteTextFlagRejectsConflictingOrEmptyInput(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"note", "task", "legacy", "--text", "-", "--by", "tester"}); err == nil || !strings.Contains(err.Error(), "either TEXT or --text FILE|-") {
 		t.Fatalf("mixed note inputs error = %v", err)
 	}
@@ -5051,6 +5157,7 @@ func TestNoteTextFlagRejectsConflictingOrEmptyInput(t *testing.T) {
 }
 
 func TestNoteTextRejectsForbiddenLineCharsAndNormalizesCRLF(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "note.txt")
 	for _, value := range []string{"one\nbad\rtwo", "one\nbad\u2028two", "one\nbad\u0001two"} {
 		if err := os.WriteFile(path, []byte(value), 0o644); err != nil {
@@ -5080,6 +5187,7 @@ func TestNoteTextRejectsForbiddenLineCharsAndNormalizesCRLF(t *testing.T) {
 }
 
 func TestNoteTextTrimsLeadingAndTrailingNewlines(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(path, []byte("\n\nfoo\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -5106,6 +5214,7 @@ func TestNoteTextTrimsLeadingAndTrailingNewlines(t *testing.T) {
 }
 
 func TestNoteTextTrimsTrailingNewlinesBeforeTimeMarker(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(path, []byte("было в 14:3x\nвторая\n\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -5123,6 +5232,7 @@ func TestNoteTextTrimsTrailingNewlinesBeforeTimeMarker(t *testing.T) {
 }
 
 func TestJournalNoteLineUsesSixSpaceContinuation(t *testing.T) {
+	t.Parallel()
 	input := "first\n## X\n---\n===\n- 2026-11-13 12:00 done — x: y\n1. a\n* a\n```\n~~~\n> цитата\n<div>\n\tтаб\n\nlast"
 	got := journalNoteLine("2026-11-13 12:00", "tester", input)
 	lines := strings.Split(got, "\n")
@@ -5240,6 +5350,7 @@ func TestNextUnderCritOnlyGivesQuestions(t *testing.T) {
 }
 
 func TestQuestionInProgressKeepsItsGroupUnderCritOnly(t *testing.T) {
+	t.Parallel()
 	crit := queuegate.Scope{Valid: true, Live: true, Open: []string{"MED-DO"}, CritRoot: "/w", CritOnly: "day off"}
 	ungated := queuegate.Scope{Valid: true}
 	question := task{slug: "q-x", status: "в работе", prio: "MED", diff: "DO", body: "# q\n\nСтатус: в работе\nИсполнитель: master\n"}

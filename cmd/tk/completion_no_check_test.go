@@ -150,6 +150,7 @@ func assertMissingCompletionCheck(t *testing.T, body, wantChecker, wantSession s
 }
 
 func TestUserCheckStartingWithNoCheckWordsIsAVerification(t *testing.T) {
+	t.Parallel()
 	for check, want := range map[string]bool{
 		noVerification:                                 true,
 		noVerification + "; graft gate: ok 2m":         true,

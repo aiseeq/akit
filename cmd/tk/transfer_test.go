@@ -137,6 +137,7 @@ func TestTransferIsNotRepeatedForARecordedTicket(t *testing.T) {
 }
 
 func TestTransferNeedsAnEstimate(t *testing.T) {
+	t.Parallel()
 	for estimate, ok := range map[string]bool{
 		"2h": true, "1d 4h": true, "1w 2d 3h 30m": true,
 		"": false, "2": false, "h": false, "0h": false, "2h ": false, "1d4h": false, "2 hours": false, "-2h": false,
@@ -241,6 +242,7 @@ func TestTransferHintHandling(t *testing.T) {
 }
 
 func TestParseTransferResult(t *testing.T) {
+	t.Parallel()
 	if got, err := parseTransferResult([]byte("{\"key\":\"K-1\",\"url\":\"https://example.test\"}")); err != nil || got.Key != "K-1" || got.Hint != "" {
 		t.Fatalf("parsed result = %#v, %v", got, err)
 	}

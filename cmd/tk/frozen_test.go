@@ -431,6 +431,7 @@ func TestFrozenBadPathsConcernOnlyThemselves(t *testing.T) {
 }
 
 func TestFrozenWithoutOwnerRefuses(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	project := filepath.Join(home, "outside", "nested")
 	if err := os.MkdirAll(project, 0755); err != nil {

@@ -94,6 +94,7 @@ func TestDoneAndRejectRefuseClosedTickets(t *testing.T) {
 }
 
 func TestReopenFlagIsStartOnly(t *testing.T) {
+	t.Parallel()
 	if _, err := parseArgs([]string{"wait", "sample", "--reopen", "--until", "tomorrow"}); err == nil || !strings.Contains(err.Error(), "only for start") {
 		t.Fatalf("wait --reopen error = %v", err)
 	}
@@ -171,6 +172,7 @@ func TestOpenTicketStartReopenFlagDoesNotClaimReopening(t *testing.T) {
 }
 
 func TestLastClosingJournalLineUsesNewestClosure(t *testing.T) {
+	t.Parallel()
 	body := "## Журнал\n" +
 		"- 2026-11-20 12:00 готово — reviewer: first close\n" +
 		"- 2026-11-22 12:00 отклонён — lead: latest reason\n" +

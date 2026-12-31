@@ -143,6 +143,7 @@ func TestFileTrackedWithVariablesOfGit(t *testing.T) {
 }
 
 func TestOfClass(t *testing.T) {
+	t.Parallel()
 	for slug, want := range map[string]bool{
 		"red": true, "red-2": true, "red-1224": true, "red-20261126-0523": true,
 		"red-": false, "red2": false, "red-disk": false, "red-2-disk": false, "red--2": false, "red-2a": false, "re": false, "infra-red": false,
@@ -231,6 +232,7 @@ func TestSignalCriticalNoteIsNotChecked(t *testing.T) {
 
 // Two tickets of one minute: the later name of the class is the later ticket.
 func TestSignalTicketOfOneMinute(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	of := func(slugs ...string) []task {
 		var tasks []task

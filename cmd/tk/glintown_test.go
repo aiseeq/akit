@@ -150,6 +150,7 @@ func TestDoneStillNeedsTheDebtForLesserFindings(t *testing.T) {
 
 // The journal quotes the output of other work: a line of a refusal there makes no ticket the one of the finding.
 func TestOwnFindingReadsTheTextOfTheTicketAlone(t *testing.T) {
+	t.Parallel()
 	const line = ownFindingPrefix + "rule a.go 0123456789ab"
 	for body, want := range map[string]string{
 		"# T\n\n## Что сделать\n" + line + "\n":        "rule a.go 0123456789ab",

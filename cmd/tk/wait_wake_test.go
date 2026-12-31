@@ -528,6 +528,7 @@ func TestSpacedWaitProjectReportsLookupErrorsAndSkipsMissingProjects(t *testing.
 }
 
 func TestWaitReferenceIndexLoadsArchiveOnlyAfterActiveMiss(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	active := task{path: filepath.Join(project, "docs", "tasks", "20261120-1000-MED-active.md"), slug: "active", status: "готово"}
 	index := newWaitReferenceIndex()
@@ -558,6 +559,7 @@ func TestWaitReferenceIndexCachesSpacedProjectLookup(t *testing.T) {
 }
 
 func TestWaitReferenceIndexRejectsAmbiguousIDs(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	index := newWaitReferenceIndex()
 	entry := index.project(project)
@@ -572,6 +574,7 @@ func TestWaitReferenceIndexRejectsAmbiguousIDs(t *testing.T) {
 }
 
 func TestWaitReferenceMustCloseAfterWaitJournalEntry(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	dir := filepath.Join(project, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -774,6 +777,7 @@ func TestNextKeepsWaitWhenArchiveReferenceCannotBeRead(t *testing.T) {
 }
 
 func TestWaitConditionDoesNotWakeForOpenBlockerOrMention(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	dir := filepath.Join(project, "docs", "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -807,6 +811,7 @@ func TestWaitConditionDoesNotWakeForOpenBlockerOrMention(t *testing.T) {
 }
 
 func TestWaitConditionKeepsUnresolvedBlockersAndCandidatesAsleep(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, blocker, wait string
 		wantOpen            bool
