@@ -37,6 +37,7 @@ func TestPythonProgram(t *testing.T) {
 		{[]string{"-z", "f.py"}, NoScript, 2, ""},
 		{[]string{"--unknown", "f.py"}, NoScript, 2, ""},
 		{[]string{"--check-hash-based-pycs", "always", "f.py"}, ScriptFile, 2, "f.py"},
+		{[]string{"--check-hash-based-pycs", "-"}, NoScript, 2, ""},
 		{[]string{"--check-hash-based-pycs=always", "f.py"}, NoScript, 2, ""},
 	}
 	for _, tt := range tests {

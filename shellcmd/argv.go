@@ -160,19 +160,26 @@ func PythonProgram(args []string) (source ScriptSource, index int, script string
 			return ScriptText, i, value
 		case 'm':
 			return ScriptModule, i, value
+		case pythonPycs:
+			if value != "default" && value != "always" && value != "never" {
+				return NoScript, len(args), ""
+			}
 		}
 	}
 	return ScriptStdin, len(args), ""
 }
 
-// pythonStops is the answer of pythonOption for a word with which python runs nothing.
-const pythonStops = '?'
+// Answers of pythonOption that are no letter of an option with a value.
+const (
+	pythonStops = '?' // with this word python runs nothing
+	pythonPycs  = '-' // --check-hash-based-pycs, the long option with a value
+)
 
 // pythonOption reads a word of options of python: the letter of the one in it that takes a value, with the rest of the
-// word as the value, or 0 when none does. The long option with a value is told as X, which says as little of the program.
+// word as the value, or 0 when none does.
 func pythonOption(word string) (option rune, value string) {
 	if word == "--check-hash-based-pycs" {
-		return 'X', ""
+		return pythonPycs, ""
 	}
 	for i, letter := range word[1:] {
 		switch {

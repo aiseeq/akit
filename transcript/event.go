@@ -173,7 +173,8 @@ func SyntheticText() string {
 // Meta — что известно о файле целиком.
 type Meta struct {
 	Name string // имя сессии (agent-name у Claude Code), может быть пустым
-	// Codex — в файле есть session_meta: его писал Codex, даже если Originator пуст.
+	// Codex — разобрана session_meta: файл писал Codex, даже если Originator пуст. Как и Originator с Account, без неё
+	// пуст: keep, который отбрасывает эту строку, отбрасывает и признак.
 	Codex bool
 	// Originator — кто вёл сессию codex (session_meta): codex-tui — человек в терминале, codex_exec — программа.
 	Originator string

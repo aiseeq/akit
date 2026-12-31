@@ -62,20 +62,23 @@ func TranscriptPath(projects, id string) (string, error) {
 // ErrSeveralTranscripts means more than one transcript has the requested ID.
 var ErrSeveralTranscripts = errors.New("several transcripts")
 
-// OnlyTranscript returns the sole transcript with id and its file information.
+// OnlyTranscript returns the sole transcript with id and its file information. A file that a link to its folder shows once
+// more is still one.
 func OnlyTranscript(projects, id string) (string, fs.FileInfo, error) {
 	files, err := transcripts(projects, id)
 	if err != nil {
 		return "", nil, err
 	}
-	switch len(files) {
-	case 0:
+	if len(files) == 0 {
 		return "", nil, fmt.Errorf("транскрипт %s в %s: %w", id, projects, fs.ErrNotExist)
-	case 1:
-		return files[0].path, files[0].info, nil
-	default:
-		return "", nil, fmt.Errorf("транскрипт %s: %w", id, ErrSeveralTranscripts)
 	}
+	first := files[0]
+	for _, file := range files[1:] {
+		if !os.SameFile(first.info, file.info) {
+			return "", nil, fmt.Errorf("%w: %s, %s", ErrSeveralTranscripts, first.path, file.path)
+		}
+	}
+	return first.path, first.info, nil
 }
 
 type transcriptFile struct {
@@ -89,7 +92,7 @@ func transcripts(projects, id string) ([]transcriptFile, error) {
 	}
 	entries, err := os.ReadDir(projects)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("транскрипт %s: %w", id, err)
