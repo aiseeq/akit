@@ -7431,7 +7431,7 @@ func shellNoExec(shell string, args []string) bool {
 
 // shellOptionsEnd — это слово само завершает опции: за ним идёт файл или текст.
 func shellOptionsEnd(shell, arg string) bool {
-	return arg == "--" || arg == "-" || arg == "+" && isKornShell(shell)
+	return arg == "--" || arg == "-" || arg == "+" && (shell == "zsh" || isKornShell(shell))
 }
 
 // zshLastOption — в группе есть буква b: всё, что после группы и её значений, zsh опциями не считает.
@@ -7440,9 +7440,11 @@ func zshLastOption(shell, arg string) bool {
 	return shell == "zsh" && !strings.HasPrefix(arg, "--") && strings.Contains(flags, "b")
 }
 
+func isMksh(shell string) bool { return shell == "mksh" || shell == "lksh" || shell == "pdksh" }
+
 // mkshSigns — args со знаками, как их читает mksh: группа после одиночного o (-o +s) берёт знак у него.
 func mkshSigns(shell string, args []string) []string {
-	if shell != "mksh" && shell != "lksh" && shell != "pdksh" {
+	if !isMksh(shell) {
 		return args
 	}
 	args = slices.Clone(args)
@@ -7462,7 +7464,7 @@ type shellNamedOption struct {
 
 // shellNamedOptions — опции, названные словом (-o stdin, -ostdin, --stdin): words — группа и её значения. noexec — это
 // выключенная exec. zsh так читает no перед любым именем, не различает регистр; ksh понимает
-// начало имени и значение после =. _ и - внутри имени обе не замечают.
+// начало имени. _ и - внутри имени обе не замечают.
 func shellNamedOptions(shell string, words []string) []shellNamedOption {
 	flags, attached, named := strings.Cut(words[0], "o")
 	names := words[1:]
@@ -7483,11 +7485,10 @@ func shellNamedOptions(shell string, words []string) []shellNamedOption {
 			name = strings.ToLower(name)
 		}
 		name = strings.NewReplacer("_", "", "-", "").Replace(name)
-		if isKornShell(shell) {
-			value := ""
-			if name, value, _ = strings.Cut(name, "="); value == "0" {
-				on = !on
-			}
+		if name == "exec" && shell != "zsh" && (!isKornShell(shell) || isMksh(shell)) {
+			continue // the others know only noexec
+		}
+		if isKornShell(shell) && !isMksh(shell) {
 			if bare := strings.TrimPrefix(name, "no"); bare == "ex" || bare == "exe" {
 				name = strings.TrimSuffix(name, bare) + "exec"
 			}
