@@ -2,6 +2,7 @@ package codexlimit_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,15 @@ func written(t *testing.T, dir, name string) string {
 }
 
 const refresh = `{"refreshToken":true}`
+
+// The account of the login; a refresh writes the login file, so the server gets time to end by itself.
+func ExampleAsk() {
+	// In place of codex app-server a shell answers here.
+	server := exec.Command("sh", "-c", `read -r a; read -r b; read -r c; echo '{"id":2,"result":{"account":{"planType":"pro"}}}'`)
+	raw, err := codexlimit.Ask(context.Background(), server, "account/read", []byte(`{"refreshToken":true}`), codexlimit.Options{ExitWait: 2 * time.Second})
+	fmt.Println(string(raw), err)
+	// Output: {"account":{"planType":"pro"}} <nil>
+}
 
 func TestAsk(t *testing.T) {
 	cmd, dir := server(t, `echo 'a log line'; echo ' {"id":2,"result":{"account":null}}'`)

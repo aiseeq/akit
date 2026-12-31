@@ -21,6 +21,30 @@ func ExampleUserManagerCgroup() {
 	// Output: /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service
 }
 
+// The heavy slices of a user, however deep the slices above them are.
+func ExampleSlicesBelow() {
+	root, err := os.MkdirTemp("", "cgroup")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer os.RemoveAll(root)
+	manager := proc.UserManagerCgroup(root, 1000)
+	if err := os.MkdirAll(filepath.Join(manager, "app.slice", "app-tests.slice", "app-tests-heavy.slice"), 0o755); err != nil {
+		fmt.Println(err)
+		return
+	}
+	slices, err := proc.SlicesBelow(manager, "-heavy.slice")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, slice := range slices {
+		fmt.Println(filepath.Base(slice))
+	}
+	// Output: app-tests-heavy.slice
+}
+
 func TestSlicesBelow(t *testing.T) {
 	root := t.TempDir()
 	for _, dir := range []string{
