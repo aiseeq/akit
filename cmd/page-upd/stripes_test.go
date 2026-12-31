@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 	}{
 		{name: "neither", insert: scriptTag + callTag},
 		{name: "no call", tail: scriptTag, insert: callTag},
-		{name: "no script", tail: callTag, insert: scriptTag},
+		{name: "no script", tail: callTag, insert: scriptTag + callTag},
 		{name: "column", args: []string{"--column", ".page"}, insert: scriptTag + `<script>Updates.watch({ column: ".page" })</script>`},
 		{name: "in an HTML comment", tail: `<!-- ` + scriptTag + callTag + ` -->`, insert: scriptTag + callTag},
 		{name: "the call in comments", tail: scriptTag + "<script>// Updates.watch()\n/* Updates.watch() */</script>", insert: callTag},
@@ -45,7 +46,13 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 		{name: "in the text of the page", tail: `<p>` + "Updates.watch() of updates.js" + `</p>`, insert: scriptTag + callTag},
 		{name: "in data", tail: `<script type="application/json">"Updates.watch()"</script>` + scriptTag, insert: callTag},
 		{name: "in a script with src", tail: `<script src="updates.js">Updates.watch()</script>`, insert: callTag},
-		{name: "another file", tail: `<script src="my-updates.js"></script>` + callTag, insert: scriptTag},
+		{name: "another file", tail: `<script src="my-updates.js"></script>` + callTag, insert: scriptTag + callTag},
+		{name: "deferred script", tail: `<script defer src="updates.js"></script>` + callTag, insert: scriptTag + callTag},
+		{name: "deferred script without a call", tail: `<script defer src="updates.js"></script>`, insert: scriptTag + callTag},
+		{name: "async script", tail: `<script async src="updates.js"></script>` + callTag, insert: scriptTag + callTag},
+		{name: "the call before the script", tail: callTag + scriptTag, insert: callTag},
+		{name: "the call in a string", tail: scriptTag + `<script>const hint = "Updates.watch()";</script>`, insert: callTag},
+		{name: "a module calls without the script", tail: `<script type="module">Updates.watch()</script>`, insert: scriptTag + callTag},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, stdout, stderr, page := upd(t, c.args, `<main class="page"><p>new</p></main>`, c.tail)
@@ -54,6 +61,12 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 			}
 			if !strings.HasSuffix(stderr, "\n"+c.insert+"\n") {
 				t.Errorf("stderr = %q, want the last line %q", stderr, c.insert)
+			}
+			fixed := append(slices.Clone(c.args), filepath.Join(t.TempDir(), "page.html"))
+			fixed = append(fixed, fixed[len(fixed)-1])
+			writeFile(t, fixed[len(fixed)-1], []byte(page+c.insert))
+			if _, err := execute(fixed, time.Now); err != nil {
+				t.Errorf("after the insertion: %v", err)
 			}
 			if !strings.Contains(stdout, "помечено блоков: 1") || !strings.Contains(page, "data-upd=") {
 				t.Errorf("the marks are not written: stdout %q, page %q", stdout, page)
@@ -68,6 +81,10 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 		{"path and version", `<script defer src="../js/updates.js?v=2#x"></script><script type="module">window.Updates?.watch({ column: "main" })</script>`},
 		{"inline", "<script>// Updates.watch() starts it\n(() => { window.Updates = { watch, share }; })();</script>" + callTag},
 		{"inline, one line", `<script>const home = "https://example.org"; window.Updates = { watch }; Updates.watch()</script>`},
+		{"another type", `<script type="text/ecmascript" src="updates.js"></script><script type="Application/JavaScript">Updates.watch()</script>`},
+		{"deferred script, call on an event", `<script defer src="updates.js"></script><script>addEventListener("load", () => Updates.watch())</script>`},
+		{"deferred script, call of a module", `<script defer src="updates.js"></script><script type="module">Updates.watch()</script>`},
+		{"a call too early and one in time", callTag + scriptTag + callTag},
 		{"on load", `<script src="updates.js" onload="Updates.watch()"></script>`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -75,6 +92,13 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 				t.Errorf("exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 		})
+	}
+}
+
+func TestACallBeforeTheColumnIsAnError(t *testing.T) {
+	const block = `<head>` + scriptTag + callTag + `</head><main><p>new</p></main>`
+	if code, _, stderr, _ := upd(t, nil, block, ""); code != 1 || !strings.HasSuffix(stderr, "\n"+callTag+"\n") {
+		t.Errorf("exit code = %d, stderr %q", code, stderr)
 	}
 }
 

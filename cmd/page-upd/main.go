@@ -19,8 +19,8 @@ Usage: page-upd [--column SELECTOR] [--artifacts DIR/ID] <page.html> [snapshot.h
 The column defaults to main; SELECTOR supports a tag, #id or .class. Without snapshot.html, --artifacts DIR/ID
 is required; the lexically latest .html file under that directory is used.
 A changed block stamped since the snapshot keeps its stamp. A page with data-upd must connect updates.js, the script
-that draws the stripes, or have it inline, and call Updates.watch: otherwise the stamps are written, the lines to insert
-are printed and the exit code is 1. Exit: 0 done, 1 any error.
+that draws the stripes, or have it inline, and then call Updates.watch: otherwise the stamps are written, the line to
+insert is printed and the exit code is 1. Exit: 0 done, 1 any error.
 `
 
 func main() {

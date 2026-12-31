@@ -12,13 +12,14 @@ import (
 	"golang.org/x/net/html"
 )
 
-// The script that draws a stripe beside every block with data-upd, and the call that starts it.
+// The script that draws a stripe beside every block with data-upd. It draws from a call of Updates.watch on.
 const stripesFile = "updates.js"
 
 var (
 	stripesCall    = regexp.MustCompile(`\bUpdates\s*(?:\?\.|\.)\s*watch\s*(?:\?\.\s*)?\(`)
 	stripesDefined = regexp.MustCompile(`\bUpdates\s*=[^=]`)
-	// Strings are matched too, so that "https://" does not begin a comment.
+	runsLater      = regexp.MustCompile(`\b(?:addEventListener|onload|setTimeout|requestAnimationFrame|then|await)\b`)
+	// A template is matched too, so that "https://" in it does not begin a comment.
 	stringOrComment = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`(?:[^`\\\\]|\\\\[\\s\\S])*`" + `|/\*[\s\S]*?\*/|//[^\n]*`)
 )
 
@@ -26,77 +27,133 @@ var (
 type noStripesError struct {
 	missing string
 	insert  string // the HTML to add
+	instead string // what it takes the place of
 }
 
 func (e *noStripesError) Error() string {
 	return "метки data-upd на странице стоят, но полос не будет видно: " + e.missing +
-		".\nВставьте перед </body>, а если страницу собирает генератор — в его шаблон:\n" + e.insert
+		".\nВставьте перед </body>" + e.instead + ", а если страницу собирает генератор — в его шаблон:\n" + e.insert
 }
 
-// checkStripes gives a *noStripesError for a page with data-upd that lacks the script or its call.
+// checkStripes gives a *noStripesError for a page with data-upd that does not draw the stripes.
 func checkStripes(page []byte, column string) error {
-	marked, script, call, err := scanStripes(page)
-	if err != nil || !marked || script && call {
+	s, err := scanStripes(page, column)
+	if err != nil || !s.marked || s.drawn || s.calledLater && s.connected {
 		return err
 	}
-	var missing, insert []string
-	if !script {
+	var missing []string
+	if !s.connected {
 		missing = append(missing, "не подключён "+stripesFile)
-		insert = append(insert, `<script src="`+stripesFile+`"></script>`)
 	}
-	if !call {
+	if !s.called {
 		missing = append(missing, "не вызван Updates.watch")
-		argument := ""
-		if column != defaultColumn {
-			argument = `{ column: "` + column + `" }`
-		}
-		insert = append(insert, `<script>Updates.watch(`+argument+`)</script>`)
-	} else {
-		missing[0] += " (он нужен раньше вызова Updates.watch)"
+	} else if s.connected {
+		missing = append(missing, "Updates.watch вызван раньше, чем загружен "+stripesFile+" или открыт столбец "+column)
 	}
-	return &noStripesError{missing: strings.Join(missing, " и "), insert: strings.Join(insert, "")}
+	argument := ""
+	if column != defaultColumn {
+		argument = `{ column: "` + column + `" }`
+	}
+	insert, instead := `<script>Updates.watch(`+argument+`)</script>`, ""
+	switch {
+	case s.connected && !s.ready:
+		instead = " вместо прежнего подключения и вызова"
+	case s.called:
+		instead = " вместо прежнего вызова"
+	}
+	if !s.ready {
+		insert = `<script src="` + stripesFile + `"></script>` + insert
+	}
+	return &noStripesError{missing: strings.Join(missing, " и "), insert: insert, instead: instead}
 }
 
-func scanStripes(page []byte) (marked, script, call bool, err error) {
+// stripes is what the scripts of a page do for its marks, in the order the browser runs them.
+type stripes struct {
+	marked      bool // the page has data-upd
+	connected   bool // the script is on the page, at once or later
+	ready       bool // the script has run by this place of the page
+	column      bool // the column is open by this place of the page
+	called      bool
+	calledLater bool // by a module or a handler, when the whole page is there
+	drawn       bool
+}
+
+func (s *stripes) call(later bool) {
+	s.called = true
+	s.calledLater = s.calledLater || later
+	s.drawn = s.drawn || s.ready && s.column
+}
+
+func (s *stripes) connect(later bool) {
+	s.connected = true
+	s.ready = s.ready || !later
+}
+
+func scanStripes(page []byte, column string) (stripes, error) {
+	var s stripes
+	var script *html.Token // the one whose text comes next
 	z := html.NewTokenizer(bytes.NewReader(page))
-	inline := false
 	for {
 		switch z.Next() {
 		case html.ErrorToken:
 			if err := z.Err(); !errors.Is(err, io.EOF) {
-				return false, false, false, fmt.Errorf("HTML: %w", err)
+				return s, fmt.Errorf("HTML: %w", err)
 			}
-			return marked, script, call, nil
+			return s, nil
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tok := z.Token()
-			inline = tok.Data == "script" && runs(tok)
+			s.marked = s.marked || hasAttr(tok, "data-upd")
+			s.column = s.column || matches(tok, column)
 			for _, a := range tok.Attr {
-				switch {
-				case a.Key == "data-upd":
-					marked = true
-				case a.Key == "src" && inline:
-					inline = false // the text of a script with src does not run
-					script = script || isStripesFile(a.Val)
-				case strings.HasPrefix(a.Key, "on"):
-					call = call || stripesCall.MatchString(a.Val)
+				if strings.HasPrefix(a.Key, "on") && stripesCall.MatchString(a.Val) {
+					s.call(true)
 				}
 			}
+			script = nil
+			if tok.Data != "script" || !runs(tok) {
+				continue
+			}
+			if !hasAttr(tok, "src") {
+				script = &tok
+			} else if isStripesFile(attr(tok, "src")) {
+				s.connect(isModule(tok) || hasAttr(tok, "defer") || hasAttr(tok, "async"))
+			}
 		case html.TextToken:
-			if inline {
-				code := withoutComments(string(z.Raw()))
-				script = script || stripesDefined.MatchString(code)
-				call = call || stripesCall.MatchString(code)
+			if script == nil {
+				continue
+			}
+			code := withoutCommentsAndStrings(string(z.Raw()))
+			if stripesDefined.MatchString(code) {
+				s.connect(isModule(*script))
+			}
+			if stripesCall.MatchString(code) {
+				s.call(isModule(*script) || runsLater.MatchString(code))
 			}
 		case html.EndTagToken:
-			inline = false
+			script = nil
 		}
 	}
 }
 
 // runs tells a script from a block of data, like type="application/json".
 func runs(script html.Token) bool {
-	kind := strings.ToLower(strings.TrimSpace(attr(script, "type")))
-	return kind == "" || kind == "module" || strings.HasSuffix(kind, "/javascript")
+	kind := scriptType(script)
+	return kind == "" || kind == "module" || strings.HasSuffix(kind, "javascript") || strings.HasSuffix(kind, "ecmascript")
+}
+
+func isModule(script html.Token) bool { return scriptType(script) == "module" }
+
+func scriptType(script html.Token) string {
+	return strings.ToLower(strings.TrimSpace(attr(script, "type")))
+}
+
+func hasAttr(tok html.Token, key string) bool {
+	for _, a := range tok.Attr {
+		if a.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 func isStripesFile(src string) bool {
@@ -105,11 +162,14 @@ func isStripesFile(src string) bool {
 	return path.Base(src) == stripesFile
 }
 
-func withoutComments(code string) string {
+func withoutCommentsAndStrings(code string) string {
 	return stringOrComment.ReplaceAllStringFunc(code, func(found string) string {
-		if found[0] == '/' {
+		switch found[0] {
+		case '/':
 			return " "
+		case '`':
+			return found // its ${} are code
 		}
-		return found
+		return `""`
 	})
 }
