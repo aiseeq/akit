@@ -2073,14 +2073,12 @@ func sharedTaskRoot(root, main string) (string, error) {
 // дерево репо — родитель общего каталога .git, одно и то же из любого worktree;
 // вне git и у репо без основного дерева (bare) — пусто.
 func resolveTaskBase() (string, string, string, bool, error) {
-	b, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").Output()
+	root, common, err := currentWorktree()
+	if errors.Is(err, errWorktreeAnswer) {
+		return "", "", "", false, err
+	}
 	if err == nil {
-		lines, parseErr := gitroot.ParseRevParsePaths(string(b), 2)
-		if parseErr != nil {
-			return "", "", "", false, fmt.Errorf("git rev-parse: want toplevel and common dir, got %q", b)
-		}
-		root, main := lines[0], gitroot.MainFromCommon(lines[1])
-		return root, filepath.Join(root, "docs/tasks"), main, true, nil
+		return root, filepath.Join(root, "docs/tasks"), gitroot.MainFromCommon(common), true, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
