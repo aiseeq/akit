@@ -191,7 +191,7 @@ func MatchesID(filename, slug, id string, renamedFrom []string) bool {
 
 // FindByCreationStamp resolves a rush ticket without reading unrelated task files.
 // The immutable filename stamp is primary; the saved slug must match the file or its
-// rename journal, also when a single file has that stamp.
+// rename journal, also when a single file has that stamp. No such ticket is os.ErrNotExist.
 func FindByCreationStamp(project, stamp, savedSlug string) (Ticket, error) {
 	if _, err := time.Parse("20060102-1504", stamp); err != nil {
 		return Ticket{}, fmt.Errorf("invalid ticket creation stamp %q: %w", stamp, err)
@@ -221,18 +221,22 @@ func FindByCreationStamp(project, stamp, savedSlug string) (Ticket, error) {
 	return resolveStampCandidates(candidates, stamp, savedSlug)
 }
 
+// resolveStampCandidates picks the ticket that has the slug now or had it before: none is os.ErrNotExist, however many
+// others share the stamp.
 func resolveStampCandidates(candidates []stampCandidate, stamp, savedSlug string) (Ticket, error) {
-	if len(candidates) == 0 {
-		return Ticket{}, fmt.Errorf("ticket %s (%s): %w", savedSlug, stamp, os.ErrNotExist)
-	}
-	if len(candidates) == 1 {
-		candidate := candidates[0]
-		if candidate.ticket.Slug != savedSlug && !HistoryHasSlug(candidate.body, savedSlug) {
-			return Ticket{}, fmt.Errorf("ticket %s (%s) not found: %w", savedSlug, stamp, os.ErrNotExist)
+	var matches []Ticket
+	for _, candidate := range candidates {
+		if candidate.ticket.Slug == savedSlug || HistoryHasSlug(candidate.body, savedSlug) {
+			matches = append(matches, candidate.ticket)
 		}
-		return candidate.ticket, nil
 	}
-	return disambiguateStampCandidates(candidates, stamp, savedSlug)
+	switch len(matches) {
+	case 0:
+		return Ticket{}, fmt.Errorf("ticket %s (%s) not found: %w", savedSlug, stamp, os.ErrNotExist)
+	case 1:
+		return matches[0], nil
+	}
+	return Ticket{}, fmt.Errorf("ticket creation stamp %s is ambiguous for slug %q", stamp, savedSlug)
 }
 
 type stampCandidate struct {
@@ -289,19 +293,6 @@ func readStampCandidate(path, stamp string) (stampCandidate, error) {
 		return stampCandidate{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return stampCandidate{ticket: Ticket{Path: path, Slug: slug, Stamp: stamp, Status: status}, body: string(body)}, nil
-}
-
-func disambiguateStampCandidates(candidates []stampCandidate, stamp, savedSlug string) (Ticket, error) {
-	var matches []Ticket
-	for _, candidate := range candidates {
-		if candidate.ticket.Slug == savedSlug || HistoryHasSlug(candidate.body, savedSlug) {
-			matches = append(matches, candidate.ticket)
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	return Ticket{}, fmt.Errorf("ticket creation stamp %s is ambiguous for slug %q", stamp, savedSlug)
 }
 
 func taskDirs(project string) ([]string, error) {

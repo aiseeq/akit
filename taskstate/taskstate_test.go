@@ -1,6 +1,7 @@
 package taskstate
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -143,17 +144,34 @@ func TestRenameJournalMatchesOnlySourceFilename(t *testing.T) {
 	}
 }
 
-func TestFindByCreationStampRejectsUnrelatedSingleCandidate(t *testing.T) {
-	project := t.TempDir()
-	dir := filepath.Join(project, "docs", "tasks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "20261201-1842-MED-other.md"), []byte("Статус: открыт\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := FindByCreationStamp(project, "20261201-1842", "saved-slug"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("FindByCreationStamp error = %v, want ticket not found", err)
+func TestFindByCreationStampAmongOthersOfTheMinute(t *testing.T) {
+	const stamp = "20261201-1842"
+	renamed := "Статус: открыт\n- 2026-12-01 19:00 переименован — alice: " + stamp + "-MED-wanted.md → " + stamp + "-MED-second.md\n"
+	for name, tc := range map[string]struct {
+		files map[string]string // slug → text
+		found string
+		gone  bool
+	}{
+		"one other":               {files: map[string]string{"first": ""}, gone: true},
+		"two others":              {files: map[string]string{"first": "", "third": ""}, gone: true},
+		"found among others":      {files: map[string]string{"first": "", "third": "", "wanted": ""}, found: "wanted"},
+		"found by its old name":   {files: map[string]string{"first": "", "second": renamed}, found: "second"},
+		"two have it, one before": {files: map[string]string{"wanted": "", "second": renamed}},
+	} {
+		project := t.TempDir()
+		dir := filepath.Join(project, "docs", "tasks")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for slug, text := range tc.files {
+			if err := os.WriteFile(filepath.Join(dir, stamp+"-MED-"+slug+".md"), []byte(cmp.Or(text, "Статус: открыт\n")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := FindByCreationStamp(project, stamp, "wanted")
+		if got.Slug != tc.found || (err == nil) != (tc.found != "") || errors.Is(err, os.ErrNotExist) != tc.gone {
+			t.Errorf("%s: %q, %v; want %q, not found %v", name, got.Slug, err, tc.found, tc.gone)
+		}
 	}
 }
 
