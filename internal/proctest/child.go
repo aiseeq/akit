@@ -3,6 +3,7 @@ package proctest
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,15 +16,12 @@ const childEnv = "AKIT_TEST_CHILD"
 // Such a test must read no file of the module: go test does not see what a child opens.
 func InChild(t *testing.T) bool {
 	t.Helper()
-	if os.Getenv(childEnv) == t.Name() {
+	if os.Getenv(childEnv) != "" {
 		return true
 	}
-	args := []string{"-test.run=^" + t.Name() + "$", "-test.v", "-test.count=1"}
-	if testing.Short() {
-		args = append(args, "-test.short")
-	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
-	cmd.Env = append(os.Environ(), childEnv+"="+t.Name())
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v",
+		"-test.short="+strconv.FormatBool(testing.Short()))
+	cmd.Env = append(os.Environ(), childEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
 		t.Errorf("in a child process: %v\n%s", err, out)
