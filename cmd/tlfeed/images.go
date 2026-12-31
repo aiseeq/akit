@@ -79,7 +79,8 @@ type imageCutter struct {
 	held     string        // a folder with copies that may come back: <held>/<any>/<path from home>
 	now      func() time.Time
 	logf     func(string, ...any)
-	next     time.Time // no run before it
+	wait     time.Duration // for the answer to a SELECT
+	next     time.Time     // no run before it
 }
 
 // startImageCut cuts images beside the passes, once a night, until the returned stop is called.
@@ -87,7 +88,7 @@ func (l *loader) startImageCut() (stop func()) {
 	if l.cfg.cutImages == 0 {
 		return func() {}
 	}
-	c := imageCutter{srv: l.srv, db: l.cfg.db, home: l.cfg.home, after: l.cfg.cutImages, held: l.cfg.held, now: l.now, logf: l.logf}
+	c := imageCutter{srv: l.srv, db: l.cfg.db, home: l.cfg.home, after: l.cfg.cutImages, held: l.cfg.held, wait: 30 * time.Minute, now: l.now, logf: l.logf}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -158,7 +159,8 @@ func (c *imageCutter) look(ctx context.Context) error {
 			size += gone[n].ingested
 			n++
 		}
-		if e := c.lookIn(ctx, gone[:n]); e != nil {
+		e := c.lookIn(ctx, gone[:n])
+		if e != nil {
 			if ctx.Err() != nil {
 				return e
 			}
@@ -169,6 +171,9 @@ func (c *imageCutter) look(ctx context.Context) error {
 		}
 		looks++
 		gone = gone[n:]
+		if errors.Is(e, context.DeadlineExceeded) { // a server that hangs would take as long over each of the rest
+			break
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%d of %d failed, the first: %w", failed, looks, err)
@@ -327,6 +332,6 @@ func ids(files []cutFile) string {
 
 // rows runs a SELECT that reads so many rows at once.
 func (c *imageCutter) rows(ctx context.Context, block int, q string) ([][]string, error) {
-	return c.srv.selectTSV(ctx, q, 30*time.Minute,
+	return c.srv.selectTSV(ctx, q, c.wait,
 		url.Values{"max_threads": {"1"}, "max_block_size": {strconv.Itoa(block)}, "max_memory_usage": {strconv.Itoa(cutMemory)}})
 }

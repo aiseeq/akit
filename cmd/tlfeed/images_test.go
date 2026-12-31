@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,7 @@ type cutServer struct {
 	mu   sync.Mutex
 	asks []string
 	fail func(q string) bool
+	hang string // no answer to a statement with it
 }
 
 func (c *cutServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +102,12 @@ func (c *cutServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.asks = append(c.asks, q)
+	if c.hang != "" && strings.Contains(q, c.hang) {
+		c.mu.Unlock()
+		<-r.Context().Done()
+		c.mu.Lock()
+		return
+	}
 	switch {
 	case c.fail != nil && c.fail(q):
 		http.Error(w, "Code: 241. DB::Exception: memory limit exceeded", http.StatusInternalServerError)
@@ -203,6 +211,19 @@ func TestImageCutFailures(t *testing.T) {
 		if got := f.count(starts...); !slices.Equal(got, test.want) {
 			t.Errorf("%s: %v statements, want %v of %q", name, got, test.want, starts)
 		}
+	}
+}
+
+// A look that got no answer in its time is the last one of the night; what earlier nights found is still cut.
+func TestImageCutHungServer(t *testing.T) {
+	t.Parallel()
+	f, c, _ := newCutter(t)
+	c.now, c.wait, f.hang = time.Now, time.Second, "raw WHERE file_id IN (1)"
+	if err := c.run(t.Context()); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "look for them: 1 of 1 failed") {
+		t.Errorf("error %v, want the time over at the first look", err)
+	}
+	if got := f.count("SELECT file_id, line", "ALTER TABLE tq.raw UPDATE"); !slices.Equal(got, []int{1, 1}) {
+		t.Errorf("%v looks and cuts, want one of each", got)
 	}
 }
 

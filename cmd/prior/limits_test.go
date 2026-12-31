@@ -51,8 +51,19 @@ func TestWholeReplyFitsBash(t *testing.T) {
 		phrases = append(phrases, fmt.Sprintf("фраза%d ", i)+strings.Repeat("слово ", 30))
 	}
 	hinted := runPrior(t, home, phrases...)
-	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 {
+	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 || strings.Contains(hinted, "и ещё фраз") {
 		t.Errorf("ответ с %d подсказками %d байт, у агента помещается %d:\n%.200s", hints, len(hinted), bashReply, hinted)
+	}
+	// Сколько бы фраз ни было, ответ помещается, а об остальных сказано числом; --full называет каждую.
+	for i := range 47 {
+		phrases = append(phrases, fmt.Sprintf("фраза%d ", i+5)+strings.Repeat("слово ", 30))
+	}
+	hinted = runPrior(t, home, phrases...)
+	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 || !strings.Contains(hinted, "\nprior: и ещё фраз от 5 слов: 47\n") {
+		t.Errorf("ответ с %d подсказками %d байт, у агента помещается %d:\n%.200s", hints, len(hinted), bashReply, hinted)
+	}
+	if hints := strings.Count(runPriorShowing(t, fullLimits, home, phrases...), "prior: «фраза"); hints != 52 {
+		t.Errorf("--full назвал %d фраз из 52", hints)
 	}
 	for title, rest := range map[string]string{
 		"сказанное": "ещё 22)", "инструкции": "(ещё 20)", "снятые": "ещё 27)", "механизмы": "(ещё 22 карточек)",

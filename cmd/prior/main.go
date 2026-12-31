@@ -381,8 +381,13 @@ func run(q query, home string, w io.Writer) {
 		answer = reply(q, home, s)
 	}
 	var hints bytes.Buffer
+	more := 0
 	for _, arg := range args {
 		if phraseLen(arg) < phraseWords {
+			continue
+		}
+		if q.show != fullLimits && strings.Count(hints.String(), "\n") == briefHints {
+			more++
 			continue
 		}
 		how := fmt.Sprintf("один аргумент из %d слов, ищется одной фразой целиком", phraseLen(arg))
@@ -391,6 +396,9 @@ func run(q query, home string, w io.Writer) {
 		}
 		fmt.Fprintf(&hints, "prior: «%s» — %s; слова и короткие фразы темы — отдельными аргументами, каждый в своих кавычках\n",
 			cut(arg, briefLimits.width), how)
+	}
+	if more > 0 {
+		fmt.Fprintf(&hints, "prior: и ещё фраз от %d слов: %d\n", phraseWords, more)
 	}
 	const notes = 500 // строки stderr — в том же выводе инструмента
 	if q.show != fullLimits {
