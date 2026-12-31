@@ -41,7 +41,7 @@ func ParseJq(args []string) Jq {
 	jq := Jq{FilterAt: -1, FromFile: has("f", "from-file"), ReadsAside: has("slurpfile", "rawfile", "argfile")}
 	if len(operands) > 0 {
 		jq.FilterAt, jq.FilesAt = operands[0], operands[1:]
-		jq.Filter, jq.Files = args[jq.FilterAt], argsAt(args, jq.FilesAt)
+		jq.Filter, jq.Files = args[jq.FilterAt], append([]string{}, argsAt(args, jq.FilesAt)...)
 	}
 	for _, o := range options {
 		if value := o.at + 2; jqValues[o.name] == 2 && !o.attached && value < len(args) {
@@ -109,9 +109,9 @@ func splitOptions(args []string, values map[string]int) (options []splitOption, 
 	return options, operands
 }
 
-// argsAt are the arguments at these places.
+// argsAt are the arguments at these places, nil for none.
 func argsAt(args []string, at []int) []string {
-	words := make([]string, 0, len(at))
+	var words []string
 	for _, i := range at {
 		words = append(words, args[i])
 	}

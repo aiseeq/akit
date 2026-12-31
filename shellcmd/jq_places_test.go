@@ -22,6 +22,11 @@ func TestSplitOptionsThatTakeTheOperands(t *testing.T) {
 			t.Errorf("%q: options %q, operands %q; want %q, %q", tc.args, options, operands, tc.options, tc.operands)
 		}
 	}
+	for _, args := range [][]string{nil, {"--"}, {"--args"}, {"--arg", "n", "v"}} {
+		if _, operands := shellcmd.SplitOptions(args, values); operands != nil {
+			t.Errorf("%q: operands %#v, want nil", args, operands)
+		}
+	}
 	if jq := shellcmd.ParseJq([]string{"--arg=n", ".", "x"}); len(jq.Values) != 0 {
 		t.Errorf("an attached value is taken for a pair: %+v", jq.Values)
 	}

@@ -3767,7 +3767,7 @@ func transcriptTimestampAt(f io.ReaderAt, offset, size int64) (time.Time, int64,
 		}
 	}
 	for i := 0; i < transcriptProbeRecords && pos < size; i++ {
-		stamp, err := transcriptRecordStamp(f, pos)
+		stamp, err := transcriptRecordStamp(f, pos, size)
 		if err != nil || !stamp.IsZero() {
 			return stamp, pos, err // the rest of the record is not read: it may be megabytes
 		}
@@ -3866,7 +3866,7 @@ func transcriptRecordFrom(f io.ReaderAt, pos, size int64) (time.Time, int64, err
 	if pos >= size {
 		return time.Time{}, size, nil
 	}
-	stamp, err := transcriptRecordStamp(f, pos)
+	stamp, err := transcriptRecordStamp(f, pos, size)
 	if err != nil {
 		return time.Time{}, 0, err
 	}
@@ -3874,10 +3874,11 @@ func transcriptRecordFrom(f io.ReaderAt, pos, size int64) (time.Time, int64, err
 	return stamp, end, err
 }
 
-// transcriptRecordStamp gives the stamp of the record that starts at pos.
-func transcriptRecordStamp(f io.ReaderAt, pos int64) (time.Time, error) {
+// transcriptRecordStamp gives the stamp of the record that starts at pos, before size. As the other readers of records
+// it sees nothing past size: a record that was not whole when the size was taken is the same for all of them.
+func transcriptRecordStamp(f io.ReaderAt, pos, size int64) (time.Time, error) {
 	var chunk [transcriptStampPrefix]byte
-	n, err := f.ReadAt(chunk[:], pos)
+	n, err := f.ReadAt(chunk[:min(int64(len(chunk)), max(0, size-pos))], pos)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return time.Time{}, err
 	}
@@ -3916,7 +3917,7 @@ func transcriptRecordEndFrom(f io.ReaderAt, pos, size int64, read []byte) (int64
 			break
 		}
 		if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
-			return pos + int64(i+1), nil
+			return min(pos+int64(i+1), size), nil
 		}
 		pos += int64(n)
 		if len(chunk) < 64<<10 {

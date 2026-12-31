@@ -207,6 +207,30 @@ func TestTranscriptRecordAtStampsOnlyItsRecord(t *testing.T) {
 	}
 }
 
+// A file grows while it is read. Every reader of a record answers for the size it was given, whatever is written since:
+// else the search by the stamps would see one record as two.
+func TestTranscriptReadersStopAtTheSize(t *testing.T) {
+	t.Parallel()
+	record := `{"type":"user","timestamp":"2026-03-01T00:00:00Z"}` + "\n"
+	f := strings.NewReader(strings.Repeat(record, 2))
+	whole := int64(len(record))
+	for _, size := range []int64{1, 14, whole - 1, whole, whole + 1, whole + 14, 2 * whole} {
+		for start := int64(0); start < size; start += whole {
+			fromStamp, fromEnd, err := transcriptRecordFrom(f, start, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pos, stamp, end, err := transcriptRecordAt(f, start, size)
+			if err != nil || pos != start || end != fromEnd || !stamp.Equal(fromStamp) {
+				t.Errorf("size %d: at %d..%d %v, from %d..%d %v, %v", size, pos, end, stamp, start, fromEnd, fromStamp, err)
+			}
+			if want := min(start+whole, size); end != want || stamp.IsZero() != (want < start+whole-3) {
+				t.Errorf("size %d: record at %d ends at %d with %v, want %d", size, start, end, stamp, want)
+			}
+		}
+	}
+}
+
 // placesRead keeps where each read began.
 type placesRead struct {
 	*strings.Reader

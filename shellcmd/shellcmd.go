@@ -744,7 +744,7 @@ func skipSyntaxWrapperOptions(wrapper string, words []*syntax.Word) ([]*syntax.W
 		if !literal {
 			return nil, false
 		}
-		if option == "--" || wrapper == "time" && option == "-p" || wrapper == "command" && option == "-p" {
+		if option == "--" || wrapper == "time" && option == "-p" || wrapper == "command" && commandPathOption(option) {
 			words = words[1:]
 			continue
 		}
@@ -762,6 +762,11 @@ func skipSyntaxWrapperOptions(wrapper string, words []*syntax.Word) ([]*syntax.W
 		break
 	}
 	return words, true
+}
+
+// commandPathOption — -p команды command, сколько бы раз буква ни повторилась.
+func commandPathOption(option string) bool {
+	return len(option) > 1 && option[0] == '-' && strings.Trim(option[1:], "p") == ""
 }
 
 func execOptionNeedsArg(option string) bool {
@@ -1850,10 +1855,12 @@ func trapCommand(call *syntax.CallExpr) bool {
 		switch commandName(name) {
 		case "trap":
 			return true
-		case "builtin", "command", "-p", "--":
+		case "builtin", "command", "--":
 			continue
 		}
-		return false
+		if !commandPathOption(name) {
+			return false
+		}
 	}
 	return false
 }
@@ -2810,7 +2817,7 @@ func unwrapSetCommand(args []string) (string, []string) {
 			i++
 		case "command":
 			i++
-			if i < len(args) && args[i] == "-p" {
+			for i < len(args) && commandPathOption(args[i]) {
 				i++
 			}
 		default:
@@ -7401,17 +7408,54 @@ func shellNoExec(shell string, args []string) bool {
 		if !option {
 			return off
 		}
-		flags, name, named := strings.Cut(args[i], "o")
-		named = named && !strings.HasPrefix(flags, "--")
-		if named && values > 0 && i+1 < len(args) {
-			name = args[i+1]
+		if flags, _, _ := strings.Cut(args[i], "o"); noExec || args[i][0] == '+' && strings.Contains(flags, "n") {
+			off = noExec
 		}
-		if noExec || named && name == "noexec" || args[i][0] == '+' && strings.Contains(flags, "n") {
-			off = args[i][0] == '-'
+		for _, named := range shellNamedOptions(shell, args[i:min(len(args), i+values+1)]) {
+			if named.name == "exec" {
+				off = !named.on
+			}
 		}
 		i += values
 	}
 	return off
+}
+
+type shellNamedOption struct {
+	name string
+	on   bool
+}
+
+// shellNamedOptions — опции, названные словом (-o stdin, -ostdin, --stdin): words — группа и её значения. noexec — это
+// выключенная exec. zsh так читает no перед любым именем, не различает регистр и не замечает _ и -.
+func shellNamedOptions(shell string, words []string) []shellNamedOption {
+	flags, attached, named := strings.Cut(words[0], "o")
+	names := words[1:]
+	if long, ok := strings.CutPrefix(words[0], "--"); ok {
+		if shell != "zsh" && !isKornShell(shell) {
+			return nil
+		}
+		names = []string{long}
+	} else if !named {
+		return nil
+	} else if len(names) == 0 {
+		names = []string{attached}
+	}
+	var options []shellNamedOption
+	for _, name := range names {
+		on := flags[0] == '-'
+		if shell == "zsh" {
+			name = strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(name))
+		}
+		if rest, ok := strings.CutPrefix(name, "no"); ok && (rest == "exec" || shell == "zsh") {
+			name, on = rest, !on
+		}
+		if name == "shinstdin" {
+			name = "stdin"
+		}
+		options = append(options, shellNamedOption{name: name, on: on})
+	}
+	return options
 }
 
 // shellArgs разбирает `bash [опции] [-c СКРИПТ | -s | ФАЙЛ] [аргументы]`: operand — индекс первого
@@ -7440,6 +7484,11 @@ func shellArgs(shell string, args []string) (operand int, command, stdin bool) {
 			}
 		}
 		stdin, command = stdin || readsStdin, command || readsCommand
+		for _, named := range shellNamedOptions(shell, args[i:min(len(args), i+values+1)]) {
+			if named.name == "stdin" && shell != "bash" && shell != "sh" { // these two refuse the name
+				stdin = named.on
+			}
+		}
 		i += values
 	}
 	return len(args), command, stdin
@@ -7504,7 +7553,7 @@ func shellArgumentOption(shell, arg string) (option bool, values int, stdin, com
 	if isKornShell(shell) {
 		return kornArgumentOption(shell, arg)
 	}
-	if arg == "--rcfile" || arg == "--init-file" {
+	if arg == "--rcfile" || arg == "--init-file" || shell == "zsh" && arg == "--emulate" {
 		return true, 1, false, false, false
 	}
 	if strings.HasPrefix(arg, "--") || arg == "+" { // a lone + is an empty group of options

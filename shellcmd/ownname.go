@@ -9,7 +9,7 @@ import (
 )
 
 // ownNameText is what a text given to eval or trap names the script by; $0_x is $0 before a text.
-var ownNameText = regexp.MustCompile(`\$0|\$\{0+\b|BASH_SOURCE|BASH_ARGV0`)
+var ownNameText = regexp.MustCompile(`\$0|\$\{[#!]?0+\b|BASH_SOURCE|BASH_ARGV0`)
 
 // NeedsOwnName tells whether a shell script asks for its own name or place ($0, BASH_SOURCE, BASH_ARGV0): run from
 // another place or given as a text, it would get another answer. A script that does not parse is an error, not an answer.
