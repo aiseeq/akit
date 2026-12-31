@@ -32,7 +32,7 @@ func NeedsOwnName(script string) (bool, error) {
 				break
 			}
 			start, end := node.Pos().Offset(), node.End().Offset()
-			if start >= 0 && end <= uint(len(full)) && start < end {
+			if end <= uint(len(full)) && start < end {
 				needs = needs || ownNameText.MatchString(full[start:end])
 			}
 		}
