@@ -127,6 +127,13 @@ func TestShellScript(t *testing.T) {
 		{[]string{"ksh", "-onoex", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "-n", "+on", "errexit", "y.sh", "a"}, ScriptFile, "a"},
 		{[]string{"dash", "-n", "+on", "errexit", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"zsh", "-bs", "-c", "y.sh"}, ScriptStdin, "-c y.sh"},
+		{[]string{"zsh", "-sb", "+s", "y.sh"}, ScriptStdin, "+s y.sh"},
+		{[]string{"zsh", "-eb"}, ScriptStdin, ""},
+		{[]string{"ksh", "+", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"mksh", "-e", "+"}, ScriptStdin, ""},
+		{[]string{"mksh", "-o", "+s", "y.sh", "a"}, ScriptStdin, "y.sh a"},
+		{[]string{"mksh", "+o", "-s", "y.sh", "a"}, ScriptFile, "a"},
 		// a letter glued to o is the beginning of a name in ksh
 		{[]string{"ksh", "-on", "y.sh", "a"}, ScriptFile, "a"},
 		{[]string{"ksh", "-n", "+on", "y.sh"}, NoScript, ""},

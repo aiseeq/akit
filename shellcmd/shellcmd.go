@@ -7399,9 +7399,10 @@ func shellNoExec(shell string, args []string) bool {
 		_, noExec, _, _ := fishInvocationOptions(args)
 		return noExec
 	}
+	args = mkshSigns(shell, args)
 	off := false
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--" || args[i] == "-" {
+		if shellOptionsEnd(shell, args[i]) {
 			return off
 		}
 		option, values, _, _, noExec := shellOptionAt(shell, args, i)
@@ -7420,9 +7421,38 @@ func shellNoExec(shell string, args []string) bool {
 				off = !named.on
 			}
 		}
+		if zshLastOption(shell, args[i]) {
+			return off
+		}
 		i += values
 	}
 	return off
+}
+
+// shellOptionsEnd — это слово само завершает опции: за ним идёт файл или текст.
+func shellOptionsEnd(shell, arg string) bool {
+	return arg == "--" || arg == "-" || arg == "+" && isKornShell(shell)
+}
+
+// zshLastOption — в группе есть буква b: всё, что после группы и её значений, zsh опциями не считает.
+func zshLastOption(shell, arg string) bool {
+	flags, _, _ := strings.Cut(arg, "o")
+	return shell == "zsh" && !strings.HasPrefix(arg, "--") && strings.Contains(flags, "b")
+}
+
+// mkshSigns — args со знаками, как их читает mksh: группа после одиночного o (-o +s) берёт знак у него.
+func mkshSigns(shell string, args []string) []string {
+	if shell != "mksh" && shell != "lksh" && shell != "pdksh" {
+		return args
+	}
+	args = slices.Clone(args)
+	for i := 1; i < len(args); i++ {
+		last := args[i-1]
+		if isKornOption(args[i]) && isKornOption(last) && strings.HasSuffix(last, "o") && !strings.HasPrefix(args[i], "--") {
+			args[i] = last[:1] + args[i][1:]
+		}
+	}
+	return args
 }
 
 type shellNamedOption struct {
@@ -7479,11 +7509,12 @@ func shellArgs(shell string, args []string) (operand int, command, stdin bool) {
 	if shell == "fish" {
 		return fishShellArgs(args)
 	}
+	args = mkshSigns(shell, args)
 	for i := 0; i < len(args); i++ {
 		if shell == "fish" && strings.HasPrefix(args[i], "--command=") {
 			return i, true, stdin
 		}
-		if args[i] == "--" || args[i] == "-" {
+		if shellOptionsEnd(shell, args[i]) {
 			return i + 1, command, stdin || i+1 == len(args)
 		}
 		isOption, values, readsStdin, readsCommand, _ := shellOptionAt(shell, args, i)
@@ -7504,7 +7535,11 @@ func shellArgs(shell string, args []string) (operand int, command, stdin bool) {
 				stdin = named.on
 			}
 		}
+		last := zshLastOption(shell, args[i])
 		i += values
+		if last {
+			return min(i+1, len(args)), command, stdin || i+1 >= len(args)
+		}
 	}
 	return len(args), command, stdin
 }
@@ -7530,7 +7565,7 @@ func shellPrintsAndExits(shell string, args []string) bool {
 			return true
 		}
 		option, values, _, _, _ := shellOptionAt(shell, args, i)
-		if !option {
+		if !option || zshLastOption(shell, args[i]) {
 			break
 		}
 		i += values
