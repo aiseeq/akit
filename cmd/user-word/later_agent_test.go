@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -108,4 +109,69 @@ func TestBriefAgentMessageBehindOtherRecords(t *testing.T) {
 		out := sameThroughDatabase(t, e, "--brief", writeBrief(t, t.TempDir(), brief), "--until", "2026-10-31 12:00")
 		mustHave(t, brief, out, "--- agent before the line (31.10 09:58:00), end:\nКакой кэш оставить?\n--- user 31.10 10:00:00:")
 	}
+}
+
+// laterEverywhere runs the three forms of a reference to words and the window of minutes; each has to have want, from
+// the files and from the database alike.
+func laterEverywhere(t *testing.T, words string, want []string, lines ...string) {
+	t.Helper()
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	p := writeTranscript(t, e.home, "-home-x-proj", laterAgentSession, lines...)
+	at := 1 + slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, words) })
+	for _, brief := range []string{fmt.Sprintf("Кэш (пользователь 31.10: «%s»).\n", words),
+		fmt.Sprintf("Слова пользователя: «%s» (tl 5a6b7c8d:%d).\n", words, at), fmt.Sprintf("`user-word %s '%s'`\n", p, words)} {
+		out := sameThroughDatabase(t, e, "--brief", writeBrief(t, t.TempDir(), brief), "--until", "2026-10-31 12:00")
+		mustHave(t, brief, out, want...)
+	}
+	mustHave(t, "window", sameThroughDatabase(t, e, p, words), want...)
+}
+
+// The agent writes and opens a question window in one record: the answer in the window is shown with that text, and
+// the reply after a plain message with the message.
+func TestLaterAnswerInQuestionWindow(t *testing.T) {
+	window := func(ts, id, text string) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"%s","name":"AskUserQuestion","input":{"questions":[]}}]}}`, ts, text, id)
+	}
+	lines := []string{human("2026-10-31T10:00:00Z", "оставь кэш сборки"),
+		agent("2026-10-31T10:01:00Z", "Смотрю диски."),
+		window("2026-10-31T10:02:00Z", "q1", "Свободны два диска, большой почти пуст."),
+		answer("2026-10-31T10:03:00Z", "q1", "Какой диск?", "большой"),
+		window("2026-10-31T10:04:00Z", "q2", "Копии есть за неделю."),
+		answer("2026-10-31T10:05:00Z", "q2", "Сколько хранить?", "месяц"),
+		agent("2026-10-31T10:06:00Z", "Переношу. Удалить исходники?"),
+		human("2026-10-31T10:07:00Z", "удаляй")}
+	want := []string{"--- agent before the later line (31.10 10:02:00), end:\nСвободны два диска, большой почти пуст.\n--- user later, 31.10 10:03:00",
+		"--- agent before the later line (31.10 10:04:00), end:\nКопии есть за неделю.\n--- user later, 31.10 10:05:00",
+		"--- agent before the later line (31.10 10:06:00), end:\nПереношу. Удалить исходники?\n--- user later, 31.10 10:07:00"}
+	laterEverywhere(t, "оставь кэш сборки", want, lines...)
+
+	// The brief quotes an answer of a window too.
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	writeTranscript(t, e.home, "-home-x-proj", laterAgentSession, lines...)
+	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»), срок (пользователь 31.10 10:05: «месяц»).\n")
+	mustHave(t, "quoted answer", sameThroughDatabase(t, e, "--brief", b, "--until", "2026-10-31 12:00"), want...)
+}
+
+// The clock of the records may be too coarse to tell the agent message from the reply before it.
+func TestLaterAgentMessageOfTheSameTime(t *testing.T) {
+	laterEverywhere(t, "оставь кэш сборки", []string{"--- agent before the later line (31.10 10:00:00), end:\nДиск сервера подходит?\n--- user later, 31.10 10:01:00"},
+		human("2026-10-31T10:00:00Z", "оставь кэш сборки"),
+		agent("2026-10-31T10:00:00Z", "Диск сервера подходит?"),
+		human("2026-10-31T10:01:00Z", "подходит"))
+}
+
+// A later reply that the brief quotes too.
+func TestLaterReplyQuotedItself(t *testing.T) {
+	defer func() { activeWordDB = nil }()
+	e := testEnv(t)
+	writeTranscript(t, e.home, "-home-x-proj", laterAgentSession,
+		human("2026-10-31T10:00:00Z", "оставь кэш сборки"),
+		agent("2026-10-31T10:02:00Z", "Диск сервера подходит?"),
+		human("2026-10-31T10:03:00Z", "подходит, туда и сливай"))
+	b := writeBrief(t, t.TempDir(), "Кэш (пользователь 31.10: «оставь кэш сборки»), диск (пользователь 31.10: «туда и сливай»).\n")
+	out := sameThroughDatabase(t, e, "--brief", b, "--until", "2026-10-31 12:00")
+	mustHave(t, "both", out, "--- agent before the later line (31.10 10:02:00), end:\nДиск сервера подходит?\n--- user later, 31.10 10:03:00",
+		"--- agent before the line (31.10 10:02:00), end:\nДиск сервера подходит?\n--- user 31.10 10:03:00")
 }

@@ -683,7 +683,7 @@ func showContext(w io.Writer, lines []line, at int, loc *time.Location, view lat
 		if agent == nil && !lines[i-1].user {
 			agent = &lines[i-1]
 		}
-		if agent != nil && agent.t.After(previous) { // an earlier one is no news after the reply shown before
+		if agent != nil && !agent.t.Before(previous) { // an earlier one is no news after the reply shown before
 			showLaterAgentTail(w, *agent, loc)
 		}
 		fmt.Fprintf(w, "--- user later, %s%s (may be about something else):\n%s\n", l.t.In(loc).Format(stamp), askNote(l), l.text)
@@ -699,11 +699,8 @@ func showContext(w io.Writer, lines []line, at int, loc *time.Location, view lat
 
 // showLaterAgentTail prints the end of the agent message that a later user line answers.
 func showLaterAgentTail(w io.Writer, l line, loc *time.Location) {
-	text := []rune(l.text)
-	if len(text) > agentTail {
-		text = text[len(text)-agentTail:]
-	}
-	fmt.Fprintf(w, "--- agent before the later line (%s), end:\n%s\n", l.t.In(loc).Format(stamp), string(text))
+	_, end := agentend.Cut(l.text)
+	fmt.Fprintf(w, "--- agent before the later line (%s), end:\n%s\n", l.t.In(loc).Format(stamp), end)
 }
 
 func precedingAgent(lines []line, at int, question string) (int, bool) {
@@ -1430,10 +1427,15 @@ func briefDatabaseHits(path string, lines []line, fragments map[string][]string,
 	return hits
 }
 
-// attachLaterAgents gives each user line the agent record that agentRaw holds for its time.
-func attachLaterAgents(lines []line, agentRaw map[string][]byte) error {
+// attachLaterAgents gives each user line the agent record that the first of agentRaw to have one holds for its time.
+func attachLaterAgents(lines []line, agentRaw ...map[string][]byte) error {
 	for i := range lines {
-		raw := agentRaw[lines[i].t.Format(time.RFC3339Nano)]
+		var raw []byte
+		for _, records := range agentRaw {
+			if raw = records[lines[i].t.Format(time.RFC3339Nano)]; len(raw) > 0 {
+				break
+			}
+		}
 		if !lines[i].user || len(raw) == 0 {
 			continue
 		}
@@ -2819,6 +2821,8 @@ type briefQuoteCollector struct {
 	parser           *transcript.Parser
 	humanStamps      map[string]bool
 	agentRaw         map[string][]byte
+	askAgent         []byte            // the agent record after lastAgent whose text comes with a question window
+	askAgentRaw      map[string][]byte // askAgent before a user line: a later reply is shown with it
 	lastAgent        []byte
 	timestampErr     error
 	parsedRaw        []byte
@@ -2917,7 +2921,7 @@ func (c *briefQuoteCollector) keepWithHints(raw []byte, hints briefRecordHints) 
 	agentFast := hints.agent && !hints.askCall && !hints.user &&
 		(hints.kind == briefRecordAssistant || hints.kind == briefRecordAgentMessage || hints.kind == briefRecordEventAgentMessage)
 	if agentFast {
-		c.lastAgent = append(c.lastAgent[:0], raw...)
+		c.lastAgent, c.askAgent = append(c.lastAgent[:0], raw...), c.askAgent[:0]
 		return false
 	}
 	isUserRecord := hints.user
@@ -2928,7 +2932,10 @@ func (c *briefQuoteCollector) keepWithHints(raw []byte, hints briefRecordHints) 
 				return true // Hand it to the reader, not "parsed": the reader parses the record again and reports it as malformed.
 			}
 			if stamp, err := transcriptTimestamp(raw); err == nil {
-				c.agentRaw[stamp.Format(time.RFC3339Nano)] = append([]byte(nil), c.lastAgent...)
+				c.rememberAgent(stamp)
+			}
+			if hints.agent {
+				c.askAgent = append(c.askAgent[:0], raw...)
 			}
 			return true
 		}
@@ -2937,7 +2944,7 @@ func (c *briefQuoteCollector) keepWithHints(raw []byte, hints briefRecordHints) 
 		}
 		if hints.askAnswer {
 			if stamp, err := transcriptTimestamp(raw); err == nil {
-				c.agentRaw[stamp.Format(time.RFC3339Nano)] = append([]byte(nil), c.lastAgent...)
+				c.rememberAgent(stamp)
 			}
 			// Ответ в окне вопроса после цитаты — тоже поздняя реплика: в показ и в счёт.
 			c.keepLaterUser(raw, isUserRecord)
@@ -2945,13 +2952,22 @@ func (c *briefQuoteCollector) keepWithHints(raw []byte, hints briefRecordHints) 
 		}
 	}
 	if hints.agent {
-		c.lastAgent = append(c.lastAgent[:0], raw...)
+		c.lastAgent, c.askAgent = append(c.lastAgent[:0], raw...), c.askAgent[:0]
 		return false
 	}
 	if c.keepMalformed(raw, isUserRecord) {
 		return true
 	}
 	return c.keepLaterUser(raw, isUserRecord)
+}
+
+// rememberAgent keeps the agent records before the record of the time.
+func (c *briefQuoteCollector) rememberAgent(at time.Time) {
+	key := at.Format(time.RFC3339Nano)
+	c.agentRaw[key] = append([]byte(nil), c.lastAgent...)
+	if len(c.askAgent) > 0 {
+		c.askAgentRaw[key] = append([]byte(nil), c.askAgent...)
+	}
 }
 
 func (c *briefQuoteCollector) keepQuote(raw []byte) bool {
@@ -2980,7 +2996,7 @@ func (c *briefQuoteCollector) keepQuote(raw []byte) bool {
 			if quoteMatch {
 				matched = true
 				check = 2
-				c.agentRaw[ev.Time.Format(time.RFC3339Nano)] = append([]byte(nil), c.lastAgent...)
+				c.rememberAgent(ev.Time)
 				if c.trackLateUser(l) {
 					c.humanStamps[ev.Time.Format(time.RFC3339Nano)] = true
 				}
@@ -3049,9 +3065,8 @@ func (c *briefQuoteCollector) keepLaterUser(raw []byte, isUserRecord bool) bool 
 	if !keep {
 		return false
 	}
-	key := stamp.Format(time.RFC3339Nano)
-	c.humanStamps[key] = true
-	c.agentRaw[key] = append([]byte(nil), c.lastAgent...)
+	c.humanStamps[stamp.Format(time.RFC3339Nano)] = true
+	c.rememberAgent(stamp)
 	return true
 }
 
@@ -3101,6 +3116,7 @@ func scanBriefFile(path string, f transcriptFile, filters briefQuoteFilters, fra
 		parser:           transcript.NewParser(),
 		humanStamps:      make(map[string]bool),
 		agentRaw:         make(map[string][]byte),
+		askAgentRaw:      make(map[string][]byte),
 		quoteChecks:      make(map[briefQuoteLineKey]uint8),
 		lateCounts:       make(map[briefQuoteLineKey]int),
 		lateQuoteIndex:   make(map[briefQuoteLineKey]int),
@@ -3143,7 +3159,7 @@ func scanBriefFile(path string, f transcriptFile, filters briefQuoteFilters, fra
 		var contextLines []line
 		if at >= 0 {
 			contextLines = briefQuoteContextWithAgent(lines, at, hits[i].line, agent, collector.lateShown[key])
-			if err := attachLaterAgents(contextLines, collector.agentRaw); err != nil {
+			if err := attachLaterAgents(contextLines, collector.askAgentRaw, collector.agentRaw); err != nil {
 				return briefQuoteScanResult{}, err
 			}
 			if contextAt := findLine(contextLines, hits[i].line); contextAt >= 0 {
