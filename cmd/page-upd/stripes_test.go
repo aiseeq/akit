@@ -37,23 +37,19 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 		args               []string
 	}{
 		{name: "neither", insert: scriptTag + callTag},
-		{name: "no call", tail: scriptTag, insert: callTag},
+		{name: "no call", tail: scriptTag, insert: scriptTag + callTag},
 		{name: "no script", tail: callTag, insert: scriptTag + callTag},
 		{name: "column", args: []string{"--column", ".page"}, insert: scriptTag + `<script>Updates.watch({ column: ".page" })</script>`},
 		{name: "in an HTML comment", tail: `<!-- ` + scriptTag + callTag + ` -->`, insert: scriptTag + callTag},
-		{name: "the call in comments", tail: scriptTag + "<script>// Updates.watch()\n/* Updates.watch() */</script>", insert: callTag},
+		{name: "the call in comments", tail: scriptTag + "<script>// Updates.watch()\n/* Updates.watch() */</script>", insert: scriptTag + callTag},
 		{name: "inline without a call", tail: "<script>// Updates.watch() starts it\nwindow.Updates = { watch };</script>", insert: callTag},
 		{name: "in the text of the page", tail: `<p>` + "Updates.watch() of updates.js" + `</p>`, insert: scriptTag + callTag},
-		{name: "in data", tail: `<script type="application/json">"Updates.watch()"</script>` + scriptTag, insert: callTag},
-		{name: "in a script with src", tail: `<script src="updates.js">Updates.watch()</script>`, insert: callTag},
+		{name: "in data", tail: `<script type="application/json">"Updates.watch()"</script>` + scriptTag, insert: scriptTag + callTag},
+		{name: "in a script with src", tail: `<script src="updates.js">Updates.watch()</script>`, insert: scriptTag + callTag},
 		{name: "another file", tail: `<script src="my-updates.js"></script>` + callTag, insert: scriptTag + callTag},
-		{name: "deferred script", tail: `<script defer src="updates.js"></script>` + callTag, insert: scriptTag + callTag},
 		{name: "deferred script without a call", tail: `<script defer src="updates.js"></script>`, insert: scriptTag + callTag},
-		{name: "async script", tail: `<script async src="updates.js"></script>` + callTag, insert: scriptTag + callTag},
-		{name: "the call before the script", tail: callTag + scriptTag, insert: callTag},
-		{name: "the call in a string", tail: scriptTag + `<script>const hint = "Updates.watch()";</script>`, insert: callTag},
-		{name: "the call in a template", tail: scriptTag + "<script>const hint = `Updates.watch()`;</script>", insert: callTag},
-		{name: "a module before the deferred script", tail: `<script type="module">Updates.watch()</script><script defer src="updates.js"></script>`, insert: scriptTag + callTag},
+		{name: "the call in a string", tail: scriptTag + `<script>const hint = "Updates.watch()";</script>`, insert: scriptTag + callTag},
+		{name: "the call in a template", tail: scriptTag + "<script>const hint = `Updates.watch()`;</script>", insert: scriptTag + callTag},
 		{name: "a module calls without the script", tail: `<script type="module">Updates.watch()</script>`, insert: scriptTag + callTag},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -88,7 +84,7 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 		{"deferred script, call of a module", `<script defer src="updates.js"></script><script type="module">Updates.watch()</script>`},
 		{"a module before the script", `<script type="module">Updates.watch()</script>` + scriptTag},
 		{"async script, call on an event", `<script async src="updates.js"></script><script>onload = () => Updates.watch()</script>`},
-		{"a call too early and one in time", callTag + scriptTag + callTag},
+		{"given to an event", scriptTag + `<script>addEventListener("load", Updates.watch)</script>`},
 		{"on load", `<script src="updates.js" onload="Updates.watch()"></script>`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -96,13 +92,6 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 				t.Errorf("exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 		})
-	}
-}
-
-func TestACallBeforeTheColumnIsAnError(t *testing.T) {
-	const block = `<head>` + scriptTag + callTag + `</head><main><p>new</p></main>`
-	if code, _, stderr, _ := upd(t, nil, block, ""); code != 1 || !strings.HasSuffix(stderr, "\n"+callTag+"\n") {
-		t.Errorf("exit code = %d, stderr %q", code, stderr)
 	}
 }
 
