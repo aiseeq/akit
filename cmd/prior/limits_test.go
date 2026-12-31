@@ -99,6 +99,33 @@ func TestHintsLeaveRoomForTheAnswer(t *testing.T) {
 	}
 }
 
+// Чего ширина строк не сокращает — знаки в четыре байта, длинные пути, — то обрывает конец ответа, на целой строке.
+func TestShortAnswerIsCutAtALine(t *testing.T) {
+	home := t.TempDir()
+	fillEverySection(t, home, "ключслово "+strings.Repeat("😀", 60))
+	skills := filepath.Join(home, ".claude/skills")
+	for i := range 30 {
+		write(t, filepath.Join(skills, fmt.Sprintf("%s%02d", strings.Repeat("a", 240), i), "SKILL.md"), "- ключслово "+strings.Repeat("😀", 60)+"\n")
+	}
+	words := []string{"ключслово"}
+	for i := range 5 {
+		words = append(words, fmt.Sprintf("фраза%d", i)+strings.Repeat(" слово", 30))
+	}
+	const note = "\nprior: дальше не поместилось; ответ целиком — prior --full\n"
+	out, full := runPrior(t, home, words...), runPriorShowing(t, fullLimits, home, words...)
+	if len(out) > bashReply || !strings.HasSuffix(out, "\n"+note) || strings.Contains(full, note) || !utf8.ValidString(out) {
+		t.Errorf("ответ %d байт, у агента помещается %d; конец %q", len(out), bashReply, out[max(0, len(out)-200):])
+	}
+	for room, want := range map[int]string{len(note) + 6: "aa\nbb\n" + note, len(note) + 5: "aa\n" + note, len(note) + 2: note, 3: note} {
+		if got := cutLines("aa\nbb\n"+strings.Repeat("c", 200), room); got != want {
+			t.Errorf("в %d байт: %q, ждали %q", room, got, want)
+		}
+	}
+	if got := cutLines("aa\nbb\n", 6); got != "aa\nbb\n" {
+		t.Errorf("ответ, который помещается, обрезан: %q", got)
+	}
+}
+
 // fillEverySection — в каждом разделе больше находок, чем он показывает, и в каждой строке long.
 func fillEverySection(t *testing.T, home, long string) {
 	t.Helper()

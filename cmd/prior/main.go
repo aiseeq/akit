@@ -409,8 +409,19 @@ func run(q query, home string, w io.Writer) {
 			q.show.width -= 20
 			answer = reply(q, home, s)
 		}
+		answer = cutLines(answer, room)
 	}
 	fmt.Fprint(w, hints.String(), answer) // a failed write is told by cliout
+}
+
+// cutLines — целые строки ответа, которые вместе с пометкой об обрыве занимают не больше room байт.
+func cutLines(answer string, room int) string {
+	const note = "\nprior: дальше не поместилось; ответ целиком — prior --full\n"
+	if len(answer) <= room {
+		return answer
+	}
+	head := answer[:max(0, room-len(note))]
+	return head[:strings.LastIndexByte(head, '\n')+1] + note
 }
 
 // reply — разделы ответа и строка о том, где взять остаток. Первыми стоят инструкции: действуют только они. В кратком
