@@ -843,8 +843,8 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 	}
 	if len(hits) <= fullHits {
 		failed := hasWarningError(warnings)
-		for _, h := range hits {
-			if err := showHit(stdout, h, opts.mins, e.loc); err != nil {
+		for i := range hits {
+			if err := showHit(stdout, hits[i], opts.mins, e.loc); err != nil {
 				fmt.Fprintf(stderr, "user-word: %v\n", err)
 				failed = true
 			}
@@ -855,7 +855,8 @@ func search(opts options, e env, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintf(stdout, "%d hits, by time:\n", len(hits))
-	for _, h := range hits {
+	for i := range hits {
+		h := &hits[i]
 		fmt.Fprintf(stdout, "%s  %s\n    …%s…\n", h.t.In(e.loc).Format("2006-01-02 15:04"), h.path, around(h.text, opts.frag))
 		if h.pasted {
 			fmt.Fprintln(stdout, "    "+pastedNote)
@@ -1542,8 +1543,9 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 				fmt.Fprintf(stdout, "note: %s\n", note)
 			}
 		}
-		for _, h := range located[:min(len(located), briefHitsShown)] {
-			lines, err := briefContextLines(h, *word, contexts, quoteContexts, until)
+		for i := range located[:min(len(located), briefHitsShown)] {
+			h := &located[i]
+			lines, err := briefContextLines(*h, *word, contexts, quoteContexts, until)
 			if err != nil {
 				fmt.Fprintf(stderr, "user-word: read transcript %s: %v\n", h.path, err)
 				return exitUsage
@@ -1579,10 +1581,11 @@ func reportBriefWords(words []briefWord, dayHits map[string][]hit, recordDays ma
 // locatedHits — hits без реплик, которых нет при перечитывании (живая сессия переписала файл): это не совпадения.
 func locatedHits(hits []hit, contexts map[string][]line) []hit {
 	var located []hit
-	for _, h := range hits {
+	for i := range hits {
+		h := &hits[i]
 		lines, loaded := contexts[h.path]
 		if !loaded || findLine(lines, h.line) >= 0 {
-			located = append(located, h)
+			located = append(located, *h)
 		}
 	}
 	return located
@@ -2559,7 +2562,8 @@ func makeBriefWordHits(word briefWord, cached map[string][]hit, loc *time.Locati
 	var typed, pasted []hit
 	seen := make(map[string]bool)
 	for _, day := range briefWordScanDays(word, loc) {
-		for _, h := range cached[day.Format(time.DateOnly)] {
+		for i := range cached[day.Format(time.DateOnly)] {
+			h := cached[day.Format(time.DateOnly)][i]
 			found := quotePlace(searchableText(h.line), word.fragment)
 			if found == nowhere || !hitOnMarkerDay(h, word) {
 				continue
@@ -3343,14 +3347,15 @@ func mergeBriefQuoteResults(results []briefQuoteScanResult, capacity int, loc *t
 		for date := range result.recordDays {
 			recordDays[date] = true
 		}
-		for _, h := range result.hits {
+		for i := range result.hits {
+			h := &result.hits[i]
 			date := h.t.In(loc).Format(time.DateOnly)
 			key := date + "\x00" + strconv.FormatInt(h.t.UnixMilli(), 10) + "\x00" + h.text
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			out[date] = append(out[date], h)
+			out[date] = append(out[date], *h)
 		}
 	}
 	return out, recordDays, warnings, nil
@@ -3883,9 +3888,19 @@ func transcriptRecordStamp(f io.ReaderAt, pos int64) (time.Time, error) {
 
 // transcriptRecordEnd gives the offset after the record that starts at pos, size for the last one.
 func transcriptRecordEnd(f io.ReaderAt, pos, size int64) (int64, error) {
-	var chunk [4 << 10]byte
+	return transcriptRecordEndFrom(f, pos, size, nil)
+}
+
+// transcriptRecordEndFrom is transcriptRecordEnd with the bytes at pos that are read already. A long record is read on in
+// larger pieces.
+func transcriptRecordEndFrom(f io.ReaderAt, pos, size int64, read []byte) (int64, error) {
+	if i := bytes.IndexByte(read, '\n'); i >= 0 {
+		return min(pos+int64(i+1), size), nil
+	}
+	pos += int64(len(read))
+	chunk := make([]byte, 4<<10)
 	for pos < size {
-		n, err := f.ReadAt(chunk[:], pos)
+		n, err := f.ReadAt(chunk, pos)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, err
 		}
@@ -3896,6 +3911,9 @@ func transcriptRecordEnd(f io.ReaderAt, pos, size int64) (int64, error) {
 			return pos + int64(i+1), nil
 		}
 		pos += int64(n)
+		if len(chunk) < 64<<10 {
+			chunk = make([]byte, 64<<10)
+		}
 	}
 	return size, nil
 }
@@ -3930,7 +3948,7 @@ func transcriptRecordAt(f io.ReaderAt, offset, size int64) (int64, time.Time, in
 		}
 		pos = start
 	}
-	prefix := lineData
+	prefix, _, _ := bytes.Cut(lineData, []byte{'\n'})
 	if len(prefix) > 4096 {
 		prefix = prefix[:4096]
 	}
@@ -3938,24 +3956,8 @@ func transcriptRecordAt(f io.ReaderAt, offset, size int64) (int64, time.Time, in
 	if err != nil {
 		return 0, time.Time{}, 0, err
 	}
-	if end := bytes.IndexByte(lineData, '\n'); end >= 0 {
-		return pos, stamp, pos + int64(end+1), nil
-	}
-	end := pos + int64(len(lineData))
-	for end < size {
-		count, readErr := f.ReadAt(chunk[:], end)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return 0, time.Time{}, 0, readErr
-		}
-		if i := bytes.IndexByte(chunk[:count], '\n'); i >= 0 {
-			return pos, stamp, end + int64(i+1), nil
-		}
-		end += int64(count)
-		if count == 0 {
-			break
-		}
-	}
-	return pos, stamp, size, nil
+	end, err := transcriptRecordEndFrom(f, pos, size, lineData)
+	return pos, stamp, end, err
 }
 
 func briefLinkHitsUntil(word briefWord, e env, contexts map[string][]line, until time.Time) ([]hit, string, error) {

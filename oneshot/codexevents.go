@@ -46,6 +46,14 @@ func IsCodexAnswer(e CodexEvent) bool {
 	return e.Type == "item.completed" && e.Item.Type == "agent_message" && e.Item.Phase != "commentary"
 }
 
+// LastCodexAnswer returns the text of a non-empty final answer event, or the previous answer otherwise.
+func LastCodexAnswer(answer string, e CodexEvent) string {
+	if IsCodexAnswer(e) && e.Item.Text != "" {
+		return e.Item.Text
+	}
+	return answer
+}
+
 // CodexPayload is a record of the session log inside an event.
 type CodexPayload struct {
 	Type  string     `json:"type"`

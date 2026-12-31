@@ -389,9 +389,7 @@ func parseCodex(out []byte) (codexEvents, error) {
 		}
 		switch e.Type {
 		case "item.completed":
-			if IsCodexAnswer(e) {
-				ev.msg = e.Item.Text
-			}
+			ev.msg = LastCodexAnswer(ev.msg, e)
 		case "turn.completed":
 			u := e.Usage.Price()
 			ev.usage.Input += u.Input

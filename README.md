@@ -27,6 +27,13 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 `workerjob.Created` reads the time a worker job was created from the name of its folder.
 
 `codexlimit` provides `Accounts` for the Codex logins of a host (`~/.codex`, `~/.codex-NAME`) whose sessions `~/.config/akit/codex-roots` names, `Read` for weekly account limits, `Consume` for reset credits, and `ReadApproved` for reset approvals.
+`codexlimit.Ask` asks the app server any other method; `Options.ExitWait` gives it the time to end by itself after the answer, for a method that writes files.
+
+`oneshot.LastCodexAnswer` is the answer of a `codex exec --json` run after each event: the last final message that is not empty.
+
+`proc.DockerCommand` gives the engine and the words from the subcommand on, without the options before it. `proc.UserManagerCgroup` is the folder of the user manager under a cgroup root, and `proc.SlicesBelow` finds the slices under a folder by the end of their names.
+
+`transcript.CodexStart` reads when a rollout begins and in which folder.
 
 ## pstop
 

@@ -195,7 +195,8 @@ func codexProjectMatches(path, project string) (bool, error) {
 }
 
 func codexCWD(path string) (string, error) {
-	return codexMetaField(path, "cwd", func(p codexMetaPayload) string { return p.CWD })
+	_, cwd, err := CodexStart(path)
+	return cwd, err
 }
 
 // codexMetaPayload — the fields of a session_meta payload read from the head of a rollout.
@@ -207,29 +208,55 @@ type codexMetaPayload struct {
 // codexMetaField — the first non-empty field of a session_meta among the first records of a rollout; what names
 // the field in errors.
 func codexMetaField(path, what string, field func(codexMetaPayload) string) (string, error) {
+	_, value, err := codexStartField(path, what, field)
+	return value, err
+}
+
+// codexStartField is codexMetaField with the time of the first record that has one.
+func codexStartField(path, what string, field func(codexMetaPayload) string) (time.Time, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open transcript for %s: %w", what, err)
+		return time.Time{}, "", fmt.Errorf("open transcript for %s: %w", what, err)
 	}
 	defer f.Close()
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 4096), 1<<20)
+	var at time.Time
+	var value string
 	for lines := 0; lines < 64 && s.Scan(); lines++ {
 		var rec struct {
 			Type    string           `json:"type"`
+			Stamp   string           `json:"timestamp"`
 			Payload codexMetaPayload `json:"payload"`
 		}
-		if json.Unmarshal(s.Bytes(), &rec) == nil && rec.Type == "session_meta" && field(rec.Payload) != "" {
-			return field(rec.Payload), nil
+		if json.Unmarshal(s.Bytes(), &rec) != nil {
+			continue
+		}
+		if at.IsZero() && rec.Stamp != "" {
+			if stamp, err := time.Parse(time.RFC3339Nano, rec.Stamp); err == nil { //nolint:error-masking // A record with a broken time has none, and the next one is asked.
+				at = stamp
+			}
+		}
+		if value == "" && rec.Type == "session_meta" {
+			value = field(rec.Payload)
+		}
+		if value != "" && !at.IsZero() {
+			return at, value, nil
 		}
 	}
 	if err := s.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return "", nil
+			return at, value, nil
 		}
-		return "", fmt.Errorf("read transcript %s: %w", what, err)
+		return time.Time{}, "", fmt.Errorf("read transcript %s: %w", what, err)
 	}
-	return "", nil
+	return at, value, nil
+}
+
+// CodexStart reads when a rollout begins and where: the time of its first record that has one, and the cwd of the first
+// session_meta among the first records, which may come after others; "" when none of them has it.
+func CodexStart(path string) (at time.Time, cwd string, err error) {
+	return codexStartField(path, "cwd", func(p codexMetaPayload) string { return p.CWD })
 }
 
 // CodexAccount reads the creator_account_id of the first session_meta among the first records of a rollout, as

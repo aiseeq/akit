@@ -33,45 +33,46 @@ var dockerEngineSwitches = map[string]bool{
 // ParseDockerRun parses the arguments of a docker or podman process; false: it is not a run.
 func ParseDockerRun(args []string) (DockerRun, bool) {
 	var r DockerRun
-	i, globalOptions, ok := dockerRunStart(args)
+	_, command, ok := DockerCommand(args)
 	if !ok {
 		return DockerRun{}, false
 	}
-	r.GlobalOptions = globalOptions
-	if i < len(args) && args[i] == "container" {
+	r.GlobalOptions = len(command) != len(args)-1
+	i := 0
+	if i < len(command) && command[i] == "container" {
 		i++
 	}
-	if i >= len(args) || args[i] != "run" {
+	if i >= len(command) || command[i] != "run" {
 		return DockerRun{}, false
 	}
-	i = parseDockerRunOptions(args, i+1, &r)
-	if i < len(args) {
-		r.Image, r.Cmd, r.HasImage = args[i], args[i+1:], true
+	i = parseDockerRunOptions(command, i+1, &r)
+	if i < len(command) {
+		r.Image, r.Cmd, r.HasImage = command[i], command[i+1:], true
 	}
 	return r, true
 }
 
-func dockerRunStart(args []string) (index int, globalOptions, ok bool) {
+// DockerCommand returns the engine and its command words after global options have been removed.
+func DockerCommand(args []string) (engine string, command []string, ok bool) {
 	if len(args) == 0 {
-		return 0, false, false
+		return "", nil, false
 	}
-	engine := filepath.Base(args[0])
+	engine = filepath.Base(args[0])
 	if engine != "docker" && engine != "podman" {
-		return 0, false, false
+		return "", nil, false
 	}
-	index = 1
+	index := 1
 	for index < len(args) && strings.HasPrefix(args[index], "-") {
-		globalOptions = true
 		arg := args[index]
 		if arg == "--" {
-			return index + 1, globalOptions, true
+			return engine, args[index+1:], true
 		}
 		if dockerEngineOptionTakesValue(arg) {
 			index++
 		}
 		index++
 	}
-	return index, globalOptions, true
+	return engine, args[min(index, len(args)):], true
 }
 
 func dockerEngineOptionTakesValue(arg string) bool {

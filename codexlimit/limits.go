@@ -85,6 +85,10 @@ type Options struct {
 	// Started is called once with cmd.Process.Pid immediately after cmd.Start succeeds,
 	// in the same goroutine and before the first request. It is not called if Start fails.
 	Started func(pid int)
+	// ExitWait is how long the server may take to end by itself after the answer, once its input is closed: a method
+	// that makes it write its files is cut otherwise. Zero stops it at once; a server that stays longer, or past the
+	// deadline of the context, is stopped.
+	ExitWait time.Duration
 }
 
 // answer is the JSON-RPC envelope; each request decodes its own result, so a field
@@ -125,7 +129,7 @@ func Read(ctx context.Context, cmd *exec.Cmd) (Limits, error) {
 
 // ReadWith is Read with options: opts.Started receives the PID of the started app server.
 func ReadWith(ctx context.Context, cmd *exec.Cmd, opts Options) (Limits, error) {
-	raw, err := exchange(ctx, cmd, `{"id":2,"method":"account/rateLimits/read"}`, opts)
+	raw, err := Ask(ctx, cmd, "account/rateLimits/read", nil, opts)
 	if err != nil {
 		return Limits{}, err
 	}
@@ -134,6 +138,17 @@ func ReadWith(ctx context.Context, cmd *exec.Cmd, opts Options) (Limits, error) 
 		return Limits{}, fmt.Errorf("codexlimit: decode rate limits: %w", err)
 	}
 	return parseAnswer(result)
+}
+
+// Ask starts cmd, an app server, asks it one method and returns the raw result; params is a JSON value, or empty for a
+// method without them. An answer without a result is an error, like an error the server tells.
+func Ask(ctx context.Context, cmd *exec.Cmd, method string, params json.RawMessage, opts Options) (json.RawMessage, error) {
+	request := fmt.Sprintf(`{"id":2,"method":%q`, method)
+	if len(params) > 0 {
+		request += `,"params":` + string(params)
+	}
+	request += `}`
+	return exchange(ctx, cmd, request, opts)
 }
 
 // exchange sends an app-server request and returns the raw result of its answer,
@@ -172,7 +187,7 @@ func exchange(ctx context.Context, cmd *exec.Cmd, request string, opts Options) 
 		return nil, fmt.Errorf("codexlimit: start app-server: %w", err)
 	}
 	defer func() {
-		if err := stop(cmd, stdin); err != nil {
+		if err := stop(ctx, cmd, stdin, opts.ExitWait); err != nil {
 			response = nil
 			if retErr == nil {
 				retErr = err
@@ -224,6 +239,10 @@ func readAnswer(ctx context.Context, stdout io.Reader, written <-chan error) (an
 				continue
 			}
 			result <- scanResult{a: a}
+			// A server that ends by itself must not block on a full pipe; the read ends with the server.
+			if _, err := io.Copy(io.Discard, stdout); err != nil { //nolint:silent-error-handling // The answer is told already, and stop closes this pipe under the read.
+				return
+			}
 			return
 		}
 		if err := scanner.Err(); err != nil {
@@ -254,12 +273,20 @@ func readAnswer(ctx context.Context, stdout io.Reader, written <-chan error) (an
 	}
 }
 
-func stop(cmd *exec.Cmd, stdin io.Closer) error {
+// stop closes the input of the server and ends its process tree, after up to exitWait for it to end by itself, but not past
+// the deadline of the context.
+func stop(ctx context.Context, cmd *exec.Cmd, stdin io.Closer, exitWait time.Duration) error {
 	var errs []error
-	if err := stdin.Close(); err != nil {
-		errs = append(errs, fmt.Errorf("codexlimit: close stdin: %w", err))
+	closeInput := func() error { // a failure is told, and the server is stopped all the same
+		if err := stdin.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("codexlimit: close stdin: %w", err))
+		}
+		return nil
 	}
-	if _, err := proc.StopChild(cmd.Process.Pid, 0, nil); err != nil {
+	if deadline, ok := ctx.Deadline(); ok {
+		exitWait = max(0, min(exitWait, time.Until(deadline)))
+	}
+	if _, err := proc.StopChild(cmd.Process.Pid, exitWait, closeInput); err != nil {
 		errs = append(errs, fmt.Errorf("codexlimit: stop app-server: %w", err))
 	}
 	var exit *exec.ExitError

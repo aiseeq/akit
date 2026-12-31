@@ -1,6 +1,56 @@
 package proc
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// UserManagerCgroup returns the user manager directory below a cgroup root.
+func UserManagerCgroup(root string, uid int) string {
+	user := "user-" + strconv.Itoa(uid) + ".slice"
+	return filepath.Join(root, "user.slice", user, "user@"+strconv.Itoa(uid)+".service")
+}
+
+// SlicesBelow returns the folders of the slices below dir, however deep, whose name ends with suffix, in path order. A
+// found slice is not entered, since its counters include what is inside it; a folder that is not there gives nothing.
+func SlicesBelow(dir, suffix string) ([]string, error) {
+	var found []string
+	var walk func(string) error
+	walk = func(parent string) error {
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("list the slices: %w", err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".slice") {
+				continue
+			}
+			path := filepath.Join(parent, entry.Name())
+			if strings.HasSuffix(entry.Name(), suffix) {
+				found = append(found, path)
+				continue
+			}
+			if err := walk(path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(dir); err != nil {
+		return nil, err
+	}
+	slices.Sort(found)
+	return found, nil
+}
 
 // scopePrefix — начало имени scope сессии, который создаёт cl.
 const scopePrefix = "agent-"

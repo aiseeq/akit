@@ -178,3 +178,55 @@ func TestBriefUnknownOrderReadsWhole(t *testing.T) {
 		})
 	}
 }
+
+// The two readers of a record tell the same of it, wherever in it the search lands.
+func TestTranscriptRecordAtStampsOnlyItsRecord(t *testing.T) {
+	t.Parallel()
+	stamped := `{"type":"user","timestamp":"2026-03-01T00:00:00Z"}` + "\n"
+	for name, data := range map[string]string{
+		"short":                `{"type":"mode","mode":"normal"}` + "\n" + stamped,
+		"stamp past the head":  `{"text":"` + strings.Repeat("a", 5000) + `","timestamp":"2026-03-02T00:00:00Z"}` + "\n" + stamped,
+		"longer than one read": `{"text":"` + strings.Repeat("a", 200_000) + `"}` + "\n" + stamped,
+		"no line end":          stamped + `{"type":"mode"}`,
+	} {
+		f := strings.NewReader(data)
+		size := int64(len(data))
+		first := int64(strings.IndexByte(data, '\n') + 1)
+		for start, end := range map[int64]int64{0: first, first: size} {
+			wantStamp, wantEnd, err := transcriptRecordFrom(f, start, size)
+			if err != nil || wantEnd != end {
+				t.Fatalf("%s: record at %d ends at %d, %v; want %d", name, start, wantEnd, err, end)
+			}
+			for _, offset := range []int64{start, start + 1, (start + end) / 2, end - 1} {
+				pos, stamp, got, err := transcriptRecordAt(f, offset, size)
+				if err != nil || pos != start || got != end || !stamp.Equal(wantStamp) {
+					t.Errorf("%s: at %d: record %d..%d of %v, %v; want %d..%d of %v", name, offset, pos, got, stamp, err, start, end, wantStamp)
+				}
+			}
+		}
+	}
+}
+
+// placesRead keeps where each read began.
+type placesRead struct {
+	*strings.Reader
+	at []int64
+}
+
+func (r *placesRead) ReadAt(p []byte, at int64) (int, error) {
+	r.at = append(r.at, at)
+	return r.Reader.ReadAt(p, at)
+}
+
+// The search probes large files, so the end of a long record is looked for where the first read stopped.
+func TestTranscriptRecordAtReadsNothingTwice(t *testing.T) {
+	t.Parallel()
+	data := `{"text":"` + strings.Repeat("a", 200_000) + `"}` + "\n"
+	f := &placesRead{Reader: strings.NewReader(data)}
+	if _, _, end, err := transcriptRecordAt(f, 0, int64(len(data))); err != nil || end != int64(len(data)) {
+		t.Fatalf("end %d, %v; want %d", end, err, len(data))
+	}
+	if len(f.at) < 2 || f.at[1] != transcriptRecordReadBuffer || len(f.at) > 5 {
+		t.Errorf("reads began at %v", f.at)
+	}
+}

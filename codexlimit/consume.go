@@ -39,8 +39,7 @@ func ConsumeWith(ctx context.Context, cmd *exec.Cmd, idempotencyKey, creditID st
 	if err != nil {
 		return "", fmt.Errorf("codexlimit: encode consume request: %w", err)
 	}
-	request := fmt.Sprintf("{\"id\":2,\"method\":\"account/rateLimitResetCredit/consume\",\"params\":%s}", encoded)
-	raw, err := exchange(ctx, cmd, request, opts)
+	raw, err := Ask(ctx, cmd, "account/rateLimitResetCredit/consume", encoded, opts)
 	if err != nil {
 		return "", err
 	}
