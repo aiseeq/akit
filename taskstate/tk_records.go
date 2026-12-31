@@ -20,7 +20,7 @@ type TKForm struct {
 const (
 	tkRef  = `([\pL\pN_](?:[\pL\pN_./~-]*[\pL\pN_])?)` // a ticket, or its key in a tracker
 	tkPrio = `(CRIT|HIGH|MEDIUM|MED|LOW)`
-	tkFile = `(\S+\.md)`
+	tkFile = `(\S+)`
 )
 
 // tkForms has every form: newTKForm adds it, so a form that tk writes is one that [WrittenByTK] knows.
