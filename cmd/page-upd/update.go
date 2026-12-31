@@ -34,39 +34,51 @@ type openElement struct {
 	block    int
 }
 
+const defaultColumn = "main"
+
+// execute gives the summary also with a *noStripesError: the marks are written by then.
 func execute(args []string, now func() time.Time) (string, error) {
 	opt, err := parseArgs(args)
 	if err != nil {
 		return "", err
 	}
+	summary, page, err := markBlocks(opt, now)
+	if err != nil {
+		return "", err
+	}
+	return summary, checkStripes(page, opt.column)
+}
+
+// markBlocks stamps the changed blocks in the file of the page and gives the page as it is now.
+func markBlocks(opt options, now func() time.Time) (summary string, page []byte, err error) {
 	if opt.snapshot == "" {
 		if opt.artifacts == "" {
-			return "", errors.New("укажите снимок или --artifacts DIR/ID")
+			return "", nil, errors.New("укажите снимок или --artifacts DIR/ID")
 		}
 		opt.snapshot, err = latestSnapshot(opt.artifacts)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	pageBytes, err := os.ReadFile(opt.page)
 	if err != nil {
-		return "", fmt.Errorf("страница %s: %w", opt.page, err)
+		return "", nil, fmt.Errorf("страница %s: %w", opt.page, err)
 	}
 	pageInfo, err := os.Stat(opt.page)
 	if err != nil {
-		return "", fmt.Errorf("страница %s: %w", opt.page, err)
+		return "", nil, fmt.Errorf("страница %s: %w", opt.page, err)
 	}
 	snapshotBytes, err := os.ReadFile(opt.snapshot)
 	if err != nil {
-		return "", fmt.Errorf("снимок %s: %w", opt.snapshot, err)
+		return "", nil, fmt.Errorf("снимок %s: %w", opt.snapshot, err)
 	}
 	current, err := parseBlocks(pageBytes, opt.column)
 	if err != nil {
-		return "", fmt.Errorf("страница %s: %w", opt.page, err)
+		return "", nil, fmt.Errorf("страница %s: %w", opt.page, err)
 	}
 	previous, err := parseBlocks(snapshotBytes, opt.column)
 	if err != nil {
-		return "", fmt.Errorf("снимок %s: %w", opt.snapshot, err)
+		return "", nil, fmt.Errorf("снимок %s: %w", opt.snapshot, err)
 	}
 	stamp := now().Format("2006-01-02T15:04-07:00")
 	available := make(map[string]int, len(previous))
@@ -91,22 +103,23 @@ func execute(args []string, now func() time.Time) (string, error) {
 			b := edits[i]
 			raw, err := setDataUpd(updated[b.start:b.end], b.stamp)
 			if err != nil {
-				return "", fmt.Errorf("блок %s: %w", b.name, err)
+				return "", nil, fmt.Errorf("блок %s: %w", b.name, err)
 			}
 			updated = append(updated[:b.start], append(raw, updated[b.end:]...)...)
 		}
 		if err := os.WriteFile(opt.page, updated, pageInfo.Mode().Perm()); err != nil {
-			return "", fmt.Errorf("записать страницу %s: %w", opt.page, err)
+			return "", nil, fmt.Errorf("записать страницу %s: %w", opt.page, err)
 		}
+		pageBytes = updated
 	}
 	labels := make([]string, len(edits))
 	for i, b := range edits {
 		labels[i] = b.name
 	}
 	if len(labels) == 0 {
-		return "page-upd: помечено блоков: 0", nil
+		return "page-upd: помечено блоков: 0", pageBytes, nil
 	}
-	return fmt.Sprintf("page-upd: помечено блоков: %d (%s)", len(edits), strings.Join(labels, ", ")), nil
+	return fmt.Sprintf("page-upd: помечено блоков: %d (%s)", len(edits), strings.Join(labels, ", ")), pageBytes, nil
 }
 
 func alreadyStamped(current block, previous []block) bool {
@@ -124,7 +137,7 @@ func alreadyStamped(current block, previous []block) bool {
 var dataUpdStamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}$`)
 
 func parseArgs(args []string) (options, error) {
-	opt := options{column: "main"}
+	opt := options{column: defaultColumn}
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {

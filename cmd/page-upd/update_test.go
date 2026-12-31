@@ -10,6 +10,16 @@ import (
 	"time"
 )
 
+// mark is execute for pages without the script of the stripes.
+func mark(args []string, now func() time.Time) (string, error) {
+	opt, err := parseArgs(args)
+	if err != nil {
+		return "", err
+	}
+	summary, _, err := markBlocks(opt, now)
+	return summary, err
+}
+
 func TestUpdateChangedAndNewBlocksAndPreservesBytes(t *testing.T) {
 	dir := t.TempDir()
 	page := filepath.Join(dir, "page.html")
@@ -19,7 +29,7 @@ func TestUpdateChangedAndNewBlocksAndPreservesBytes(t *testing.T) {
 	writeFile(t, snapshot, old)
 	writeFile(t, page, newPage)
 	firstClock := func() time.Time { return time.Date(2026, 11, 15, 22, 13, 59, 0, time.FixedZone("CET", 3600)) }
-	got, err := execute([]string{page, snapshot}, firstClock)
+	got, err := mark([]string{page, snapshot}, firstClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +45,7 @@ func TestUpdateChangedAndNewBlocksAndPreservesBytes(t *testing.T) {
 		t.Fatalf("updated bytes:\n%s\nwant:\n%s", updated, want)
 	}
 	secondClock := func() time.Time { return time.Date(2026, 11, 15, 22, 14, 59, 0, time.FixedZone("CET", 3600)) }
-	secondSummary, err := execute([]string{page, snapshot}, secondClock)
+	secondSummary, err := mark([]string{page, snapshot}, secondClock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +89,7 @@ func TestUpdateColumnSelectorAndChangedOldStamp(t *testing.T) {
 	page, snapshot := filepath.Join(dir, "page.html"), filepath.Join(dir, "snapshot.html")
 	writeFile(t, snapshot, []byte(`<main><p>outside</p></main><div class="col"><article data-upd="old">old</article></div>`))
 	writeFile(t, page, []byte(`<main><p>outside</p></main><div class="col"><article data-upd="old">changed</article></div>`))
-	_, err := execute([]string{"--column", ".col", page, snapshot}, time.Now)
+	_, err := mark([]string{"--column", ".col", page, snapshot}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +104,7 @@ func TestUpdateUsesFirstMatchingColumn(t *testing.T) {
 	page, snapshot := filepath.Join(dir, "page.html"), filepath.Join(dir, "snapshot.html")
 	writeFile(t, snapshot, []byte(`<div class="col"><p>one</p></div><div class="col"><p>two</p></div>`))
 	writeFile(t, page, []byte(`<div class="col"><p>changed one</p></div><div class="col"><p>changed two</p></div>`))
-	if _, err := execute([]string{"--column", ".col", page, snapshot}, func() time.Time {
+	if _, err := mark([]string{"--column", ".col", page, snapshot}, func() time.Time {
 		return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC)
 	}); err != nil {
 		t.Fatal(err)
@@ -150,7 +160,7 @@ func TestUpdateReplacesSnapshotTimestampButKeepsNewTimestamp(t *testing.T) {
 	newStamp := "2026-11-15T22:13+01:00"
 	writeFile(t, snapshot, []byte(`<main><section><p>old</p></section><aside data-upd="`+oldStamp+`">other</aside></main>`))
 	writeFile(t, page, []byte(`<main><section data-upd="`+oldStamp+`"><p>changed</p></section><aside data-upd="`+oldStamp+`">other</aside></main>`))
-	got, err := execute([]string{page, snapshot}, func() time.Time {
+	got, err := mark([]string{page, snapshot}, func() time.Time {
 		return time.Date(2026, 11, 15, 22, 13, 0, 0, time.FixedZone("CET", 3600))
 	})
 	if err != nil {
@@ -170,7 +180,7 @@ func TestUpdateReplacesSnapshotTimestampButKeepsNewTimestamp(t *testing.T) {
 	current := []byte(`<main><section data-upd="2026-11-15T22:13+01:00"><p>new block</p></section></main>`)
 	writeFile(t, page, current)
 	writeFile(t, snapshot, []byte(`<main><section><p>old block</p></section></main>`))
-	got, err = execute([]string{page, snapshot}, func() time.Time {
+	got, err = mark([]string{page, snapshot}, func() time.Time {
 		return time.Date(2026, 11, 15, 22, 14, 0, 0, time.FixedZone("CET", 3600))
 	})
 	if err != nil {
@@ -186,7 +196,7 @@ func TestUpdateReplacesSnapshotTimestampButKeepsNewTimestamp(t *testing.T) {
 
 	writeFile(t, page, []byte(`<main><section data-upd="yesterday"><p>changed</p></section></main>`))
 	writeFile(t, snapshot, []byte(`<main><section><p>old</p></section></main>`))
-	got, err = execute([]string{page, snapshot}, func() time.Time {
+	got, err = mark([]string{page, snapshot}, func() time.Time {
 		return time.Date(2026, 11, 15, 22, 15, 0, 0, time.FixedZone("CET", 3600))
 	})
 	if err != nil {
@@ -218,7 +228,7 @@ func TestUpdateMatchesBlocksByNormalizedContent(t *testing.T) {
 			page, snapshot := filepath.Join(dir, "page.html"), filepath.Join(dir, "snapshot.html")
 			writeFile(t, page, []byte(tc.page))
 			writeFile(t, snapshot, []byte(tc.snapshot))
-			got, err := execute([]string{page, snapshot}, func() time.Time { return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC) })
+			got, err := mark([]string{page, snapshot}, func() time.Time { return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -250,7 +260,7 @@ func TestUpdateClosesHTMLImpliedTags(t *testing.T) {
 		page, snapshot := filepath.Join(dir, "page.html"), filepath.Join(dir, "snapshot.html")
 		writeFile(t, page, []byte(tc.page))
 		writeFile(t, snapshot, []byte(tc.snapshot))
-		if _, err := execute([]string{page, snapshot}, func() time.Time { return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC) }); err != nil {
+		if _, err := mark([]string{page, snapshot}, func() time.Time { return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC) }); err != nil {
 			t.Fatal(err)
 		}
 		content, _ := os.ReadFile(page)

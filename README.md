@@ -246,6 +246,10 @@ already stamped since the snapshot. Source formatting and all bytes outside the 
 `.class`. If the snapshot argument is omitted, `--artifacts DIR/ID` selects the lexically latest
 HTML snapshot under that page's artifact directory.
 
+The stripes beside the stamped blocks are drawn by a script of the page, `updates.js`, with a call of `Updates.watch`. When
+the page has `data-upd` and lacks either, the stamps are written, but the exit code is 1 and the lines to insert are
+printed. The script may also be inline.
+
     page-upd page.html snapshot.html
     page-upd --column .content --artifacts ~/.claude/artifacts/ID page.html
 

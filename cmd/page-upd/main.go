@@ -18,7 +18,9 @@ const usage = `Mark changed direct children of an HTML column with data-upd.
 Usage: page-upd [--column SELECTOR] [--artifacts DIR/ID] <page.html> [snapshot.html]
 The column defaults to main; SELECTOR supports a tag, #id or .class. Without snapshot.html, --artifacts DIR/ID
 is required; the lexically latest .html file under that directory is used.
-A changed block stamped since the snapshot keeps its stamp. Exit: 0 done, 1 any error.
+A changed block stamped since the snapshot keeps its stamp. A page with data-upd must connect updates.js, the script
+that draws the stripes, or have it inline, and call Updates.watch: otherwise the stamps are written, the lines to insert
+are printed and the exit code is 1. Exit: 0 done, 1 any error.
 `
 
 func main() {
@@ -26,15 +28,20 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer, now func() time.Time) int {
-	code, err := execute(args, now)
+	summary, err := execute(args, now)
 	if err != nil {
 		if errors.Is(err, errHelp) {
 			fmt.Fprint(stdout, usage)
 			return 0
 		}
+		if _, ok := errors.AsType[*noStripesError](err); ok {
+			fmt.Fprintln(stdout, summary)
+			fmt.Fprintf(stderr, "page-upd: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "page-upd: %v\n%s", err, usage)
 		return 1
 	}
-	fmt.Fprintln(stdout, code)
+	fmt.Fprintln(stdout, summary)
 	return 0
 }
