@@ -60,7 +60,7 @@ func TestRetryReadAfterInBandException(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLoader(config{}, srv, make(chan struct{}), io.Discard, newStatus(""))
+	l := newLoader(config{home: t.TempDir()}, srv, make(chan struct{}), io.Discard, newStatus(""))
 	l.backoff = time.Millisecond
 	var value string
 	err = l.retry("read value", func() error {

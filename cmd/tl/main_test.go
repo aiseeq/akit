@@ -20,6 +20,7 @@ import (
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/timearg"
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/testdata"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -37,7 +38,7 @@ func fakeHome(t *testing.T) env {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile("../../transcript/testdata/claude.jsonl")
+	data, err := testdata.Samples.ReadFile("claude.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

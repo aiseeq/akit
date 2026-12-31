@@ -4,7 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"path/filepath"
+	"io/fs"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -49,7 +50,14 @@ var keyCallNames = map[string]bool{"HasPrefix": true, "TrimPrefix": true, "CutPr
 // CheckSource compares declared flags with keys found in named parser functions and their local helpers.
 func CheckSource(t TestReporter, dir string, help Help, parserFunctions []string, exceptions map[string]string) {
 	t.Helper()
-	known := sourceKeys(t, dir, parserFunctions)
+	CheckSourceFS(t, os.DirFS(dir), help, parserFunctions, exceptions)
+}
+
+// CheckSourceFS is CheckSource of the source files in the root of source. A test that embeds its package (//go:embed *.go)
+// opens no file of the module, so go test finds its result in the cache in every copy of the tree.
+func CheckSourceFS(t TestReporter, source fs.FS, help Help, parserFunctions []string, exceptions map[string]string) {
+	t.Helper()
+	known := sourceKeys(t, source, parserFunctions)
 	if len(help.Commands) != 1 {
 		t.Fatalf("source check requires one root command, got %d", len(help.Commands))
 		return
@@ -72,8 +80,8 @@ func CheckSource(t TestReporter, dir string, help Help, parserFunctions []string
 	}
 }
 
-func sourceKeys(t TestReporter, dir string, parserFunctions []string) map[string]bool {
-	functions, values := packageDeclarations(t, dir)
+func sourceKeys(t TestReporter, source fs.FS, parserFunctions []string) map[string]bool {
+	functions, values := packageDeclarations(t, source)
 	queue := append([]string(nil), parserFunctions...)
 	visited := make(map[string]bool)
 	keys := make(map[string]bool)
@@ -97,8 +105,8 @@ func sourceKeys(t TestReporter, dir string, parserFunctions []string) map[string
 	return keys
 }
 
-func packageDeclarations(t TestReporter, dir string) (map[string][]*ast.FuncDecl, map[string]ast.Expr) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+func packageDeclarations(t TestReporter, source fs.FS) (map[string][]*ast.FuncDecl, map[string]ast.Expr) {
+	files, err := fs.Glob(source, "*.go")
 	if err != nil {
 		t.Fatalf("list source: %v", err)
 		return nil, nil
@@ -110,7 +118,12 @@ func packageDeclarations(t TestReporter, dir string) (map[string][]*ast.FuncDecl
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		f, err := parser.ParseFile(fset, file, nil, 0)
+		data, err := fs.ReadFile(source, file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+			return nil, nil
+		}
+		f, err := parser.ParseFile(fset, file, data, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
 			return nil, nil

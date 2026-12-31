@@ -8,19 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/v2/internal/proctest"
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
 func TestRelativeTranscriptPaths(t *testing.T) {
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+	if !proctest.InChild(t) {
+		return
 	}
-	t.Cleanup(func() {
-		if err := os.Chdir(originalDir); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
 	e, paths, unloaded := dbCorpus(t)
 	project := filepath.Dir(paths[0])
 	projectName := filepath.Base(project)
@@ -203,15 +198,9 @@ func TestProbeTextEndsNewlineDollar(t *testing.T) {
 // The loader stores transcript paths as spelled under HOME; a HOME or a projects root reached through a symlink must
 // not turn the argument into a resolved path the base does not hold.
 func TestTranscriptPathsThroughLinkedHome(t *testing.T) {
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+	if !proctest.InChild(t) {
+		return
 	}
-	t.Cleanup(func() {
-		if err := os.Chdir(originalDir); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
 	e, paths, unloaded := dbCorpus(t)
 	real := e.home
 	codexRel := filepath.Join(".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-20-00-0199bbbb-0000-7000-8000-000000000001.jsonl")
@@ -320,15 +309,9 @@ func TestTranscriptPathsThroughLinkedProjectsRoot(t *testing.T) {
 
 // A project link out of the projects root is a project of its own: the loader stores its transcripts under the link.
 func TestTranscriptPathsThroughProjectLinkOutOfRoot(t *testing.T) {
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+	if !proctest.InChild(t) {
+		return
 	}
-	t.Cleanup(func() {
-		if err := os.Chdir(originalDir); err != nil {
-			t.Errorf("restore working directory: %v", err)
-		}
-	})
 	e, paths, unloaded := dbCorpus(t)
 	projects := filepath.Join(e.home, ".claude", "projects")
 	outside := filepath.Join(t.TempDir(), "outside-project")

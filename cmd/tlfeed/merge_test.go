@@ -196,6 +196,14 @@ func TestLiveFilesMerge(t *testing.T) {
 	}
 }
 
+// tl searches this column with the trigrams of a pattern and, for a short one, with the dictionary of this index.
+func TestHayIndexIsOfTrigrams(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(schema, "INDEX hay_ng hay TYPE text(tokenizer = ngrams(3))") {
+		t.Error("no ngrams(3) text index on events.hay; the --grep of cmd/tl needs it")
+	}
+}
+
 // The index of versions is built once, after the merge, and only when a part lacks it.
 func TestFilesIndexBuiltOnce(t *testing.T) {
 	t.Parallel()

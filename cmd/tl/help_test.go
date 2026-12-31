@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"strings"
 	"testing"
@@ -9,11 +10,17 @@ import (
 	"time"
 )
 
+//go:embed *.go
+var sourceFiles embed.FS
+
+//go:embed testdata/listings.json testdata/waits.json
+var expectedAnswers embed.FS
+
 func TestMachineHelp(t *testing.T) {
 	t.Parallel()
 	root, restore, traces := machineHelp, machineHelp, machineHelp // each command has its own flags and parser
 	root.Commands, restore.Commands, traces.Commands = root.Commands[:1], root.Commands[1:2], root.Commands[2:]
-	clihelp.CheckSource(t, ".", root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--tmp": "flag of traces", "--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
+	clihelp.CheckSourceFS(t, sourceFiles, root, []string{"main", "start", "parseArgs", "setSwitch", "setFlag", "setOtherFlag"}, map[string]string{"--tmp": "flag of traces", "--to": "flag of restore", "--list": "flag of restore", "-": "prefix used to identify flags", "--": "separator is refused; tl treats positional words as refs", "--heavy": "internal graft command argument", "--local": "internal graft command argument", "-c": "internal ionice command argument", "--limit": "recognized only to reject a foreign event-count flag", "--head": "recognized only to reject a foreign event-count flag", "-n": "recognized only to reject a foreign event-count flag"})
 	if machineHelp.Commands[0].Rest != "args" || !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not describe positional session or reference arguments")
 	}
@@ -32,7 +39,7 @@ func TestMachineHelp(t *testing.T) {
 		}
 		return e
 	})
-	clihelp.CheckSource(t, ".", restore, []string{"parseRestoreArgs"}, map[string]string{"-": "prefix used to identify flags"})
+	clihelp.CheckSourceFS(t, sourceFiles, restore, []string{"parseRestoreArgs"}, map[string]string{"-": "prefix used to identify flags"})
 	clihelp.CheckFlags(t, restore, func(f string) []string {
 		if f == "--to" {
 			return []string{"id", f, "dir"}
@@ -45,7 +52,7 @@ func TestMachineHelp(t *testing.T) {
 		return nil
 	})
 	const id = "11111111-2222-3333-4444-555555555555"
-	clihelp.CheckSource(t, ".", traces, []string{"parseTracesArgs"}, map[string]string{"-": "prefix used to identify flags"})
+	clihelp.CheckSourceFS(t, sourceFiles, traces, []string{"parseTracesArgs"}, map[string]string{"-": "prefix used to identify flags"})
 	clihelp.CheckFlags(t, traces, func(f string) []string {
 		if f == "--tmp" {
 			return []string{id, f, "/dir"}

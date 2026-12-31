@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/testdata"
 )
 
 const (
@@ -51,7 +52,7 @@ func (*passWatcher) close()         {}
 // sample — a synthetic transcript of the transcript package's tests.
 func sample(t *testing.T, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "transcript", "testdata", name))
+	data, err := testdata.Samples.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}

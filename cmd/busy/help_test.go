@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"os/exec"
 	"testing"
@@ -8,6 +9,9 @@ import (
 
 	"github.com/aiseeq/akit/v2/clihelp"
 )
+
+//go:embed *.go
+var sourceFiles embed.FS
 
 func TestMachineHelp(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -18,7 +22,7 @@ func TestMachineHelp(t *testing.T) {
 	}
 	// A fixed clock keeps the sample --half-until and --quiet-until times in the future.
 	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.Local)
-	clihelp.CheckSource(t, ".", machineHelp, []string{"parseArgs", "setSwitch", "set"}, map[string]string{"--": "prefix that distinguishes flags from positional arguments"})
+	clihelp.CheckSourceFS(t, sourceFiles, machineHelp, []string{"parseArgs", "setSwitch", "set"}, map[string]string{"--": "prefix that distinguishes flags from positional arguments"})
 	if !machineHelp.Commands[0].NoDashdash {
 		t.Fatal("help does not say that -- is refused")
 	}

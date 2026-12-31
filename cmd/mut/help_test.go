@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"strings"
 	"testing"
@@ -8,13 +9,16 @@ import (
 	"github.com/aiseeq/akit/v2/clihelp"
 )
 
+//go:embed *.go
+var sourceFiles embed.FS
+
 func TestMachineHelp(t *testing.T) {
 	t.Parallel()
 	description := strings.Split(usage, "Exit:")[0]
 	if !strings.Contains(description, "graft exec --heavy") {
 		t.Fatal("general help description does not mention graft exec --heavy")
 	}
-	clihelp.CheckSource(t, ".", machineHelp, []string{"main", "parseArgs"}, map[string]string{"--": "ends option parsing and begins go test args", "-": "prefix used to reject unknown flags", "-count": "internal go test argument normalization", "-json": "internal go test JSON output mode", "-C": "go test argument kept first", "--C": "go test argument kept first", "--heavy": "internal graft command argument", "--group": "mut starts itself with it, not a flag for the caller", "--- SKIP": "go test output marker, not a mut flag"})
+	clihelp.CheckSourceFS(t, sourceFiles, machineHelp, []string{"main", "parseArgs"}, map[string]string{"--": "ends option parsing and begins go test args", "-": "prefix used to reject unknown flags", "-count": "internal go test argument normalization", "-json": "internal go test JSON output mode", "-C": "go test argument kept first", "--C": "go test argument kept first", "--heavy": "internal graft command argument", "--group": "mut starts itself with it, not a flag for the caller", "--- SKIP": "go test output marker, not a mut flag"})
 	if machineHelp.Commands[0].Rest != "args" || machineHelp.Commands[0].DashArgs {
 		t.Fatal("help does not describe positional and test arguments")
 	}

@@ -1060,7 +1060,7 @@ func TestDBWaitAnswers(t *testing.T) {
 	e, files, _ := waitCorpus(t)
 	ch := waitServer(t, &e, files)
 	answers := map[string]bool{}
-	data, err := os.ReadFile("testdata/waits.json")
+	data, err := expectedAnswers.ReadFile("testdata/waits.json")
 	if err != nil {
 		t.Fatal(err)
 	}

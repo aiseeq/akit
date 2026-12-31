@@ -2,9 +2,12 @@ package clihelp
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/fstest"
 )
 
 func TestSourceKeysFindParserForms(t *testing.T) {
@@ -36,7 +39,7 @@ func isBackup(name string) bool { return name == "--backup-helper" }`
 	if err := os.WriteFile(filepath.Join(dir, "helper.go"), []byte(helper), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got := sourceKeys(t, dir, []string{"parseArgs"})
+	got := sourceKeys(t, os.DirFS(dir), []string{"parseArgs"})
 	want := []string{
 		"--backup-case", "--backup-equal", "--backup-not-equal", "--backup-map", "--backup-slice",
 		"--backup-prefix", "--backup-trim", "--backup-cut-prefix", "--backup-cut", "--backup-equal-fold",
@@ -46,6 +49,24 @@ func isBackup(name string) bool { return name == "--backup-helper" }`
 		if !got[key] {
 			t.Errorf("source key %q was not found", key)
 		}
+	}
+}
+
+type reports []string
+
+func (r *reports) Helper()                           {}
+func (r *reports) Errorf(format string, args ...any) { *r = append(*r, fmt.Sprintf(format, args...)) }
+func (r *reports) Fatalf(format string, args ...any) { r.Errorf(format, args...) }
+
+func TestCheckSourceReportsBothSides(t *testing.T) {
+	source := fstest.MapFS{"main.go": {Data: []byte(`package sample
+func parseArgs(arg string) bool { return arg == "--both" || arg == "--source-only" || arg == "--excused" }`)}}
+	help := NewRoot("sample", []string{"--both", "--help-only"}, []string{}, "none", "sample")
+	var got reports
+	CheckSourceFS(&got, source, help, []string{"parseArgs"}, map[string]string{"--excused": "for the test"})
+	want := []string{`source recognizes "--source-only" but help does not declare it`, `help declares "--help-only" but source does not recognize it`}
+	if !slices.Equal(got, want) {
+		t.Errorf("reports %q, want %q", []string(got), want)
 	}
 }
 

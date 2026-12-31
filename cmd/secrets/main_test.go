@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/proctest"
 )
 
 const testHeader = "# Registry\n\n## Alpha\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| `~/secrets/other/present.txt` | Alpha API token | team | sha256 abcd | — | рабочий |\n| `~/secrets/other/missing.txt` | old alpha | team | sha256 dead | — | рабочий |\n\n## Beta\n\n| Место | Что | Откуда | Проверка | Где ещё | Статус |\n|---|---|---|---|---|---|\n| — | Beta webhook secret | — | — | — | инвентаризация |\n"
@@ -1045,6 +1047,9 @@ func TestAddRejectsRegistryAndBadSectionAndTreatsHelpAsValue(t *testing.T) {
 }
 
 func TestAddRelativePathUsesWorkingDirectoryAndRejectsDirectory(t *testing.T) {
+	if !proctest.InChild(t) {
+		return
+	}
 	root := setup(t)
 	path := filepath.Join(root, "other", "relative.txt")
 	writeTestFile(t, path, []byte("synthetic"), 0o600)

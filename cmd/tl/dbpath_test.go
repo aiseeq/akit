@@ -31,6 +31,7 @@ import (
 	"github.com/aiseeq/akit/v2/internal/dbtest"
 	"github.com/aiseeq/akit/v2/price"
 	"github.com/aiseeq/akit/v2/transcript"
+	"github.com/aiseeq/akit/v2/transcript/testdata"
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
@@ -1742,7 +1743,7 @@ func dbCorpus(t *testing.T) (env, []string, map[string]int) {
 	if err := os.WriteFile(strings.TrimSuffix(sub, ".jsonl")+".meta.json", []byte(`{"description":"Synthetic subagent"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	codex, err := os.ReadFile("../../transcript/testdata/codex.jsonl")
+	codex, err := testdata.Samples.ReadFile("codex.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1837,7 +1838,7 @@ func TestDBListingForms(t *testing.T) {
 		}
 	}()
 	// The fixture pins the exit code and SHA-256 of the complete synthetic stdout.
-	data, err := os.ReadFile("testdata/listings.json")
+	data, err := expectedAnswers.ReadFile("testdata/listings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2728,15 +2729,9 @@ var liveTrigrams = regexp.MustCompile(`hasAllTokens\(hay, (\{\w+:Array\(String\)
 
 // The trigrams of the --grep prefilter are the tokens of the index on hay the loader creates: hasAllTokens takes
 // the tokenizer of a column from its index, and without it would cut hay into words and miss a literal inside one.
+// That the loader creates this index is checked by TestHayIndexIsOfTrigrams of cmd/tlfeed.
 func TestGrepTrigramsMatchTheIndexOnHay(t *testing.T) {
 	t.Parallel()
-	ddl, err := os.ReadFile("../tlfeed/ddl.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(ddl), "INDEX hay_ng hay TYPE text(tokenizer = ngrams(3))") {
-		t.Error("cmd/tlfeed/ddl.go has no ngrams(3) text index on events.hay; grepCondition's trigrams need it")
-	}
 	cond, params, err := grepCondition("Wfor|мЕра", true)
 	if err != nil {
 		t.Fatal(err)

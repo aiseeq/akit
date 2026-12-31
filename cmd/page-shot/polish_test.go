@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/internal/proctest"
 )
 
 func setupPolish(t *testing.T, threshold int, journalContents string) (string, string) {
@@ -75,16 +77,12 @@ func TestPolishWritesRowAndUsesRecentCleanResults(t *testing.T) {
 }
 
 func TestPolishStoresRelativeFileAsAbsolutePath(t *testing.T) {
+	if !proctest.InChild(t) {
+		return
+	}
 	root, journal := setupPolish(t, 2, "")
 	rel := filepath.Join("relative-page.html")
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(root); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldDir) })
+	t.Chdir(root)
 	if err, _ := runPolishArgs(t, "--polished", "0", "--by", "synthetic", rel); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +123,8 @@ func TestPolishErrorsDoNotChangeJournal(t *testing.T) {
 		{"non integer count", []string{"--polished", "x", "--by", "x", page}},
 		{"tab in author", []string{"--polished", "0", "--by", "bad\tname", page}},
 		{"newline in author", []string{"--polished", "0", "--by", "bad\nname", page}},
-		{"tab in page", []string{"--polished", "0", "--by", "x", "bad\tpage"}},
-		{"newline in page", []string{"--polished", "0", "--by", "x", "bad\npage"}},
+		{"tab in page", []string{"--polished", "0", "--by", "x", "/bad\tpage"}},
+		{"newline in page", []string{"--polished", "0", "--by", "x", "/bad\npage"}},
 		{"shoot flag", []string{"--polished", "0", "--by", "x", "--at", "1s", page}},
 		{"author without polish", []string{"--by", "x", page}},
 	} {
@@ -247,7 +245,7 @@ func TestPolishJournalInHome(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".config", "akit", "polish"), []byte("journal=~/journal\nskip-after=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err, _ := runPolishArgs(t, "--polished", "0", "--by", "synthetic", "page.html"); err != nil {
+	if err, _ := runPolishArgs(t, "--polished", "0", "--by", "synthetic", filepath.Join(home, "page.html")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "journal")); err != nil {

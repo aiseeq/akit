@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"strings"
 	"testing"
@@ -9,11 +10,14 @@ import (
 	"github.com/aiseeq/akit/v2/clihelp"
 )
 
+//go:embed *.go
+var sourceFiles embed.FS
+
 func TestMachineHelp(t *testing.T) {
 	if !strings.Contains(usage, "--help-json") {
 		t.Fatal("-h usage does not mention --help-json")
 	}
-	clihelp.CheckSource(t, ".", machineHelp, []string{"main", "parseArgs", "arg"}, map[string]string{"-": "prefix used to reject unknown flags"})
+	clihelp.CheckSourceFS(t, sourceFiles, machineHelp, []string{"main", "parseArgs", "arg"}, map[string]string{"-": "prefix used to reject unknown flags"})
 	if !machineHelp.Commands[0].NoEquals || !machineHelp.Commands[0].NoDashdash || machineHelp.Commands[0].Rest != "args" {
 		t.Fatal("help does not describe argument parsing")
 	}

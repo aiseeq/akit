@@ -1,14 +1,18 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"testing"
 
 	"github.com/aiseeq/akit/v2/clihelp"
 )
 
+//go:embed *.go
+var sourceFiles embed.FS
+
 func TestMachineHelp(t *testing.T) {
-	clihelp.CheckSource(t, ".", machineHelp, []string{"parseArgs"}, map[string]string{"--": "terminates flag parsing"})
+	clihelp.CheckSourceFS(t, sourceFiles, machineHelp, []string{"parseArgs"}, map[string]string{"--": "terminates flag parsing"})
 	if !machineHelp.Commands[0].DashArgs {
 		t.Fatal("help does not describe leading-dash argument detection")
 	}

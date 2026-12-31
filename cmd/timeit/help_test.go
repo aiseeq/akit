@@ -1,14 +1,18 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"testing"
 
 	"github.com/aiseeq/akit/v2/clihelp"
 )
 
+//go:embed *.go
+var sourceFiles embed.FS
+
 func TestMachineHelp(t *testing.T) {
-	clihelp.CheckSource(t, ".", machineHelp, []string{"parseArgs", "setValueFlag"}, map[string]string{"--": "starts the wrapped command"})
+	clihelp.CheckSourceFS(t, sourceFiles, machineHelp, []string{"parseArgs", "setValueFlag"}, map[string]string{"--": "starts the wrapped command"})
 	if machineHelp.Commands[0].Rest != "only-after-dashdash" || !machineHelp.Commands[0].NoEquals {
 		t.Fatal("help does not describe the positional and equals restrictions")
 	}
