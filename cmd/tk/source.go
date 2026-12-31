@@ -238,7 +238,7 @@ func parseExternalTask(raw json.RawMessage) (externalTask, string) {
 	if item.Title == "" {
 		return externalTask{}, "missing title"
 	}
-	if !validExternalPrio(item.Prio) {
+	if !validPrio(item.Prio) {
 		return externalTask{}, "invalid prio"
 	}
 	item.Key = safeSourceString(item.Key)
@@ -248,7 +248,6 @@ func parseExternalTask(raw json.RawMessage) (externalTask, string) {
 	return item, ""
 }
 
-func validExternalPrio(p string) bool { return p == "CRIT" || p == "HIGH" || p == "MED" || p == "LOW" }
 func safeSourceString(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
