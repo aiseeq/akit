@@ -16,7 +16,7 @@ import (
 	"github.com/aiseeq/akit/v2/ticketref"
 )
 
-var jiraKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*-[0-9]+$`)
+var jiraKeyRE = regexp.MustCompile(`^` + ticketref.TrackerKeyPattern + `$`)
 
 func headerLinks(body, prefix string) []string {
 	head, _ := taskstate.Header(body)

@@ -5,6 +5,7 @@ import (
 	"regexp"
 
 	"github.com/aiseeq/akit/v2/internal/lazyregexp"
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 // TKForm is a journal record that tk makes by itself while it carries out a command given for another ticket, like the
@@ -16,10 +17,13 @@ type TKForm struct {
 	line   *lazyregexp.Regexp
 }
 
-// The kinds of values. A record that goes on after the last value, like "блокирует release-080: ждём", is a note.
+// The kinds of values, each as wide as what tk puts there and no wider: "блокирует сборку" and "блокирует release-080: ждём"
+// are notes.
 const (
-	tkRef  = `([\pL\pN_](?:[\pL\pN_./~-]*[\pL\pN_])?)` // a ticket, or its key in a tracker
-	tkPrio = `(CRIT|HIGH|MEDIUM|MED|LOW)`
+	tkRef  = `((?:(?:home|git|work)/|(?:git|work)/[^/]+/)?` + ticketref.SlugPattern + `)`
+	tkKey  = `(.*\S.*)`                                               // a tracker may give any key
+	tkGone = `(\S+|(?:git|work)/[^/]+/` + ticketref.SlugPattern + `)` // a ticket or its key; no person writes such a status
+	tkPrio = `([A-Z]+)`
 	tkFile = `(\S+)`
 )
 
@@ -30,20 +34,22 @@ var tkForms []*TKForm
 var (
 	TKBlocks           = newTKForm("note", "блокирует %s", tkRef)
 	TKBlockedBy        = newTKForm("note", "заблокирован %s", tkRef)
-	TKBlockerElsewhere = newTKForm("note", "блокирующий %s вне tk: подними в трекере", tkRef)
+	TKBlockerElsewhere = newTKForm("note", "блокирующий %s вне tk: подними в трекере", tkKey)
 	TKPrioRaised       = newTKForm("note", "приоритет %s → %s: блокирует %s", tkPrio, tkPrio, tkRef)
 	TKUnlinked         = newTKForm("note", "связь с %s снята", tkRef)
 	TKBlockedClosed    = newTKForm("note", "заблокированный %s закрыт, приоритет не менялся: понизь, если не нужен", tkRef)
 	TKBlockedLowered   = newTKForm("note", "заблокированный %s понижен, приоритет не менялся: понизь, если не нужен", tkRef)
-	TKBlockedMoved     = newTKForm("note", "заблокированный %s перенесён в %s", tkRef, tkRef)
+	TKBlockedMoved     = newTKForm("note", "заблокированный %s перенесён в %s", tkRef, tkKey)
 	TKNoReason         = newTKForm("note", "без причины")
-	TKBlockerClosed    = newTKForm("разблокирован", "%s: закрыт", tkRef)
-	TKBlockerUnlinked  = newTKForm("разблокирован", "%s: связь снята", tkRef)
+	TKBlockerClosed    = newTKForm("разблокирован", "%s: закрыт", tkGone)
+	TKBlockerUnlinked  = newTKForm("разблокирован", "%s: связь снята", tkGone)
 	// TKRenamed is made by tk itself only when a link has raised the priority; after a command for this very ticket it is
 	// the record of that command.
 	TKRenamed = newTKForm("переименован", "%s → %s", tkFile, tkFile).rightAfter(TKPrioRaised)
 
-	_ = newTKForm("note", "блокирующий %s закрыт", tkRef) // TKBlockerClosed before December 2026
+	// Written before December 2026, where TKBlockerClosed and TKBlockerUnlinked are now.
+	_ = newTKForm("note", "блокирующий %s закрыт", tkRef)
+	_ = newTKForm("note", "связь с %s снята", `(`+ticketref.TrackerKeyPattern+`)`)
 )
 
 func newTKForm(status, text string, kinds ...string) *TKForm {
@@ -51,8 +57,8 @@ func newTKForm(status, text string, kinds ...string) *TKForm {
 	for i, kind := range kinds {
 		values[i] = kind
 	}
-	form := &TKForm{status: status, text: text, line: newLazyRegexp(`^- \d{4}-\d{2}-\d{2} \d{1,2}:\d{2} ` + status +
-		` — \S+(?: \(session \S+\))?` + tkSeparator(status) + fmt.Sprintf(regexp.QuoteMeta(text), values...) + `$`)}
+	form := &TKForm{status: status, text: text, line: newLazyRegexp(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} ` + status +
+		` — \S+` + tkSeparator(status) + fmt.Sprintf(regexp.QuoteMeta(text), values...) + `$`)}
 	tkForms = append(tkForms, form)
 	return form
 }

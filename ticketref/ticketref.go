@@ -20,8 +20,14 @@ import (
 // RootNames are the names of the folders with tickets of their own that are no project.
 var RootNames = []string{"home", "git", "work"}
 
-var slugRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARCH)-)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\.md)?$`)
+// The syntax of the names of a ticket, for a regular expression that reads them inside a longer text. They have no groups.
+const (
+	SlugPattern       = `[a-z0-9]+(?:-[a-z0-9]+)*`
+	TrackerKeyPattern = `[A-Z][A-Z0-9_]*-[0-9]+` // of a ticket moved to a tracker, as a command can name it
+)
+
+var slugRE = regexp.MustCompile(`^` + SlugPattern + `$`)
+var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARCH)-)?` + SlugPattern + `(?:\.md)?$`)
 
 // NoProjectError tells that a reference names no project, or more than one.
 type NoProjectError struct{ msg string }

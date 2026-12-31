@@ -21,10 +21,18 @@ func TestRecordsOfOldJournalsAreByTK(t *testing.T) {
 	t.Parallel()
 	for _, line := range []string{
 		"- 2026-03-01 10:00 note — alice: блокирующий git/alpha/a-1 закрыт",
-		"- 2026-03-01 9:00 note — alice: блокирует release-080",
+		"- 2026-03-01 10:00 note — alice: блокирует release-080",
+		"- 2026-03-01 10:00 note — alice: блокирует work/a-1",
+		"- 2026-03-01 10:00 note — alice: блокирует git/c++/a-1",
+		"- 2026-03-01 10:00 note — alice: блокирует git/my lib/a-1",
+		"- 2026-03-01 10:00 note — alice: заблокированный a-1 перенесён в #42",
+		"- 2026-03-01 10:00 note — alice: блокирующий #42 вне tk: подними в трекере",
+		"- 2026-03-01 10:00 note — alice: приоритет MINOR → MED: блокирует a-1",
+		"- 2026-03-01 10:00 разблокирован — alice — git/my lib/a-1: связь снята",
+		"- 2026-03-01 10:00 разблокирован — alice — A-17: связь снята",
 		"- 2026-03-01 10:00 note — fresh:4f1c: заблокирован git/alpha/a-1",
-		"- 2026-03-01 10:00 note — alice (session 4f1c): связь с A-17 снята",
-		"- 2026-03-01 10:00 note — alice: приоритет MEDIUM → HIGH: блокирует a-1",
+		"- 2026-03-01 10:00 note — alice: связь с A-17 снята",
+		"- 2026-03-01 10:00 note — alice: приоритет MED → HIGH: блокирует a-1",
 		"- 2026-03-01 10:00 разблокирован — alice — git/alpha/a-1: закрыт\r",
 	} {
 		if !lastWrittenByTK(t, line) {
@@ -39,6 +47,11 @@ func TestRecordsOfPeopleAreNotByTK(t *testing.T) {
 		"note — alice: не блокирует release-080, проверил",
 		"note — alice: блокирует release-080: ждём сборку",
 		"note — alice: блокирует alpha release-080",
+		"note — alice: блокирует сборку",
+		"note — alice: заблокирован вчера",
+		"note — alice: связь с сервером снята",
+		"note — alice: блокирует a/b/c/d",
+		"note — alice: блокирует git/alpha/",
 		"note — alice: блокирует release-080.",
 		"note — alice: проверил: блокирует release-080",
 		"note — alice: приоритет поднят: блокирует release-080",

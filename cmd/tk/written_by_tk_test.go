@@ -109,6 +109,8 @@ func TestWhatASessionDoesWithATicketIsNotByTK(t *testing.T) {
 	q.wantByTK("alone", "release-080", false)
 	q.run("set", "alone", "--title", "another title")
 	q.wantByTK("alone", "заголовок — ", false)
+	q.run("set", "alone", "--back", "someone")
+	q.wantByTK("alone", "заказчик — ", false)
 	plan := filepath.Join(t.TempDir(), "plan.md")
 	if err := os.WriteFile(plan, []byte("## План\n- блокирует release-081\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -117,4 +119,33 @@ func TestWhatASessionDoesWithATicketIsNotByTK(t *testing.T) {
 	q.wantByTK("alone", "разделы: ", false)
 	q.run("start", "alone")
 	q.wantByTK("alone", "в работе", false)
+}
+
+// The name of a project is that of its folder, whatever characters it has.
+func TestABlockerOfAProjectWithAnOddNameWakesAWait(t *testing.T) {
+	for _, project := range []string{"c++", "my lib"} {
+		for _, end := range [][]string{
+			{"done", "blocker", "--check", "checked", "--doer", "maker"},
+			{"set", "blocker", "--unblocks", "git/p1/waiter"},
+		} {
+			t.Run(project+" "+end[0], func(t *testing.T) {
+				q := newUnblockQueue(t)
+				other := filepath.Join(q.home, "git", project)
+				docsFolderDirs(t, filepath.Join(other, "docs", "tasks"))
+				q.ticket(filepath.Join(other, "docs", "tasks"), "blocker", "открыт")
+				q.ticket(q.dir, "waiter", "открыт")
+				t.Chdir(other)
+				q.run("set", "blocker", "--blocks", "git/p1/waiter")
+				t.Chdir(filepath.Join(q.home, "git", "p1"))
+				q.run("wait", "waiter", "--until", "2099-01-01 12:00: an answer")
+				t.Chdir(other)
+				q.run(end...)
+				t.Chdir(filepath.Join(q.home, "git", "p1"))
+				if !q.wakes("waiter") {
+					t.Error("the wait goes on without its blocker")
+				}
+				q.wantByTK("waiter", "разблокирован", true)
+			})
+		}
+	}
 }
