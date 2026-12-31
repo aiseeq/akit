@@ -707,6 +707,9 @@ func syntaxCallName(words []*syntax.Word) (string, []*syntax.Word) {
 		return "", nil
 	}
 	for (name == "command" || name == "builtin" || name == "exec" || name == "time") && len(words) > 1 {
+		if name == "command" && syntaxLookup(words[1:]) {
+			break
+		}
 		words, ok = skipSyntaxWrapperOptions(name, words[1:])
 		if !ok {
 			return "", nil
@@ -722,13 +725,26 @@ func syntaxCallName(words []*syntax.Word) (string, []*syntax.Word) {
 	return commandName(name), words[1:]
 }
 
+// syntaxLookup tells whether command with these words only looks names up, by its literal options.
+func syntaxLookup(words []*syntax.Word) bool {
+	var args []string
+	for _, word := range words {
+		value, literal := WordValue(word)
+		if !literal {
+			break
+		}
+		args = append(args, value)
+	}
+	return commandIsLookup(args)
+}
+
 func skipSyntaxWrapperOptions(wrapper string, words []*syntax.Word) ([]*syntax.Word, bool) {
 	for len(words) > 0 {
 		option, literal := WordValue(words[0])
 		if !literal {
 			return nil, false
 		}
-		if option == "--" || wrapper == "time" && option == "-p" || wrapper == "command" && commandWrapperOption(option) {
+		if option == "--" || wrapper == "time" && option == "-p" || wrapper == "command" && option == "-p" {
 			words = words[1:]
 			continue
 		}
@@ -750,18 +766,6 @@ func skipSyntaxWrapperOptions(wrapper string, words []*syntax.Word) ([]*syntax.W
 
 func execOptionNeedsArg(option string) bool {
 	return strings.Contains(option[1:], "a") && strings.IndexByte(option[1:], 'a') == len(option)-2
-}
-
-func commandWrapperOption(option string) bool {
-	if len(option) < 2 || option[0] != '-' {
-		return false
-	}
-	for _, r := range option[1:] {
-		if r != 'p' && r != 'v' && r != 'V' {
-			return false
-		}
-	}
-	return true
 }
 
 func execWrapperOption(option string) bool {

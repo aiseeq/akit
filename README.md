@@ -94,6 +94,8 @@ tells where they end. `SourceFile` finds the file `source` runs, `ParseKill` the
 `PgrepPattern` the pattern of `pgrep` and `pkill` with `-f` and `-A`. `RedirWrites` tells whether a redirection writes a
 file by its operator, descriptor and target. `Quote` writes a word as one literal argument of a shell.
 `WordValue` is the value of a literal word of the `mvdan.cc/sh` syntax tree.
+`NeedsOwnName` tells whether a script asks for its own name or place (`$0`, `BASH_SOURCE`). `ParseJq` finds the program,
+the input files and the values of `--arg` and the like among the arguments of `jq`, with the place of each.
 `Scopes` returns function bodies, subshells, substitutions, coprocesses, pipeline parts and background
 jobs with byte bounds and kinds. These bounds describe syntax; they do not encode trap, callback,
 alias, or `lastpipe` execution effects.

@@ -6,12 +6,24 @@ import (
 	"strings"
 )
 
-// Jq is what the arguments of a jq call tell of the data it reads.
+// Jq is what the arguments of a jq call tell of the data it reads. The places are indexes of the arguments.
 type Jq struct {
-	Filter     string   // the program, or its file with -f; empty when there is none
-	Files      []string // the files of its input, "-" among them; empty: stdin
-	ReadsInput bool     // false with -n, unless the program asks for the input itself
-	ReadsAside bool     // files given to --slurpfile and the like are read whatever the input
+	Filter     string    // the program, or its file with -f; empty when there is none
+	FilterAt   int       // where Filter stands; -1 when there is none
+	FromFile   bool      // Filter is a file, by -f
+	Files      []string  // the files of its input, "-" among them; empty: stdin
+	FilesAt    []int     // where each of Files stands
+	Values     []JqValue // what --arg, --argjson, --slurpfile, --rawfile and --argfile give, in the order of the arguments
+	ReadsInput bool      // false with -n, unless the program asks for the input itself
+	ReadsAside bool      // files given to --slurpfile and the like are read whatever the input
+}
+
+// JqValue is a variable that an option gives to the program: a text, a JSON value or the file of one.
+type JqValue struct {
+	Option string // without dashes: "arg", "slurpfile"
+	Name   string
+	Value  string
+	At     int // where Value stands
 }
 
 // jqValues are the options of jq that take the arguments after them, with their number; -1 — all operands but the program.
@@ -22,15 +34,21 @@ var jqInputPattern = regexp.MustCompile(`\binputs?\b`)
 
 // ParseJq reads the arguments after the name jq. What a program from a file (-f) asks for is not known: it is taken to read the input.
 func ParseJq(args []string) Jq {
-	options, operands := SplitOptions(args, jqValues)
+	options, operands := splitOptions(args, jqValues)
 	has := func(names ...string) bool {
-		return slices.ContainsFunc(options, func(o string) bool { return slices.Contains(names, o) })
+		return slices.ContainsFunc(options, func(o splitOption) bool { return slices.Contains(names, o.name) })
 	}
-	jq := Jq{ReadsAside: has("slurpfile", "rawfile", "argfile")}
+	jq := Jq{FilterAt: -1, FromFile: has("f", "from-file"), ReadsAside: has("slurpfile", "rawfile", "argfile")}
 	if len(operands) > 0 {
-		jq.Filter, jq.Files = operands[0], operands[1:]
+		jq.FilterAt, jq.FilesAt = operands[0], operands[1:]
+		jq.Filter, jq.Files = args[jq.FilterAt], argsAt(args, jq.FilesAt)
 	}
-	jq.ReadsInput = !has("n", "null-input") || has("f", "from-file") || jqInputPattern.MatchString(jq.Filter)
+	for _, o := range options {
+		if value := o.at + 2; jqValues[o.name] == 2 && !o.attached && value < len(args) {
+			jq.Values = append(jq.Values, JqValue{Option: o.name, Name: args[o.at+1], Value: args[value], At: value})
+		}
+	}
+	jq.ReadsInput = !has("n", "null-input") || jq.FromFile || jqInputPattern.MatchString(jq.Filter)
 	return jq
 }
 
@@ -39,33 +57,65 @@ func ParseJq(args []string) Jq {
 // operands after it, but the first of the call: that one is the program wherever it stands.
 // A dash before anything but a letter begins an operand, as jq reads -1 and -(.a), unless values has that character.
 func SplitOptions(args []string, values map[string]int) (options, operands []string) {
+	split, at := splitOptions(args, values)
+	for _, o := range split {
+		options = append(options, o.name)
+	}
+	return options, argsAt(args, at)
+}
+
+// splitOption is an option of a call: its name without dashes, the argument it stands in, and whether its value is
+// attached to it with "=".
+type splitOption struct {
+	name     string
+	at       int
+	attached bool
+}
+
+// splitOptions is SplitOptions with the places of the words instead of the words.
+func splitOptions(args []string, values map[string]int) (options []splitOption, operands []int) {
+	programOnly := false // after an option that takes all the operands
+	operand := func(at int) {
+		if !programOnly || len(operands) == 0 {
+			operands = append(operands, at)
+		}
+	}
+	ended := false // by "--"
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case ended:
+			operand(i)
 		case arg == "--":
-			return options, append(operands, args[i+1:]...)
+			ended = true
 		case strings.HasPrefix(arg, "--"):
 			name, _, attached := strings.Cut(arg[2:], "=")
-			options = append(options, name)
+			options = append(options, splitOption{name: name, at: i, attached: attached})
 			if values[name] < 0 {
-				rest, taken := SplitOptions(args[i+1:], values)
-				if len(operands) == 0 && len(taken) > 0 {
-					operands = taken[:1]
-				}
-				return append(options, rest...), operands
-			}
-			if !attached {
+				programOnly = true
+			} else if !attached {
 				i += values[name]
 			}
 		case len(arg) > 1 && arg[0] == '-' && shortOption(arg[1], values):
 			names, next := shortOptions(arg[1:], values)
-			options = append(options, names...)
+			for _, name := range names {
+				options = append(options, splitOption{name: name, at: i})
+			}
 			i += next
 		default:
-			operands = append(operands, arg)
+			operand(i)
 		}
 	}
 	return options, operands
+}
+
+// argsAt are the arguments at these places.
+func argsAt(args []string, at []int) []string {
+	var words []string
+	for _, i := range at {
+		words = append(words, args[i])
+	}
+	return words
 }
 
 func shortOption(c byte, values map[string]int) bool {
