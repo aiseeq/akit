@@ -80,21 +80,7 @@ func scanStripes(page []byte) (stripes, error) {
 			}
 			return s, nil
 		case html.StartTagToken, html.SelfClosingTagToken:
-			tok := z.Token()
-			code = tok.Data == "script" && runs(tok)
-			for _, a := range tok.Attr {
-				switch {
-				case a.Key == "data-upd":
-					s.marked = true
-				case a.Key == "src" && code:
-					code = false // the text of a script with src does not run
-					if isStripesFile(a.Val) {
-						s.src = a.Val
-					}
-				case strings.HasPrefix(a.Key, "on"):
-					s.called = s.called || stripesWatch.MatchString(a.Val)
-				}
-			}
+			code = s.tag(z.Token())
 		case html.TextToken:
 			if code {
 				text := commentLine.ReplaceAllString(string(z.Raw()), "")
@@ -105,6 +91,25 @@ func scanStripes(page []byte) (stripes, error) {
 			code = false
 		}
 	}
+}
+
+// tag notes what an opening tag has, and tells whether the text after it is that of a script that runs.
+func (s *stripes) tag(tok html.Token) bool {
+	code := tok.Data == "script" && runs(tok)
+	for _, a := range tok.Attr {
+		switch {
+		case a.Key == "data-upd":
+			s.marked = true
+		case a.Key == "src" && code:
+			code = false // the text of a script with src does not run
+			if isStripesFile(a.Val) {
+				s.src = a.Val
+			}
+		case strings.HasPrefix(a.Key, "on"):
+			s.called = s.called || stripesWatch.MatchString(a.Val)
+		}
+	}
+	return code
 }
 
 // runs tells a script from a block of data, like type="application/json".
