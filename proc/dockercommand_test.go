@@ -21,6 +21,8 @@ func TestDockerCommand(t *testing.T) {
 		{"docker -H tcp://x compose up", "docker", "compose up", true},
 		{"docker -D compose up", "docker", "compose up", true},
 		{"podman --transient-store container run --name batch image", "podman", "container run --name batch image", true},
+		{"podman --noout stop x", "podman", "stop x", true},
+		{"podman --trace stop x", "podman", "stop x", true},
 		{"docker -- run image", "docker", "run image", true},
 		{"docker", "docker", "", true},
 		{"docker --version", "docker", "", true},

@@ -20,6 +20,7 @@ func TestParseDockerRun(t *testing.T) {
 		{"options before run", []string{"docker", "--log-level", "error", "-D", "run", "--new-option", "value", "--name", "box", "image"}, DockerRun{Name: "box", Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"another context", []string{"docker", "-c", "remote", "run", "--name", "box", "image"}, DockerRun{Name: "box", Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"podman switches", []string{"podman", "--syslog", "-r", "run", "image"}, DockerRun{Image: "image", HasImage: true, GlobalOptions: true}, true},
+		{"podman hidden switches", []string{"podman", "--noout", "run", "alpine"}, DockerRun{Image: "alpine", HasImage: true, GlobalOptions: true}, true},
 		{"joined engine options", []string{"docker", "-DH", "tcp://example.invalid:2375", "run", "--name", "box", "image"}, DockerRun{Name: "box", Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"engine value in the word", []string{"docker", "-lerror", "run", "image"}, DockerRun{Image: "image", HasImage: true, GlobalOptions: true}, true},
 		{"not detached", []string{"docker", "run", "-d=false", "image"}, DockerRun{Image: "image", HasImage: true}, true},
