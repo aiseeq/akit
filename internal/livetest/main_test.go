@@ -108,6 +108,24 @@ func TestRunWithoutAServerFails(t *testing.T) {
 	noFolders(t, parent)
 }
 
+// A server that listens without a port of its own must not get the one found.
+func TestFreePortIsOutsideTheRangeOfTheSystem(t *testing.T) {
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Skip(err)
+	}
+	var first, last int
+	if _, err := fmt.Sscan(string(data), &first, &last); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		port, err := freePort()
+		if err != nil || port < 1024 || port >= first && port <= last {
+			t.Fatalf("port %d, %v; the system gives %d-%d", port, err, first, last)
+		}
+	}
+}
+
 func TestFindServerNamesWhatIsMissing(t *testing.T) {
 	t.Setenv("AKIT_CLICKHOUSE_BIN", "")
 	t.Setenv("PATH", t.TempDir())

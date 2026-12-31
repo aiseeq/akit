@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -144,16 +145,21 @@ func startOnce(ctx context.Context, bin, dir string) (*server, error) {
 	return srv, nil
 }
 
+// The ports freePort takes: below the range the system gives a listener that names none. There a test server that listens
+// between the look and the start of ClickHouse would get the port, and the questions of ready.
+const firstPort, endPort = 20000, 32768
+
 func freePort() (int, error) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return 0, fmt.Errorf("free port: %w", err)
+	var busy error
+	for range 100 {
+		port := firstPort + rand.IntN(endPort-firstPort)
+		l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+		if err == nil {
+			return port, l.Close()
+		}
+		busy = err
 	}
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		return 0, errors.Join(fmt.Errorf("free port: got the address %s", l.Addr()), l.Close())
-	}
-	return addr.Port, l.Close()
+	return 0, fmt.Errorf("free port: %w", busy)
 }
 
 // ready waits until the server of this folder answers: another one may have taken the port.
