@@ -146,7 +146,7 @@ func TestRenameJournalMatchesOnlySourceFilename(t *testing.T) {
 
 func TestFindByCreationStampAmongOthersOfTheMinute(t *testing.T) {
 	const stamp = "20261201-1842"
-	renamed := "Статус: открыт\n- 2026-12-01 19:00 переименован — alice: " + stamp + "-MED-wanted.md → " + stamp + "-MED-second.md\n"
+	renamed := "Статус: открыт\n\n## Журнал\n- 2026-12-01 19:00 переименован — alice: " + stamp + "-MED-wanted.md → " + stamp + "-MED-second.md\n"
 	for name, tc := range map[string]struct {
 		files map[string]string // slug → text
 		found string
