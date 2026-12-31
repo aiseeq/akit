@@ -7408,7 +7408,11 @@ func shellNoExec(shell string, args []string) bool {
 		if !option {
 			return off
 		}
-		if flags, _, _ := strings.Cut(args[i], "o"); noExec || args[i][0] == '+' && strings.Contains(flags, "n") {
+		flags := args[i]
+		if shell == "zsh" || isKornShell(shell) { // the rest of the word is a name
+			flags, _, _ = strings.Cut(flags, "o")
+		}
+		if noExec || flags[0] == '+' && strings.Contains(flags, "n") {
 			off = noExec
 		}
 		for _, named := range shellNamedOptions(shell, args[i:min(len(args), i+values+1)]) {
@@ -7427,7 +7431,8 @@ type shellNamedOption struct {
 }
 
 // shellNamedOptions — опции, названные словом (-o stdin, -ostdin, --stdin): words — группа и её значения. noexec — это
-// выключенная exec. zsh так читает no перед любым именем, не различает регистр и не замечает _ и -.
+// выключенная exec. zsh так читает no перед любым именем, не различает регистр; ksh понимает
+// начало имени и значение после =. _ и - внутри имени обе не замечают.
 func shellNamedOptions(shell string, words []string) []shellNamedOption {
 	flags, attached, named := strings.Cut(words[0], "o")
 	names := words[1:]
@@ -7445,7 +7450,17 @@ func shellNamedOptions(shell string, words []string) []shellNamedOption {
 	for _, name := range names {
 		on := flags[0] == '-'
 		if shell == "zsh" {
-			name = strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(name))
+			name = strings.ToLower(name)
+		}
+		name = strings.NewReplacer("_", "", "-", "").Replace(name)
+		if isKornShell(shell) {
+			value := ""
+			if name, value, _ = strings.Cut(name, "="); value == "0" {
+				on = !on
+			}
+			if bare := strings.TrimPrefix(name, "no"); bare == "ex" || bare == "exe" {
+				name = strings.TrimSuffix(name, bare) + "exec"
+			}
 		}
 		if rest, ok := strings.CutPrefix(name, "no"); ok && (rest == "exec" || shell == "zsh") {
 			name, on = rest, !on
@@ -7784,12 +7799,13 @@ func kornArgumentOption(shell, arg string) (option bool, values int, stdin, comm
 		return false, 0, false, false, false
 	}
 	if strings.HasPrefix(arg, "--") {
-		return true, 0, false, false, arg == "--noexec"
+		return true, 0, false, false, false
 	}
 	for j := 1; j < len(arg); j++ {
-		// After o or T comes a value, the rest of the word or the next one; one letter after o is an option of its own.
-		if rest := arg[j+1:]; arg[j] == 'o' && len(rest) != 1 || shell == "mksh" && arg[j] == 'T' {
-			return true, boolInt(rest == ""), stdin, command, noExec
+		// After o or T comes a value, the rest of the word or the next one. -oc is -o clobber by its first letter; it is taken
+		// for -c, as ksh runs a word that names no file as a text.
+		if rest := arg[j+1:]; arg[j] == 'o' || shell == "mksh" && arg[j] == 'T' {
+			return true, boolInt(rest == ""), stdin, command || arg[0] == '-' && arg[j:] == "oc", noExec
 		}
 		if arg[0] == '-' && arg[j] == 'n' {
 			noExec = true

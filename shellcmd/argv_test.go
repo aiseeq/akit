@@ -120,6 +120,19 @@ func TestShellScript(t *testing.T) {
 		{[]string{"zsh", "+o", "exec", "y.sh"}, NoScript, ""},
 		{[]string{"zsh", "--noexec", "y.sh"}, NoScript, ""},
 		{[]string{"ksh", "-n", "--exec", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-n", "--ex", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-n", "--noexec=0", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "--no-exec", "y.sh"}, NoScript, ""},
+		{[]string{"ksh", "--noexec=1", "y.sh"}, NoScript, ""},
+		{[]string{"ksh", "-onoex", "y.sh"}, NoScript, ""},
+		{[]string{"bash", "-n", "+on", "errexit", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"dash", "-n", "+on", "errexit", "y.sh", "a"}, ScriptFile, "a"},
+		// a letter glued to o is the beginning of a name in ksh
+		{[]string{"ksh", "-on", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-n", "+on", "y.sh"}, NoScript, ""},
+		{[]string{"ksh", "-os", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-s", "+os", "y.sh", "a"}, ScriptStdin, "y.sh a"},
+		{[]string{"ksh", "-c", "+oc", text, "a"}, ScriptText, "a"},
 		{[]string{"ksh", "-n", "+o", "noexec", "y.sh", "a"}, ScriptFile, "a"},
 		{[]string{"bash", "-eo", "noexec", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "--rcfile", "noexec", "y.sh", "a"}, ScriptFile, "a"},
@@ -215,7 +228,7 @@ func TestShellScript(t *testing.T) {
 	}
 }
 
-// ksh takes c glued to -o for the option -c, and gives the text to it as $0 too; mksh knows no such name.
+// c glued to -o is the beginning of the name clobber, but ksh runs a word that names no file as a text.
 func TestShellScriptOfKshWithAGluedLetter(t *testing.T) {
 	if source, index, script := ShellScript("ksh", []string{"-oc", "echo run"}); source != ScriptText || index != 1 || script != "echo run" {
 		t.Fatalf("ShellScript = %d, %d, %q", source, index, script)
