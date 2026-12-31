@@ -28,7 +28,7 @@ var dockerRunSwitches = map[string]bool{
 var dockerEngineSwitches = map[string]bool{
 	"debug": true, "help": true, "remote": true, "syslog": true, "tls": true, "tlsverify": true, "transient-store": true,
 	"version": true,
-	"noout": true, "trace": true, // podman takes them, though its help does not name them
+	"noout":   true, "trace": true, // podman takes them, though its help does not name them
 }
 
 // ParseDockerRun parses the arguments of a docker or podman process; false: it is not a run.
