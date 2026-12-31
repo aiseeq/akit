@@ -1,9 +1,6 @@
 package taskstate
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // Written is who wrote a journal record and what: "- <time> <status> — <author> (session <session>): <text>".
 type Written struct {
@@ -60,11 +57,4 @@ func PrioRank(prio string) int {
 	default:
 		return 4
 	}
-}
-
-// Started tells whether a ticket was ever taken in work, by the records of its journal, whatever its status is now.
-func Started(body string) bool {
-	return slices.ContainsFunc(JournalRecords(body), func(r JournalRecord) bool {
-		return r.Status == "в работе" && r.Written().Author != ""
-	})
 }

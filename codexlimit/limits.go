@@ -140,15 +140,22 @@ func ReadWith(ctx context.Context, cmd *exec.Cmd, opts Options) (Limits, error) 
 	return parseAnswer(result)
 }
 
+// maxExitWait is the longest wait proc.StopChild takes.
+const maxExitWait = 24 * time.Hour
+
 // Ask starts cmd, an app server, asks it one method and returns the raw result; params is a JSON value, or empty for a
 // method without them. An answer without a result is an error, like an error the server tells.
 func Ask(ctx context.Context, cmd *exec.Cmd, method string, params json.RawMessage, opts Options) (json.RawMessage, error) {
-	request := fmt.Sprintf(`{"id":2,"method":%q`, method)
-	if len(params) > 0 {
-		request += `,"params":` + string(params)
+	// The server reads a request to the end of the line, and Marshal leaves no line breaks of params.
+	request, err := json.Marshal(struct {
+		ID     int             `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params,omitempty"`
+	}{2, method, params})
+	if err != nil {
+		return nil, fmt.Errorf("codexlimit: request %s: %w", method, err)
 	}
-	request += `}`
-	return exchange(ctx, cmd, request, opts)
+	return exchange(ctx, cmd, string(request), opts)
 }
 
 // exchange sends an app-server request and returns the raw result of its answer,
@@ -160,6 +167,9 @@ func exchange(ctx context.Context, cmd *exec.Cmd, request string, opts Options) 
 	// A context that has already ended never starts the server, so no request is sent.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("codexlimit: context ended before start: %w", err)
+	}
+	if opts.ExitWait < 0 || opts.ExitWait > maxExitWait {
+		return nil, fmt.Errorf("codexlimit: ExitWait %s is not between 0 and %s", opts.ExitWait, maxExitWait)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

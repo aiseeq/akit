@@ -111,7 +111,7 @@ func splitOptions(args []string, values map[string]int) (options []splitOption, 
 
 // argsAt are the arguments at these places.
 func argsAt(args []string, at []int) []string {
-	var words []string
+	words := make([]string, 0, len(at))
 	for _, i := range at {
 		words = append(words, args[i])
 	}

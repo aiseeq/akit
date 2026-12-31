@@ -50,7 +50,7 @@ func TestSlicesBelow(t *testing.T) {
 	for _, dir := range []string{
 		"top-heavy.slice/run.scope",
 		"app.slice/app-x.slice/app-x-heavy.slice/job.scope",
-		"app.slice/app-x.slice/app-x-heavy.slice/app-x-heavy-y-heavy.slice", // inside one that is given
+		"app.slice/app-x.slice/app-x-heavy.slice/app-x-heavy-y-heavy.slice", // its own limit, inside another
 		"app.slice/app-light.slice",
 		"app.slice/tool.service/inner-heavy.slice", // below a service, not a slice
 		"plain/inner-heavy.slice",
@@ -63,7 +63,11 @@ func TestSlicesBelow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := proc.SlicesBelow(root, "-heavy.slice")
-	want := []string{filepath.Join(root, "app.slice/app-x.slice/app-x-heavy.slice"), filepath.Join(root, "top-heavy.slice")}
+	want := []string{
+		filepath.Join(root, "app.slice/app-x.slice/app-x-heavy.slice"),
+		filepath.Join(root, "app.slice/app-x.slice/app-x-heavy.slice/app-x-heavy-y-heavy.slice"),
+		filepath.Join(root, "top-heavy.slice"),
+	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("%q, %v; want %q", got, err, want)
 	}

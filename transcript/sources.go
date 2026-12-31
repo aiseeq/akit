@@ -195,8 +195,7 @@ func codexProjectMatches(path, project string) (bool, error) {
 }
 
 func codexCWD(path string) (string, error) {
-	_, cwd, err := CodexStart(path)
-	return cwd, err
+	return codexMetaField(path, "cwd", func(p codexMetaPayload) string { return p.CWD })
 }
 
 // codexMetaPayload — the fields of a session_meta payload read from the head of a rollout.
@@ -205,58 +204,78 @@ type codexMetaPayload struct {
 	Account string `json:"creator_account_id"`
 }
 
-// codexMetaField — the first non-empty field of a session_meta among the first records of a rollout; what names
-// the field in errors.
-func codexMetaField(path, what string, field func(codexMetaPayload) string) (string, error) {
-	_, value, err := codexStartField(path, what, field)
-	return value, err
+// codexMeta reads a line of a rollout; one that is no session_meta, or no JSON, has none of the fields.
+func codexMeta(line []byte) codexMetaPayload {
+	var rec struct {
+		Type    string           `json:"type"`
+		Payload codexMetaPayload `json:"payload"`
+	}
+	if json.Unmarshal(line, &rec) != nil || rec.Type != "session_meta" {
+		return codexMetaPayload{}
+	}
+	return rec.Payload
 }
 
-// codexStartField is codexMetaField with the time of the first record that has one.
-func codexStartField(path, what string, field func(codexMetaPayload) string) (time.Time, string, error) {
+// codexFirstRecords gives the first records of a rollout to visit until it has enough; what names in errors what is looked
+// for. A line too long to read ends them with bufio.ErrTooLong.
+func codexFirstRecords(path, what string, visit func(line []byte) (more bool)) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("open transcript for %s: %w", what, err)
+		return fmt.Errorf("open transcript for %s: %w", what, err)
 	}
 	defer f.Close()
 	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 4096), 1<<20)
-	var at time.Time
-	var value string
+	s.Buffer(make([]byte, 4096), 4<<20)
 	for lines := 0; lines < 64 && s.Scan(); lines++ {
-		var rec struct {
-			Type    string           `json:"type"`
-			Stamp   string           `json:"timestamp"`
-			Payload codexMetaPayload `json:"payload"`
-		}
-		if json.Unmarshal(s.Bytes(), &rec) != nil {
-			continue
-		}
-		if at.IsZero() && rec.Stamp != "" {
-			if stamp, err := time.Parse(time.RFC3339Nano, rec.Stamp); err == nil { //nolint:error-masking // A record with a broken time has none, and the next one is asked.
-				at = stamp
-			}
-		}
-		if value == "" && rec.Type == "session_meta" {
-			value = field(rec.Payload)
-		}
-		if value != "" && !at.IsZero() {
-			return at, value, nil
+		if !visit(s.Bytes()) {
+			return nil
 		}
 	}
 	if err := s.Err(); err != nil {
-		if errors.Is(err, bufio.ErrTooLong) {
-			return at, value, nil
-		}
-		return time.Time{}, "", fmt.Errorf("read transcript %s: %w", what, err)
+		return fmt.Errorf("read transcript %s: %w", what, err)
 	}
-	return at, value, nil
+	return nil
 }
 
-// CodexStart reads when a rollout begins and where: the time of its first record that has one, and the cwd of the first
-// session_meta among the first records, which may come after others; "" when none of them has it.
+// codexMetaField — the first non-empty field of a session_meta among the first records of a rollout; what names
+// the field in errors.
+func codexMetaField(path, what string, field func(codexMetaPayload) string) (string, error) {
+	var value string
+	err := codexFirstRecords(path, what, func(line []byte) bool {
+		value = field(codexMeta(line))
+		return value == ""
+	})
+	if err != nil && !errors.Is(err, bufio.ErrTooLong) {
+		return "", err
+	}
+	return value, nil
+}
+
+// CodexStart reads when a rollout begins and where: the time of its first record, zero when that has none, and the cwd of
+// the first session_meta among the first records, which may come after others; "" when none of them has it. A first record
+// that cannot be read is an error, with the cwd all the same.
 func CodexStart(path string) (at time.Time, cwd string, err error) {
-	return codexStartField(path, "cwd", func(p codexMetaPayload) string { return p.CWD })
+	records := 0
+	var broken error
+	err = codexFirstRecords(path, "start", func(line []byte) bool {
+		if records++; records == 1 {
+			var first struct {
+				Stamp time.Time `json:"timestamp"`
+			}
+			if broken = json.Unmarshal(line, &first); broken == nil {
+				at = first.Stamp
+			}
+		}
+		cwd = codexMeta(line).CWD
+		return cwd == ""
+	})
+	switch {
+	case broken != nil:
+		return time.Time{}, cwd, fmt.Errorf("read the first record of %s: %w", path, broken)
+	case err != nil && (records == 0 || !errors.Is(err, bufio.ErrTooLong)):
+		return time.Time{}, "", err
+	}
+	return at, cwd, nil
 }
 
 // CodexAccount reads the creator_account_id of the first session_meta among the first records of a rollout, as

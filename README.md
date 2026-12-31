@@ -31,9 +31,9 @@ Install: `graft install` — builds `cmd/...` into `bin/` and installs into `~/b
 
 `oneshot.LastCodexAnswer` is the answer of a `codex exec --json` run after each event: the last final message that is not empty.
 
-`proc.DockerCommand` gives the engine and the words from the subcommand on, without the options before it. `proc.UserManagerCgroup` is the folder of the user manager under a cgroup root, and `proc.SlicesBelow` finds the slices under a folder by the end of their names.
+`proc.DockerCommand` gives the engine and the words from the subcommand on, without the options before it. `proc.UserManagerCgroup` is the folder of the user manager under a cgroup root, and `proc.SlicesBelow` finds the slices under a folder by the end of their names, also one inside another.
 
-`transcript.CodexStart` reads when a rollout begins and in which folder.
+`transcript.CodexStart` reads when a rollout begins, by its first record alone, and in which folder.
 
 ## pstop
 

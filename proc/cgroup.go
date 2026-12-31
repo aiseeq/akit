@@ -17,8 +17,9 @@ func UserManagerCgroup(root string, uid int) string {
 	return filepath.Join(root, "user.slice", user, "user@"+strconv.Itoa(uid)+".service")
 }
 
-// SlicesBelow returns the folders of the slices below dir, however deep, whose name ends with suffix, in path order. A
-// found slice is not entered, since its counters include what is inside it; a folder that is not there gives nothing.
+// SlicesBelow returns the folders of the slices below dir, however deep, whose name ends with suffix, in path order, so that
+// one inside another comes after it. The counters of the outer one include those of the inner, for who sums them; a limit is
+// of each its own. A folder that is not there gives nothing.
 func SlicesBelow(dir, suffix string) ([]string, error) {
 	var found []string
 	var walk func(string) error
@@ -37,7 +38,6 @@ func SlicesBelow(dir, suffix string) ([]string, error) {
 			path := filepath.Join(parent, entry.Name())
 			if strings.HasSuffix(entry.Name(), suffix) {
 				found = append(found, path)
-				continue
 			}
 			if err := walk(path); err != nil {
 				return err

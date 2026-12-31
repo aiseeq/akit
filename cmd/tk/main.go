@@ -3160,20 +3160,11 @@ func trimBlankEdges(lines []string) []string {
 }
 
 func opener(s string) string {
-	lines := journalLines(s)
-	if len(lines) == 0 {
+	records := taskstate.JournalRecords(s)
+	if len(records) == 0 || records[0].Status != "открыт" {
 		return ""
 	}
-	first, _, _ := strings.Cut(lines[0], "\n")
-	part := strings.SplitN(first, " — ", 2)
-	if len(part) != 2 {
-		return ""
-	}
-	fields := strings.Fields(part[0])
-	if len(fields) == 0 || fields[len(fields)-1] != "открыт" {
-		return ""
-	}
-	return strings.TrimSpace(part[1])
+	return records[0].Written().Author
 }
 
 func journalLines(s string) []string {
@@ -6325,18 +6316,15 @@ func nextLine(choice nextChoice, errout io.Writer) string {
 	return line
 }
 
-// completion — проверяющий и проверка последней строки «готово» журнала: тикет могли открыть заново.
+// completion — проверяющий и проверка последней строки «готово» журнала: тикет могли открыть заново. Проверка прежнего
+// закрытия к последнему не относится, даже когда в нём самом её нет.
 func completion(s string) (checker, check, checkerSession string) {
-	for _, record := range taskstate.JournalRecords(s) {
-		if record.Status != "готово" {
-			continue
-		}
-		written := record.Written()
-		if written.Author != "" && written.Text != "" {
-			checker, check, checkerSession = written.Author, written.Text, written.Session
-		}
+	last, ok := taskstate.LastClosingRecord(s, "готово")
+	if !ok {
+		return "", "", ""
 	}
-	return checker, check, checkerSession
+	written := last.Written()
+	return written.Author, written.Text, written.Session
 }
 
 func writeListJSON(root string, ts []task, labels map[string]string, loadedByProject map[string][]task, o options, out, errout io.Writer) int {

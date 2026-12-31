@@ -3874,15 +3874,23 @@ func transcriptRecordFrom(f io.ReaderAt, pos, size int64) (time.Time, int64, err
 	return stamp, end, err
 }
 
-// transcriptRecordStamp gives the stamp in the first 4 KiB of the record that starts at pos: of this record only, a
-// short one without a stamp is followed by the next in the same chunk.
+// transcriptRecordStamp gives the stamp of the record that starts at pos.
 func transcriptRecordStamp(f io.ReaderAt, pos int64) (time.Time, error) {
-	var chunk [4 << 10]byte
+	var chunk [transcriptStampPrefix]byte
 	n, err := f.ReadAt(chunk[:], pos)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return time.Time{}, err
 	}
-	line, _, _ := bytes.Cut(chunk[:n], []byte{'\n'})
+	return transcriptStampOf(chunk[:n])
+}
+
+// transcriptStampPrefix is how much of a record is looked at for its stamp.
+const transcriptStampPrefix = 4 << 10
+
+// transcriptStampOf gives the stamp of the record that read begins with: of this record only, a short one without a stamp
+// is followed by the next in the same bytes.
+func transcriptStampOf(read []byte) (time.Time, error) {
+	line, _, _ := bytes.Cut(read[:min(len(read), transcriptStampPrefix)], []byte{'\n'})
 	return transcriptTimestampPrefix(line)
 }
 
@@ -3948,11 +3956,7 @@ func transcriptRecordAt(f io.ReaderAt, offset, size int64) (int64, time.Time, in
 		}
 		pos = start
 	}
-	prefix, _, _ := bytes.Cut(lineData, []byte{'\n'})
-	if len(prefix) > 4096 {
-		prefix = prefix[:4096]
-	}
-	stamp, err := transcriptTimestampPrefix(prefix)
+	stamp, err := transcriptStampOf(lineData)
 	if err != nil {
 		return 0, time.Time{}, 0, err
 	}

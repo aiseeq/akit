@@ -69,6 +69,8 @@ var draftMarkRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — 
 // questionAnswerRE is a note that answers the questions asked before it.
 var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: [*_ ]*ответ[*_ ]*:`)
 
+var startedRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} в работе — `)
+
 var reviewRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} на проверке — `)
 
 // questionLine and fixLine begin the lines of remarks; questions are found in the journal by the first.

@@ -3868,10 +3868,16 @@ func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
 			t.Fatalf("completion = %q %q", checker, check)
 		}
 	})
-	t.Run("a completion without a check leaves the one before it", func(t *testing.T) {
-		body := "# T\n\n## Журнал\n- 2026-01-01 10:00 готово — reviewer: verified\n- 2026-01-02 10:00 готово — by-hand\n"
-		if checker, check, _ := completion(body); checker != "reviewer" || check != "verified" {
-			t.Fatalf("completion = %q %q", checker, check)
+	t.Run("a completion without a check has not the check of the one before it", func(t *testing.T) {
+		for last, want := range map[string]string{"by-hand": "by-hand", "by-hand: ": "by-hand", ": green": ""} {
+			body := "# T\n\n## Журнал\n- 2026-01-01 10:00 готово — reviewer: verified\n- 2026-01-02 10:00 готово — " + last + "\n"
+			checker, check, _ := completion(body)
+			if checker != want || check == "verified" {
+				t.Errorf("%q: completion = %q %q", last, checker, check)
+			}
+			if len(lintCompletion(body, "t")) == 0 {
+				t.Errorf("%q: lint takes the check of the completion before", last)
+			}
 		}
 	})
 	t.Run("a text in place of the name is no actor", func(t *testing.T) {

@@ -3,13 +3,13 @@ package shellcmd
 import (
 	"fmt"
 	"regexp"
-	"slices"
+	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
 // ownNameText is what a text given to eval or trap names the script by; $0_x is $0 before a text.
-var ownNameText = regexp.MustCompile(`\$0|\$\{0\b|BASH_SOURCE|BASH_ARGV0`)
+var ownNameText = regexp.MustCompile(`\$0|\$\{0+\b|BASH_SOURCE|BASH_ARGV0`)
 
 // NeedsOwnName tells whether a shell script asks for its own name or place ($0, BASH_SOURCE, BASH_ARGV0): run from
 // another place or given as a text, it would get another answer. A script that does not parse is an error, not an answer.
@@ -22,13 +22,12 @@ func NeedsOwnName(script string) (bool, error) {
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		switch node := node.(type) {
 		case *syntax.ParamExp:
-			needs = needs || node.Param != nil && slices.Contains([]string{"0", "BASH_SOURCE", "BASH_ARGV0"}, node.Param.Value)
+			needs = needs || node.Param != nil && ownNameParam(node.Param.Value)
 		case *syntax.CallExpr:
-			if len(node.Args) < 2 {
+			if len(node.Args) == 0 {
 				break
 			}
-			name, ok := WordValue(node.Args[0])
-			if !ok || name != "eval" && name != "trap" {
+			if name, _ := syntaxCallName(node.Args); name != "eval" && name != "trap" {
 				break
 			}
 			start, end := node.Pos().Offset(), node.End().Offset()
@@ -39,4 +38,9 @@ func NeedsOwnName(script string) (bool, error) {
 		return !needs
 	})
 	return needs, nil
+}
+
+// ownNameParam tells whether ${name} is the name or the place of the script; ${00} is $0 too.
+func ownNameParam(name string) bool {
+	return name == "BASH_SOURCE" || name == "BASH_ARGV0" || name != "" && strings.Trim(name, "0") == ""
 }

@@ -211,7 +211,7 @@ func parseTask(path, body string, tolerateUnknownStatus bool) (task, error) {
 		}
 		_, st, _ = taskstate.StatusLine(body)
 	}
-	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, statusErr: err != nil, started: taskstate.Started(body)}, nil
+	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, statusErr: err != nil, started: hasRecord(body, startedRecordRE)}, nil
 }
 
 // parseTaskFile is parseTask with the times of the ticket.

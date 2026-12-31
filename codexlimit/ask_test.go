@@ -73,6 +73,33 @@ func TestAsk(t *testing.T) {
 }
 
 // With ExitWait the server ends by itself once its input is closed, and has the time to write what it holds.
+func TestAskSendsOneLine(t *testing.T) {
+	cmd, dir := server(t, `echo '{"id":2,"result":1}'`)
+	if _, err := codexlimit.Ask(t.Context(), cmd, "account/read", []byte("{\n  \"refreshToken\": true\n}"), codexlimit.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := written(t, dir, "request"), `{"id":2,"method":"account/read","params":{"refreshToken":true}}`; got != want {
+		t.Errorf("request %s, want %s", got, want)
+	}
+}
+
+func TestAskStartsNothingItCannotSendOrStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		params string
+		wait   time.Duration
+	}{
+		"params are no JSON": {params: "{"},
+		"negative wait":      {params: refresh, wait: -1},
+		"wait over a day":    {params: refresh, wait: 25 * time.Hour},
+	} {
+		cmd, _ := server(t, `echo '{"id":2,"result":1}'`)
+		_, err := codexlimit.Ask(t.Context(), cmd, "account/read", []byte(tc.params), codexlimit.Options{ExitWait: tc.wait})
+		if err == nil || cmd.Process != nil {
+			t.Errorf("%s: error %v, process %v", name, err, cmd.Process)
+		}
+	}
+}
+
 func TestAskLetsTheServerExit(t *testing.T) {
 	t.Parallel()
 	const saves = `echo '{"id":2,"result":{}}'; cat > /dev/null; sleep 0.2; head -c 300000 /dev/zero; echo saved > state`

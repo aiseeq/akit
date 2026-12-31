@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func TestJqWithoutFilesHasAnEmptyList(t *testing.T) {
+	if files := ParseJq([]string{"."}).Files; files == nil || len(files) != 0 {
+		t.Errorf("files %#v", files)
+	}
+}
+
 func TestParseJq(t *testing.T) {
 	for _, tc := range []struct {
 		args  []string

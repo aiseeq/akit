@@ -339,6 +339,22 @@ func TestTicketOnceInWorkStartsWithoutACheck(t *testing.T) {
 	w.wantCalls(0)
 }
 
+func TestTicketNotYetInWorkIsCheckedAtStart(t *testing.T) {
+	for name, record := range map[string]string{
+		"another status": "- 2026-01-01 10:01 в работе у соседа — other\n",
+		"by hand":        "- 2026-01-01 9:01 в работе — other\n",
+	} {
+		w := newDraftWorld(t)
+		w.answer(fixAnswer)
+		w.put("task", "work", record)
+		w.run(exitDraft, "start", "task")
+		if t.Failed() {
+			t.Fatalf("%s: %s", name, record)
+		}
+		w.wantCalls(1)
+	}
+}
+
 func TestLockedCommandComparesTheCheckedStatement(t *testing.T) {
 	w := newDraftWorld(t)
 	w.put("task", "work", "")
