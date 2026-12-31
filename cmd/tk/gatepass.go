@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/graftjournal"
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 // The full check of done is not repeated for code that has already passed one: done accepts any green graft gate, of a
@@ -165,7 +166,11 @@ func sameCode(root, head string, gates map[string]gateRecord) ([]string, error) 
 	for commit := range gates {
 		fmt.Fprintf(&in, "%s %s\n", commit, head)
 	}
-	out, err := gitOutput(root, strings.NewReader(in.String()), "diff-tree", "--stdin", "--always", "-r", "--raw", "--", ".", ":(exclude)docs/tasks", ":(exclude)docs/tasks-archive")
+	args := []string{"diff-tree", "--stdin", "--always", "-r", "--raw", "--", "."}
+	for _, dir := range ticketref.StoreDirs() {
+		args = append(args, ":(exclude)"+dir)
+	}
+	out, err := gitOutput(root, strings.NewReader(in.String()), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,16 +197,12 @@ func cleanHead(root string) (string, error) {
 		return "", err
 	}
 	for entry := range strings.SplitSeq(status, "\x00") {
-		if entry != "" && (len(entry) < 4 || !ticketPath(entry[3:])) {
+		if entry != "" && (len(entry) < 4 || !ticketref.InStore(entry[3:])) {
 			return "", nil
 		}
 	}
 	head, err := gitOutput(root, nil, "rev-parse", "HEAD")
 	return strings.TrimSpace(head), err
-}
-
-func ticketPath(path string) bool {
-	return path == "docs/tasks" || strings.HasPrefix(path, "docs/tasks/") || strings.HasPrefix(path, "docs/tasks-archive/")
 }
 
 func gitOutput(root string, stdin io.Reader, args ...string) (string, error) {

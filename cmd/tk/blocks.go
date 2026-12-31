@@ -459,20 +459,6 @@ func updateTicket(path string, edit func(string) string) error {
 	return writeTask(path, next)
 }
 
-func blockPrioRank(p string) int {
-	switch normalizePrio(p) {
-	case "CRIT":
-		return 0
-	case "HIGH":
-		return 1
-	case "MED":
-		return 2
-	case "LOW":
-		return 3
-	}
-	return 4
-}
-
 func propagatePriority(start string, o options, out, errout io.Writer) int {
 	queue := []string{start}
 	seen := map[string]bool{}
@@ -552,7 +538,7 @@ func propagateLink(sourcePath string, source task, ref string, o options, out, e
 		release()
 		return "", nil
 	}
-	if blockPrioRank(neighbor.prio) <= blockPrioRank(source.prio) {
+	if taskstate.PrioRank(neighbor.prio) <= taskstate.PrioRank(source.prio) {
 		release()
 		return neighbor.path, nil
 	}
@@ -572,12 +558,12 @@ func propagateLink(sourcePath string, source task, ref string, o options, out, e
 		fmt.Fprintf(errout, "tk: warning: blocking link %s from %s: %v\n", ref, source.slug, blockedErr)
 		return newPath, blockedErr
 	}
-	fmt.Fprintf(out, "поднят %s %s → %s: блокирует %s\n", neighborRef, normalizePrio(neighbor.prio), normalizePrio(source.prio), blockedRef)
+	fmt.Fprintf(out, "поднят %s %s → %s: блокирует %s\n", neighborRef, taskstate.NormalizePrio(neighbor.prio), taskstate.NormalizePrio(source.prio), blockedRef)
 	return newPath, nil
 }
 
 func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, ref string, errout io.Writer) (string, error) {
-	name, err := retaggedName(filepath.Base(neighbor.path), options{prio: normalizePrio(source.prio)})
+	name, err := retaggedName(filepath.Base(neighbor.path), options{prio: taskstate.NormalizePrio(source.prio)})
 	if err != nil {
 		fmt.Fprintf(errout, "tk: warning: raise %s: %v\n", ref, err)
 		return "", err
@@ -589,10 +575,10 @@ func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, re
 		return "", err
 	}
 	updated := neighbor.body
-	if blockPrioRank(source.prio) <= 1 && headerValue(updated, whyPrefix) == "" {
+	if taskstate.PrioRank(source.prio) <= 1 && headerValue(updated, whyPrefix) == "" {
 		updated = setHeaderValue(updated, whyPrefix, "блокирует "+blockedRef)
 	}
-	updated = journal(updated, fmt.Sprintf("- %s note — %s: приоритет %s → %s: блокирует %s", timeStamp(), o.by, normalizePrio(neighbor.prio), normalizePrio(source.prio), blockedRef))
+	updated = journal(updated, fmt.Sprintf("- %s note — %s: приоритет %s → %s: блокирует %s", timeStamp(), o.by, taskstate.NormalizePrio(neighbor.prio), taskstate.NormalizePrio(source.prio), blockedRef))
 	if newPath != neighbor.path {
 		updated = journal(updated, renameJournal(o.by, neighbor.path, newPath))
 		if _, statErr := os.Stat(newPath); statErr == nil {
@@ -917,7 +903,7 @@ func reverseTaskRef(t task, ref string) (string, string, string, error) {
 }
 
 func notePriorityLowered(t task, o options, errout io.Writer) {
-	if o.prio == "" || blockPrioRank(o.prio) <= blockPrioRank(t.prio) {
+	if o.prio == "" || taskstate.PrioRank(o.prio) <= taskstate.PrioRank(t.prio) {
 		return
 	}
 	for _, ref := range headerLinks(t.body, blockedPrefix) {
@@ -935,7 +921,7 @@ func notePriorityLowered(t task, o options, errout io.Writer) {
 }
 
 func validatePriorityFloor(t task, o options, errout io.Writer) int {
-	if o.prio == "" || blockPrioRank(o.prio) <= blockPrioRank(t.prio) {
+	if o.prio == "" || taskstate.PrioRank(o.prio) <= taskstate.PrioRank(t.prio) {
 		return 0
 	}
 	project := taskProject(t.path)
@@ -967,8 +953,8 @@ func validatePriorityFloor(t task, o options, errout io.Writer) int {
 		if isArchivedTask(target.path) || taskstate.ClosedStatus(target.status) {
 			continue
 		}
-		if blockPrioRank(o.prio) > blockPrioRank(target.prio) {
-			recordAdvice(o, fmt.Sprintf("tk: lowered below blocking ticket %s (%s); use --unblocks %s or lower that ticket first", ref, normalizePrio(target.prio), ref))
+		if taskstate.PrioRank(o.prio) > taskstate.PrioRank(target.prio) {
+			recordAdvice(o, fmt.Sprintf("tk: lowered below blocking ticket %s (%s); use --unblocks %s or lower that ticket first", ref, taskstate.NormalizePrio(target.prio), ref))
 			return 0
 		}
 	}

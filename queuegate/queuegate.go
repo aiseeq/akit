@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/models"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 // maxAge is how long a written gate stays trusted.
@@ -185,7 +186,7 @@ func (s Scope) CritOnlyReason() string {
 // live list or not. Otherwise HIGH does too; under an untrusted gate nothing
 // else does; a project out of the live list has no bar.
 func (s Scope) Passes(prio, diff string) bool {
-	if normalizePrio(prio) == "CRIT" {
+	if taskstate.NormalizePrio(prio) == "CRIT" {
 		return true
 	}
 	if !s.Valid {
@@ -218,7 +219,7 @@ func (g Gate) Admits(project, prio, diff string) (bool, error) {
 // AdmitsTicket is Admits for a ticket known by its slug, deciding as PassesTicket
 // and so as tk next does.
 func (g Gate) AdmitsTicket(project, slug, prio, diff string) (bool, error) {
-	if normalizePrio(prio) == "CRIT" {
+	if taskstate.NormalizePrio(prio) == "CRIT" {
 		return true, nil
 	}
 	if !g.Valid {
@@ -235,15 +236,8 @@ func (g Gate) AdmitsTicket(project, slug, prio, diff string) (bool, error) {
 	return scope.PassesTicket(slug, prio, diff), nil
 }
 
-func normalizePrio(prio string) string {
-	if prio == "MEDIUM" {
-		return "MED"
-	}
-	return prio
-}
-
 func pairsAdmit(prio, diff string, open []string) bool {
-	prio = normalizePrio(prio)
+	prio = taskstate.NormalizePrio(prio)
 	if prio == "CRIT" || prio == "HIGH" {
 		return true
 	}

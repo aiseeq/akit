@@ -331,6 +331,14 @@ func TestStartRefusesStatementChangedDuringCheck(t *testing.T) {
 	w.wantCalls(2)
 }
 
+func TestTicketOnceInWorkStartsWithoutACheck(t *testing.T) {
+	w := newDraftWorld(t)
+	w.answer(fixAnswer)
+	w.put("task", "work", "- 2026-01-01 10:01 в работе — other\n- 2026-01-01 10:02 открыт — other\n")
+	w.run(0, "start", "task")
+	w.wantCalls(0)
+}
+
 func TestLockedCommandComparesTheCheckedStatement(t *testing.T) {
 	w := newDraftWorld(t)
 	w.put("task", "work", "")

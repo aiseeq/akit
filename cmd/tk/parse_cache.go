@@ -19,7 +19,7 @@ import (
 	"github.com/aiseeq/akit/v2/taskstate"
 )
 
-const parseCacheVersion = 6
+const parseCacheVersion = 7
 const parseCacheRacyWindow = 2 * time.Second
 
 // parseCacheRetention drops a cache nobody read for a week. A cache is keyed by the absolute ticket directory, so a
@@ -58,6 +58,7 @@ type cachedTask struct {
 	CreatedStamp, ChangedStamp      string
 	Facts                           taskFacts
 	StatusErr                       bool
+	Started                         bool
 }
 
 type parseCacheFile struct {
@@ -210,7 +211,7 @@ func parseTask(path, body string, tolerateUnknownStatus bool) (task, error) {
 		}
 		_, st, _ = taskstate.StatusLine(body)
 	}
-	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, statusErr: err != nil}, nil
+	return task{path: path, slug: name.slug, status: st, prio: name.prio, diff: name.diff, title: title(body), body: body, statusErr: err != nil, started: taskstate.Started(body)}, nil
 }
 
 // parseTaskFile is parseTask with the times of the ticket.
@@ -291,7 +292,7 @@ func taskFromParseCache(ticket string, current os.FileInfo, entry parseCacheEntr
 			return task{}, false
 		}
 	}
-	return task{path: ticket, slug: entry.Task.Slug, status: entry.Task.Status, prio: entry.Task.Prio, diff: entry.Task.Diff, title: entry.Task.Title, created: created, changed: changed, facts: &entry.Task.Facts, statusErr: entry.Task.StatusErr}, true
+	return task{path: ticket, slug: entry.Task.Slug, status: entry.Task.Status, prio: entry.Task.Prio, diff: entry.Task.Diff, title: entry.Task.Title, created: created, changed: changed, facts: &entry.Task.Facts, statusErr: entry.Task.StatusErr, started: entry.Task.Started}, true
 }
 
 func cacheTooFresh(info os.FileInfo, written int64) bool {
@@ -328,7 +329,7 @@ func makeParseCacheEntry(info os.FileInfo, t task) (parseCacheEntry, bool) {
 	return parseCacheEntry{
 		Size: info.Size(), ModNS: mod, CTimeNS: ctime, FileID: fileID, Written: parseCacheNow().UnixNano(),
 		Task: cachedTask{Slug: t.slug, Status: t.status, Prio: t.prio, Diff: t.diff, Title: t.title,
-			CreatedStamp: name.date + "-" + name.clock, ChangedStamp: lastChangeStamp(t.body), Facts: *factsForTask(t), StatusErr: t.statusErr},
+			CreatedStamp: name.date + "-" + name.clock, ChangedStamp: lastChangeStamp(t.body), Facts: *factsForTask(t), StatusErr: t.statusErr, Started: t.started},
 	}, true
 }
 

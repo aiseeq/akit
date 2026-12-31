@@ -69,8 +69,6 @@ var draftMarkRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — 
 // questionAnswerRE is a note that answers the questions asked before it.
 var questionAnswerRE = regexp.MustCompile(`(?i)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note — \S+: [*_ ]*ответ[*_ ]*:`)
 
-var startedRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} в работе — `)
-
 var reviewRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} на проверке — `)
 
 // questionLine and fixLine begin the lines of remarks; questions are found in the journal by the first.
@@ -1071,7 +1069,7 @@ func runWithDraftCheck(dir string, o options, errout io.Writer, run func(options
 		main = o.baseRoot
 	}
 	d := newDraft(dir, main, t.slug, t.body)
-	if normalizePrio(t.prio) == "CRIT" && o.prio == "" || o.prio == "CRIT" {
+	if taskstate.NormalizePrio(t.prio) == "CRIT" && o.prio == "" || o.prio == "CRIT" {
 		return judge.runCritical(t, d, o, errout, run)
 	}
 	code := judge.pass(t, d, o, errout)
@@ -1098,7 +1096,7 @@ func (j *draftJudge) concerns(t task, o options) bool {
 	if o.cmd == "transfer" {
 		return !taskstate.ClosedStatus(t.status)
 	}
-	return !t.created.Before(j.since) && t.status != "в работе" && !hasRecord(t.body, startedRecordRE)
+	return !t.created.Before(j.since) && t.status != "в работе" && !t.started
 }
 
 func hasRecord(body string, re *regexp.Regexp) bool {

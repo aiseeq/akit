@@ -24,6 +24,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/proc"
+	"github.com/aiseeq/akit/v2/taskstate"
 )
 
 func TestMain(m *testing.M) {
@@ -3770,8 +3771,8 @@ func TestTaskNameParserSupportsCurrentAndLegacyNames(t *testing.T) {
 			t.Errorf("parseTaskName(%q) = %#v, %v", tc.name, got, ok)
 		}
 	}
-	if got := normalizePrio("MEDIUM"); got != "MED" {
-		t.Errorf("normalizePrio(MEDIUM) = %q", got)
+	if got := taskstate.NormalizePrio("MEDIUM"); got != "MED" {
+		t.Errorf("taskstate.NormalizePrio(MEDIUM) = %q", got)
 	}
 }
 
@@ -3865,6 +3866,18 @@ func TestJournalContinuationReadersUseRecordHeaders(t *testing.T) {
 		checker, check, _ := completion(body)
 		if checker != "reviewer" || check != "verified" {
 			t.Fatalf("completion = %q %q", checker, check)
+		}
+	})
+	t.Run("a completion without a check leaves the one before it", func(t *testing.T) {
+		body := "# T\n\n## Журнал\n- 2026-01-01 10:00 готово — reviewer: verified\n- 2026-01-02 10:00 готово — by-hand\n"
+		if checker, check, _ := completion(body); checker != "reviewer" || check != "verified" {
+			t.Fatalf("completion = %q %q", checker, check)
+		}
+	})
+	t.Run("a text in place of the name is no actor", func(t *testing.T) {
+		body := "# T\n\n## Журнал\n- 2026-01-01 10:00 note — all is well: go on\n- 2026-01-01 10:01 note — tester: memo\n"
+		if actors := journalActors(body); len(actors) != 1 || actors["tester"] == "" {
+			t.Fatalf("actors = %#v", actors)
 		}
 	})
 	t.Run("opener returns the record value", func(t *testing.T) {

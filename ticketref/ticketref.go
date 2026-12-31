@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // RootNames are the names of the folders with tickets of their own that are no project.
@@ -190,4 +192,55 @@ func ArchiveDirs(project string) ([]string, error) {
 // FolderArchives lists where the archive of a folder of tickets may be: inside it and beside it.
 func FolderArchives(tasks string) []string {
 	return []string{filepath.Join(tasks, "archive"), filepath.Clean(tasks) + "-archive"}
+}
+
+// Mentions tells whether text has name, a slug or a file name of a ticket, as a whole and not as a part of a longer name:
+// fix-time is not in cache-fix-time. An empty name is nowhere.
+func Mentions(text, name string) bool {
+	if name == "" {
+		return false
+	}
+	for from := 0; ; {
+		at := strings.Index(text[from:], name)
+		if at < 0 {
+			return false
+		}
+		at += from
+		// At an end of the text there is no rune, and what is decoded there is no part of a name.
+		before, _ := utf8.DecodeLastRuneInString(text[:at])
+		after, _ := utf8.DecodeRuneInString(text[at+len(name):])
+		if !nameRune(before) && !nameRune(after) {
+			return true
+		}
+		from = at + 1
+	}
+}
+
+func nameRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_'
+}
+
+// InTasks tells whether path, absolute or from root, is a file right in the docs/tasks of root: an open ticket of that
+// project, and not one of its archive or of a project inside it.
+func InTasks(path, root string) bool {
+	if path == "" {
+		return false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	return filepath.Dir(filepath.Clean(path)) == filepath.Join(root, "docs", "tasks")
+}
+
+// StoreDirs are the folders of a repository where tk keeps its tickets, open and archived, as Git writes their paths.
+func StoreDirs() [2]string { return [2]string{"docs/tasks", "docs/tasks-archive"} }
+
+// InStore tells whether path, as Git writes it, is one of StoreDirs or in one: a change there is no change of the code.
+func InStore(path string) bool {
+	for _, dir := range StoreDirs() {
+		if path == dir || strings.HasPrefix(path, dir+"/") {
+			return true
+		}
+	}
+	return false
 }

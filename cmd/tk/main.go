@@ -92,7 +92,7 @@ Flags:
   --all          ls: include closed tickets
 
   --due          ls: show waits whose deadline passed or whose date is missing
-  --json         ls: output JSON array with can_take, actors, and next_rank; next_rank uses --by or project master; show: ticket and journal JSON; next: top ticket JSON; checks: the counts as JSON
+  --json         ls: output JSON array with started, can_take, actors, and next_rank; next_rank uses --by or project master; show: ticket and journal JSON; next: top ticket JSON; checks: the counts as JSON
   --status S     ls: show only status S
   --slug PREFIX  ls: show only slugs starting with PREFIX (case-insensitive)
   --root DIR     ls/lint/archive: scan DIR and its first-level repositories
@@ -177,10 +177,6 @@ var planUnskipRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план
 var planAddRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): добавлен (обязательный )?пункт ([a-z0-9-]+)(?:: (.+))?$`)
 var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.+)$`)
 
-// journalActorRE takes the time and the author of a journal record: the name after the first « — », ended by «: »,
-// « — » or the line end; tk done by another checker adds « (session S)», the session that wrote it.
-var journalActorRE = regexp.MustCompile(`^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) [^—]+? — (\S+?)(?: \(session (\S+)\))?(?:: | — |$)`)
-
 var executorHistoryRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (?:в работе|на проверке) — (\S+)(?:$| — )`)
 
 // requiredMentionRE — запись «обязательный» где угодно в тексте, без привязки к строке: сверка с целыми строками
@@ -225,6 +221,7 @@ func (o options) planLimit() time.Duration {
 type task struct {
 	path, slug, status, prio, diff, title, body string
 	created, changed                            time.Time
+	started                                     bool
 	facts                                       *taskFacts
 	waitIndex                                   *waitReferenceIndex
 	// statusErr: the strict status parse failed and the status was taken leniently.
@@ -948,7 +945,7 @@ func validateNew(o *options, pos []string) error {
 	if o.prio == "" {
 		o.prio = "MED"
 	}
-	o.prio = normalizePrio(o.prio)
+	o.prio = taskstate.NormalizePrio(o.prio)
 	if !validPrio(o.prio) {
 		return errors.New("--prio must be CRIT, HIGH, MED, MEDIUM, or LOW")
 	}
@@ -1033,7 +1030,7 @@ func validateActionOptions(o *options) error {
 
 func validatePriorityOptions(o *options) error {
 	if o.prio != "" {
-		o.prio = normalizePrio(o.prio)
+		o.prio = taskstate.NormalizePrio(o.prio)
 		if !validPrio(o.prio) {
 			return errors.New("--prio must be CRIT, HIGH, MED, MEDIUM, or LOW")
 		}
@@ -1046,33 +1043,14 @@ func validatePriorityOptions(o *options) error {
 	}
 	return nil
 }
-func normalizePrio(p string) string {
-	if p == "MEDIUM" {
-		return "MED"
-	}
-	return p
-}
 func validPrio(p string) bool { return p == "CRIT" || p == "HIGH" || p == "MED" || p == "LOW" }
 
 func requiresWhyForPromotion(oldPrio, newPrio string) bool {
-	newPrio = normalizePrio(newPrio)
+	newPrio = taskstate.NormalizePrio(newPrio)
 	if newPrio != "CRIT" && newPrio != "HIGH" {
 		return false
 	}
-	return prioRank(newPrio) < prioRank(oldPrio)
-}
-
-func prioRank(prio string) int {
-	switch normalizePrio(prio) {
-	case "CRIT":
-		return 0
-	case "HIGH":
-		return 1
-	case "MED":
-		return 2
-	default:
-		return 3
-	}
+	return taskstate.PrioRank(newPrio) < taskstate.PrioRank(oldPrio)
 }
 func validDiff(d string) bool { return d == "" || d == "DO" || d == "HUNT" || d == "ARCH" }
 func duration(s string) (time.Duration, error) {
@@ -4835,7 +4813,7 @@ func retaggedName(base string, o options) (string, error) {
 	if !ok {
 		return "", errors.New("cannot update an unrecognized ticket name")
 	}
-	prio := normalizePrio(parsed.prio)
+	prio := taskstate.NormalizePrio(parsed.prio)
 	if o.prio != "" {
 		prio = o.prio
 	}
@@ -5074,6 +5052,7 @@ type taskJSON struct {
 	Overdue        bool       `json:"overdue"`
 	Due            string     `json:"due,omitempty"`
 	NoCheck        bool       `json:"no_check"`
+	Started        bool       `json:"started"`
 	Check          string     `json:"check"`
 	Checker        string     `json:"checker"`
 	CheckerSession string     `json:"checker_session"`
@@ -5116,11 +5095,11 @@ func taskObject(root string, t task, repo string, details bool) taskJSON {
 			overdue = !at.After(time.Now())
 		}
 	}
-	prio := normalizePrio(t.prio)
+	prio := taskstate.NormalizePrio(t.prio)
 	journalEntry := facts.Journal
 	obj := taskJSON{Repo: repo, Slug: t.slug, Status: t.status, Prio: prio, Diff: t.diff, Back: facts.Back, Why: facts.Why, Title: t.title,
 		Created: t.created.Format(time.RFC3339), Changed: t.changed.Format(time.RFC3339),
-		Path: relative(root, t.path), Executor: facts.Executor, Waits: waits, Overdue: overdue, Due: due, NoCheck: facts.NoCheck}
+		Path: relative(root, t.path), Executor: facts.Executor, Waits: waits, Overdue: overdue, Due: due, NoCheck: facts.NoCheck, Started: t.started}
 	if details {
 		obj.Journal = journalLines(t.body)
 		if journalEntry {
@@ -5137,18 +5116,15 @@ func taskObject(root string, t task, repo string, details bool) taskJSON {
 	return obj
 }
 
-// journalActors maps each journal author to the time of their latest record; a hand-written journal may go back
-// in time, so the latest time wins, not the last line.
+// journalActors maps each single-word journal author to the time of their latest record; a hand-written journal may go
+// back in time, so the latest time wins, not the last line.
 func journalActors(body string) map[string]string {
 	actors := map[string]string{}
-	for _, record := range journalLines(body) {
-		m := journalActorRE.FindStringSubmatch(journalRecordHeader(record))
-		if m == nil {
-			continue
-		}
-		for _, who := range m[2:] {
-			if who != "" && m[1] > actors[who] {
-				actors[who] = m[1]
+	for _, record := range taskstate.JournalRecords(body) {
+		written := record.Written()
+		for _, who := range []string{written.Author, written.Session} {
+			if who != "" && !strings.ContainsAny(who, " \t") && record.Stamp > actors[who] {
+				actors[who] = record.Stamp
 			}
 		}
 	}
@@ -6207,7 +6183,7 @@ func taskBlockedBy(t task) []string {
 // nextGroup orders the queue. Work already begun under a closed pair stays in the
 // queue without pushing out CRIT and HIGH, and goes ahead of new work.
 func nextGroup(t task, actor string, gate queuegate.Scope) int {
-	prio := normalizePrio(t.prio)
+	prio := taskstate.NormalizePrio(t.prio)
 	if prio == "CRIT" {
 		return 0
 	}
@@ -6351,29 +6327,16 @@ func nextLine(choice nextChoice, errout io.Writer) string {
 
 // completion — проверяющий и проверка последней строки «готово» журнала: тикет могли открыть заново.
 func completion(s string) (checker, check, checkerSession string) {
-	for _, record := range journalLines(s) {
-		_, after, ok := strings.Cut(journalRecordHeader(record), " готово — ")
-		if !ok {
+	for _, record := range taskstate.JournalRecords(s) {
+		if record.Status != "готово" {
 			continue
 		}
-		if who, what, ok := strings.Cut(after, ": "); ok {
-			checker, check, checkerSession = completionParts(who, what)
-		} else if who, what, ok := strings.Cut(after, " — "); ok {
-			checker, check, checkerSession = completionParts(who, what)
+		written := record.Written()
+		if written.Author != "" && written.Text != "" {
+			checker, check, checkerSession = written.Author, written.Text, written.Session
 		}
 	}
 	return checker, check, checkerSession
-}
-
-func completionParts(who, check string) (string, string, string) {
-	checker := strings.TrimSpace(who)
-	const marker = " (session "
-	if i := strings.LastIndex(checker, marker); i >= 0 && strings.HasSuffix(checker, ")") {
-		session := strings.TrimSuffix(checker[i+len(marker):], ")")
-		checker = strings.TrimSpace(checker[:i])
-		return checker, strings.TrimSpace(check), session
-	}
-	return checker, strings.TrimSpace(check), ""
 }
 
 func writeListJSON(root string, ts []task, labels map[string]string, loadedByProject map[string][]task, o options, out, errout io.Writer) int {
@@ -6559,7 +6522,7 @@ func lintTicket(path, shown string) ([]string, error) {
 			continue
 		}
 		active := !taskstate.ClosedStatus(other.status)
-		if active && blockPrioRank(other.prio) > blockPrioRank(name.prio) {
+		if active && taskstate.PrioRank(other.prio) > taskstate.PrioRank(name.prio) {
 			issues = append(issues, shown+": priority below blocking ticket "+ref)
 		}
 		if !active || !subjectActive {
