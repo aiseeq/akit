@@ -16,6 +16,7 @@ import (
 )
 
 func TestStateNamesUnlistableFoldersAndRetries(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root can list a folder of mode 0300")
 	}
@@ -60,6 +61,7 @@ func TestStateNamesUnlistableFoldersAndRetries(t *testing.T) {
 }
 
 func TestPassNamesUnlistableFolders(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root can list a folder of mode 0300")
 	}
@@ -89,6 +91,7 @@ func TestPassNamesUnlistableFolders(t *testing.T) {
 }
 
 func TestFullListNamesUnlistableCodexAndBlobFolders(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root can list a folder of mode 0300")
 	}
@@ -118,6 +121,7 @@ func TestFullListNamesUnlistableCodexAndBlobFolders(t *testing.T) {
 
 // A transcript that does not read holds nothing up, so the state file names it until it reads again or is gone.
 func TestStateNamesUnreadTranscripts(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 0")
 	}
@@ -289,6 +293,7 @@ func TestStateNamesUnreadTranscripts(t *testing.T) {
 
 // The metadata of one subagent that does not read holds back that transcript only.
 func TestUnreadableSubagentMetadataHoldsBackItsTranscriptOnly(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 0")
 	}
@@ -327,6 +332,7 @@ func TestUnreadableSubagentMetadataHoldsBackItsTranscriptOnly(t *testing.T) {
 // Whatever a folder forbids, listing or entering, and wherever it is on the way to transcripts, it is named, alone and
 // not with what is below it, and all of it is found when the folder reads again.
 func TestFolderWithoutRightsIsNamedAndFoundAgain(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads any folder")
 	}
@@ -392,6 +398,7 @@ func TestFolderWithoutRightsIsNamedAndFoundAgain(t *testing.T) {
 }
 
 func TestUnreadableFolderReplacedByFileIsForgotten(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads any folder")
 	}
@@ -422,6 +429,7 @@ func TestUnreadableFolderReplacedByFileIsForgotten(t *testing.T) {
 
 // The known transcripts of a folder that was closed later do not read either: the folder stands for them.
 func TestFolderClosedLaterStandsForItsTranscripts(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads any folder")
 	}
@@ -451,6 +459,7 @@ func TestFolderClosedLaterStandsForItsTranscripts(t *testing.T) {
 }
 
 func TestOldCodexFolderIsWatchedWhenItReadsAgain(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads any folder")
 	}
@@ -485,6 +494,7 @@ func TestOldCodexFolderIsWatchedWhenItReadsAgain(t *testing.T) {
 
 // The metadata of a loaded subagent that does not read is named, also after a restart, and is taken once it reads.
 func TestLateUnreadableSubagentMetadataIsNamedAndTaken(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 0")
 	}
@@ -534,6 +544,7 @@ func TestLateUnreadableSubagentMetadataIsNamedAndTaken(t *testing.T) {
 
 // A subagent whose folder a file has replaced has no metadata to read.
 func TestUnreadableSubagentMetadataOfReplacedFolderIsForgotten(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 0")
 	}
@@ -558,6 +569,7 @@ func TestUnreadableSubagentMetadataOfReplacedFolderIsForgotten(t *testing.T) {
 
 // A loaded transcript whose folder was closed and then replaced by a file is gone, not unread.
 func TestKnownTranscriptOfFolderReplacedByFileIsForgotten(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root reads any folder")
 	}
@@ -591,6 +603,7 @@ func TestKnownTranscriptOfFolderReplacedByFileIsForgotten(t *testing.T) {
 
 // The agent of a subagent is taken as a whole whatever was known of it, and a sidecar cut short takes nothing away.
 func TestLateSubagentMetadataIsTakenWhole(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	sub := filepath.Join(h.home, ".claude", "projects", "project", "session", "subagents", "agent-a1b2c3d4e5.jsonl")
 	meta := strings.TrimSuffix(sub, ".jsonl") + ".meta.json"

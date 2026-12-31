@@ -20,6 +20,7 @@ func (*lifecycleWatcher) complete() bool              { return true }
 func (*lifecycleWatcher) close()                      {}
 
 func TestDirectoryWatchRemovedAndRecreated(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "task")
 	nested := filepath.Join(dir, "codex", "sessions")
@@ -68,6 +69,7 @@ func TestDirectoryWatchRemovedAndRecreated(t *testing.T) {
 }
 
 func TestPollMissingDirectoryForgetsTree(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "missing")
 	nested := filepath.Join(dir, "nested")
@@ -83,6 +85,7 @@ func TestPollMissingDirectoryForgetsTree(t *testing.T) {
 }
 
 func TestPollOtherStatErrorKeepsWatch(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "loop")
 	if err := os.Symlink("loop", dir); err != nil {
@@ -98,6 +101,7 @@ func TestPollOtherStatErrorKeepsWatch(t *testing.T) {
 }
 
 func TestPollWatchesRootMadeAgain(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "root")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -123,6 +127,7 @@ func TestPollWatchesRootMadeAgain(t *testing.T) {
 
 // Folders that go while they are swept leave none of the others out.
 func TestSweepPollsFoldersNextToGoneOnes(t *testing.T) {
+	t.Parallel()
 	for _, gone := range [][]int{{1}, {0, 1}, {1, 2}, {0, 3}, {4}} {
 		for _, polled := range []bool{false, true} {
 			base := t.TempDir()
@@ -176,6 +181,7 @@ func TestPollOfFoldersThatWereNeverThereIsCheap(t *testing.T) {
 // The database knows transcripts of folders gone long ago, thousands of them: they are not taken into the sweep,
 // which would drop them one at a time, and one made again is found by the poll of its parent.
 func TestFoldersGoneBeforeTheStartAreNotSwept(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	d := newDirs(home, func(s string, args ...any) { t.Errorf(s, args...) })
 	d.w = noWatch{}

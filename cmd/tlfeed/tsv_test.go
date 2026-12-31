@@ -13,6 +13,7 @@ import (
 )
 
 func TestEventRowKeepsClaudePriceFields(t *testing.T) {
+	t.Parallel()
 	restore, err := price.SetTableForTest("# checked: test\n" +
 		"claude-test-opus\tbase\t4\t5\t8\t0.20\t20\n" +
 		"claude-test-opus\tfast\t8\t10\t16\t0.40\t40\n")
@@ -59,6 +60,7 @@ func TestEventRowKeepsClaudePriceFields(t *testing.T) {
 }
 
 func TestEventRowCodexUsesFullRolloutAndSkipsMissingUsage(t *testing.T) {
+	t.Parallel()
 	var rows []string
 	for _, name := range []string{"rollout-2026-11-25T10-00-00-0199abcd-1111-7000-8000-000000000001.jsonl", "rollout-2026-11-25T10-00-00-0199abcd-2222-7000-8000-000000000002.jsonl"} {
 		var b bytes.Buffer
@@ -90,6 +92,7 @@ func TestEventRowCodexUsesFullRolloutAndSkipsMissingUsage(t *testing.T) {
 // flat_len is the length transcript.Short gives the text the row stores, the shown one: line breaks, CRLF, runs of
 // unicode spaces, images, empty and blank texts.
 func TestEventRowFlatLen(t *testing.T) {
+	t.Parallel()
 	col := evCol(t, "flat_len")
 	for _, ev := range []transcript.Event{
 		{Text: ""}, {Text: " \t\r\n 　 "}, {Text: "слово"}, {Text: "  a  b\n\nc  "}, {Text: "строка\r\nещё\r\n"},
@@ -108,6 +111,7 @@ func TestEventRowFlatLen(t *testing.T) {
 
 // A Codex report repeating the previous total is no call: the row has no usage key, and writing it does not panic.
 func TestEventRowCodexRepeatHasNoUsageKey(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	eventRow(&b, &file{kind: "codex", src: transcript.Source{ID: "0199abcd", Path: "/synthetic/rollout-x.jsonl"}}, &transcript.Event{
 		Line: 7, Tokens: &transcript.Tokens{Model: "gpt-test-model", Repeat: true, Last: &transcript.TokenUsage{Input: 10, Output: 3}},

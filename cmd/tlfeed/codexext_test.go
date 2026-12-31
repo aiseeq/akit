@@ -46,6 +46,7 @@ func writeRootsFile(t *testing.T, home string, lines ...string) {
 // synthetic copies of both trees under a scratch folder are not loaded. A run that appears after the start is found
 // by the pass, not by a new listing.
 func TestLoaderCodexExtRoots(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	writeRootsFile(t, h.home, "~/bench/runs/*/codex*-home/sessions", "~/.codex/sessions")
 	day := filepath.Join("2026", "11", "20")
@@ -126,6 +127,7 @@ func TestLoaderCodexExtRoots(t *testing.T) {
 
 // Without a roots file the loader follows ~/.codex/sessions.
 func TestLoaderCodexExtDefaultRoots(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	day := filepath.Join("2026", "11", "20")
 	cli := filepath.Join(h.home, ".codex", "sessions", day, "rollout-2026-11-20T10-00-00-a.jsonl")
@@ -142,6 +144,7 @@ func TestLoaderCodexExtDefaultRoots(t *testing.T) {
 }
 
 func TestEventRowCodexExtUsesFullRollout(t *testing.T) {
+	t.Parallel()
 	name := "rollout-2026-11-25T10-00-00-0199abcd-1111-7000-8000-000000000001"
 	var b bytes.Buffer
 	eventRow(&b, &file{kind: transcriptdb.KindCodexExt, project: "-work-repo", src: transcript.Source{ID: "0199abcd", Path: "/synthetic/.codex/sessions/" + name + ".jsonl"}}, &transcript.Event{
@@ -170,6 +173,7 @@ func (w *recWatch) add(dir string) { w.added = append(w.added, dir) }
 // A rollout under a Codex root that changed lately has its folders up to the root's base watched; an old one's are
 // left to the sweep, and the base is watched as a root.
 func TestDirsWatchRecentCodexExtFolders(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	writeRootsFile(t, home, "~/bench/runs/*/codex*-home/sessions")
 	day := filepath.Join("2026", "11", "20")

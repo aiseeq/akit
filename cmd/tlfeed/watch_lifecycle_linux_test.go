@@ -100,6 +100,7 @@ func inotifyWatchCount(t *testing.T, fd int) int {
 }
 
 func TestInotifyDirectoryRemovalEventKinds(t *testing.T) {
+	t.Parallel()
 	w := &inotify{dirs: map[int32]string{7: "/watched"}, wds: map[string]int32{}, events: map[watchEvent]bool{}}
 	for _, tc := range []struct {
 		mask uint32
@@ -121,6 +122,7 @@ func TestInotifyDirectoryRemovalEventKinds(t *testing.T) {
 
 // A folder made, removed and made again between two looks is there.
 func TestInotifyFolderMadeAgainBetweenDrains(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	w, err := newWatcher(t.Logf)
 	if err != nil {
@@ -142,6 +144,7 @@ func TestInotifyFolderMadeAgainBetweenDrains(t *testing.T) {
 
 // The kernel keeps the watch of a folder moved away, as it does that of a deleted btrfs subvolume: it must be removed.
 func TestInotifyUnwatchesFolderMovedAway(t *testing.T) {
+	t.Parallel()
 	root, away := t.TempDir(), t.TempDir()
 	dir := filepath.Join(root, "task")
 	if err := os.Mkdir(dir, 0o700); err != nil {

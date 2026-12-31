@@ -207,6 +207,7 @@ func (h *harness) same(l *loader, path string) *file {
 // A file that grows in the middle of a line: only complete lines go, the rest waits; each insert carries the
 // token file_id:first line, and the rows equal the file and transcript.Read.
 func TestGrowsMidLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -247,6 +248,7 @@ func TestGrowsMidLine(t *testing.T) {
 }
 
 func TestEventSequenceResetsForEachLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(
@@ -272,6 +274,7 @@ func eventSeqs(h *harness) []string {
 
 // seq is UInt16: the events of a line past the 65536th keep its last value rather than start again from 0.
 func TestEventSequenceStopsAtItsCeiling(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	const n = 65538
@@ -300,6 +303,7 @@ func TestEventSequenceStopsAtItsCeiling(t *testing.T) {
 // A file cut back and grown past its old size: the loaded bytes changed, so its rows are deleted and it is
 // loaded again under the same id, with tokens of the new generation; the new files row comes before the delete.
 func TestRewind(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -338,6 +342,7 @@ func TestRewind(t *testing.T) {
 
 // A file replaced by its longer copy has another inode and the loaded bytes in place: it goes on, nothing is loaded again.
 func TestAtomicReplaceKeepsTheLoadedPart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -361,6 +366,7 @@ func TestAtomicReplaceKeepsTheLoadedPart(t *testing.T) {
 
 // A renamed file that grows keeps its id: the files row gets the new path, no line is loaded twice.
 func TestRename(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -388,6 +394,7 @@ func TestRename(t *testing.T) {
 
 // A rename that changes kind rebuilds events from the transcript, including events already loaded before the rename.
 func TestRenameReloadsEventsWhenKindChanges(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "codex.jsonl")
 	oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
@@ -425,6 +432,7 @@ func TestRenameReloadsEventsWhenKindChanges(t *testing.T) {
 // A stop after the renamed files row but before truncation leaves a dirty row with the new path and kind;
 // the next loader then deletes and rebuilds the old events under the new kind.
 func TestRenameKindChangeRecoversAfterStop(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "codex.jsonl")
 	oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
@@ -544,6 +552,7 @@ func TestRenameKindChangeFlushesQueuedRowsBeforeDescribe(t *testing.T) {
 
 // Every interrupted request in a kind-change reload can be followed by a start and a clean check.
 func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*harness, *loader, *file, string, string, chan struct{}) {
 		h := newHarness(t)
 		oldPath := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
@@ -629,10 +638,8 @@ func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
 			if err != nil && err != errStopped {
 				t.Fatalf("interrupted reload: %v", err)
 			}
-			select {
-			case <-stop:
-			case <-time.After(time.Second):
-				// The last request has no following request to refuse; it completed cleanly.
+			if err == errStopped {
+				<-stop
 			}
 			finish(t, h, newPath, f.id)
 		})
@@ -642,6 +649,7 @@ func TestRenameKindChangeRecoversAfterEveryRequest(t *testing.T) {
 // The server applied an insert but its answer was lost, then it was down: the loader sends the same rows with
 // the same token until it gets an answer, and the rows are not doubled; the error is in the state meanwhile.
 func TestRetryKeepsToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "codex.jsonl")
 	path := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
@@ -668,6 +676,7 @@ func TestRetryKeepsToken(t *testing.T) {
 // After a restart the loader reads its state from the files table: only lines past it are inserted, and the
 // parser, rebuilt from the start of the file, gives the events of the new lines as transcript.Read does.
 func TestRestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -693,6 +702,7 @@ func TestRestart(t *testing.T) {
 // started again: what went past the stored lines is deleted and loaded again, nothing is lost or twice, for a file
 // seen before and for a new one, alone in its pass or with another new file.
 func TestRestartAfterStopInBatch(t *testing.T) {
+	t.Parallel()
 	for _, failing := range []string{"raw", "events", "wait_calls", "files"} {
 		for _, fresh := range []bool{false, true} {
 			for _, other := range []bool{false, true} {
@@ -770,6 +780,7 @@ func restartAfterStop(t *testing.T, failing string, fresh, other bool) {
 
 // Many files in one pass go in one insert per table; the token lists every file, and a long list is hashed.
 func TestTokenOfManyFiles(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	for i := range 40 {
@@ -787,6 +798,7 @@ func TestTokenOfManyFiles(t *testing.T) {
 
 // A subagent transcript that appears next to an active session is found by polling, without inotify.
 func TestNewSubagentFoundByPolling(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -808,6 +820,7 @@ func TestNewSubagentFoundByPolling(t *testing.T) {
 }
 
 func TestSubagentMetadataAppearsAfterTranscript(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	parent := claudePath(h.home)
@@ -854,6 +867,7 @@ func TestSubagentMetadataAppearsAfterTranscript(t *testing.T) {
 
 // A parser is released after idle and rebuilt from the file start when it grows again.
 func TestParserReleased(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -873,6 +887,7 @@ func TestParserReleased(t *testing.T) {
 // The state file: every field, rewritten atomically (no temporary file left), heartbeat moving while idle, and
 // last_row_at kept from the previous run.
 func TestStateFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.json")
 	abandoned := filepath.Join(filepath.Dir(path), ".state.json.tmp-1") // by a loader that was killed
 	write(t, abandoned, nil)
@@ -925,6 +940,7 @@ func TestStateFile(t *testing.T) {
 }
 
 func TestStateDBThroughOnlyMovesOnZeroLag(t *testing.T) {
+	t.Parallel()
 	s := newStatus("")
 	t0 := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	s.completedPass(t0, 9, nil)
@@ -942,6 +958,7 @@ func TestStateDBThroughOnlyMovesOnZeroLag(t *testing.T) {
 }
 
 func TestStateBoundaryResetsWhenHomeChanges(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.json")
 	oldHome, newHome := filepath.Join(t.TempDir(), "old"), filepath.Join(t.TempDir(), "new")
 	old := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
@@ -966,6 +983,7 @@ func TestStateBoundaryResetsWhenHomeChanges(t *testing.T) {
 }
 
 func TestFailedFullListingDoesNotAdvanceBoundaryAndRetries(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -996,6 +1014,7 @@ func TestFailedFullListingDoesNotAdvanceBoundaryAndRetries(t *testing.T) {
 }
 
 func TestCodexCWDStoredInFilesRow(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "11", "24", "rollout-test.jsonl")
 	write(t, path, []byte(`{"type":"session_meta","payload":{"id":"test","cwd":"/work/akit"}}`+"\n"))
@@ -1022,6 +1041,7 @@ func TestCodexCWDStoredInFilesRow(t *testing.T) {
 }
 
 func TestPreloadCWDUsesWorkerMetadataFallback(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "11", "24", "rollout-test.jsonl")
 	write(t, path, []byte(`{"type":"session_meta","payload":{"id":"test"}}`+"\n"))
@@ -1039,6 +1059,7 @@ func TestPreloadCWDUsesWorkerMetadataFallback(t *testing.T) {
 }
 
 func TestPreloadCWDFailureIsReadAgain(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, ".local", "state", "worker", "task", "codex", "sessions", "2026", "11", "24", "rollout-late.jsonl")
 	l := &loader{cfg: config{home: home}, files: map[string]*file{}}
@@ -1058,6 +1079,7 @@ func TestPreloadCWDFailureIsReadAgain(t *testing.T) {
 }
 
 func TestRestoreMetadataPersistsLegacyCWD(t *testing.T) {
+	t.Parallel()
 	l := &loader{}
 	f := &file{src: transcript.Source{Path: "/p/rollout.jsonl"}, cwd: "/work/akit"}
 	row := make([]string, strings.Count(fileColumns, ",")+1)
@@ -1067,6 +1089,7 @@ func TestRestoreMetadataPersistsLegacyCWD(t *testing.T) {
 }
 
 func TestParseFileRowUsesStoredCWDWithoutReadingRollout(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, ".local", "state", "codex", "sessions", "rollout-missing.jsonl")
 	row := make([]string, strings.Count(fileColumns, ",")+1)
@@ -1100,6 +1123,7 @@ func TestParseFileRowUsesStoredCWDWithoutReadingRollout(t *testing.T) {
 }
 
 func TestLoadKnownSummarizesMissingCodexRollouts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var rows [][]string
 	for i := 1; i <= 3; i++ {
@@ -1127,6 +1151,7 @@ func TestLoadKnownSummarizesMissingCodexRollouts(t *testing.T) {
 
 // What arrives while a pass works is taken by the next one, and the boundary of the pass is not later than its drain.
 func TestPassLeavesLaterEventsToTheNext(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l := h.loader(nil)
 	first, second := claudePath(h.home), filepath.Join(h.home, ".claude", "projects", testProject, "new-session.jsonl")
@@ -1162,6 +1187,7 @@ func TestPassLeavesLaterEventsToTheNext(t *testing.T) {
 
 // A file removed and made again at its path while a pass works: the next pass loads the lines of the new one.
 func TestPassTakesFileMadeAnewDuringThePass(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l := h.loader(nil)
 	path := claudePath(h.home)
@@ -1186,6 +1212,7 @@ func TestPassTakesFileMadeAnewDuringThePass(t *testing.T) {
 }
 
 func TestPassOverflowListsInTheSamePass(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l := h.loader(nil)
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
@@ -1209,6 +1236,7 @@ func TestPassOverflowListsInTheSamePass(t *testing.T) {
 }
 
 func TestInotifyDrainReadsPendingFDEventsSynchronously(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w, err := newWatcher(func(string, ...any) {})
 	if err != nil {
@@ -1273,6 +1301,7 @@ func TestStateOfLoader(t *testing.T) {
 }
 
 func TestArgs(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--db", "a-b"}, {"--beat", "2m"}, {"--once", "--check"}, {"x"}, {"--tick", "0"}, {"--url", "nohost"}} {
 		if code := run(args, io.Discard, io.Discard); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)
@@ -1285,6 +1314,7 @@ func TestArgs(t *testing.T) {
 }
 
 func TestStatements(t *testing.T) {
+	t.Parallel()
 	got := statements("tq")
 	if len(got) < 20 || !strings.HasPrefix(got[0], "CREATE DATABASE IF NOT EXISTS tq") {
 		t.Fatalf("%d statements: %q", len(got), got)
@@ -1369,6 +1399,7 @@ func statementStarting(statements []string, prefix string) string {
 }
 
 func TestEscape(t *testing.T) {
+	t.Parallel()
 	in := "a\tb\\c\nd\re\x00f\xff"
 	var b bytes.Buffer
 	escapeString(&b, in)
@@ -1389,6 +1420,7 @@ func TestEscape(t *testing.T) {
 
 // A rename without growth: the files row gets the new path, though no line is new.
 func TestRenameWithoutGrowth(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -1410,6 +1442,7 @@ func TestRenameWithoutGrowth(t *testing.T) {
 
 // Growth by an incomplete line only: the files row records the new size; no parser is built for it.
 func TestGrowthByPartialLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -1480,6 +1513,7 @@ func TestNewDayFolderInKnownTask(t *testing.T) {
 // A file that cannot be read when it is first seen is looked at again on the next pass, though its size and time
 // did not change.
 func TestUnreadableFileLookedAgain(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file without permissions")
 	}
@@ -1504,6 +1538,7 @@ func TestUnreadableFileLookedAgain(t *testing.T) {
 // A parser released after idle is built again without parsing the lines whose events are loaded: the events of
 // the new lines are the same, bad lines keep their count.
 func TestParserRebuiltSkipsLoadedLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -1522,6 +1557,7 @@ func TestParserRebuiltSkipsLoadedLines(t *testing.T) {
 
 // An empty --state keeps no state file; without --state the file is in the state folder of the home.
 func TestStateFlag(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	o, err := parse([]string{"--home", home, "--state", ""})
 	if err != nil || o.cfg.state != "" {
@@ -1588,6 +1624,7 @@ func TestLateInsertOfStoppedLoader(t *testing.T) {
 // A rollout whose first message events come while it has no parser (after a restart or an idle release): the
 // rebuilt parser sees them in the whole file, so the events of the earlier lines, made without them, are made again.
 func TestMessageEventsBeganWithoutParser(t *testing.T) {
+	t.Parallel()
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart-%t", restart), func(t *testing.T) {
 			h := newHarness(t)
@@ -1615,6 +1652,7 @@ func TestMessageEventsBeganWithoutParser(t *testing.T) {
 // A loader that starts over loaded transcripts learns of their folders before it learns of the roots. The folders above
 // a root, the home among them, hold no transcripts: they are neither listed nor polled.
 func TestFoldersAboveTheRootsAreNotKnown(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	loaded := []string{filepath.Join(h.home, ".claude", "projects", "-p", "a.jsonl"), rolloutPath(h.home)}
 	write(t, loaded[0], sample(t, "claude.jsonl"))
@@ -1649,6 +1687,7 @@ func TestFoldersAboveTheRootsAreNotKnown(t *testing.T) {
 // Only worker tasks written to lately have their session folders watched; an old task that starts a session on a
 // new day is found by the sweep of the folders not watched, and from then on its folders are watched.
 func TestOldWorkerTaskFoldersPolled(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "codex.jsonl")
 	task := func(name, day string) (string, string) {
@@ -1704,6 +1743,7 @@ func TestOldWorkerTaskFoldersPolled(t *testing.T) {
 // rollout whose message events began: its events are made again after that row): the next start finds the file
 // as large as the row says and still loads the lines past ingested.
 func TestStoppedAfterSizeStoredBeforeLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -1991,6 +2031,7 @@ func TestTouchedFilesInParts(t *testing.T) {
 // A transcript rewritten at the same size within the second of its load is read again, by a loader that goes on and by
 // one started anew; one that stayed as it was is not.
 func TestRewriteOfSameSizeWithinSecond(t *testing.T) {
+	t.Parallel()
 	at := time.Now().Truncate(time.Second).Add(-time.Minute)
 	line := func(text string) []byte {
 		return []byte(`{"type":"user","timestamp":"2026-10-31T10:00:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n")

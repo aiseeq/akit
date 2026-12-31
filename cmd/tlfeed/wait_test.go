@@ -180,6 +180,7 @@ func (h *harness) sameWaits(l *loader, path string) {
 // A file loaded whole, a line a pass, with every line in its own insert, and by a loader started anew halfway: the same
 // rows each time.
 func TestWaitRowsInPieces(t *testing.T) {
+	t.Parallel()
 	for name, data := range map[string][]byte{"rollout": waitRollout(waitBase), "claude": waitClaude(waitBase)} {
 		for _, mode := range []string{"whole", "lines", "inserts", "restart"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
@@ -220,6 +221,7 @@ func TestWaitRowsInPieces(t *testing.T) {
 
 // The fixtures hold every kind of record, so the tests that compare rows with them compare something.
 func TestWaitFixtureHasAllKinds(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	rollout, claude := filepath.Join(dir, "rollout-x.jsonl"), filepath.Join(dir, "x.jsonl")
 	write(t, rollout, waitRollout(waitBase))
@@ -237,6 +239,7 @@ func TestWaitFixtureHasAllKinds(t *testing.T) {
 
 // The results of commands are only those of rollouts, as tl takes them.
 func TestWaitDoneOnlyOfRollouts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, append(waitClaude(waitBase), waitRollout(waitBase)...))
@@ -251,6 +254,7 @@ func TestWaitDoneOnlyOfRollouts(t *testing.T) {
 // Times no server column holds: a result with such an end is kept without one, as tl takes it, one with such a start
 // not at all, and an event past the last time of DateTime64 gets that time. Each row is one the server can take.
 func TestWaitImpossibleTimes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	ms := waitBase.UnixMilli()
@@ -299,6 +303,7 @@ func TestWaitImpossibleTimes(t *testing.T) {
 // Lines past the stored ones whose wait_calls insert comes before the files row that moves ev_lines, under a dirty row,
 // also when the insert has rows of no other table.
 func TestWaitRowsBeforeEvLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -334,6 +339,7 @@ func TestWaitRowsBeforeEvLines(t *testing.T) {
 
 // A repeat of an insert whose answer was lost adds no row; a refused one is sent again.
 func TestWaitInsertRepeated(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	lines := bytes.SplitAfter(waitRollout(waitBase), []byte{'\n'})
@@ -352,6 +358,7 @@ func TestWaitInsertRepeated(t *testing.T) {
 
 // Two files in one insert: the token names both.
 func TestWaitTokenNamesEveryFile(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	a, b := rolloutPath(h.home), filepath.Join(filepath.Dir(rolloutPath(h.home)), "rollout-second.jsonl")
 	write(t, a, waitRollout(waitBase))
@@ -395,6 +402,7 @@ func TestWaitInsertOfOldGeneration(t *testing.T) {
 }
 
 func TestWaitRowsAfterRewind(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -419,6 +427,7 @@ func TestWaitRowsAfterRewind(t *testing.T) {
 
 // Times finer than a millisecond keep the rest in their own columns; verify compares it.
 func TestWaitSubMillisecond(t *testing.T) {
+	t.Parallel()
 	data := strings.Replace(string(waitClaude(waitBase)), `01.000Z"`, `01.000250Z"`, 1)
 	data = strings.Replace(data, `09.000Z"`, `09.000999999Z"`, 1)
 	for name, change := range map[string]func(r []string){"as loaded": func([]string) {}, "ts_ns": func(r []string) { r[17] = "250001" }, "started_ns": func(r []string) { r[18] = "1" }} {
@@ -457,6 +466,7 @@ func TestWaitSubMillisecond(t *testing.T) {
 
 // The events of a rollout are made again once it begins to write message events; so are its wait rows.
 func TestWaitRowsAfterMessageEventsBegan(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -472,6 +482,7 @@ func TestWaitRowsAfterMessageEventsBegan(t *testing.T) {
 
 // Rows past ev_lines go whatever the version that wrote them; those up to it and those of other files stay.
 func TestPurgeWaitRows(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -492,6 +503,7 @@ func TestPurgeWaitRows(t *testing.T) {
 
 // A purge of a loader whose file another one has taken on leaves the rows of that one.
 func TestPurgeWaitRowsOfNewerGeneration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -507,6 +519,7 @@ func TestPurgeWaitRowsOfNewerGeneration(t *testing.T) {
 
 // Files known before the table: their earlier lines get no rows, the new ones do.
 func TestWaitRowsOnlyForward(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -530,6 +543,7 @@ func TestWaitRowsOnlyForward(t *testing.T) {
 
 // wait_calls rows expire with the cmd and out rows of events, and nothing merges rows of one key.
 func TestWaitTableInSchema(t *testing.T) {
+	t.Parallel()
 	for _, role := range []transcript.Role{transcript.Cmd, transcript.Out} {
 		for _, kind := range []string{"claude", "sub", "codex", "codex-ext"} {
 			if transcript.EventKeptForever(kind, role) {
@@ -553,6 +567,7 @@ func TestWaitTableInSchema(t *testing.T) {
 }
 
 func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -589,6 +604,7 @@ func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
 
 // An insert of the coverage the server refuses for good does not hold the transcripts up, and is seen in the state.
 func TestWaitCoverageRefused(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -619,6 +635,7 @@ func TestWaitCoverageRefused(t *testing.T) {
 // verifyWaits sees what is in wait_calls but not in raw and the reverse, and takes what forward loading leaves out for
 // no problem.
 func TestVerifyWaits(t *testing.T) {
+	t.Parallel()
 	cell := func(i int, v string) func([][]string) [][]string {
 		return func(rows [][]string) [][]string {
 			rows[2][i] = v
@@ -696,6 +713,7 @@ func TestVerifyWaits(t *testing.T) {
 
 // Rows near the end of retention are no part of the comparison, whichever side still has them.
 func TestVerifyWaitsNearRetention(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, append(waitRollout(waitBase), waitRollout(waitBase.Add(-time.Hour))...))
@@ -723,6 +741,7 @@ func TestVerifyWaitsNearRetention(t *testing.T) {
 
 // The two parts of verify count their problems apart.
 func TestVerifyCounts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	a, b := rolloutPath(h.home), claudePath(h.home)
 	write(t, a, waitRollout(waitBase))
@@ -786,6 +805,7 @@ func TestRawLinesAgain(t *testing.T) {
 
 // A file that took a new generation during the look is left out; raw that cannot be read is an error.
 func TestVerifyWaitsChangedMeanwhile(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -1015,6 +1035,7 @@ func TestWaitRowsOfOtherGenerations(t *testing.T) {
 // A file whose rows cannot be compared keeps its rows of another generation for the next start, and with no file
 // compared the empty queue sends no delete.
 func TestAdoptWaitsKeepsRowsWhenRawHasInBandError(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	claude := claudePath(h.home)
 	write(t, claude, waitClaude(waitBase))
@@ -1043,6 +1064,7 @@ func TestAdoptWaitsKeepsRowsWhenRawHasInBandError(t *testing.T) {
 }
 
 func TestVerifyRawKeepsBlankAndCarriageReturnLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	data := append(waitClaude(waitBase), '\n')
@@ -1195,6 +1217,7 @@ func TestWaitAdoptGuards(t *testing.T) {
 // TestWaitAdoptManyFiles: the first start after the update compares thousands of files; the copy and the delete list
 // each of them, so they go in statements of filesBatch files that fit the server's max_query_size.
 func TestWaitAdoptManyFiles(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l, _ := h.started(nil)
 	n := 10 * filesBatch

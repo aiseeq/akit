@@ -29,6 +29,7 @@ func checkHarnessResult(t *testing.T, h *harness, slept ...func()) (bool, string
 }
 
 func TestCheckRecheckAppendCaughtUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	first := sample(t, "claude.jsonl")
@@ -56,6 +57,7 @@ func TestCheckRecheckAppendCaughtUp(t *testing.T) {
 }
 
 func TestCheckAppendNotCaughtUpKeepsOriginalProblem(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	first := sample(t, "claude.jsonl")
@@ -68,6 +70,7 @@ func TestCheckAppendNotCaughtUpKeepsOriginalProblem(t *testing.T) {
 }
 
 func TestCheckDeletedAfterSnapshotIsGone(t *testing.T) {
+	t.Parallel()
 	for _, withRow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("files-row-%t", withRow), func(t *testing.T) {
 			h := newHarness(t)
@@ -98,6 +101,7 @@ func TestCheckDeletedAfterSnapshotIsGone(t *testing.T) {
 }
 
 func TestCheckDeletedDuringRecheckIsGone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	data := sample(t, "claude.jsonl")
@@ -125,6 +129,7 @@ func TestCheckDeletedDuringRecheckIsGone(t *testing.T) {
 
 // What is wrong stays wrong however often it is looked at.
 func TestCheckKeepsProblem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, kind string }{{"raw row lost", "raw"}, {"raw row too many", "raw"}, {"raw row of another line", "raw"}, {"no raw rows", "raw"}, {"event lost", "events"},
 		{"event too many", "events"}, {"file cut", "ingested"}, {"no files row", "missing"}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,6 +183,7 @@ func TestCheckKeepsProblem(t *testing.T) {
 
 // A loader that catches up some seconds later.
 func TestCheckWaitsForLoader(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, sample(t, "claude.jsonl"))
@@ -195,6 +201,7 @@ func TestCheckWaitsForLoader(t *testing.T) {
 }
 
 func TestCheckDoesNotAcceptDirtyOrPartlyProcessedRows(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"dirty", "ev_lines"} {
 		t.Run(field, func(t *testing.T) {
 			h := newHarness(t)
@@ -224,6 +231,7 @@ func TestCheckDoesNotAcceptDirtyOrPartlyProcessedRows(t *testing.T) {
 
 // Of many wrong transcripts the first recheckFiles are looked at again, and one that goes meanwhile hides no other.
 func TestCheckRechecksFirstOfManyProblems(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Dir(claudePath(h.home))
 	path := func(i int) string { return filepath.Join(dir, fmt.Sprintf("problem-%03d.jsonl", i)) }

@@ -84,6 +84,7 @@ func pieceLoader(t *testing.T, p fakePieces) (*fakeCH, *loader, func(d time.Dura
 }
 
 func TestBuildPieces(t *testing.T) {
+	t.Parallel()
 	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221", "20261214", "20261207"}, empty: []string{"20261214"}})
 	for range 3 {
 		pass(piecePoll)
@@ -110,6 +111,7 @@ func TestBuildPieces(t *testing.T) {
 }
 
 func TestBuildPiecesStopsForDelete(t *testing.T) {
+	t.Parallel()
 	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221", "20261214"}})
 	pass(piecePoll)
 	l.stopPieces()
@@ -128,6 +130,7 @@ func TestBuildPiecesStopsForDelete(t *testing.T) {
 
 // A build that did not come to its end is asked for again: the index is not said to be built without a week.
 func TestBuildPiecesAsksAgain(t *testing.T) {
+	t.Parallel()
 	for name, end := range map[string]func(*fakeCH, *loader){
 		"the answer to KILL is lost": func(f *fakeCH, l *loader) { f.pieces.lost = true; l.stopPieces() },
 		"somebody ended it":          func(f *fakeCH, _ *loader) { f.pieces.running = "" },
@@ -148,6 +151,7 @@ func TestBuildPiecesAsksAgain(t *testing.T) {
 }
 
 func TestBuildPiecesLeavesErrors(t *testing.T) {
+	t.Parallel()
 	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221"}, broken: true})
 	pass(piecePoll)
 	f.pieces.broken = false
@@ -167,6 +171,7 @@ func TestBuildPiecesLeavesErrors(t *testing.T) {
 
 // A file rewritten while the index is built: the delete of its rows does not wait for the build.
 func TestDeletesStopPieces(t *testing.T) {
+	t.Parallel()
 	f, l, pass := pieceLoader(t, fakePieces{unbuilt: true, lacking: []string{"20261221"}})
 	for name, remove := range map[string]func(*file) error{
 		"purge":     func(x *file) error { return l.purge(x, "test", true) },

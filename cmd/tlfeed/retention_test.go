@@ -19,6 +19,7 @@ import (
 const literalEventTTL = "toDateTime(ts) + INTERVAL 90 DAY DELETE WHERE NOT (kind IN ('claude', 'sub') AND role IN ('user', 'ask'))"
 
 func TestEventTTLInSchema(t *testing.T) {
+	t.Parallel()
 	var eventsDDL string
 	for _, statement := range statements("synthetic") {
 		if strings.Contains(statement, "CREATE TABLE IF NOT EXISTS synthetic.events") {
@@ -34,6 +35,7 @@ func TestEventTTLInSchema(t *testing.T) {
 }
 
 func TestRetentionSQL(t *testing.T) {
+	t.Parallel()
 	if got, want := eventTTL(), literalEventTTL; got != want {
 		t.Fatalf("event TTL %q, want %q", got, want)
 	}
@@ -187,6 +189,7 @@ func checkHarness(t *testing.T, home, path string, data []byte, events []retenti
 }
 
 func TestRunCheckUsesFileKindAfterRename(t *testing.T) {
+	t.Parallel()
 	old := time.Now().UTC().Truncate(time.Second).Add(-91 * 24 * time.Hour)
 	data := fmt.Appendf(nil, `{"parentUuid":null,"type":"user","origin":{"kind":"human"},"timestamp":%q,"message":{"role":"user","content":"old"}}`+"\n", old.Format("2006-01-02T15:04:05.000Z"))
 	home := t.TempDir()
@@ -226,6 +229,7 @@ func TestRunCheckUsesFileKindAfterRename(t *testing.T) {
 }
 
 func TestCheckFileWithExpiredEvents(t *testing.T) {
+	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
 	old := base.Add(-91 * 24 * time.Hour)
 	fresh := base.Add(-time.Hour)
@@ -247,6 +251,7 @@ func TestCheckFileWithExpiredEvents(t *testing.T) {
 }
 
 func TestReviewCheckBoundaryRace(t *testing.T) {
+	t.Parallel()
 	cutoff := time.Now().UTC().Truncate(time.Second)
 	checkAt := cutoff.Add(-time.Hour)
 	crossing := cutoff.Add(-90*24*time.Hour - 30*time.Minute)
@@ -264,6 +269,7 @@ func TestReviewCheckBoundaryRace(t *testing.T) {
 }
 
 func TestCheckUsesTranscriptKind(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-91 * 24 * time.Hour)
 	path := t.TempDir() + "/session.jsonl"
@@ -278,6 +284,7 @@ func TestCheckUsesTranscriptKind(t *testing.T) {
 }
 
 func TestPurgePreservesExpiredUsageAndRebuildsRecentUsage(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	usageRow := func(at time.Time, reply string, out string) []string {
@@ -360,6 +367,7 @@ func TestPurgePreservesExpiredUsageAndRebuildsRecentUsage(t *testing.T) {
 }
 
 func TestPurgeClearsUsageAfterRawRewrite(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	h.fake.mu.Lock()
@@ -382,6 +390,7 @@ func TestPurgeClearsUsageAfterRawRewrite(t *testing.T) {
 }
 
 func TestLoadKnownPreservesExpiredUsageForDirtyFile(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	h.fake.mu.Lock()
@@ -404,6 +413,7 @@ func TestLoadKnownPreservesExpiredUsageForDirtyFile(t *testing.T) {
 }
 
 func TestCheckTailRewindClearsUsage(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	data := sample(t, "claude.jsonl")

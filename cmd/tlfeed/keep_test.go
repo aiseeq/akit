@@ -14,6 +14,7 @@ import (
 
 // The answer of the server is tens of megabytes; a field kept as a part of it would hold all of it.
 func TestOwnTexts(t *testing.T) {
+	t.Parallel()
 	var body bytes.Buffer
 	for _, path := range []string{"/home/u/.claude/projects/-work-repo/one.jsonl", "/home/u/.claude/projects/-work-repo/two.jsonl"} {
 		fileRow(&body, &file{id: 1, name: "a name", cwd: "/work/repo", account: "acc", src: transcript.Source{Path: path, ID: "id-" + path, ParentID: "parent",
@@ -59,6 +60,7 @@ func TestOwnTexts(t *testing.T) {
 
 // The buffer of the reads is as large as the largest piece read, and does not outlive the pass.
 func TestReadBufferEndsWithPass(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -75,6 +77,7 @@ func TestReadBufferEndsWithPass(t *testing.T) {
 
 // After a start the known files keep their own texts, equal ones once.
 func TestKnownFilesOwnTexts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	one := rolloutPath(h.home)
 	two := strings.Replace(one, ".jsonl", "2.jsonl", 1)

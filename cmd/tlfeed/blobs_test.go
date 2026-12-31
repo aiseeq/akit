@@ -92,6 +92,7 @@ func sessionDir(home string) string { return strings.TrimSuffix(claudePath(home)
 
 // Tool results and the metadata of subagents are stored byte for byte; nothing else of the session folder is.
 func TestBlobsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := sessionDir(h.home)
 	all := make([]byte, 256)
@@ -136,6 +137,7 @@ func TestBlobsStored(t *testing.T) {
 
 // A file that appears while the loader runs is stored by the next pass, and stored again when it changes.
 func TestBlobAppears(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	write(t, claudePath(h.home), sample(t, "claude.jsonl"))
 	l := h.loader(nil)
@@ -164,6 +166,7 @@ func TestBlobAppears(t *testing.T) {
 // A server that refuses the files does not hold the transcripts; the files are tried again after blobRetry, and the
 // failure shows in the state until then.
 func TestBlobFailureDoesNotHoldTranscripts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	write(t, claudePath(h.home), data[:len(data)/2])
@@ -197,6 +200,7 @@ func TestBlobFailureDoesNotHoldTranscripts(t *testing.T) {
 
 // A file too large for an insert and one that cannot be read show in the state; the others are stored.
 func TestBlobTooLarge(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Join(sessionDir(h.home), "tool-results")
 	large, small := filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt")
@@ -215,6 +219,7 @@ func TestBlobTooLarge(t *testing.T) {
 
 // One pass reads no more than its budget; the rest goes in the next ones.
 func TestBlobBudget(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for i := range 5 {
 		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), make([]byte, 100))
@@ -234,6 +239,7 @@ func TestBlobBudget(t *testing.T) {
 
 // inotify finds a tool result without a listing, in a folder made after the start and in one that was there.
 func TestBlobSeenByInotify(t *testing.T) {
+	t.Parallel()
 	for _, there := range []bool{false, true} {
 		t.Run(fmt.Sprintf("folder there %t", there), func(t *testing.T) { blobSeenByInotify(t, there) })
 	}
@@ -269,6 +275,7 @@ func blobSeenByInotify(t *testing.T, there bool) {
 
 // blobs_left is null until the files are listed and counts them from then on: a zero means all are stored.
 func TestBlobsLeftBeforeFirstPass(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	write(t, filepath.Join(sessionDir(h.home), "tool-results", "1.txt"), []byte("1"))
 	l, _ := h.started(nil)
@@ -282,6 +289,7 @@ func TestBlobsLeftBeforeFirstPass(t *testing.T) {
 
 // One file the server always refuses does not hold the others, neither in passes nor with --once.
 func TestBlobPoison(t *testing.T) {
+	t.Parallel()
 	for _, once := range []bool{false, true} {
 		h := newHarness(t)
 		dir := filepath.Join(sessionDir(h.home), "tool-results")
@@ -311,6 +319,7 @@ func TestBlobPoison(t *testing.T) {
 
 // While the server does not answer, files are not sent one by one: the whole insert waits for its time.
 func TestBlobServerAway(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for i := range 3 {
 		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), []byte("x"))
@@ -344,6 +353,7 @@ func TestBlobServerAway(t *testing.T) {
 
 // An insert holds no more than blobBatch of files.
 func TestBlobBatch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for i := range 5 {
 		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), make([]byte, blobBatch/2-1000))
@@ -357,6 +367,7 @@ func TestBlobBatch(t *testing.T) {
 
 // Content of the same length is stored again when the time of the file moved.
 func TestBlobSameLength(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
 	write(t, path, []byte("one"))
@@ -375,6 +386,7 @@ func TestBlobSameLength(t *testing.T) {
 
 // A version stored after the clock was set back and the loader restarted is the newest all the same.
 func TestBlobClockBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
 	write(t, path, []byte("first"))
@@ -389,6 +401,7 @@ func TestBlobClockBack(t *testing.T) {
 
 // What is read while the file changes is not stored; the file stays in the queue.
 func TestBlobChangesWhileRead(t *testing.T) {
+	t.Parallel()
 	path, at := filepath.Join(t.TempDir(), "f"), time.Now().Add(-time.Hour)
 	for name, change := range map[string]func() error{
 		"grown": func() error { return os.WriteFile(path, []byte("first, longer"), 0o600) },
@@ -437,6 +450,7 @@ func TestBlobChangesWhileRead(t *testing.T) {
 
 // --once stores the files too.
 func TestBlobsOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := filepath.Join(sessionDir(h.home), "tool-results", "1.txt")
 	write(t, path, []byte("once"))
@@ -450,6 +464,7 @@ func TestBlobsOnce(t *testing.T) {
 
 // A refused file goes in an insert of its own: new files on either side of it are not refused with it again.
 func TestBlobRefusedGoesAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Join(sessionDir(h.home), "tool-results")
 	bad := filepath.Join(dir, "5.txt")
@@ -505,6 +520,7 @@ func cutBlobs(t *testing.T, l *loader, now *time.Time) *atomic.Int64 {
 
 // --once ends after the first insert without an answer, however many files there are.
 func TestBlobsOnceServerAway(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for i := range 8 {
 		write(t, filepath.Join(sessionDir(h.home), "tool-results", fmt.Sprintf("%d.txt", i)), make([]byte, 9<<20))
@@ -523,6 +539,7 @@ func TestBlobsOnceServerAway(t *testing.T) {
 
 // A file the server never answers on goes alone after the first time: those beside it are stored.
 func TestBlobSilentGoesAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Join(sessionDir(h.home), "tool-results")
 	for i := range 5 {
@@ -548,6 +565,7 @@ func TestBlobSilentGoesAlone(t *testing.T) {
 
 // --once leaves a refused file to the next run, however long this one takes.
 func TestBlobsOnceRefusedOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Join(sessionDir(h.home), "tool-results")
 	for i := range 3 {
@@ -578,6 +596,7 @@ func TestBlobsOnceRefusedOnce(t *testing.T) {
 // A server that does not answer holds the transcripts for one insert in blobRetry, whatever the number of files; a
 // file it never takes does not hold the others once it answers.
 func TestBlobsHoldPassesOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	dir := filepath.Join(sessionDir(h.home), "tool-results")
 	for i := range 30 {

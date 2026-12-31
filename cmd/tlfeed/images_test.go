@@ -36,6 +36,7 @@ func picture(format string, n int) string {
 }
 
 func TestImageNotes(t *testing.T) {
+	t.Parallel()
 	for format, c := range map[string]struct{ note, re string }{"png": {notePNG, pngImage}, "jpeg": {noteJPEG, jpegImage}} {
 		data, err := base64.StdEncoding.DecodeString(c.note)
 		if err != nil {
@@ -63,6 +64,7 @@ func TestImageNotes(t *testing.T) {
 
 // Rows of raw are deleted only after a mutation that cuts images: they would wait for it.
 func TestPurgeEndsImageCut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	data := sample(t, "claude.jsonl")
@@ -141,6 +143,7 @@ func newCutter(t *testing.T) (*cutServer, *imageCutter, *strings.Builder) {
 
 // One run a night, from two to six; one that failed is tried again in an hour.
 func TestImageCutNights(t *testing.T) {
+	t.Parallel()
 	f, c, log := newCutter(t)
 	night := time.Date(2026, 12, 30, 0, 0, 0, 0, time.Local)
 	for _, step := range []struct {
@@ -178,6 +181,7 @@ func TestImageCutNights(t *testing.T) {
 // A look the server has no memory for does not keep the others, nor the cut, for another night; and a mutation it cannot
 // do is ended.
 func TestImageCutFailures(t *testing.T) {
+	t.Parallel()
 	starts := []string{"SELECT file_id, line", "INSERT INTO tq.image_cuts (", "ALTER TABLE tq.raw UPDATE", "INSERT INTO tq.image_cuts SELECT", "KILL MUTATION"}
 	for name, test := range map[string]struct {
 		fail string

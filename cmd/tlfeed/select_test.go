@@ -14,6 +14,7 @@ import (
 )
 
 func TestSelectTSVTurnsInBandExceptionIntoError(t *testing.T) {
+	t.Parallel()
 	var requestURL string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestURL = r.URL.RawQuery
@@ -44,6 +45,7 @@ func TestSelectTSVTurnsInBandExceptionIntoError(t *testing.T) {
 }
 
 func TestRetryReadAfterInBandException(t *testing.T) {
+	t.Parallel()
 	requests := 0
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -77,6 +79,7 @@ func TestRetryReadAfterInBandException(t *testing.T) {
 }
 
 func TestStartReadsServerIDBeforeCreatingDatabase(t *testing.T) {
+	t.Parallel()
 	fake, _ := newFake(t)
 	created := false
 	var firstSelectDB string
@@ -126,6 +129,7 @@ func TestStartReadsServerIDBeforeCreatingDatabase(t *testing.T) {
 }
 
 func TestRawTSVStreamKeepsEmptyAndCarriageReturnLines(t *testing.T) {
+	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "1\talpha\n2\t\n3\tlast\\r\n")
 	}))
@@ -151,6 +155,7 @@ func TestRawTSVStreamKeepsEmptyAndCarriageReturnLines(t *testing.T) {
 }
 
 func TestSelectValueRefusesAnythingButOneValue(t *testing.T) {
+	t.Parallel()
 	for answer, want := range map[string]string{"7\n": "7", "": "", "1\n2\n": "", "1\t2\n": ""} {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, answer) }))
 		srv, err := newServer(ts.URL)

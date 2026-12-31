@@ -32,6 +32,7 @@ func (h *harness) stopAt(table string, stop chan struct{}) {
 // A transcript deleted and another one made at its path are two files, after a restart too: the new content is not
 // taken for the old file rewritten, and the lines of the deleted one stay.
 func TestRemadeFileAfterRestart(t *testing.T) {
+	t.Parallel()
 	for name, times := range map[string][2]string{"old-first": {"2026-11-20T10:00:00Z", "2026-11-20T12:00:00Z"}, "new-first": {"2026-11-20T12:00:00Z", "2026-11-20T10:00:00Z"}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -68,6 +69,7 @@ func TestRemadeFileAfterRestart(t *testing.T) {
 
 // The deleted file had taken a size past its loaded lines: its row must not hold the lag up for ever.
 func TestRemadeFileHoldsNoLag(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(said("2026-11-20T10:00:00Z", "the deleted one")+`{"unfinished`))
@@ -88,6 +90,7 @@ func TestRemadeFileHoldsNoLag(t *testing.T) {
 // The answer to the row that gives a file its new generation is lost: sent again, it finds itself in the table and is
 // not taken for the row of another loader.
 func TestLostAnswerToNewGeneration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(said("2026-11-20T10:00:00Z", "one")+said("2026-11-20T10:00:01Z", "two")))
@@ -107,6 +110,7 @@ func extPath(home string) string {
 // A file renamed while its pieces are sent: what was sent is known by the bytes sent, so the file is found under its new
 // path and is not loaded a second time.
 func TestRenamedWhileSent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	var data strings.Builder
@@ -142,6 +146,7 @@ func TestRenamedWhileSent(t *testing.T) {
 // A folder that waits for its first transcript when the loader starts (a session root, a worker task whose rollout is
 // not there yet): the transcript is found by the next pass, not by the hourly listing.
 func TestFolderEmptyAtStart(t *testing.T) {
+	t.Parallel()
 	worker := filepath.Join(".local", "state", "worker")
 	for name, dir := range map[string]string{
 		"codex root":     filepath.Join(".codex", "sessions"),
@@ -173,6 +178,7 @@ func TestFolderEmptyAtStart(t *testing.T) {
 // A transcript moved over another one, or two that change places: each keeps its id, no line is in the tables twice, and
 // the lines of the one that is no more stay.
 func TestMovedOverKnownFile(t *testing.T) {
+	t.Parallel()
 	for _, swap := range []bool{false, true} {
 		t.Run("swap-"+strconv.FormatBool(swap), func(t *testing.T) {
 			h := newHarness(t)
@@ -218,6 +224,7 @@ func TestMovedOverKnownFile(t *testing.T) {
 
 // A Codex home without a session for weeks: the first one of a new day is found by the next pass, not by the sweep.
 func TestQuietCodexHomeIsWatched(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	old := extPath(h.home)
 	write(t, old, extRollout("/work/a"))
@@ -254,6 +261,7 @@ func TestQuietCodexHomeIsWatched(t *testing.T) {
 
 // A transcript moved to a path where an empty one is followed keeps its id.
 func TestMovedOverEmptyFile(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	empty := filepath.Join(filepath.Dir(path), "99999999-2222-4333-8444-555555555555.jsonl")
@@ -273,6 +281,7 @@ func TestMovedOverEmptyFile(t *testing.T) {
 
 // Two transcripts with the same start, one gone, the other moved to its path: the other keeps its id there.
 func TestCopyMovedToThePathOfTheFirst(t *testing.T) {
+	t.Parallel()
 	for _, restart := range []bool{false, true} {
 		t.Run("restart-"+strconv.FormatBool(restart), func(t *testing.T) {
 			h := newHarness(t)
@@ -307,6 +316,7 @@ func TestCopyMovedToThePathOfTheFirst(t *testing.T) {
 // A transcript moved and written anew in one pass is another file; moved back to the path of the first while the loader
 // is stopped, it stays the same one.
 func TestWrittenAnewAndMovedBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	other := filepath.Join(filepath.Dir(path), "99999999-2222-4333-8444-555555555555.jsonl")
@@ -336,6 +346,7 @@ func TestWrittenAnewAndMovedBack(t *testing.T) {
 // A transcript written anew between two pieces of one load: the lines of the old content and those of the new one do
 // not make one file.
 func TestWrittenAnewWhileRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	var was, now strings.Builder
@@ -368,6 +379,7 @@ func TestWrittenAnewWhileRead(t *testing.T) {
 
 // A loader stopped between two batches of a transcript, which has another path at the next start: the rest comes then.
 func TestMovedWithLinesNotLoaded(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(said("2026-11-20T10:00:00Z", "one")+said("2026-11-20T11:00:00Z", strings.Repeat("x", 300))))

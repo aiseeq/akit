@@ -15,6 +15,7 @@ func reviewSubPath(h *harness) string {
 }
 
 func TestReviewIDZero(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	write(t, path, []byte(`{"partial":`))
@@ -30,6 +31,7 @@ func TestReviewIDZero(t *testing.T) {
 }
 
 func TestReviewLookupRace(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	write(t, path, sample(t, "claude.jsonl"))
@@ -59,6 +61,7 @@ func TestReviewLookupRace(t *testing.T) {
 }
 
 func TestReviewRestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	write(t, path, sample(t, "claude.jsonl"))
@@ -81,6 +84,7 @@ func TestReviewRestart(t *testing.T) {
 }
 
 func TestReviewMetaChanged(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	meta := strings.TrimSuffix(path, ".jsonl") + ".meta.json"
@@ -106,6 +110,7 @@ func TestReviewMetaChanged(t *testing.T) {
 }
 
 func TestReviewNoMetadataNoRepeatedRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	write(t, path, sample(t, "claude.jsonl"))
@@ -123,6 +128,7 @@ func TestReviewNoMetadataNoRepeatedRead(t *testing.T) {
 }
 
 func TestReviewNoSubMetadataReadForOtherFiles(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l := h.loader(nil)
 	var reads int
@@ -140,6 +146,7 @@ func TestReviewNoSubMetadataReadForOtherFiles(t *testing.T) {
 }
 
 func TestReviewGoneSubagentMetadataIsSkipped(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := reviewSubPath(h)
 	write(t, path, sample(t, "claude.jsonl"))

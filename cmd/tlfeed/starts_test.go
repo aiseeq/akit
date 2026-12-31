@@ -34,6 +34,7 @@ func (h *harness) startCols(path string) (string, string) {
 // The files row has the start transcript.SelectSources reads from the first lines, as the file grows and after a
 // restart.
 func TestFilesRowStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(noStampLine))
@@ -67,6 +68,7 @@ func TestFilesRowStart(t *testing.T) {
 
 // A rewritten file is loaded again from its first line, and so is its start.
 func TestFilesRowStartAfterRewind(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(headLine+userLine+userLine))
@@ -140,6 +142,7 @@ func TestFillStarts(t *testing.T) {
 
 // Only the first lines tell the start: a timestamp past them is not one.
 func TestFilesRowStartOnlyFirstLines(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(strings.Repeat(noStampLine, transcript.SourceStartLines)+headLine))
@@ -152,6 +155,7 @@ func TestFilesRowStartOnlyFirstLines(t *testing.T) {
 // A row loaded before the start columns does not take a start from the lines that follow: its first lines are not
 // read again.
 func TestLegacyRowGrowsWithoutStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(noStampLine))

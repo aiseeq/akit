@@ -130,6 +130,7 @@ func (h *harness) wantLines(id uint64, text string, numbers ...int) {
 }
 
 func TestEventLinesHoldLinesOfEvents(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	text := says(100*24*time.Hour, "expired") + says(3*time.Hour, "one") + lineOfNoEvent + says(time.Hour, "two")
@@ -188,6 +189,7 @@ var keptLines = func() []struct{ line, want string } {
 
 // Of a line only what its fields tell to be base64 goes.
 func TestBase64Re(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(base64Re)
 	for _, test := range keptLines {
 		if got := re.ReplaceAllString(test.line, "${1}${2}\x02${3}"); got != test.want {
@@ -222,6 +224,7 @@ func (h *harness) unfilled() {
 }
 
 func TestFillEventLinesOfOldLoader(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	text := says(100*24*time.Hour, "expired") + says(3*time.Hour, "one") + lineOfNoEvent + says(time.Hour, "two")
@@ -262,6 +265,7 @@ func TestFillEventLinesOfOldLoader(t *testing.T) {
 
 // A file loaded again has all its rows from the load: there is nothing left to fill.
 func TestLoadedAgainNeedsNoFill(t *testing.T) {
+	t.Parallel()
 	one, two := says(3*time.Hour, "one"), says(time.Hour, "two")
 	for name, again := range map[string]func(l *loader, path string) error{
 		"written anew":    func(l *loader, path string) error { write(t, path, []byte(two+one)); return nil },
@@ -290,6 +294,7 @@ func TestLoadedAgainNeedsNoFill(t *testing.T) {
 
 // A file of several portions is searched in raw until the last of them.
 func TestFillOfBigFile(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	text := says(3*time.Hour, "one") + says(2*time.Hour, "two") + says(time.Hour, "three")
@@ -466,6 +471,7 @@ func TestSlowFile(t *testing.T) {
 
 // A line the server never gets past keeps no other file from being filled, and of its own file only the lines before.
 func TestBadLineFillsAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	texts := map[string]string{}
 	for i := range 9 {
@@ -523,6 +529,7 @@ func TestBadLineFillsAlone(t *testing.T) {
 
 // A bad file of several portions leaves the queue too, though a part of it was still to be taken from there.
 func TestBadBigFileFillsAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	bad := claudePath(h.home)
 	write(t, bad, []byte(says(3*time.Hour, "one")+says(time.Hour, "poison")))
@@ -550,6 +557,7 @@ func TestBadBigFileFillsAlone(t *testing.T) {
 
 // Each failure of a file on its own halves what is taken of it, down to a line.
 func TestPortionOfFailedFile(t *testing.T) {
+	t.Parallel()
 	for fails, want := range []uint32{9, 5, 3, 2, 1, 1} {
 		f := &file{id: 1, lines: 16, evLines: 16, elFrom: 16, ingested: 2*fillBytes - 16, fillFails: fails}
 		if _, from := takePortion(&[]*file{f}); f.elFrom-from[0] != want {
@@ -560,6 +568,7 @@ func TestPortionOfFailedFile(t *testing.T) {
 
 // The new lines come in while the server refuses the fill, and the fill waits before it asks again.
 func TestFillRefusedDoesNotHoldLoad(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	text := says(3*time.Hour, "one")
@@ -592,6 +601,7 @@ func TestFillRefusedDoesNotHoldLoad(t *testing.T) {
 
 // A big file is filled from its end, a portion at a time, and counts as filled after the last one.
 func TestPortions(t *testing.T) {
+	t.Parallel()
 	big := &file{id: 1, lines: 100, evLines: 100, elFrom: 90, ingested: fillBytes * 2}
 	small := &file{id: 2, lines: 10, evLines: 10, elFrom: 10, ingested: 1000}
 	anew := &file{id: 3}

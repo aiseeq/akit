@@ -10,6 +10,7 @@ import (
 
 // A loaded file that cannot be read when it grew loses its parser: the next one starts from the stored lines.
 func TestUnreadablePieceDropsParser(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file without permissions")
 	}
@@ -80,6 +81,7 @@ func TestStartLoadsGrownFilesBeforeBoundary(t *testing.T) {
 
 // Files that changed in one pass are all loaded in it, a slow large one before them or not.
 func TestChangedFilesLoadInOnePass(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	large := rolloutPath(h.home)
 	var paths []string
@@ -114,6 +116,7 @@ func TestChangedFilesLoadInOnePass(t *testing.T) {
 
 // --once loads what is new in a file whose loaded lines have no wait rows.
 func TestOnceLoadsFileKnownBeforeWaitRows(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
@@ -133,6 +136,7 @@ func TestOnceLoadsFileKnownBeforeWaitRows(t *testing.T) {
 
 // A renamed file keeps its id and its wait rows: none is lost, none comes twice.
 func TestRenamedFileKeepsWaitRows(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	old := rolloutPath(h.home)
 	write(t, old, bytes.Repeat(waitRollout(waitBase), 20))
@@ -149,6 +153,7 @@ func TestRenamedFileKeepsWaitRows(t *testing.T) {
 
 // A file cut while it could not be read is loaded again once it can be.
 func TestTruncatedWhileUnreadable(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file without permissions")
 	}

@@ -139,6 +139,7 @@ func TestFollowMergesFilesBesideLoading(t *testing.T) {
 
 // A single load does not merge: it ends when its lines are in.
 func TestOnceDoesNotMerge(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	write(t, rolloutPath(h.home), waitRollout(waitBase))
 	l := newLoader(config{home: h.home, db: "tq", once: true, batch: 32 << 20}, h.srv, make(chan struct{}), &h.log, newStatus(""))
@@ -197,6 +198,7 @@ func TestLiveFilesMerge(t *testing.T) {
 
 // The index of versions is built once, after the merge, and only when a part lacks it.
 func TestFilesIndexBuiltOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	l := h.loader(nil)
 	built := func() (n int) {

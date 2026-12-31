@@ -60,6 +60,7 @@ func lineRange(f *file, from, to int) string {
 }
 
 func TestFileKeysLineCondition(t *testing.T) {
+	t.Parallel()
 	fs := func(ranges ...[3]int) []*file {
 		out := make([]*file, 0, len(ranges))
 		for _, r := range ranges {
@@ -101,6 +102,7 @@ func TestFileKeysLineCondition(t *testing.T) {
 // The lines of a file go to usage_log once: a reconcile looks up the keys of the lines past ul_lines, its files row
 // records them, a pass with nothing new writes nothing, and the next lines go under a larger seq.
 func TestLogTakesNewLinesOnce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -144,6 +146,7 @@ func cutAtLine(data []byte, n int) int {
 // next reconcile takes every key the log has for the file together with the lines loaded again, after their events,
 // in one insert; then the row records the sweep done.
 func TestLogRewindSweeps(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -193,6 +196,7 @@ func TestLogRewindSweeps(t *testing.T) {
 // A start always stops the writes of a stopped loader, dirty files or not, before it reads the last seq; its seqs are
 // above that one even when the clock is behind it.
 func TestLogStartKillsThenRaisesSeq(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, sample(t, "claude.jsonl"))
@@ -223,6 +227,7 @@ func TestLogStartKillsThenRaisesSeq(t *testing.T) {
 
 // At most one reconcile per logEvery; a loader with nothing new still makes the one that is due.
 func TestLogEvery(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	data := sample(t, "claude.jsonl")
 	path := claudePath(h.home)
@@ -254,6 +259,7 @@ func TestLogEvery(t *testing.T) {
 
 // A reconcile takes at most logFiles files and logLines lines, a larger file alone; every file goes in some portion.
 func TestLogPortion(t *testing.T) {
+	t.Parallel()
 	var fs []*file
 	for i := range 1203 {
 		fs = append(fs, &file{id: uint64(i + 1), evLines: 10, ulLines: 4})
@@ -280,6 +286,7 @@ func TestLogPortion(t *testing.T) {
 
 // More files due than one reconcile takes: each portion has its own seq, and every file's row records its lines.
 func TestLogPortionsOfManyFiles(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	line := `{"type":"assistant","requestId":"r1","timestamp":"2026-10-25T10:00:01Z","message":{"id":"m1","model":"claude-test-opus","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n"
 	n := logFiles + 3
@@ -300,6 +307,7 @@ func TestLogPortionsOfManyFiles(t *testing.T) {
 
 // The rate limits of a Codex token count go to events as one field, a window that is not there with empty fields.
 func TestLimitsField(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := filepath.Join(h.home, ".local", "state", "worker", "job1", "codex", "sessions", "2026", "10", "25",
 		"rollout-2026-10-25T10-47-55-01a172ac-0000-7000-8000-000000000001.jsonl")
@@ -328,6 +336,7 @@ func TestLimitsField(t *testing.T) {
 // A subagent row gets its agent from the file name and its metadata file; a row loaded before the agent columns gets
 // them at the next start, though it has its description.
 func TestSubAgentColumns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	main := claudePath(h.home)
 	write(t, main, sample(t, "claude.jsonl"))
@@ -353,6 +362,7 @@ func TestSubAgentColumns(t *testing.T) {
 
 // Every reply of a Claude file carries the turn it answers in events, and so in usage.
 func TestEventsCarryTurn(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	path := claudePath(h.home)
 	write(t, path, []byte(strings.Join([]string{
