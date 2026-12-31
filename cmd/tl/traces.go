@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/internal/statedir"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/transcript"
 )
@@ -184,11 +185,7 @@ func (t *tracer) readNamed(home, projects string, ids []string) {
 	t.named = map[string][]session.NamedScratchpad{}
 	maps.Copy(t.named, named)
 
-	state := os.Getenv("XDG_STATE_HOME")
-	if state == "" {
-		state = filepath.Join(home, ".local", "state")
-	}
-	path := filepath.Join(state, "akit", "named-scratchpads.json")
+	path := filepath.Join(statedir.ForHome(home), "akit", "named-scratchpads.json")
 	t.failed(readState(path, &live))
 	registry := session.ForHome(home)
 	records, err := registry.List()

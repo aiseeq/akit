@@ -174,6 +174,7 @@ type codexParser struct {
 	firstAccount          string
 	eventUser, eventAgent bool
 	named                 bool
+	opened                bool // there was a session_meta
 	// total — total_tokens of the last token_count with info: a report that repeats it is not a new call.
 	total int64
 }
@@ -206,6 +207,7 @@ func (p *codexParser) events(rec *record) []Event {
 	}
 	switch rec.Type {
 	case "session_meta":
+		p.opened = true
 		// rollout суб-агента повторяет сразу за своим session_meta родительский: это не новая сессия. session_meta
 		// после событий — новая: копия rollout фермы (*.rollout.jsonl) начинает им срез следующей сессии, а
 		// бывает, что он идёт после первых token_count (49 из 1997 rollout за 31 день по замеру).

@@ -173,6 +173,8 @@ func SyntheticText() string {
 // Meta — что известно о файле целиком.
 type Meta struct {
 	Name string // имя сессии (agent-name у Claude Code), может быть пустым
+	// Codex — в файле есть session_meta: его писал Codex, даже если Originator пуст.
+	Codex bool
 	// Originator — кто вёл сессию codex (session_meta): codex-tui — человек в терминале, codex_exec — программа.
 	Originator string
 	// Account — учётка codex (creator_account_id первого session_meta).
@@ -397,7 +399,7 @@ func (rd *reader) lines(name string, r *bufio.Reader) (Meta, error) {
 			rd.lineNo++
 		}
 		if err != nil {
-			rd.meta.Originator, rd.meta.Account = rd.codex.originator, rd.codex.firstAccount
+			rd.meta.Codex, rd.meta.Originator, rd.meta.Account = rd.codex.opened, rd.codex.originator, rd.codex.firstAccount
 			if errors.Is(err, io.EOF) {
 				return rd.meta, nil
 			}

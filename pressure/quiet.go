@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/internal/statedir"
 )
 
 // Тихий режим — срок, до которого машина занята, что бы ни показывали замеры: человеку нужна отзывчивая
@@ -25,13 +26,9 @@ func HalfPath() (string, error) { return StatePath("half-until") }
 
 // StatePath — файл состояния режима в $XDG_STATE_HOME/akit, либо ~/.local/state/akit.
 func StatePath(name string) (string, error) {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("mode state file %s: %w", name, err)
-		}
-		dir = filepath.Join(home, ".local", "state")
+	dir, err := statedir.Default()
+	if err != nil {
+		return "", fmt.Errorf("mode state file %s: %w", name, err)
 	}
 	return filepath.Join(dir, "akit", name), nil
 }

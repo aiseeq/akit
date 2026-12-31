@@ -5,6 +5,8 @@ package main
 import (
 	"os"
 	"syscall"
+
+	"github.com/aiseeq/akit/v2/internal/sysread"
 )
 
 // pathError is the error of a raw system call on path, worded as the os package words it.
@@ -37,21 +39,9 @@ func readFileRaw(path string) ([]byte, error) {
 	if err != nil {
 		return nil, pathError("stat", path, err)
 	}
-	data := make([]byte, 0, max(stat.Size, 0)+512)
-	for {
-		if len(data) == cap(data) {
-			data = append(data, 0)[:len(data)]
-		}
-		n, err := syscall.Read(fd, data[len(data):cap(data)])
-		if err == syscall.EINTR {
-			continue
-		}
-		if err != nil {
-			return nil, pathError("read", path, err)
-		}
-		if n == 0 {
-			return data, nil
-		}
-		data = data[:len(data)+n]
+	data, err := sysread.Read(fd, int(max(stat.Size, 0)+512))
+	if err != nil {
+		return nil, pathError("read", path, err)
 	}
+	return data, nil
 }

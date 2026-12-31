@@ -314,38 +314,43 @@ func directEditCall(c shellcmd.Call) bool {
 }
 
 func interpreterReadsStdinScript(c shellcmd.Call) bool {
-	args, python, ok := interpreterStdinArgs(c)
-	return ok && stdinScriptArgs(args, python)
+	args, name, ok := interpreterStdinArgs(c)
+	if !ok {
+		return false
+	}
+	if pythonExecutable(name) {
+		source, _, _ := shellcmd.PythonProgram(args)
+		return source == shellcmd.ScriptStdin
+	}
+	return stdinScriptArgs(args)
 }
 
-func interpreterStdinArgs(c shellcmd.Call) ([]string, bool, bool) {
-	args := c.Args
+func interpreterStdinArgs(c shellcmd.Call) ([]string, string, bool) {
 	name := strings.ToLower(c.Name)
-	python := pythonExecutable(name)
 	switch name {
 	case "uv", "poetry", "pipx", "pdm":
-		if len(args) < 2 || args[0] != "run" || !pythonExecutable(args[1]) {
-			return nil, false, false
+		if len(c.Args) < 2 || c.Args[0] != "run" || !pythonExecutable(c.Args[1]) {
+			return nil, "", false
 		}
-		return args[2:], true, true
+		return c.Args[2:], c.Args[1], true
 	case "node":
-		return args, false, true
+		return c.Args, name, true
 	default:
-		return args, python, python
+		return c.Args, name, pythonExecutable(name)
 	}
 }
 
-func stdinScriptArgs(args []string, python bool) bool {
+func stdinScriptArgs(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if isInterpreterInlineScriptFlag(a) || (python && a == "-m") {
+		if isInterpreterInlineScriptFlag(a) {
 			return false
 		}
 		if a == "--" {
 			return i+1 == len(args) || args[i+1] == "-"
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
-			if interpreterFlagTakesValue(a, python) {
+			if interpreterFlagTakesValue(a) {
 				i++
 			}
 			continue
@@ -359,10 +364,7 @@ func isInterpreterInlineScriptFlag(arg string) bool {
 	return arg == "-c" || arg == "-e" || arg == "--eval" || arg == "--print"
 }
 
-func interpreterFlagTakesValue(arg string, python bool) bool {
-	if python {
-		return arg == "-W" || arg == "-X"
-	}
+func interpreterFlagTakesValue(arg string) bool {
 	return arg == "--require" || arg == "-r" || arg == "--loader" || arg == "--import"
 }
 

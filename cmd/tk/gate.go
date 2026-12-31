@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/statedir"
 	"github.com/aiseeq/akit/v2/proc"
 )
 
@@ -176,13 +177,9 @@ func gateLogPath(root, slug string) (string, error) {
 
 // stateDir is a folder of tk under $XDG_STATE_HOME (by default ~/.local/state), created when absent.
 func stateDir(name string) (string, error) {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("find the state directory: %w", err)
-		}
-		dir = filepath.Join(home, ".local", "state")
+	dir, err := statedir.Default()
+	if err != nil {
+		return "", fmt.Errorf("find the state directory: %w", err)
 	}
 	dir = filepath.Join(dir, "tk", name)
 	if err := os.MkdirAll(dir, dirMode); err != nil {

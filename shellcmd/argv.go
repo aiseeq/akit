@@ -50,6 +50,8 @@ const (
 	ScriptFile
 	// ScriptStdin: standard input.
 	ScriptStdin
+	// ScriptModule: a module run with -m.
+	ScriptModule
 )
 
 // ShellScript tells what the shell (IsShell) named without a directory runs
@@ -113,4 +115,72 @@ func GitSubcommand(args []string) int {
 		}
 	}
 	return len(args)
+}
+
+// The one-letter options of python that take no value, and those that take one: the rest of the word or the next one.
+const (
+	pythonSwitches = "bBdEiIOPqRsStuvx"
+	pythonValues   = "WX"
+)
+
+// PythonProgram tells what python runs with the arguments args, in the terms of ShellScript. For ScriptText, ScriptFile
+// and ScriptModule script is the text, the path or the name of the module, args[index] is its word (-cTEXT holds both),
+// and the words after it are the parameters. For ScriptStdin the parameters start at args[index]. NoScript: python prints
+// its help or version, or refuses an option.
+func PythonProgram(args []string) (source ScriptSource, index int, script string) {
+	for i := 0; i < len(args); i++ {
+		arg, file := args[i], false
+		if arg == "--" {
+			if i++; i == len(args) {
+				break
+			}
+			arg, file = args[i], true
+		}
+		if arg == "-" {
+			return ScriptStdin, i + 1, ""
+		}
+		if file || !strings.HasPrefix(arg, "-") {
+			return ScriptFile, i, arg
+		}
+		option, value := pythonOption(arg)
+		if option == pythonStops {
+			return NoScript, len(args), ""
+		}
+		if option == 0 {
+			continue
+		}
+		if value == "" {
+			if i++; i == len(args) {
+				return NoScript, len(args), ""
+			}
+			value = args[i]
+		}
+		switch option {
+		case 'c':
+			return ScriptText, i, value
+		case 'm':
+			return ScriptModule, i, value
+		}
+	}
+	return ScriptStdin, len(args), ""
+}
+
+// pythonStops is the answer of pythonOption for a word with which python runs nothing.
+const pythonStops = '?'
+
+// pythonOption reads a word of options of python: the letter of the one in it that takes a value, with the rest of the
+// word as the value, or 0 when none does. The long option with a value is told as X, which says as little of the program.
+func pythonOption(word string) (option rune, value string) {
+	if word == "--check-hash-based-pycs" {
+		return 'X', ""
+	}
+	for i, letter := range word[1:] {
+		switch {
+		case letter == 'c' || letter == 'm' || strings.ContainsRune(pythonValues, letter):
+			return letter, word[i+2:]
+		case !strings.ContainsRune(pythonSwitches, letter):
+			return pythonStops, ""
+		}
+	}
+	return 0, ""
 }

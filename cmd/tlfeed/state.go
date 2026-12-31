@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/internal/statedir"
 	"github.com/aiseeq/akit/v2/transcriptdb"
 )
 
@@ -182,9 +183,5 @@ func (s *status) beat(period time.Duration, stop <-chan struct{}, done chan<- st
 
 // defaultStatePath — $XDG_STATE_HOME/akit/tlfeed/state.json, the state folder defaulting to ~/.local/state.
 func defaultStatePath(home string) string {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		base = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(base, "akit", "tlfeed", "state.json")
+	return filepath.Join(statedir.ForHome(home), "akit", "tlfeed", "state.json")
 }

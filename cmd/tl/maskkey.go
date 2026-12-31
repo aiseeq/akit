@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/internal/statedir"
 	"github.com/aiseeq/akit/v2/secretmask"
 )
 
@@ -358,11 +359,7 @@ func (p *jsonScalarParser) array(keyStart, keyEnd int) error {
 // maskKeyPath — $XDG_STATE_HOME/akit/mask-key, без XDG_STATE_HOME — ~/.local/state/akit/mask-key.
 // Ключ постоянный: метки одного значения совпадают между вызовами tl.
 func maskKeyPath(home string) string {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		dir = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(dir, "akit", "mask-key")
+	return filepath.Join(statedir.ForHome(home), "akit", "mask-key")
 }
 
 // loadMaskKey читает ключ из path, а нет файла — создаёт его (0600) из crypto/rand. Короткий ключ

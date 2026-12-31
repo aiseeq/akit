@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/akit/v2/internal/statedir"
 )
 
 // State is the loader heartbeat and the latest committed event boundary.
@@ -29,12 +31,8 @@ type UnreadFile struct {
 
 // CheckHealth validates the same tlfeed state file used by every transcript database client.
 func CheckHealth(home string) (State, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		base = filepath.Join(home, ".local", "state")
-	}
 	var st State
-	if err := readState(filepath.Join(base, "akit", "tlfeed", "state.json"), &st); err != nil {
+	if err := readState(filepath.Join(statedir.ForHome(home), "akit", "tlfeed", "state.json"), &st); err != nil {
 		return State{}, err
 	}
 	if err := checkRunning(st.Heartbeat, st.Error, time.Now()); err != nil {

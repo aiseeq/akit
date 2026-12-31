@@ -82,6 +82,14 @@ func FindProject(name string) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("resolve project %s: %w", name, err)
 	}
+	return FindProjectIn(home, name)
+}
+
+// FindProjectIn gives the folder NAME of home/git or home/work.
+func FindProjectIn(home, name string) (string, bool, error) {
+	if !ValidProjectName(name) {
+		return "", false, nil
+	}
 	gitPath, workPath := filepath.Join(home, "git", name), filepath.Join(home, "work", name)
 	gitInfo, gitErr := os.Stat(gitPath)
 	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {

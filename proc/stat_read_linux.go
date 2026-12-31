@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io/fs"
 	"syscall"
+
+	"github.com/aiseeq/akit/v2/internal/sysread"
 )
 
 // readStatFile is os.ReadFile by plain system calls. A wait for a process reads its stat many thousand times, and each
@@ -14,20 +16,11 @@ func readStatFile(path string) ([]byte, error) {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
 	defer func() { _ = syscall.Close(fd) }() // nothing was written
-	data := make([]byte, 0, 1024)            // a line of stat is shorter
-	for {
-		n, err := retryInterrupted(func() (int, error) { return syscall.Read(fd, data[len(data):cap(data)]) })
-		if err != nil {
-			return nil, &fs.PathError{Op: "read", Path: path, Err: err}
-		}
-		if n == 0 {
-			return data, nil
-		}
-		data = data[:len(data)+n]
-		if len(data) == cap(data) {
-			data = append(data, 0)[:len(data)]
-		}
+	data, err := sysread.Read(fd, 1024)      // a line of stat is shorter
+	if err != nil {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: err}
 	}
+	return data, nil
 }
 
 func retryInterrupted(call func() (int, error)) (int, error) {

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // scanRecords — сколько первых записей транскрипта смотреть в поисках cwd: первые
@@ -40,28 +42,71 @@ func Describe(projects, id string) (Transcript, error) {
 
 // TranscriptPath finds the most recently modified transcript for id without opening it.
 func TranscriptPath(projects, id string) (string, error) {
-	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
-		return "", fmt.Errorf("id сессии %q: ожидается имя файла без папок", id)
-	}
-	paths, err := filepath.Glob(filepath.Join(projects, "*", id+".jsonl"))
+	files, err := transcripts(projects, id)
 	if err != nil {
-		return "", fmt.Errorf("транскрипт %s: %w", id, err)
+		return "", err
 	}
 	var path string
 	var newest int64
-	for _, p := range paths {
-		fi, err := os.Stat(p)
-		if err != nil {
-			return "", fmt.Errorf("транскрипт %s: %w", id, err)
-		}
-		if mt := fi.ModTime().UnixNano(); path == "" || mt > newest {
-			path, newest = p, mt
+	for _, file := range files {
+		if mt := file.info.ModTime().UnixNano(); path == "" || mt > newest {
+			path, newest = file.path, mt
 		}
 	}
 	if path == "" {
-		return "", fmt.Errorf("транскрипт %s в %s: %w", id, projects, os.ErrNotExist)
+		return "", fmt.Errorf("транскрипт %s в %s: %w", id, projects, fs.ErrNotExist)
 	}
 	return path, nil
+}
+
+// ErrSeveralTranscripts means more than one transcript has the requested ID.
+var ErrSeveralTranscripts = errors.New("several transcripts")
+
+// OnlyTranscript returns the sole transcript with id and its file information.
+func OnlyTranscript(projects, id string) (string, fs.FileInfo, error) {
+	files, err := transcripts(projects, id)
+	if err != nil {
+		return "", nil, err
+	}
+	switch len(files) {
+	case 0:
+		return "", nil, fmt.Errorf("транскрипт %s в %s: %w", id, projects, fs.ErrNotExist)
+	case 1:
+		return files[0].path, files[0].info, nil
+	default:
+		return "", nil, fmt.Errorf("транскрипт %s: %w", id, ErrSeveralTranscripts)
+	}
+}
+
+type transcriptFile struct {
+	path string
+	info fs.FileInfo
+}
+
+func transcripts(projects, id string) ([]transcriptFile, error) {
+	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
+		return nil, fmt.Errorf("id сессии %q: ожидается имя файла без папок", id)
+	}
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("транскрипт %s: %w", id, err)
+	}
+	var files []transcriptFile
+	for _, entry := range entries {
+		p := filepath.Join(projects, entry.Name(), id+".jsonl")
+		fi, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			return nil, fmt.Errorf("транскрипт %s: %w", id, err)
+		}
+		files = append(files, transcriptFile{p, fi})
+	}
+	return files, nil
 }
 
 // transcriptCwd — cwd первой записи транскрипта, где он есть. Записи бывают
