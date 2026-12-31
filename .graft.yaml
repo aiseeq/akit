@@ -1,6 +1,6 @@
 # Коммит akit — graft: graft commit -m "…" — гейт, git add -A, проверки, коммит, push.
 schema: 1
-graft: '>=2.178.0'
+graft: '>=2.191.0'
 # go fix -diff ./... идёт после go vet с его окружением: модернизаторы тулчейна не оставляют правок.
 go_fix:
   enabled: true
@@ -64,7 +64,8 @@ tasks:
 gate:
   - task: test
   # glint падает кодом выхода на находке high и выше (умолчание fail_on); остальные проверяет tk done.
-  - task: glint
+  # Одновременно с тестами: друг у друга они ничего не читают; на PC это снимает с гейта около 10 с.
+  - {task: glint, alongside: true}
 
 verify:
   full: [test-heavy, test-live]
