@@ -13,17 +13,14 @@ import (
 // A ticket that loses a blocker gets a record of a kind no note has: the link itself
 // is gone by then, and a wait on it alone has nothing else to end it.
 func closedBlockerRecord(by, ref string) string {
-	return fmt.Sprintf("- %s разблокирован — %s — %s: закрыт", timeStamp(), by, ref)
+	return taskstate.TKBlockerClosed.Record(timeStamp(), by, ref)
 }
 
 func unlinkedRecord(by, ref string) string {
-	return fmt.Sprintf("- %s разблокирован — %s — %s: связь снята", timeStamp(), by, ref)
+	return taskstate.TKBlockerUnlinked.Record(timeStamp(), by, ref)
 }
 
-var (
-	unblockedRecordRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} разблокирован — \S+ — (\S+): (закрыт|связь снята)$`)
-	waitRecordRE      = regexp.MustCompile(`^- \S+ \S+ ждёт(?: |$)`)
-)
+var waitRecordRE = regexp.MustCompile(`^- \S+ \S+ ждёт(?: |$)`)
 
 // blockersGoneSinceWait goes by the order of the records: their minutes do not
 // tell a wait from a close in the same minute.
@@ -35,13 +32,11 @@ func blockersGoneSinceWait(body string) (closed, unlinked []string) {
 		header := journalRecordHeader(record)
 		if waitRecordRE.MatchString(header) {
 			closed, unlinked = nil, nil
-		} else if match := unblockedRecordRE.FindStringSubmatch(header); match == nil {
-			continue
-		} else if match[2] == "закрыт" {
-			closed = append(closed, match[1])
-		} else {
-			closed = slices.DeleteFunc(closed, func(ref string) bool { return ref == match[1] })
-			unlinked = append(unlinked, match[1])
+		} else if gone, ok := taskstate.TKBlockerClosed.Values(header); ok {
+			closed = append(closed, gone[0])
+		} else if gone, ok := taskstate.TKBlockerUnlinked.Values(header); ok {
+			closed = slices.DeleteFunc(closed, func(ref string) bool { return ref == gone[0] })
+			unlinked = append(unlinked, gone[0])
 		}
 	}
 	return closed, unlinked

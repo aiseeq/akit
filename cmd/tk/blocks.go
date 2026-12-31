@@ -300,7 +300,7 @@ func attachBlocks(t task, o options, out, errout io.Writer, targets []string) in
 			body := current.body
 			if !slices.Contains(headerLinks(body, blockedPrefix), target.back) {
 				body = addHeaderLink(body, blockedPrefix, target.back)
-				body = journal(body, fmt.Sprintf("- %s note — %s: блокирует %s", timeStamp(), o.by, target.back))
+				body = journal(body, taskstate.TKBlocks.Record(timeStamp(), o.by, target.back))
 			}
 			return body, nil
 		})
@@ -311,7 +311,7 @@ func attachBlocks(t task, o options, out, errout io.Writer, targets []string) in
 			body := current.body
 			if !slices.Contains(headerLinks(body, blocksPrefix), target.ref) {
 				body = addHeaderLink(body, blocksPrefix, target.ref)
-				body = journal(body, fmt.Sprintf("- %s note — %s: заблокирован %s", timeStamp(), o.by, target.ref))
+				body = journal(body, taskstate.TKBlockedBy.Record(timeStamp(), o.by, target.ref))
 			}
 			return body, nil
 		})
@@ -523,12 +523,12 @@ func propagateLink(sourcePath string, source task, ref string, o options, out, e
 			return "", ledgerErr
 		}
 		if row, ok := transferredRecord(rows, id); ok {
-			note := fmt.Sprintf("блокирующий %s вне tk: подними в трекере", row.Key)
-			if e := appendTaskNote(sourcePath, o, note); e != nil {
+			record := taskstate.TKBlockerElsewhere.Record(timeStamp(), o.by, row.Key)
+			if e := appendTaskRecord(sourcePath, record); e != nil {
 				fmt.Fprintf(errout, "tk: warning: blocking link %s from %s: %v\n", ref, source.slug, e)
 				return "", e
 			}
-			fmt.Fprintln(out, note)
+			fmt.Fprintln(out, taskstate.TKBlockerElsewhere.Text(row.Key))
 			return "", nil
 		}
 		fmt.Fprintf(errout, "tk: warning: missing blocking link %s from %s\n", ref, source.slug)
@@ -578,7 +578,8 @@ func raiseNeighborLocked(neighbor, source task, sourcePath string, o options, re
 	if taskstate.PrioRank(source.prio) <= 1 && headerValue(updated, whyPrefix) == "" {
 		updated = setHeaderValue(updated, whyPrefix, "блокирует "+blockedRef)
 	}
-	updated = journal(updated, fmt.Sprintf("- %s note — %s: приоритет %s → %s: блокирует %s", timeStamp(), o.by, taskstate.NormalizePrio(neighbor.prio), taskstate.NormalizePrio(source.prio), blockedRef))
+	updated = journal(updated, taskstate.TKPrioRaised.Record(timeStamp(), o.by,
+		taskstate.NormalizePrio(neighbor.prio), taskstate.NormalizePrio(source.prio), blockedRef))
 	if newPath != neighbor.path {
 		updated = journal(updated, renameJournal(o.by, neighbor.path, newPath))
 		if _, statErr := os.Stat(newPath); statErr == nil {
@@ -612,8 +613,8 @@ func transferredRecord(rows []transferRecord, id string) (transferRecord, bool) 
 	return transferRecord{}, false
 }
 
-func appendTaskNote(path string, o options, note string) error {
-	return updateTicket(path, func(s string) string { return journal(s, journalNoteLine(timeStamp(), o.by, note)) })
+func appendTaskRecord(path, record string) error {
+	return updateTicket(path, func(s string) string { return journal(s, record) })
 }
 
 func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
@@ -653,7 +654,7 @@ func removeBlocks(t task, o options, errout io.Writer, refs []string) int {
 				return current.body, nil
 			}
 			body := removeHeaderLink(current.body, blocksPrefix, canonical)
-			return journal(body, fmt.Sprintf("- %s note — %s: связь с %s снята", timeStamp(), o.by, canonical)), nil
+			return journal(body, taskstate.TKUnlinked.Record(timeStamp(), o.by, canonical)), nil
 		})
 		if err != nil {
 			return fail(errout, err)
@@ -862,7 +863,7 @@ func closeBlockRelations(t task, o options, out, errout io.Writer, code int) int
 			if !slices.Contains(headerLinks(current.body, blocksPrefix), back) {
 				return current.body, nil
 			}
-			return journal(removeHeaderLink(current.body, blocksPrefix, back), "- "+timeStamp()+" note — "+o.by+": заблокированный "+back+" закрыт, приоритет не менялся: понизь, если не нужен"), nil
+			return journal(removeHeaderLink(current.body, blocksPrefix, back), taskstate.TKBlockedClosed.Record(timeStamp(), o.by, back)), nil
 		}); err != nil {
 			fmt.Fprintf(errout, "tk: warning: cannot update %s: %v\n", ref, err)
 		}
@@ -913,7 +914,7 @@ func notePriorityLowered(t task, o options, errout io.Writer) {
 			continue
 		}
 		if _, err = mutateTask(dir, id, func(current task) (string, error) {
-			return journal(current.body, "- "+timeStamp()+" note — "+o.by+": заблокированный "+back+" понижен, приоритет не менялся: понизь, если не нужен"), nil
+			return journal(current.body, taskstate.TKBlockedLowered.Record(timeStamp(), o.by, back)), nil
 		}); err != nil {
 			fmt.Fprintf(errout, "tk: warning: cannot notify %s: %v\n", ref, err)
 		}

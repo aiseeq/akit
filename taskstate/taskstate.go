@@ -14,7 +14,6 @@ import (
 )
 
 var taskFileRE = newLazyRegexp(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
-var renamedRE = newLazyRegexp(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} переименован — \S+: (\S+) → (\S+)$`)
 
 // ErrInvalidFilename reports that a name does not follow tk's task filename format.
 var ErrInvalidFilename = errors.New("invalid task filename")
@@ -325,11 +324,11 @@ func HistoryHasSlug(body, slug string) bool {
 
 // RenamedFrom returns the former filename of a task from a journal line that records a rename.
 func RenamedFrom(line string) (string, bool) {
-	m := renamedRE.FindStringSubmatch(line)
-	if m == nil {
+	names, ok := TKRenamed.Values(line)
+	if !ok {
 		return "", false
 	}
-	return m[1], true
+	return names[0], true
 }
 
 func historyFilenames(body string) []string {

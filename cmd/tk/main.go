@@ -2274,7 +2274,7 @@ func newTicketBody(o options, now time.Time) (body string, missingWhy bool, err 
 		title, meta, now.Format("2006-01-02 15:04"), o.by)
 	missingWhy = requiresWhyForPromotion("LOW", o.prio) && strings.TrimSpace(o.why) == ""
 	if missingWhy {
-		body = journal(body, "- "+now.Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
+		body = journal(body, taskstate.TKNoReason.Record(now.Format("2006-01-02 15:04"), o.by))
 	}
 	if o.text != "" {
 		sections, _ := parseTicketSections(o.text, body)
@@ -4873,7 +4873,7 @@ func setTask(t task, o options, out, errout io.Writer) int {
 		return fail(errout, err)
 	}
 	if missingWhy {
-		body = journal(body, "- "+time.Now().Format("2006-01-02 15:04")+" note — "+o.by+": без причины")
+		body = journal(body, taskstate.TKNoReason.Record(timeStamp(), o.by))
 	}
 	if o.text != "" {
 		sections, _ := parseTicketSections(o.text, body)
@@ -4995,7 +4995,7 @@ func ensureRenameableTicket(path string) error {
 }
 
 func renameJournal(actor, oldPath, newPath string) string {
-	return fmt.Sprintf("- %s переименован — %s: %s → %s", time.Now().Format("2006-01-02 15:04"), actor, filepath.Base(oldPath), filepath.Base(newPath))
+	return taskstate.TKRenamed.Record(timeStamp(), actor, filepath.Base(oldPath), filepath.Base(newPath))
 }
 
 var renameTaskFile = os.Rename

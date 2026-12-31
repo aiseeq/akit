@@ -8,12 +8,13 @@ import (
 // JournalRecord is a dated record of a ticket journal. Stamp is its time in the layout "2006-01-02 15:04", also for an
 // hour written with one digit, so stamps compare as text. Status is the status of tk that the record sets, whole ("в
 // работе"); a record that sets none has its first word there, like "note", or nothing. Line is the first line of the
-// record, and Offset is where it begins in the ticket.
+// record, Offset is where it begins in the ticket, and Continued says that the record has more text below.
 type JournalRecord struct {
-	Stamp  string
-	Status string
-	Line   string
-	Offset int
+	Stamp     string
+	Status    string
+	Line      string
+	Offset    int
+	Continued bool
 }
 
 const (
@@ -27,14 +28,18 @@ func JournalRecords(body string) []JournalRecord {
 	var records []JournalRecord
 	active := false
 	offset := 0
+	head := 0 // the records of the journals above, of which this one continues none
 	for line, code := range Lines(body) {
 		if !code && IsHeading(line) {
 			active = isJournalHeading(line)
-		} else if active && !code {
-			if stamp, status, ok := recordHead(line); ok {
+			head = len(records)
+		} else if active {
+			if stamp, status, ok := recordHead(line); ok && !code {
 				records = append(records, JournalRecord{
 					Stamp: stamp, Status: status, Line: strings.TrimSuffix(line, "\r"), Offset: offset,
 				})
+			} else if len(records) > head && strings.TrimSpace(line) != "" {
+				records[len(records)-1].Continued = true
 			}
 		}
 		offset += len(line) + 1

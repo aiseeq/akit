@@ -142,12 +142,12 @@ func transferBlockRelations(t task, o options, key string, errout io.Writer) {
 			fmt.Fprintf(errout, "tk: warning: cannot update blocker %s after transfer: %v\n", ref, err)
 			continue
 		}
-		msg := "заблокированный " + back + " перенесён в " + key
+		record := taskstate.TKBlockedMoved.Record(timeStamp(), o.by, back, key)
 		if _, err = mutateTask(dir, id, func(current task) (string, error) {
 			if !slices.Contains(headerLinks(current.body, blocksPrefix), back) {
 				return current.body, nil
 			}
-			return journal(removeHeaderLink(current.body, blocksPrefix, back), "- "+timeStamp()+" note — "+o.by+": "+msg), nil
+			return journal(removeHeaderLink(current.body, blocksPrefix, back), record), nil
 		}); err != nil {
 			fmt.Fprintf(errout, "tk: warning: cannot update %s after transfer: %v\n", ref, err)
 		}
