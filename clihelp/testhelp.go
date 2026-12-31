@@ -21,7 +21,11 @@ func CheckHelpJSON(t TestReporter, tool string, runMain func()) {
 		t.Fatalf("--help-json: %v", err)
 		return
 	}
-	defer func() { _ = os.RemoveAll(temp) }() // what the test made in the child, which exits without cleanup
+	defer func() { // what the test made in the child, which exits without cleanup
+		if err := os.RemoveAll(temp); err != nil {
+			t.Errorf("--help-json: %v", err)
+		}
+	}()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMachineHelp$")
 	cmd.Env = append(os.Environ(), "AKIT_HELP_JSON_CHILD="+tool, "TMPDIR="+temp)
 	raw, err := cmd.Output()
