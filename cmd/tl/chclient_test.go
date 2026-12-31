@@ -10,6 +10,7 @@ import (
 
 // Rows come unescaped; an error the server writes after the first rows is an error, not rows.
 func TestCHClientAnswer(t *testing.T) {
+	t.Parallel()
 	const tag = "abcdefghijklmnop"
 	body := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

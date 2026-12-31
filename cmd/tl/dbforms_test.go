@@ -38,6 +38,7 @@ func TestDBWorktimeLiteralPrefilterAndEpoch(t *testing.T) {
 }
 
 func TestDBWorktimeActivityQueryProjectsOnlyNeededColumns(t *testing.T) {
+	t.Parallel()
 	d := &dbPath{opts: options{grep: "KEY"}}
 	query, err := d.worktimeQuery([]uint64{1}, false)
 	if err != nil {
@@ -68,6 +69,7 @@ func TestDBWorktimeActivityQueryProjectsOnlyNeededColumns(t *testing.T) {
 }
 
 func TestDBWorktimeKeyIsMatchedAsGrep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		key      string
 		trigrams []string // of the one literal the index answers
@@ -116,6 +118,7 @@ func TestDBWorktimeDropsOnlyEpochKey(t *testing.T) {
 }
 
 func TestDBWorktimeRestoresStoredImageMarkersOnce(t *testing.T) {
+	t.Parallel()
 	stored := (transcript.Event{Text: "KEY", Images: 2}).Shown()
 	text := transcript.WithoutImages(stored, 2)
 	shown := (transcript.Event{Text: text, Images: 2}).Shown()
@@ -125,6 +128,7 @@ func TestDBWorktimeRestoresStoredImageMarkersOnce(t *testing.T) {
 }
 
 func TestDBWorktimeRowDiscardsEpochTimestamp(t *testing.T) {
+	t.Parallel()
 	result := map[string][]time.Time{}
 	byID := map[uint64]source{1: {Path: "session.jsonl"}}
 	if err := appendWorktimeRow(result, byID, []string{"1", "0"}); err != nil {
@@ -136,6 +140,7 @@ func TestDBWorktimeRowDiscardsEpochTimestamp(t *testing.T) {
 }
 
 func TestDBFormsUseExplicitRetentionRoles(t *testing.T) {
+	t.Parallel()
 	worktime := dbFormRetentionOptions(options{worktime: true}).roles
 	wantWorktime := roleSet(transcript.User, transcript.Ask, transcript.Peer, transcript.Agent, transcript.Cmd, transcript.Out, transcript.Note)
 	if !maps.Equal(worktime, wantWorktime) {
@@ -185,6 +190,7 @@ func TestDBOpenQuestionsReadsRawCandidatesAndAgentText(t *testing.T) {
 }
 
 func TestDBOpenQuestionsCollectsAgentTextWithoutImageMarker(t *testing.T) {
+	t.Parallel()
 	const id = uint64(17)
 	const path = "/synthetic/session.jsonl"
 	raw := []byte(`{"type":"assistant","timestamp":"2026-10-25T10:00:00Z","message":{"content":[{"type":"text","text":"Ship this?\n"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}`)

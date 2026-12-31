@@ -163,6 +163,7 @@ func TestLinkBesideMissingParent(t *testing.T) {
 
 // Links made from the names link_names gives are the links made from all names.
 func TestLinkNamesGiveLinksOfAllNames(t *testing.T) {
+	t.Parallel()
 	rnd := rand.New(rand.NewPCG(1, 2))
 	digits := func(n int, set string) string {
 		b := make([]byte, n)

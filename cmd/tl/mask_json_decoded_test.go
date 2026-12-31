@@ -128,6 +128,7 @@ func TestMaskJSONDoesNotTreatNestedNameAsFieldContext(t *testing.T) {
 
 // A quote inside a value under a secret key must not end the masked span early.
 func TestMaskJSONQuoteInsideKeyedSecret(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{
 		`{"type":"attachment","password":"prefix\u0022hunter2pass"}`,
 		`{"type":"attachment","password":"prefix\"hunter2pass"}`,

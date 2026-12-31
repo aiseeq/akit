@@ -7,6 +7,7 @@ import (
 )
 
 func TestWaitAllProgramTotalRow(t *testing.T) {
+	t.Parallel()
 	day := time.Date(2026, 10, 25, 12, 0, 0, 0, time.Local)
 	var rows []waitSample
 	// 19 short calls without a subcommand and one long call with a positional argument:

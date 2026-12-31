@@ -90,6 +90,7 @@ func TestDistinctClaudeIDsKeepEightCharacterLinks(t *testing.T) {
 }
 
 func TestHelpExplainsLongLinkIDs(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(usage, "ID in a link may be longer than 8 characters") {
 		t.Fatal("help does not explain that link IDs can exceed 8 characters")
 	}

@@ -49,6 +49,7 @@ func TestCutLinesNotice(t *testing.T) {
 }
 
 func TestCutLinesNoticeOfWaits(t *testing.T) {
+	t.Parallel()
 	e, files, _, ch := ownWaits(t)
 	for i := range ch.files {
 		if ch.files[i].path == files["plain"] {
@@ -64,6 +65,7 @@ func TestCutLinesNoticeOfWaits(t *testing.T) {
 
 // tl restore says of each transcript whose content in the database is shorter than what was loaded; with --list too.
 func TestRestoreNotice(t *testing.T) {
+	t.Parallel()
 	e, _, paths, content := restoreCase(t)
 	for name, act := range map[string]func(*restorer) error{
 		"list":    func(r *restorer) error { return r.list(io.Discard) },

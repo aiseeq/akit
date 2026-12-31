@@ -303,6 +303,7 @@ func TestCommonWordHiddenRoles(t *testing.T) {
 }
 
 func TestInEventLines(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	days := func(n int) time.Time { return now.AddDate(0, 0, -n) }
 	for _, test := range []struct {
@@ -348,6 +349,7 @@ func answered(t *testing.T, pattern string, pieces bool, lines ...string) *lineS
 }
 
 func TestLineSearch(t *testing.T) {
+	t.Parallel()
 	const match, text, needles = " AND " + rawMatchSQL, "positionCaseInsensitiveUTF8(raw, {text:String}) > 0", "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)})"
 	line := "Модель удалили в git, не вижу 42"
 	for _, test := range []struct {
@@ -408,6 +410,7 @@ func TestLineSearch(t *testing.T) {
 
 // A window of a few days asks no dictionary of words; what the index of pieces has is asked still.
 func TestLineSearchWithoutWords(t *testing.T) {
+	t.Parallel()
 	for pattern, want := range map[string]string{
 		"test":       "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
 		"push.*pull": "multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit0:Array(String)}) AND multiSearchAnyCaseInsensitiveUTF8(raw, {rawlit1:Array(String)}) AND " + rawMatchSQL,
@@ -427,6 +430,7 @@ func TestLineSearchWithoutWords(t *testing.T) {
 
 // A part of too many tokens is not asked of the index.
 func TestLineSearchTooMany(t *testing.T) {
+	t.Parallel()
 	for pattern, want := range map[string]string{
 		"не в":            "positionCaseInsensitiveUTF8(raw, {text:String}) > 0",
 		"не в.*git":       "(W LIKE '%git%') AND " + rawMatchSQL,
@@ -442,6 +446,7 @@ func TestLineSearchTooMany(t *testing.T) {
 
 // What the pattern matches passes the conditions of the index, and where match is not asked nothing else does.
 func TestLineSearchAgreesWithMatch(t *testing.T) {
+	t.Parallel()
 	rnd := rand.New(rand.NewPCG(1, 2))
 	parts := []string{`"`, `":`, `:`, `-`, `_`, `.`, ` `, `/`, `\`, `\"`, `{`, `,`, "a", "S", "sq", "H", "agent", "Модел", "Ь", "—", "é", "É", "7", "D", "name", "е", "i", "İ", "\u0307"}
 	text := func(n int) string {
@@ -493,6 +498,7 @@ func TestLineSearchAgreesWithMatch(t *testing.T) {
 }
 
 func TestPartsOf(t *testing.T) {
+	t.Parallel()
 	at := func(s string) time.Time {
 		v, err := time.Parse(time.RFC3339, s)
 		if err != nil {

@@ -98,6 +98,7 @@ func TestWaitClaudePercentilesAndFiltering(t *testing.T) {
 }
 
 func TestWaitLegacyCanSelectWrapperProgram(t *testing.T) {
+	t.Parallel()
 	if !matchedWaitCommand("head -n 1", "head", "") {
 		t.Fatal("--wait wrapper program matching changed")
 	}
@@ -204,6 +205,7 @@ func TestWaitCallsInLoopsAreNotCounted(t *testing.T) {
 // that reads it, on the path that parses each command as it reads the lines and on the one that parses a command
 // only when its call needs it, with the command taken from a Codex completion as for a rollout.
 func TestWaitDoesNotCountHeredocBodyOrQuotedProgramText(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	for _, command := range []string{
 		"python3 - <<'PY'\np='source.go'\ns=open(p).read().replace('{\"ambiguous-only\",', '{\"background\",[]string{\"glint rules & glint rules\"}},\\n  {\"ambiguous-only\",')\nopen(p,'w').write(s)\nPY",
@@ -233,6 +235,7 @@ func TestWaitDoesNotCountHeredocBodyOrQuotedProgramText(t *testing.T) {
 }
 
 func TestWaitAllUsesFirstWrapperWhenCommandHasNoProgram(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"head -n 1 f", "cat f | head"} {
 		calls, invalid := parseWaitCalls(command)
 		program, _, ok := waitCallDataIdentity(calls, invalid, "", "")
@@ -387,6 +390,7 @@ type waitAllTestSpec struct {
 }
 
 func TestWaitAllPropertyAndDailyTSV(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 25, 23, 59, 50, 0, time.Local)
 	specs := []waitAllTestSpec{
 		{"a", "alpha build x | head", 2 * time.Second, false, false},
@@ -480,6 +484,7 @@ func TestWaitAllPropertyAndDailyTSV(t *testing.T) {
 }
 
 func TestWaitAllKeepsMidnightCrossingOnStartDay(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 10, 25, 23, 59, 59, 0, time.Local)
 	tracker := newWaitTracker(options{waitAll: true})
 	tracker.eventCall(cachedWaitEvent{Record: waitrec.Record{Role: transcript.Cmd, CallID: "cross", Time: start, Command: "alpha build"}})
@@ -541,6 +546,7 @@ func TestWaitStartsAfterEarlierSerialCallInSameMessage(t *testing.T) {
 }
 
 func TestWaitSerialExcludesReadFromMessageChain(t *testing.T) {
+	t.Parallel()
 	tracker := newWaitTracker(options{})
 	tracker.eventCall(cachedWaitEvent{Record: waitrec.Record{
 		Role: transcript.Cmd, CallID: "read", MessageID: "message", Who: "Read", Command: "tk done read",
@@ -606,6 +612,7 @@ func TestWaitExcludesBackgroundPermissionRefusalAndSidechainPredecessor(t *testi
 }
 
 func TestWaitPreToolUseHookErrorIsRefusal(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	denied := newWaitTracker(options{waitProg: "tk", waitSub: "done"})
 	denied.eventCall(cachedWaitEvent{Record: waitrec.Record{Role: transcript.Cmd, CallID: "hook", Time: start, Command: "tk done hook", Who: "Bash"}})
@@ -622,6 +629,7 @@ func TestWaitPreToolUseHookErrorIsRefusal(t *testing.T) {
 }
 
 func TestWaitPermissionHookDeniedPhrase(t *testing.T) {
+	t.Parallel()
 	if !permissionRefusal([]byte(`{"content":"hook denied this command"}`)) {
 		t.Fatal("hook denied output was not recognized as a refusal")
 	}
@@ -797,6 +805,7 @@ func TestWaitCodexZeroCompletionDoesNotStealNextSameCommand(t *testing.T) {
 }
 
 func TestReportWaitOutputInsufficientEvents(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr strings.Builder
 	code := reportWaitOutput(result{}, options{q: 50}, &stdout, &stderr)
 	if code != 3 || !strings.Contains(stderr.String(), "0 wait event(s)") {
@@ -843,6 +852,7 @@ func TestWaitCodexMatchesCommandResultsByText(t *testing.T) {
 }
 
 func TestWaitCodexDoesNotMatchResultToLaterCall(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	event := codexWaitCall{line: 8, call: "later", text: "tk done same", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 7, Started: base, Command: "tk done same", Completed: base.Add(time.Second)}
@@ -853,6 +863,7 @@ func TestWaitCodexDoesNotMatchResultToLaterCall(t *testing.T) {
 }
 
 func TestWaitCodexRejectsStartAfterOutputAllowance(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "failed-before-exec", text: "tl 0a1b2c3d:350", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 50, Started: base.Add(2500 * time.Millisecond), Completed: base.Add(time.Hour), Command: call.text}
@@ -863,6 +874,7 @@ func TestWaitCodexRejectsStartAfterOutputAllowance(t *testing.T) {
 }
 
 func TestWaitCodexRejectsStartBeforeCallAllowance(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "not-started-yet", text: "tl result", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 4, Started: base.Add(-2500 * time.Millisecond), Completed: base, Command: call.text}
@@ -873,6 +885,7 @@ func TestWaitCodexRejectsStartBeforeCallAllowance(t *testing.T) {
 }
 
 func TestWaitCodexRejectsMissingCallStartTime(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "missing-start", text: "tl result", out: base}
 	result := transcript.CodexCommandResult{Line: 4, Started: base, Completed: base.Add(time.Second), Command: call.text}
@@ -883,6 +896,7 @@ func TestWaitCodexRejectsMissingCallStartTime(t *testing.T) {
 }
 
 func TestWaitCodexUsesFullCommandPrefixWithinOverlappingWindows(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	calls := []codexWaitCall{
 		{line: 2, call: "alpha", text: "tk done alpha", at: base, out: base.Add(10 * time.Second)},
@@ -902,6 +916,7 @@ func TestWaitCodexUsesFullCommandPrefixWithinOverlappingWindows(t *testing.T) {
 }
 
 func TestWaitCodexSplitsCommandWordOnTab(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "tab", text: "tk", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 4, Started: base, Completed: base.Add(time.Second), Command: "tk\tdone arg"}
@@ -912,6 +927,7 @@ func TestWaitCodexSplitsCommandWordOnTab(t *testing.T) {
 }
 
 func TestWaitCodexTakeConsumesRepeatedResultsInOrder(t *testing.T) {
+	t.Parallel()
 	key := codexWaitEventKey{line: 2, call: "same", text: "tk run"}
 	matcher := codexWaitMatcher{next: map[codexWaitEventKey]int{}, byEvent: map[codexWaitEventKey][]codexWaitResult{
 		key: {{command: "first"}, {command: "second"}},
@@ -928,6 +944,7 @@ func TestWaitCodexTakeConsumesRepeatedResultsInOrder(t *testing.T) {
 }
 
 func TestWaitCodexDoesNotReplaceOutputWithZeroCompletionTime(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "zero-end", text: "tl result", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 4, Started: base, Command: call.text}
@@ -940,6 +957,7 @@ func TestWaitCodexDoesNotReplaceOutputWithZeroCompletionTime(t *testing.T) {
 }
 
 func TestWaitCodexRequiresCommandStartInsideCallWindow(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	old := codexWaitCall{line: 3, call: "old", text: "tl 0a1b2c3d:350 0a1b2c3d:706", at: base, out: base.Add(2 * time.Hour)}
 	newer := codexWaitCall{line: 8, call: "new", text: "tl 0a1b2c3d:350", at: base.Add(90 * time.Minute), out: base.Add(91 * time.Minute)}
@@ -954,6 +972,7 @@ func TestWaitCodexRequiresCommandStartInsideCallWindow(t *testing.T) {
 }
 
 func TestWaitCodexRejectsCompletionStartedBeforeCall(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 5, call: "retry", text: "tl 0a1b2c3d:350", at: base.Add(time.Hour), out: base.Add(time.Hour + time.Second)}
 	result := transcript.CodexCommandResult{Line: 10, Started: base, Completed: base.Add(time.Second), Command: call.text}
@@ -964,6 +983,7 @@ func TestWaitCodexRejectsCompletionStartedBeforeCall(t *testing.T) {
 }
 
 func TestWaitCodexNormalizesQuotedCommandText(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	call := codexWaitCall{line: 2, call: "quoted", text: "  tl 'quoted arg'\\n--flag  ", at: base, out: base.Add(time.Second)}
 	result := transcript.CodexCommandResult{Line: 4, Started: base, Completed: base.Add(time.Second), Command: "tl 'quoted arg'\n--flag"}
@@ -974,6 +994,7 @@ func TestWaitCodexNormalizesQuotedCommandText(t *testing.T) {
 }
 
 func TestWaitCodexChoosesLatestEligibleCallAndRemovesIt(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	cmd := "tl"
 	calls := []codexWaitCall{
@@ -993,6 +1014,7 @@ func TestWaitCodexChoosesLatestEligibleCallAndRemovesIt(t *testing.T) {
 }
 
 func TestWaitCodexBreaksSameLineCandidateTieByOrder(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	first := codexWaitCall{line: 2, call: "first", text: "tl tie", at: base, out: base.Add(time.Second)}
 	last := codexWaitCall{line: 2, call: "last", text: "tl tie", at: base, out: base.Add(time.Second)}
@@ -1004,6 +1026,7 @@ func TestWaitCodexBreaksSameLineCandidateTieByOrder(t *testing.T) {
 }
 
 func TestWaitCodexDoesNotIndexAmbiguousOrEmptyCallIDs(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	cmd := "tl same"
 	calls := []codexWaitCall{
@@ -1068,6 +1091,7 @@ func TestWaitUsageErrors(t *testing.T) {
 // В памяти трекера — только текущее сообщение: следующее модель пишет, получив все результаты прошлого.
 // Вызов без результата не держит своё сообщение после появления следующего.
 func TestWaitTrackerKeepsOnlyCurrentMessage(t *testing.T) {
+	t.Parallel()
 	tr := newWaitTracker(options{waitProg: "worker", waitSub: "run"})
 	at := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	for i, id := range []string{"c1", "c2"} {
@@ -1091,6 +1115,7 @@ func TestWaitTrackerKeepsOnlyCurrentMessage(t *testing.T) {
 
 // Последовательный инструмент без команды (Edit) — предшественник; порядок — по появлению, не по номеру строки.
 func TestWaitStartAfterEditAndSameLine(t *testing.T) {
+	t.Parallel()
 	tr := newWaitTracker(options{waitProg: "worker", waitSub: "run"})
 	at := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	tr.eventCall(cachedWaitEvent{Record: waitrec.Record{Role: transcript.Cmd, CallID: "e1", Time: at, Line: 7, MessageID: "m1", Who: "Edit"}})
@@ -1105,6 +1130,7 @@ func TestWaitStartAfterEditAndSameLine(t *testing.T) {
 // A tracker given unparsed events parses a command only for a call that needs it, the command its completion ran, and
 // finds what it finds in the events parsed at once.
 func TestWaitParsesCommandsOfTheCallsThatNeedThem(t *testing.T) {
+	t.Parallel()
 	at := func(sec int) time.Time { return time.Date(2026, 10, 25, 10, 0, sec, 0, time.UTC) }
 	cmd := func(id, command string, sec int, bg bool) waitrec.Record {
 		return waitrec.Record{Role: transcript.Cmd, CallID: id, Line: sec, Time: at(sec), Who: "exec_command", Command: command, BG: bg}
@@ -1146,6 +1172,7 @@ func TestWaitParsesCommandsOfTheCallsThatNeedThem(t *testing.T) {
 // parsed when the call needs them, for --wait-all and for --wait. A command the shell parser cannot read gives
 // no wait either way.
 func TestWaitInvalidCommandIsNoWait(t *testing.T) {
+	t.Parallel()
 	at := func(sec int) time.Time { return time.Date(2026, 10, 25, 10, 0, sec, 0, time.UTC) }
 	records := func(command string) []waitrec.Record {
 		return []waitrec.Record{
@@ -1202,6 +1229,7 @@ func TestWaitInvalidCommandIsNoWait(t *testing.T) {
 
 // jq and a recursive grep read files on their own: their time is not that of the program beside them.
 func TestWaitAllProgramBesideOneThatReadsFiles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ command, program string }{
 		{"glint rules | grep -c x", "glint"},
 		{"cat f | cut -c1-9; date; J=f; jq -r .a $J | tail | cut -c1-9; glint rules | grep -c x", ""},

@@ -12,6 +12,7 @@ import (
 )
 
 func TestFreshnessLineUsesFullDateAcrossMidnight(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 25, 0, 1, 0, 0, time.Local)
 	through := time.Date(2026, 11, 24, 23, 59, 0, 0, time.Local)
 	got := transcriptdb.FreshnessLine("tl", through, now)
@@ -22,6 +23,7 @@ func TestFreshnessLineUsesFullDateAcrossMidnight(t *testing.T) {
 }
 
 func TestFreshnessNamesUnreadTranscripts(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 24, 23, 59, 0, 0, time.Local)
 	st := transcriptdb.State{DBThrough: at, Unread: []transcriptdb.UnreadFile{}}
 	if got, want := st.Freshness("tl", at), transcriptdb.FreshnessLine("tl", at, at); got != want {

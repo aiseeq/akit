@@ -801,7 +801,6 @@ func watchTranscriptOpenCount(t *testing.T, path string) func() int {
 
 // Discovery must use the loader catalog even when the only local child is unindexed.
 func TestDBDoesNotScanTranscriptDirectories(t *testing.T) {
-	t.Parallel()
 	e, paths, _ := dbCorpus(t)
 	ch := newFakeCH(t, paths, nil)
 	e.serve(t, ch)

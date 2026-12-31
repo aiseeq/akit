@@ -15,6 +15,7 @@ import (
 )
 
 func TestUsageDeduplicatesReplyAcrossSubagents(t *testing.T) {
+	t.Parallel()
 	hits := []hit{
 		{src: source{Path: "parent/subagents/agent-a.jsonl", ID: "agent-a", ParentID: "session"}, ev: transcript.Event{Reply: &transcript.Reply{ID: "reply", RequestID: "request", Usage: &price.Usage{Output: 4}}}},
 		{src: source{Path: "parent/subagents/agent-b.jsonl", ID: "agent-b", ParentID: "session"}, ev: transcript.Event{Reply: &transcript.Reply{ID: "reply", RequestID: "request", Usage: &price.Usage{Output: 9}}}},
@@ -26,6 +27,7 @@ func TestUsageDeduplicatesReplyAcrossSubagents(t *testing.T) {
 }
 
 func TestUsageKeepsCodexRolloutsWithSharedPrefixSeparate(t *testing.T) {
+	t.Parallel()
 	hits := []hit{
 		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-1111.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-test-unpriced", Last: &transcript.TokenUsage{Input: 3, Output: 5}}}},
 		{src: source{Path: "/synthetic/rollout-2026-11-25T10-00-00-0199abcd-2222.jsonl"}, ev: transcript.Event{Line: 8, Tokens: &transcript.Tokens{Model: "gpt-test-unpriced", Last: &transcript.TokenUsage{Input: 7, Output: 9}}}},
@@ -108,6 +110,7 @@ func TestUsage(t *testing.T) {
 }
 
 func TestUsageWeek100(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "rates.tsv")
 	content := "# synthetic rates\napi_usd_week\tprovider\tvalid_from\tplan_usd_month\n" +
 		"1000\tanthropic\t2026-01-01\t200\n" +
@@ -417,6 +420,7 @@ func TestUsageInvalidRateIsReportedAndNotUsed(t *testing.T) {
 }
 
 func TestUsageInvalidRateNumbers(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		column, value string
 	}{

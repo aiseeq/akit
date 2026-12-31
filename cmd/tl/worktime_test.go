@@ -88,6 +88,7 @@ func runWorktime(t *testing.T, e env, args ...string) (int, string, string) {
 }
 
 func TestActivitySegmentsSplitAtLongGaps(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	got := activitySegments([]time.Time{base, base.Add(40 * time.Minute)}, 15*time.Minute)
 	if len(got) != 2 || got[0].end.Sub(got[0].start) != time.Minute || got[1].end.Sub(got[1].start) != time.Minute {
@@ -99,6 +100,7 @@ func TestActivitySegmentsSplitAtLongGaps(t *testing.T) {
 }
 
 func TestActivityGapBoundaryAndMinimumDuration(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	joined := activitySegments([]time.Time{base, base.Add(15 * time.Minute)}, 15*time.Minute)
 	if len(joined) != 1 || joined[0].end.Sub(joined[0].start) != 15*time.Minute {
@@ -114,6 +116,7 @@ func TestActivityGapBoundaryAndMinimumDuration(t *testing.T) {
 }
 
 func TestUnionIntervalsDoesNotAddOverlap(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	got := unionIntervals([]interval{{base, base.Add(time.Hour)}, {base.Add(30 * time.Minute), base.Add(90 * time.Minute)},
 		{base.Add(35 * time.Minute), base.Add(45 * time.Minute)}, {base.Add(90 * time.Minute), base.Add(2 * time.Hour)}})
@@ -123,6 +126,7 @@ func TestUnionIntervalsDoesNotAddOverlap(t *testing.T) {
 }
 
 func TestActivityIsClippedToParentWindow(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
 	got := clipIntervals([]interval{{base.Add(-time.Hour), base.Add(time.Hour)}},
 		interval{base, base.Add(30 * time.Minute)})
@@ -211,6 +215,7 @@ func TestWorktimeReportsEachLocalDayAcrossMidnight(t *testing.T) {
 }
 
 func TestWorktimeHelpMentionsCommandArguments(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(usage, "Key mentions in command arguments and probes count as events.") {
 		t.Fatal("worktime help does not explain key mentions in command arguments and probes")
 	}
@@ -335,6 +340,7 @@ func TestWorktimeChildBeforeParentChunkIsExcluded(t *testing.T) {
 }
 
 func TestChildStartBeforeParentWindowIsNotCounted(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 10, 10, 0, 0, 0, time.Local)
 	windows := []interval{{start: base, end: base.Add(time.Minute)}}
 	if childStartsInParentWindow(windows, base.Add(-time.Second)) {
@@ -346,6 +352,7 @@ func TestChildStartBeforeParentWindowIsNotCounted(t *testing.T) {
 }
 
 func TestParentTranscriptPathUsesProjectDirectoryForShortID(t *testing.T) {
+	t.Parallel()
 	parentID := "10000000-0000-4000-8000-000000000001"
 	parentPath := filepath.Join(t.TempDir(), "project", parentID+".jsonl")
 	childPath := filepath.Join(strings.TrimSuffix(parentPath, ".jsonl"), "subagents", "agent-a1b2c3d4e5f6.jsonl")
@@ -384,6 +391,7 @@ func TestWorktimeActivityRolesIncludeToolCallsAndCodexResultRoles(t *testing.T) 
 }
 
 func TestWorktimeMissingParentIDDoesNotUseAdjacentTranscript(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.Local)
 	parentID := "10000000-0000-4000-8000-000000000001"
 	parentPath := filepath.Join(t.TempDir(), parentID+".jsonl")
@@ -584,6 +592,7 @@ func TestWorktimeMissingParentWarnsAndKeepsChild(t *testing.T) {
 }
 
 func TestWorktimeRejectsOtherOutputFlagsAndUnboundGap(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, args := range [][]string{
 		{"--worktime", "--grep", "KEY-123"},
@@ -629,6 +638,7 @@ func TestWorktimeRejectsOtherOutputFlagsAndUnboundGap(t *testing.T) {
 }
 
 func TestWorktimeComboErrorsAreSpecific(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		opts options
 		want string
@@ -644,6 +654,7 @@ func TestWorktimeComboErrorsAreSpecific(t *testing.T) {
 }
 
 func TestWorktimeGapParsingReportsInvalidDuration(t *testing.T) {
+	t.Parallel()
 	for _, flag := range []string{"--gap", "--key-gap"} {
 		var opts options
 		err := setFlag(&opts, flag, "invalid", time.Now())
@@ -654,6 +665,7 @@ func TestWorktimeGapParsingReportsInvalidDuration(t *testing.T) {
 }
 
 func TestKeyWindowsGiveSingleMatchMinimumMinute(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	got := keyWindows(sourceActivity{keyTimes: []time.Time{base}, events: []time.Time{base}}, 30*time.Minute)
 	if len(got) != 1 || !got[0].end.Equal(base.Add(time.Minute)) {
@@ -662,6 +674,7 @@ func TestKeyWindowsGiveSingleMatchMinimumMinute(t *testing.T) {
 }
 
 func TestKeyWindowsIncludeActivityAtExactKeyGapBoundary(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	activity := sourceActivity{keyTimes: []time.Time{base}, events: []time.Time{base, base.Add(30 * time.Minute), base.Add(30*time.Minute + time.Second)}}
 	got := keyWindows(activity, 30*time.Minute)
@@ -671,6 +684,7 @@ func TestKeyWindowsIncludeActivityAtExactKeyGapBoundary(t *testing.T) {
 }
 
 func TestKeyMatchesAtExactKeyGapStayInOneChunk(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 5, 10, 0, 0, 0, time.Local)
 	activity := sourceActivity{keyTimes: []time.Time{base, base.Add(30 * time.Minute)},
 		events: []time.Time{base, base.Add(30 * time.Minute), base.Add(time.Hour)}}
@@ -786,6 +800,7 @@ func TestWorktimeBareKeyUsesWordBoundaries(t *testing.T) {
 }
 
 func TestWorktimeBareKeyMatchesWholeWordInAnyScript(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile("(?i)" + worktimePattern("ключ-7"))
 	for text, want := range map[string]bool{"сделал ключ-7 сегодня": true, "(КЛЮЧ-7)": true, "ключ-7": true, "ключ-70": false, "суперключ-7": false, "KEY ключ-7_x": false} {
 		if got := re.MatchString(text); got != want {
@@ -795,6 +810,7 @@ func TestWorktimeBareKeyMatchesWholeWordInAnyScript(t *testing.T) {
 }
 
 func TestWorkweekTotalIsWallTimeOfPeriodInEightByFiveHours(t *testing.T) {
+	t.Parallel()
 	day := time.Date(2026, 11, 10, 22, 0, 0, 0, time.Local)
 	for _, tc := range []struct {
 		name  string
@@ -843,6 +859,7 @@ func TestWorkweekFlagGoesThroughCommandLine(t *testing.T) {
 }
 
 func TestWorkweekHelpDescribesConversion(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(usage, "--workweek") || !strings.Contains(usage, "40/168") {
 		t.Fatal("tl -h does not describe --workweek and its 40/168 conversion")
 	}

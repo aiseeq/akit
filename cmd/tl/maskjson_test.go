@@ -12,6 +12,7 @@ import (
 // The short ways of a JSON string give what encoding/json does: decodeJSONString its content, canonicalJSON whether
 // Marshal writes it so, the parser its end.
 func TestJSONStringShortWays(t *testing.T) {
+	t.Parallel()
 	pieces := []string{"a", "word ", "я", "\U0001f600", "<", ">", "&", "/", `\/`, `\\`, `\"`, `\n`, `\t`, `\r`, `\b`, `\f`,
 		`\u0041`, `\u001b`, `\u001B`, `\u003c`, `\u2028`, `\u00e9`, `\ud83d\ude00`, `\uD83D\uDE00`, `\ud83d`, `\\ud83d`, "\u2028", "\u20ac", "\xff", "\xe2", "\x7f", "\ufffd"}
 	r := rand.New(rand.NewPCG(5, 6))

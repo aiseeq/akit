@@ -102,6 +102,7 @@ func runeMaskedCut(r []rune, total, width int) (string, bool) {
 // maskedCut counting runes in the string cuts as over its runes: every start of a flattened text, short of the
 // cut and past it, with secrets and bytes that are not UTF-8.
 func TestMaskedCutAsRunes(t *testing.T) {
+	t.Parallel()
 	key := "sk" + "-proj-" + strings.Repeat("x9Y8", 6)
 	texts := flattenCases()[:300]
 	for _, n := range []int{10, 300, 900, 1700} {

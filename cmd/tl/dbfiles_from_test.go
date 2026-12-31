@@ -7,6 +7,7 @@ import (
 )
 
 func TestFilesFromLooksUpCandidatesOnlyForNarrowConditions(t *testing.T) {
+	t.Parallel()
 	const plain, candidates = " FROM files FINAL WHERE a OR b", " FROM files FINAL WHERE file_id IN (SELECT file_id FROM files WHERE a OR b) AND (a OR b)"
 	if got := filesFrom(where{sql: "a OR b"}); got != candidates {
 		t.Errorf("narrow: %s", got)

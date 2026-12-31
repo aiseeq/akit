@@ -11,6 +11,7 @@ import (
 )
 
 func TestOpenQuestionRecognition(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		event transcript.Event
@@ -116,6 +117,7 @@ func TestOpenQuestionRecognition(t *testing.T) {
 }
 
 func TestOpenQuestionsKeepOnlyQuestionFields(t *testing.T) {
+	t.Parallel()
 	ev := transcript.Event{Role: transcript.Cmd, Who: "AskUserQuestion", Raw: []byte(`{"questions":[{"question":""},{"question":"First?"},{"question":"Second?"}]}`)}
 	got, err := questionTexts(ev)
 	if err != nil {
@@ -305,6 +307,7 @@ func TestOpenQuestionsIgnoreSubagentSources(t *testing.T) {
 }
 
 func TestOpenQuestionsFlagCombinations(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, flags := range [][]string{
 		{"--all"}, {"--usage"}, {"--worktime", "--grep", "synthetic"}, {"--wait", "true"}, {"--q", "50"},

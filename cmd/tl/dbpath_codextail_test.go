@@ -13,6 +13,7 @@ import (
 )
 
 func TestFindEventsRejectsMissingCodexTailInRaw(t *testing.T) {
+	t.Parallel()
 	one := `{"type":"session_meta","payload":{"id":"s","cwd":"/w","originator":"codex-tui"}}`
 	two := `{"timestamp":"2026-10-25T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`
 	three := `{"timestamp":"2026-10-25T10:00:01.001Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}`

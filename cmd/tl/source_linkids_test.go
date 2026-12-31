@@ -6,6 +6,7 @@ import (
 )
 
 func TestSourceLinkIDUsesPathWhenIDIsPrefix(t *testing.T) {
+	t.Parallel()
 	paths := []string{"/home/project/session/subagents/agent-abc.jsonl", "/home/project/session/subagents/agent-abcd.jsonl"}
 	sources := []source{{Path: paths[0], ID: "abc"}}
 	got := sourceLinkIDs(sources, sources, paths, "/home", nil)[paths[0]]
@@ -15,6 +16,7 @@ func TestSourceLinkIDUsesPathWhenIDIsPrefix(t *testing.T) {
 }
 
 func TestSourceLinkIDAvoidsLiveNamePrefix(t *testing.T) {
+	t.Parallel()
 	path := "/home/project/01a20453-0000-4000-8000-000000000001.jsonl"
 	sources := []source{{Path: path, ID: path}}
 	got := sourceLinkIDs(sources, sources, []string{path}, "/home", map[string]bool{"01a20453": true})[path]

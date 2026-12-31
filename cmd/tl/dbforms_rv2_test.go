@@ -96,6 +96,7 @@ func TestDBWorktimeFileStartsSecondQuery(t *testing.T) {
 }
 
 func TestReview2UntilStartRows(t *testing.T) {
+	t.Parallel()
 	cutoff := time.Date(2026, 10, 25, 10, 30, 0, 0, time.UTC)
 	cases := []struct {
 		name  string
@@ -162,6 +163,7 @@ func TestReview2FoldAndCaseRegexp(t *testing.T) {
 }
 
 func TestReview2MalformedNonmatchingRow(t *testing.T) {
+	t.Parallel()
 	got := map[string][]time.Time{}
 	err := appendWorktimeRow(got, map[uint64]source{1: {Path: "x"}}, []string{"bad-file-id", "bad-timestamp"})
 	t.Logf("malformed row: err=%v result=%v", err, got)

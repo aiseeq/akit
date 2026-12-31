@@ -227,6 +227,7 @@ func TestUnhealthyDBStateRefusesWithoutReadingFiles(t *testing.T) {
 }
 
 func TestParseArgsErrors(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, args := range [][]string{
 		{"--role", "boss"}, {"-C", "2"}, {"--codex"}, {"--max", "-1"}, {"--since"}, {"--frobnicate", "x"},
@@ -239,6 +240,7 @@ func TestParseArgsErrors(t *testing.T) {
 
 // An unknown flag is named as such in the last place too, where a known one would lack its value.
 func TestUnknownLastFlag(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"--frobnicate", "--limit"} {
 		if _, err := parseArgs([]string{name}, time.Now()); err == nil || !strings.HasPrefix(err.Error(), "unknown flag "+name) {
 			t.Errorf("%s: %v", name, err)
@@ -250,6 +252,7 @@ func TestUnknownLastFlag(t *testing.T) {
 }
 
 func TestRoleAliases(t *testing.T) {
+	t.Parallel()
 	for alias, role := range map[string]transcript.Role{"assistant": transcript.Agent, "tool": transcript.Cmd, "tool_use": transcript.Cmd, "bash": transcript.Cmd, "result": transcript.Out} {
 		opts, err := parseArgs([]string{"--role", alias}, time.Now())
 		if err != nil {
@@ -471,6 +474,7 @@ func TestGrepFindsComposedText(t *testing.T) {
 
 // A flag name other tools use for the event count points to --max.
 func TestUnknownCountFlagNamesMax(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"--limit", "--head", "-n"} {
 		_, err := parseArgs([]string{name, "3"}, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "--max") {

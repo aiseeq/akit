@@ -62,6 +62,7 @@ func TestFailedOutputIsAnError(t *testing.T) {
 }
 
 func TestWriteMaskedReturnsPieceMaskError(t *testing.T) {
+	t.Parallel()
 	want := errors.New("synthetic mask write failure")
 	text := strings.Repeat("ordinary line\n", parallelMask/14+1)
 	err := writeMaskedWith(io.Discard, text, func(io.Writer, string) error { return want })
@@ -104,6 +105,7 @@ func TestMaskedShortsAsOneByOne(t *testing.T) {
 }
 
 func TestReportKeepsDatabaseCutInParallelListing(t *testing.T) {
+	t.Parallel()
 	const n = parallelHits
 	cut := "database supplied cut"
 	path := "/synthetic/session.jsonl"

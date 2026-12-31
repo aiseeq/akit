@@ -77,6 +77,7 @@ func TestCodexExtNeedsAll(t *testing.T) {
 // The files query of --all leaves codex-ext rows on the server without --codex-ext, and the selection of the rows
 // that come drops them too: either alone keeps them out of the answer.
 func TestDBAllFilesLeaveCodexExtToFlag(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
 	ext := &dbFile{kind: transcriptdb.KindCodexExt, mtime: now}
 	for _, on := range []bool{false, true} {

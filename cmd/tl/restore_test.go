@@ -110,6 +110,7 @@ func TestRestoreWritesAll(t *testing.T) {
 }
 
 func TestRestoreToFolder(t *testing.T) {
+	t.Parallel()
 	e, root, paths, content := restoreCase(t)
 	for _, p := range paths {
 		putFile(t, p, "live "+content[p]) // the files in place do not matter
@@ -230,6 +231,7 @@ func treeNames(t *testing.T, dir string) []string {
 }
 
 func TestRestoreArgs(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		args string
 		want restoreOptions
@@ -582,6 +584,7 @@ func TestFolderLockStoppedLeavesTheFolder(t *testing.T) {
 
 // A symlink to a folder that is not there, a disk not mounted, is somebody's: a failed restore does not remove it.
 func TestRestoreLeavesDanglingLink(t *testing.T) {
+	t.Parallel()
 	e, _, paths, content := restoreCase(t)
 	link, target := filepath.Join(e.home, ".claude"), filepath.Join(t.TempDir(), "away")
 	if err := os.Symlink(target, link); err != nil {
@@ -614,6 +617,7 @@ func TestRestoreIntoTheRoot(t *testing.T) {
 
 // What somebody else has put under the name of a placed file since is not taken back.
 func TestTakeBackLeavesForeign(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var linked []staged
 	for _, name := range []string{"ours", "foreign", "gone"} {
@@ -644,6 +648,7 @@ func TestTakeBackLeavesForeign(t *testing.T) {
 }
 
 func TestNewestByPath(t *testing.T) {
+	t.Parallel()
 	rows := []transcriptdb.File{{Path: "a", ID: 1, LoadedMS: 5}, {Path: "a", ID: 2, LoadedMS: 9}, {Path: "a", ID: 3, LoadedMS: 7}, {Path: "b", ID: 4}}
 	got := newestByPath(rows)
 	if len(got) != 2 || got["a"].ID != 2 || got["b"].ID != 4 {
@@ -732,6 +737,7 @@ func TestRestoreLoadedInPart(t *testing.T) {
 
 // Folders made for a file that could not be put in place are taken back.
 func TestPlaceRemembersFolders(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var made folders
 	if err := place([]staged{{dest: filepath.Join(dir, "a", "b", "f"), tmp: filepath.Join(dir, "missing")}}, &made); err == nil {

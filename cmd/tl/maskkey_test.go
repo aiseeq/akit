@@ -57,6 +57,7 @@ func TestMaskJSONLineKeepsEscapedSecretValid(t *testing.T) {
 // The key is created once, private, and read back the same; a short key file is
 // an error, not a new key.
 func TestMaskKeyCreatedOnceAndKept(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state", "akit", "mask-key")
 	first, err := loadMaskKey(path)
 	if err != nil || len(first) != maskKeyLen {

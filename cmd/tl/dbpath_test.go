@@ -2729,6 +2729,7 @@ var liveTrigrams = regexp.MustCompile(`hasAllTokens\(hay, (\{\w+:Array\(String\)
 // The trigrams of the --grep prefilter are the tokens of the index on hay the loader creates: hasAllTokens takes
 // the tokenizer of a column from its index, and without it would cut hay into words and miss a literal inside one.
 func TestGrepTrigramsMatchTheIndexOnHay(t *testing.T) {
+	t.Parallel()
 	ddl, err := os.ReadFile("../tlfeed/ddl.go")
 	if err != nil {
 		t.Fatal(err)
@@ -2767,6 +2768,7 @@ var grepCases = []struct{ pattern, text string }{
 
 // The condition the fake server evaluates gives what Go's regexp gives on the same cases.
 func TestFakeGrepCondition(t *testing.T) {
+	t.Parallel()
 	ch := &fakeCH{t: t}
 	f := &chFile{id: 1, kind: "claude"}
 	for _, c2 := range grepCases {
@@ -2787,6 +2789,7 @@ func TestFakeGrepCondition(t *testing.T) {
 }
 
 func TestFakeGrepFoldedAlternateKeepsUnfoldableBranch(t *testing.T) {
+	t.Parallel()
 	const pattern = "ſ|s"
 	cond, params, err := grepCondition(pattern, true)
 	if err != nil {

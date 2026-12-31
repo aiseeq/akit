@@ -44,6 +44,7 @@ func searchesOf(t *testing.T, pattern string) [][]string {
 }
 
 func TestRawSearches(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 3*rawMaxRunes)
 	var words []string
 	for i := range rawMaxNeedles + 1 {
@@ -234,6 +235,7 @@ func (g patternGen) lines(pattern string, n int) []string {
 
 // TestRawSearchesLoseNothing: a line the pattern matches passes the prefilter, whatever the pattern and the line are.
 func TestRawSearchesLoseNothing(t *testing.T) {
+	t.Parallel()
 	g := patternGen{rand.New(rand.NewPCG(1, 2))}
 	matched, rejected, filtered := 0, 0, 0
 	const patterns = 20000
@@ -283,6 +285,7 @@ func asGrepSees(text, pattern string) string {
 // TestGrepPrefilterLosesNothing is the same of --grep over hay, where the rare forms of a letter pass for a pattern that
 // has one. A condition without match, of a pattern that is a text, holds just where the pattern matches.
 func TestGrepPrefilterLosesNothing(t *testing.T) {
+	t.Parallel()
 	g := patternGen{rand.New(rand.NewPCG(5, 6))}
 	matched, rejected, rare, exact := 0, 0, 0, 0
 	const patterns = 4000
@@ -328,6 +331,7 @@ func TestGrepPrefilterLosesNothing(t *testing.T) {
 
 // TestGrepConditionPrefersTheIndex: a condition reads hay only where the index answers nothing, and asks nothing twice.
 func TestGrepConditionPrefersTheIndex(t *testing.T) {
+	t.Parallel()
 	const (
 		has   = "hasAllTokens(hay, {hay0_%d:Array(String)})"
 		match = " AND match(concat(who, ' ', text), {grep:String})"
@@ -382,6 +386,7 @@ func TestGrepConditionPrefersTheIndex(t *testing.T) {
 
 // TestKeepsBad: a line that is not JSON counts under --grep when it may hold a match, however it is escaped.
 func TestKeepsBad(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pattern, line string
 		want          bool
