@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +19,9 @@ const stripesFile = "updates.js"
 var (
 	stripesWatch   = regexp.MustCompile(`\bUpdates\s*\??\.\s*watch\b`) // called, or given to an event to call
 	stripesDefined = regexp.MustCompile(`\bUpdates\s*=[^=]`)
-	// Strings are matched too, so that "https://" does not begin a comment.
-	stringOrComment = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`(?:[^`\\\\]|\\\\[\\s\\S])*`" + `|/\*[\s\S]*?\*/|//[^\n]*`)
+	// The script tells of its call in such lines. Other comments and strings stay: to find them needs a parser of JavaScript, and
+	// a page that draws the stripes must not be refused.
+	commentLine = regexp.MustCompile(`(?m)^\s*//.*$`)
 )
 
 // noStripesError tells that the page has blocks with data-upd and does not show them.
@@ -35,16 +37,16 @@ func (e *noStripesError) Error() string {
 
 // stripes is what a page has for its marks. In what order its scripts run is not looked at.
 type stripes struct {
-	marked bool // there is data-upd
-	file   bool // the script is connected
-	inline bool // or is in the page
+	marked bool   // there is data-upd
+	src    string // of the script, if it is connected as a file
+	inline bool   // or is in the page
 	called bool
 }
 
 // checkStripes gives a *noStripesError for a page with data-upd that lacks the script or the call.
 func checkStripes(page []byte, column string) error {
 	s, err := scanStripes(page)
-	connected := s.file || s.inline
+	connected := s.src != "" || s.inline
 	if err != nil || !s.marked || connected && s.called {
 		return err
 	}
@@ -61,7 +63,7 @@ func checkStripes(page []byte, column string) error {
 	}
 	insert := `<script>Updates.watch(` + argument + `)</script>`
 	if !s.inline { // with the call goes the script, for the one there may be deferred, and the one missing is needed before the call
-		insert = `<script src="` + stripesFile + `"></script>` + insert
+		insert = `<script src="` + html.EscapeString(cmp.Or(s.src, stripesFile)) + `"></script>` + insert
 	}
 	return &noStripesError{missing: strings.Join(missing, " и "), insert: insert}
 }
@@ -86,14 +88,16 @@ func scanStripes(page []byte) (stripes, error) {
 					s.marked = true
 				case a.Key == "src" && code:
 					code = false // the text of a script with src does not run
-					s.file = s.file || isStripesFile(a.Val)
+					if isStripesFile(a.Val) {
+						s.src = a.Val
+					}
 				case strings.HasPrefix(a.Key, "on"):
 					s.called = s.called || stripesWatch.MatchString(a.Val)
 				}
 			}
 		case html.TextToken:
 			if code {
-				text := withoutCommentsAndStrings(string(z.Raw()))
+				text := commentLine.ReplaceAllString(string(z.Raw()), "")
 				s.inline = s.inline || stripesDefined.MatchString(text)
 				s.called = s.called || stripesWatch.MatchString(text)
 			}
@@ -113,16 +117,4 @@ func isStripesFile(src string) bool {
 	src, _, _ = strings.Cut(strings.TrimSpace(src), "#")
 	src, _, _ = strings.Cut(src, "?")
 	return path.Base(src) == stripesFile
-}
-
-func withoutCommentsAndStrings(code string) string {
-	return stringOrComment.ReplaceAllStringFunc(code, func(found string) string {
-		switch {
-		case found[0] == '/':
-			return " "
-		case found[0] == '`' && strings.Contains(found, "${"):
-			return found // what is in ${} is code
-		}
-		return `""`
-	})
 }

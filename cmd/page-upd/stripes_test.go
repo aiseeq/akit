@@ -41,15 +41,14 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 		{name: "no script", tail: callTag, insert: scriptTag + callTag},
 		{name: "column", args: []string{"--column", ".page"}, insert: scriptTag + `<script>Updates.watch({ column: ".page" })</script>`},
 		{name: "in an HTML comment", tail: `<!-- ` + scriptTag + callTag + ` -->`, insert: scriptTag + callTag},
-		{name: "the call in comments", tail: scriptTag + "<script>// Updates.watch()\n/* Updates.watch() */</script>", insert: scriptTag + callTag},
+		{name: "the call in comments", tail: scriptTag + "<script>// Updates.watch()\n  // Updates.watch()</script>", insert: scriptTag + callTag},
 		{name: "inline without a call", tail: "<script>// Updates.watch() starts it\nwindow.Updates = { watch };</script>", insert: callTag},
 		{name: "in the text of the page", tail: `<p>` + "Updates.watch() of updates.js" + `</p>`, insert: scriptTag + callTag},
 		{name: "in data", tail: `<script type="application/json">"Updates.watch()"</script>` + scriptTag, insert: scriptTag + callTag},
 		{name: "in a script with src", tail: `<script src="updates.js">Updates.watch()</script>`, insert: scriptTag + callTag},
 		{name: "another file", tail: `<script src="my-updates.js"></script>` + callTag, insert: scriptTag + callTag},
 		{name: "deferred script without a call", tail: `<script defer src="updates.js"></script>`, insert: scriptTag + callTag},
-		{name: "the call in a string", tail: scriptTag + `<script>const hint = "Updates.watch()";</script>`, insert: scriptTag + callTag},
-		{name: "the call in a template", tail: scriptTag + "<script>const hint = `Updates.watch()`;</script>", insert: scriptTag + callTag},
+		{name: "path to the script", tail: `<script src="../js/updates.js?v=4&amp;w=5"></script>`, insert: `<script src="../js/updates.js?v=4&amp;w=5"></script>` + callTag},
 		{name: "a module calls without the script", tail: `<script type="module">Updates.watch()</script>`, insert: scriptTag + callTag},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -84,6 +83,7 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 		{"deferred script, call of a module", `<script defer src="updates.js"></script><script type="module">Updates.watch()</script>`},
 		{"a module before the script", `<script type="module">Updates.watch()</script>` + scriptTag},
 		{"async script, call on an event", `<script async src="updates.js"></script><script>onload = () => Updates.watch()</script>`},
+		{"after an address in a regular expression", scriptTag + `<script>const re = /^https?:\/\//; Updates.watch()</script>`},
 		{"given to an event", scriptTag + `<script>addEventListener("load", Updates.watch)</script>`},
 		{"on load", `<script src="updates.js" onload="Updates.watch()"></script>`},
 	} {

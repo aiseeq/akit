@@ -248,7 +248,8 @@ HTML snapshot under that page's artifact directory.
 
 The stripes beside the stamped blocks are drawn by a script of the page, `updates.js`, from a call of `Updates.watch` on.
 When the page has `data-upd` and lacks either, the stamps are written, but the exit code is 1 and the line to insert is
-printed. The script may also be inline. Not checked: whether the file is there and whether it runs before the call.
+printed. The script may also be inline. Not checked: whether the file is there and
+whether it runs before the call; any `Updates.watch` in a script counts as the call, except in a line that is a comment.
 
     page-upd page.html snapshot.html
     page-upd --column .content --artifacts ~/.claude/artifacts/ID page.html
