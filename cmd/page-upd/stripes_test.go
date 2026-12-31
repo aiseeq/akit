@@ -52,6 +52,8 @@ func TestMarksWithoutTheirScriptAreAnError(t *testing.T) {
 		{name: "async script", tail: `<script async src="updates.js"></script>` + callTag, insert: scriptTag + callTag},
 		{name: "the call before the script", tail: callTag + scriptTag, insert: callTag},
 		{name: "the call in a string", tail: scriptTag + `<script>const hint = "Updates.watch()";</script>`, insert: callTag},
+		{name: "the call in a template", tail: scriptTag + "<script>const hint = `Updates.watch()`;</script>", insert: callTag},
+		{name: "a module before the deferred script", tail: `<script type="module">Updates.watch()</script><script defer src="updates.js"></script>`, insert: scriptTag + callTag},
 		{name: "a module calls without the script", tail: `<script type="module">Updates.watch()</script>`, insert: scriptTag + callTag},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -84,6 +86,8 @@ func TestMarksWithTheirScriptPass(t *testing.T) {
 		{"another type", `<script type="text/ecmascript" src="updates.js"></script><script type="Application/JavaScript">Updates.watch()</script>`},
 		{"deferred script, call on an event", `<script defer src="updates.js"></script><script>addEventListener("load", () => Updates.watch())</script>`},
 		{"deferred script, call of a module", `<script defer src="updates.js"></script><script type="module">Updates.watch()</script>`},
+		{"a module before the script", `<script type="module">Updates.watch()</script>` + scriptTag},
+		{"async script, call on an event", `<script async src="updates.js"></script><script>onload = () => Updates.watch()</script>`},
 		{"a call too early and one in time", callTag + scriptTag + callTag},
 		{"on load", `<script src="updates.js" onload="Updates.watch()"></script>`},
 	} {
