@@ -240,6 +240,7 @@ func TestAcceptBriefMissingFile(t *testing.T) {
 }
 
 func TestAcceptBriefArgs(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(usage, "--brief") {
 		t.Error("usage без --brief")
 	}
@@ -489,6 +490,7 @@ func TestR3ChangedTranscriptDoesNotConfirmLaterReply(t *testing.T) {
 }
 
 func TestBriefOtherBracketTextIsLiteral(t *testing.T) {
+	t.Parallel()
 	if hasFragment("the feature", "the [hidden] feature") {
 		t.Fatal("ordinary bracket text must not act as an omission")
 	}
@@ -562,6 +564,7 @@ func TestR4MalformedTranscriptLineIsReported(t *testing.T) {
 }
 
 func TestR4BracketedTranscriptTextIsLiteral(t *testing.T) {
+	t.Parallel()
 	got := briefTextFragment("сделай X [пояснение] Y")
 	if strings.Contains(got, "…") || !strings.Contains(got, "пояснение") {
 		t.Fatalf("bracketed transcript words must remain literal, got %q", got)
@@ -847,6 +850,7 @@ func TestBriefLaterCountsQuestionAnswers(t *testing.T) {
 }
 
 func TestPrefilterAnyUsesLaterFailureStates(t *testing.T) {
+	t.Parallel()
 	filter := prefilterAny([]string{"abcdeX", "bcdeY"})
 	if !filter([]byte("abcdeY")) {
 		t.Fatal("trie missed a match reached through a failure link")
@@ -855,6 +859,7 @@ func TestPrefilterAnyUsesLaterFailureStates(t *testing.T) {
 
 // Файл усечён после того, как узнали его размер: место за концом — без времени.
 func TestTranscriptTimestampAtCut(t *testing.T) {
+	t.Parallel()
 	for _, data := range []string{"", "x\n", "no stamp, no end"} {
 		for _, offset := range []int64{0, 1, 9000} {
 			stamp, _, err := transcriptTimestampAt(strings.NewReader(data), offset, 10000)
@@ -866,6 +871,7 @@ func TestTranscriptTimestampAtCut(t *testing.T) {
 }
 
 func TestTranscriptTimestampAtAdaptiveWindow(t *testing.T) {
+	t.Parallel()
 	short := human("2026-10-31T08:00:00Z", "short")
 	long := `{"type":"user","timestamp":"2026-10-31T08:01:00Z","text":"` + strings.Repeat("x", 12000) + `"}`
 	data := []byte(short + "\n" + long + "\n")
@@ -897,6 +903,7 @@ func TestTranscriptTimestampAtAdaptiveWindow(t *testing.T) {
 }
 
 func TestTranscriptRecordAt(t *testing.T) {
+	t.Parallel()
 	first := human("2026-10-31T08:00:00Z", "one")
 	long := `{"type":"user","timestamp":"2026-10-31T08:01:00Z","text":"` + strings.Repeat("x", 100000) + `"}`
 	last := human("2026-10-31T08:02:00Z", "three")
@@ -939,6 +946,7 @@ func TestTranscriptRecordAt(t *testing.T) {
 }
 
 func TestBriefFastHintsByDay(t *testing.T) {
+	t.Parallel()
 	c := briefQuoteCollector{
 		filters:     briefQuoteFilters{byRawDay: map[string][]func([]byte) bool{"2026-11-01": {func([]byte) bool { return false }}}},
 		lateRawFrom: "2026-11-03", lateRawUntil: "2026-11-04",
@@ -982,6 +990,7 @@ func TestBriefFastHintsByDay(t *testing.T) {
 }
 
 func TestBriefRecordRoleUserMarker(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"type":"assistant","role":"user","timestamp":"2026-10-31T10:00:00Z"}`)
 	if hints := scanBriefRecordHints(raw); !hints.user {
 		t.Fatalf("role:user marker was missed: %+v", hints)
@@ -989,6 +998,7 @@ func TestBriefRecordRoleUserMarker(t *testing.T) {
 }
 
 func TestBriefAgentAskCallIsNotFastStored(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"type":"assistant","timestamp":"2026-10-31T10:00:00Z","message":{"content":[{"type":"text","text":"before question"},{"type":"tool_use","name":"AskUserQuestion","input":{}}]}}`)
 	collector := briefQuoteCollector{
 		filters:   briefQuoteFilters{byRawDay: map[string][]func([]byte) bool{"2026-10-31": {func([]byte) bool { return true }}}},
@@ -1009,6 +1019,7 @@ func TestBriefAgentAskCallIsNotFastStored(t *testing.T) {
 }
 
 func TestPrefilterRuneFastMappings(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[rune]rune{
 		'А': 'а',
 		'Я': 'я',
@@ -1024,6 +1035,7 @@ func TestPrefilterRuneFastMappings(t *testing.T) {
 }
 
 func TestScanBriefRecordHintsFastAPIRequest(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"api-request", "api-request-blob"} {
 		raw := []byte(`{"type":"` + kind + `","timestamp":"2026-10-31T10:00:00Z","messages":[{"type":"user","content":"quoted text"}]}`)
 		hints := scanBriefRecordHints(raw)
@@ -1038,6 +1050,7 @@ func TestScanBriefRecordHintsFastAPIRequest(t *testing.T) {
 }
 
 func TestReadBriefRecordHints(t *testing.T) {
+	t.Parallel()
 	toolResult := []byte(`{"type":"user","timestamp":"2026-10-31T10:00:00Z","message":{"content":[{"type":"tool_result","content":"result"}]}}`)
 	raw, hints, consumed, err := readBriefRecord(bufio.NewReader(strings.NewReader(string(toolResult)+"\n")), nil)
 	if err != nil || !consumed || raw != nil || !hints.containsToolResult || hints.containsAnswers {
@@ -1052,6 +1065,7 @@ func TestReadBriefRecordHints(t *testing.T) {
 }
 
 func TestPrefilterFoldsTranscriptCase(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ quote, raw string }{
 		{"ЗАЛЕЙ НА", `{"text":"залей на GitHub"}`},
 		{"залей на", `{"text":"ЗАЛЕЙ НА GitHub"}`},
@@ -1065,6 +1079,7 @@ func TestPrefilterFoldsTranscriptCase(t *testing.T) {
 }
 
 func TestBriefRecordAtUntilIsNotPast(t *testing.T) {
+	t.Parallel()
 	stamp := []byte("2026-10-31T11:00:00Z")
 	raw := []byte(`{"timestamp":"2026-10-31T11:00:00Z"}`)
 	hints := briefRecordHints{rawDay: stamp[:len(time.DateOnly)], timestamp: stamp}
@@ -1080,6 +1095,7 @@ func TestBriefRecordAtUntilIsNotPast(t *testing.T) {
 }
 
 func TestReadBriefRecordLongerThanEightMiB(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("x", 9<<20)
 	record := []byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"` + text + `"}]}}`)
 	raw, hints, consumed, err := readBriefRecord(bufio.NewReaderSize(strings.NewReader(string(record)+"\n"), 1<<20), nil)
@@ -1089,6 +1105,7 @@ func TestReadBriefRecordLongerThanEightMiB(t *testing.T) {
 }
 
 func TestBriefCollectorCopiesAgentBeforeReaderReuse(t *testing.T) {
+	t.Parallel()
 	for _, agent := range [][]byte{
 		[]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}]}}`),
 		[]byte(`{"timestamp":"2026-10-31T10:00:00Z","type":"assistant","message":{"content":[{"type":"text","text":"answer"}]}}`),
@@ -1118,6 +1135,7 @@ func TestBriefCollectorCopiesAgentBeforeReaderReuse(t *testing.T) {
 }
 
 func TestScanBriefQuoteContextCopiesAgentBeforeReaderReuse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "transcript.jsonl")
 	agent := `{"type":"assistant","timestamp":"2026-10-31T10:00:00Z","message":{"content":[{"type":"text","text":"saved context"}]}}`
@@ -1136,6 +1154,7 @@ func TestScanBriefQuoteContextCopiesAgentBeforeReaderReuse(t *testing.T) {
 }
 
 func TestBriefFastHintsRequireFullScanForExceptions(t *testing.T) {
+	t.Parallel()
 	collector := briefQuoteCollector{filters: briefQuoteFilters{byRawDay: map[string][]func([]byte) bool{"2026-10-31": {func([]byte) bool { return false }}}}}
 	cases := []string{
 		`{"type":"user","timestamp":"2026-10-31T10:00:00Z","message":{"content":[{"type":"tool_result"}]}}`,
@@ -1153,6 +1172,7 @@ func TestBriefFastHintsRequireFullScanForExceptions(t *testing.T) {
 }
 
 func TestBriefRecordClassifierPreservesNestedMarkers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		raw       string

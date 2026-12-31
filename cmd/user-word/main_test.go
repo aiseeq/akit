@@ -150,6 +150,7 @@ func TestFirstFormShowsQuestionsCutFromLongAgentReply(t *testing.T) {
 }
 
 func TestBriefQuestionColonFormIsStored(t *testing.T) {
+	t.Parallel()
 	words := extractBriefQuotes("Пользователь 31.10 на вопрос «Удалить кэш?» : «да».\n", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.UTC)
 	if len(words) != 1 || words[0].question != "Удалить кэш?" || words[0].fragment != "да" {
 		t.Fatalf("не извлечён вопрос с ответом после двоеточия: %#v", words)
@@ -157,6 +158,7 @@ func TestBriefQuestionColonFormIsStored(t *testing.T) {
 }
 
 func TestParseArgsErrors(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{}, {"x.jsonl"}, {"x.jsonl", ""}, {"x.jsonl", "a", "-1"}, {"x.jsonl", "a", "1", "2"},
 		{"--search"}, {"--search", "a", "--since"}, {"--search", "a", "--since", "25.10"}, {"--search", "a", "--frob", "x"},
@@ -360,6 +362,7 @@ func TestR6MalformedTranscriptWarningWhenNotFound(t *testing.T) {
 }
 
 func TestR6SearchDoesNotRereadOnMiss(t *testing.T) {
+	t.Parallel()
 	e := testEnv(t)
 	writeTranscript(t, e.home, "-home-r6", "read0001-0000", human("2026-10-31T10:00:00Z", "другие слова"))
 	reads := 0
@@ -419,6 +422,7 @@ func foldRawBytes(raw []byte) []byte {
 }
 
 func TestPrefilterAnyMatchesNaiveByteSearch(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(8))
 	fragments := [][]string{
 		{"ab", "abc", "bc", "a"}, // перекрытие, вложение и короткие фрагменты

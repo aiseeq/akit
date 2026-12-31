@@ -11,6 +11,7 @@ import (
 )
 
 func TestBriefDatabaseStatesStatsOncePerTranscript(t *testing.T) {
+	t.Parallel()
 	row := func(n int) []string {
 		return []string{"transcript.jsonl", "1", fmt.Sprint(n + 1), fmt.Sprint(1793440800000 + n), "user", "word", "0", "0", "2", "10", "10", "2"}
 	}
@@ -28,6 +29,7 @@ func TestBriefDatabaseStatesStatsOncePerTranscript(t *testing.T) {
 }
 
 func TestBriefDatabaseAskSearchesFivePriorAgentRows(t *testing.T) {
+	t.Parallel()
 	loc := time.UTC
 	at := time.Date(2026, 10, 31, 10, 0, 0, 0, loc)
 	lines := make([]line, 6)
@@ -42,6 +44,7 @@ func TestBriefDatabaseAskSearchesFivePriorAgentRows(t *testing.T) {
 }
 
 func TestBriefDatabaseAgentContextUsesRawRecord(t *testing.T) {
+	t.Parallel()
 	lines := []line{{t: time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC), text: "truncated"}, {user: true}}
 	key := rawKey{file: 7, line: 1}
 	raw := []byte(`{"type":"assistant","timestamp":"2026-10-31T09:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"full agent context"}]}}`)
@@ -103,6 +106,7 @@ func fakeRowsTSV(rows [][]string) string {
 }
 
 func TestBriefQuoteContextSkipsEarlierTimestampAfterTarget(t *testing.T) {
+	t.Parallel()
 	target := line{t: time.Date(2026, 10, 31, 10, 0, 0, 0, time.UTC), text: "target", user: true}
 	earlier := line{t: target.t.Add(-time.Minute), text: "earlier", user: true, contextHuman: true}
 	shown := map[string]bool{earlier.t.Format(time.RFC3339Nano): true}
@@ -230,6 +234,7 @@ func TestDatabaseBriefQuestionMissingRawReadsTranscript(t *testing.T) {
 
 // transcript.WithoutImages снимает с текста для показа ровно отметки картинок: слова события те же, что до Shown.
 func TestWithoutImagesUndoesShown(t *testing.T) {
+	t.Parallel()
 	for _, e := range []transcript.Event{{Text: "глянь"}, {Text: "глянь", Images: 1}, {Text: "две\n[image]", Images: 2}, {Images: 3}, {Text: "[image]"}, {Text: "слово\n[image]", Images: 1}} {
 		if got := transcript.WithoutImages(e.Shown(), e.Images); got != e.Text {
 			t.Errorf("transcript.WithoutImages(%q, %d) = %q, want %q", e.Shown(), e.Images, got, e.Text)

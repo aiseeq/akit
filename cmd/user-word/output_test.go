@@ -9,6 +9,7 @@ import (
 func init() { cliouttest.Main(main) }
 
 func TestAnswerNotWritten(t *testing.T) {
+	t.Parallel()
 	const file = ".claude/projects/-home-x/6a7b8c9d-0000-4000-8000-000000000009.jsonl"
 	transcript := cliouttest.Write(t, file,
 		`{"type":"user","origin":{"kind":"human"},"timestamp":"2026-10-25T10:00:00Z","message":{"role":"user","content":"synthetic fragment"}}`+"\n")

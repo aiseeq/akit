@@ -852,6 +852,7 @@ func TestStoredRewrittenWhileRead(t *testing.T) {
 
 // Хвост читается, а файл под ним переписан — с диска целиком; удалён — прочитано то, что было.
 func TestStoredTailChangedWhileRead(t *testing.T) {
+	t.Parallel()
 	for _, gone := range []bool{false, true} {
 		e := testEnv(t)
 		p := writeTranscript(t, e.home, "-p", "a", human("2026-10-31T09:01:00Z", "needle one"))
@@ -1400,6 +1401,7 @@ func TestGoneBriefStreamOfAnotherVersion(t *testing.T) {
 
 // Запись, оборванная сбоем чтения, не решает, что транскрипт дошёл до --until.
 func TestBriefRecordCutByReadError(t *testing.T) {
+	t.Parallel()
 	cut := io.MultiReader(strings.NewReader(`{"type":"assistant","timestamp":"2026-10-31T13:00:00Z","message":{`), iotest.ErrReader(errReadFile))
 	until := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	scan := briefScan{}
@@ -1409,6 +1411,7 @@ func TestBriefRecordCutByReadError(t *testing.T) {
 }
 
 func TestPlacedLines(t *testing.T) {
+	t.Parallel()
 	starts := []int64{0, 3, 5}
 	for text, whole := range map[string]bool{
 		"ab\nc\n": true, "a\nbc\n": false, "ab\n": false, "ab\nc\nd\n": false, "ab\nc": false, "": false, "ab\nc\nd": false,

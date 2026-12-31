@@ -13,6 +13,7 @@ import (
 // An assistant record carries its timestamp after a long content: the first 4 KiB of such a line hold no stamp.
 // The search of the start offset must not skip such records as if they were before the target.
 func TestTranscriptOffsetKeepsRecordsWithLateStamp(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	var b strings.Builder
 	offsets := map[int]int64{}
@@ -57,6 +58,7 @@ func TestTranscriptOffsetKeepsRecordsWithLateStamp(t *testing.T) {
 // Long user records stamp after their content too; when no record up to the upper bound has a stamp in its first
 // bytes, the search keeps them: one of them may be the quote.
 func TestTranscriptOffsetKeepsUnstampedRunUpToBound(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	stamp := func(i int) string { return base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano) }
 	var b strings.Builder
@@ -89,6 +91,7 @@ func TestTranscriptOffsetKeepsUnstampedRunUpToBound(t *testing.T) {
 
 // A short record without a stamp has no stamp of its own, even when the next record's stamp is in the same read.
 func TestTranscriptRecordFromStampsOnlyItsRecord(t *testing.T) {
+	t.Parallel()
 	data := `{"type":"mode","mode":"normal"}` + "\n" + `{"type":"user","timestamp":"2026-03-01T00:00:00Z"}` + "\n"
 	path := filepath.Join(t.TempDir(), "t.jsonl")
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
@@ -114,6 +117,7 @@ func TestTranscriptRecordFromStampsOnlyItsRecord(t *testing.T) {
 // among them. A probe that lands in such a run takes the stamp of the first record after it: a transcript held to be
 // out of order is read whole.
 func TestTranscriptChronologicalSkipsUnstampedRun(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	stamp := func(i int) string { return base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano) }
 	stamped := func(i int) string { return human(stamp(i), fmt.Sprintf("word %d", i)) + "\n" }
