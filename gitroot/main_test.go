@@ -91,17 +91,17 @@ func TestMainWorktreeOutput(t *testing.T) {
 		bare                             bool
 		folder                           string // the answer of MainWorktreePath where want is empty; empty: an error
 	}{
-		{name: "normal", list: "worktree /main\nHEAD abc\n\nworktree /linked\n", gitDir: "/common", want: "/main"},
-		{name: "line ends of Windows", list: "worktree /main\r\nHEAD abc\r\n\r\n", gitDir: "/common", want: "/main"},
-		{name: "bare", list: "worktree /common\nbare\n", gitDir: "/common", bare: true, folder: "/common"},
-		{name: "owner", list: "worktree /common\n", gitDir: "/common", want: "/root"},
-		{name: "owner, unclean paths", list: "worktree /common/\n", gitDir: "/x/../common", want: "/root"},
-		{name: "configured", list: "worktree /common\n", gitDir: "/other", config: "../main\n", want: "/main"},
-		{name: "absolute config", list: "worktree /common\n", gitDir: "/other", config: "/elsewhere\n", want: "/elsewhere"},
-		{name: "config not read", list: "worktree /common\n", gitDir: "/other", configErr: failure},
-		{name: "config error with output", list: "worktree /common\n", gitDir: "/other", config: "/elsewhere\n", configErr: failure},
-		{name: "no config", list: "worktree /common\n", gitDir: "/other", config: "\n", folder: "/common"},
-		{name: "empty list"}, {name: "malformed", list: "HEAD abc\n"}, {name: "failure", listErr: failure},
+		{name: "normal", list: "worktree /main\x00HEAD abc\x00\x00worktree /linked\x00\x00", gitDir: "/common", want: "/main"},
+		{name: "line end in the path", list: "worktree /main\nbare\x00HEAD abc\x00\x00", gitDir: "/common", want: "/main\nbare"},
+		{name: "bare", list: "worktree /common\x00bare\x00\x00", gitDir: "/common", bare: true, folder: "/common"},
+		{name: "owner", list: "worktree /common\x00\x00", gitDir: "/common", want: "/root"},
+		{name: "owner, unclean paths", list: "worktree /common/\x00\x00", gitDir: "/x/../common", want: "/root"},
+		{name: "configured", list: "worktree /common\x00\x00", gitDir: "/other", config: "../main\n", want: "/main"},
+		{name: "absolute config", list: "worktree /common\x00\x00", gitDir: "/other", config: "/elsewhere\n", want: "/elsewhere"},
+		{name: "config not read", list: "worktree /common\x00\x00", gitDir: "/other", configErr: failure},
+		{name: "config error with output", list: "worktree /common\x00\x00", gitDir: "/other", config: "/elsewhere\n", configErr: failure},
+		{name: "no config", list: "worktree /common\x00\x00", gitDir: "/other", config: "\n", folder: "/common"},
+		{name: "empty list"}, {name: "malformed", list: "HEAD abc\x00\x00"}, {name: "failure", listErr: failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			git := func(args ...string) (string, error) {

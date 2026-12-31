@@ -45,25 +45,18 @@ func MainWorktreePath(root, gitDir, commonDir string, git func(...string) (strin
 // commonDir are absolute paths from the current repository. git runs Git in
 // that repository and returns standard output.
 func MainWorktree(root, gitDir, commonDir string, git func(...string) (string, error)) (string, error) {
-	out, err := git("worktree", "list", "--porcelain")
+	out, err := git("worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return "", fmt.Errorf("listing worktrees: %w", err)
 	}
-	first := strings.SplitN(strings.TrimRight(out, "\n"), "\n\n", 2)[0]
-	var worktree string
-	for line := range strings.SplitSeq(first, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		switch {
-		case line == "bare":
-			return "", ErrBareRepository
-		case strings.HasPrefix(line, "worktree "):
-			worktree = strings.TrimPrefix(line, "worktree ")
-		}
+	trees, err := ParseWorktrees(out)
+	if err != nil {
+		return "", err
 	}
-	if worktree == "" {
-		return "", fmt.Errorf("unexpected first git worktree list entry: %q", first)
+	if trees[0].Bare {
+		return "", ErrBareRepository
 	}
-	worktree = filepath.FromSlash(worktree)
+	worktree := trees[0].Path
 	if filepath.Clean(worktree) == filepath.Clean(commonDir) {
 		if filepath.Clean(gitDir) == filepath.Clean(commonDir) {
 			return root, nil

@@ -177,8 +177,6 @@ var planUnskipRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план
 var planAddRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): добавлен (обязательный )?пункт ([a-z0-9-]+)(?:: (.+))?$`)
 var planRepinRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} план — (\S+): перезакреплён обязательный пункт ([a-z0-9-]+): (.+) → (.+) — (.+)$`)
 
-var executorHistoryRE = regexp.MustCompile(`^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} (?:в работе|на проверке) — (\S+)(?:$| — )`)
-
 // requiredMentionRE — запись «обязательный» где угодно в тексте, без привязки к строке: сверка с целыми строками
 // журнала ловит запись, спрятанную склейкой или невидимым символом.
 var requiredMentionRE = regexp.MustCompile(`план — \S+: (?:добавлен|перезакреплён) обязательный пункт ([a-z0-9-]+)`)
@@ -3709,10 +3707,12 @@ func checkRepinPermission(body, name, currentSession string) error {
 	if owner := executor(body); owner != "" && strings.EqualFold(owner, currentSession) {
 		return errors.New("the ticket executor cannot repin its required plan item")
 	}
-	for _, line := range strings.FieldsFunc(body, isLineEnd) {
-		if m := executorHistoryRE.FindStringSubmatch(line); m != nil && strings.EqualFold(m[1], currentSession) {
+	for _, record := range taskstate.JournalRecords(body) {
+		if (record.Status == "в работе" || record.Status == "на проверке") && strings.EqualFold(record.Written().Author, currentSession) {
 			return errors.New("a current or previous executor cannot repin a required plan item")
 		}
+	}
+	for _, line := range strings.FieldsFunc(body, isLineEnd) {
 		if m := planAddRE.FindStringSubmatch(line); m != nil && m[2] != "" && m[3] == name && strings.EqualFold(m[1], currentSession) {
 			return errors.New("the author of a required pin cannot repin it")
 		}
@@ -5664,7 +5664,7 @@ func closedAfterWait(linked, waiting *task) bool {
 	return waited != "" && closed > waited
 }
 
-var waitCanonicalIDRE = regexp.MustCompile(`(?i)^\d{8}-\d{4}-[a-z]+-(?:(?:do|hunt|arch)-)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\.md)?$`)
+var waitCanonicalIDRE = regexp.MustCompile(`(?i)^` + ticketref.FileNamePattern + `(?:\.md)?$`)
 var waitQualifiedReferenceRE = regexp.MustCompile(`(?i)^(?:(?:git|work)/)?[a-z0-9._-]+/[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var waitLocalSlugReferenceRE = regexp.MustCompile(`(?i)^[a-z0-9]+(?:-[a-z0-9]+)+$`)
 var waitSlugHasLetterRE = regexp.MustCompile(`(?i)[a-z]`)

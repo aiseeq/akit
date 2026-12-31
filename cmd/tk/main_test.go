@@ -2632,6 +2632,20 @@ func TestRepinRefusedAfterExecutorChanges(t *testing.T) {
 	}
 }
 
+// The record that tk start --reopen writes has a text after the name.
+func TestRepinRefusedAfterReopenByAnother(t *testing.T) {
+	task, path := repinFixture(t, "other", "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n"+
+		"- 2020-01-01 12:01 в работе — projecta-master: переоткрыт\n")
+	oldSession := session
+	session = func() string { return "projecta-master" }
+	t.Cleanup(func() { session = oldSession })
+	var out, errOut bytes.Buffer
+	if code := repinPlanItem(task, options{repin: "accept: true", why: "fixed"}, &out, &errOut); code != exitUsage || read(t, path) != task.body ||
+		!strings.Contains(errOut.String(), "previous executor") {
+		t.Fatalf("the one who reopened the ticket repinned: %d %q", code, errOut.String())
+	}
+}
+
 func TestRequiredPlanAfterRepinChecksAllPins(t *testing.T) {
 	t.Parallel()
 	before := "- 2020-01-01 12:00 план — a: добавлен обязательный пункт accept: false\n" +

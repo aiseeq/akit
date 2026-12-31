@@ -13,7 +13,7 @@ import (
 	"github.com/aiseeq/akit/v2/ticketref"
 )
 
-var taskFileRE = newLazyRegexp(`^([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md$`)
+var taskFileRE = newLazyRegexp(`^` + ticketref.FileNamePattern + `\.md$`)
 
 // ErrInvalidFilename reports that a name does not follow tk's task filename format.
 var ErrInvalidFilename = errors.New("invalid task filename")

@@ -26,8 +26,12 @@ const (
 	TrackerKeyPattern = `[A-Z][A-Z0-9_]*-[0-9]+` // of a ticket moved to a tracker, as a command can name it
 )
 
+// FileNamePattern is the syntax of the file name of a ticket without .md. Its groups are the date, the time, the priority,
+// the difficulty, empty if there is none, and the slug.
+const FileNamePattern = `([0-9]{8})-([0-9]{4})-([A-Z]+)-(?:(DO|HUNT|ARCH)-)?(` + SlugPattern + `)`
+
 var slugRE = regexp.MustCompile(`^` + SlugPattern + `$`)
-var ticketIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-[A-Z]+-(?:(?:DO|HUNT|ARCH)-)?` + SlugPattern + `(?:\.md)?$`)
+var ticketIDRE = regexp.MustCompile(`^` + FileNamePattern + `(?:\.md)?$`)
 
 // NoProjectError tells that a reference names no project, or more than one.
 type NoProjectError struct{ msg string }
