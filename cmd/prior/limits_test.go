@@ -45,26 +45,6 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	if len(out) >= bashReply {
 		t.Errorf("ответ %d байт, у агента помещается %d:\n%.200s", len(out), bashReply, out)
 	}
-	// Подсказки о фразах — в том же выводе: ответ укорачивается и под них.
-	phrases := []string{"ключслово"}
-	for i := range 5 {
-		phrases = append(phrases, fmt.Sprintf("фраза%d ", i)+strings.Repeat("слово ", 30))
-	}
-	hinted := runPrior(t, home, phrases...)
-	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 || strings.Contains(hinted, "и ещё фраз") {
-		t.Errorf("ответ с %d подсказками %d байт, у агента помещается %d:\n%.200s", hints, len(hinted), bashReply, hinted)
-	}
-	// Сколько бы фраз ни было, ответ помещается, а об остальных сказано числом; --full называет каждую.
-	for i := range 47 {
-		phrases = append(phrases, fmt.Sprintf("фраза%d ", i+5)+strings.Repeat("слово ", 30))
-	}
-	hinted = runPrior(t, home, phrases...)
-	if hints := strings.Count(hinted, "prior: «фраза"); len(hinted) > bashReply || hints != 5 || !strings.Contains(hinted, "\nprior: и ещё фраз от 5 слов: 47\n") {
-		t.Errorf("ответ с %d подсказками %d байт, у агента помещается %d:\n%.200s", hints, len(hinted), bashReply, hinted)
-	}
-	if hints := strings.Count(runPriorShowing(t, fullLimits, home, phrases...), "prior: «фраза"); hints != 52 {
-		t.Errorf("--full назвал %d фраз из 52", hints)
-	}
 	for title, rest := range map[string]string{
 		"сказанное": "ещё 22)", "инструкции": "(ещё 20)", "снятые": "ещё 27)", "механизмы": "(ещё 22 карточек)",
 		"артефакты": "(ещё 27)", "память": "(ещё 28)", "пробы": "(ещё 118)", "реплики": "ещё 27)",
@@ -84,6 +64,38 @@ func TestWholeReplyFitsBash(t *testing.T) {
 	}
 	if got := strings.Count(out, "--full"); got != 1 || strings.Contains(out, "сузьте") {
 		t.Errorf("где взять остаток, сказано %d раз, ждали 1", got)
+	}
+}
+
+// Подсказки о длинных фразах — в том же выводе: сколько бы их ни было, чем бы ни были разделены их слова и каким бы
+// письмом ни были заполнены разделы, ответ помещается. О фразах сверх пяти сказано числом; --full называет каждую.
+func TestHintsLeaveRoomForTheAnswer(t *testing.T) {
+	for name, long := range map[string]string{"латиница": "a long line ", "кириллица": "длинная строка "} {
+		home := t.TempDir()
+		fillEverySection(t, home, "ключслово "+strings.Repeat(long, 60))
+		for _, space := range []string{" ", "\n"} {
+			for _, n := range []int{0, 5, 6, 52} {
+				words := []string{"ключслово"}
+				for i := range n {
+					words = append(words, fmt.Sprintf("фраза%d", i)+strings.Repeat(space+"слово", 30))
+				}
+				out := runPrior(t, home, words...)
+				more := fmt.Sprintf("\nprior: и ещё фраз от 5 слов: %d\n", n-5)
+				if hints := strings.Count(out, "prior: «фраза"); len(out) > bashReply || hints != min(n, 5) || strings.Contains(out, more) != (n > 5) {
+					t.Errorf("%s, фраз %d через %q: ответ %d байт с %d подсказками, у агента помещается %d", name, n, space, len(out), hints, bashReply)
+				}
+				if len(sectionOf(out, "реплики")) < 3 || len(sectionOf(out, "инструкции")) < 3 {
+					t.Errorf("%s, фраз %d: в ответе не осталось находок:\n%s", name, n, out)
+				}
+			}
+		}
+		words := []string{"ключслово"}
+		for i := range 52 {
+			words = append(words, fmt.Sprintf("фраза%d", i)+strings.Repeat(" слово", 30))
+		}
+		if hints := strings.Count(runPriorShowing(t, fullLimits, home, words...), "prior: «фраза"); hints != 52 {
+			t.Errorf("--full назвал %d фраз из 52", hints)
+		}
 	}
 }
 
