@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"github.com/aiseeq/akit/v2/queuegate"
 	"github.com/aiseeq/akit/v2/timearg"
@@ -42,6 +43,12 @@ func TestMain(m *testing.M) {
 		if err := os.Setenv(name, value); err != nil {
 			panic(err)
 		}
+	}
+	// These tests change folders, so the cache of go test has no result of them for another copy of the tree, and in the
+	// same one it takes as long to check the 400 000 lines of their log as to run them. Without the log it checks nothing.
+	flag.Parse()
+	if err := flag.Set("test.testlogfile", ""); err != nil {
+		panic(err)
 	}
 	code := m.Run()
 	if err := os.RemoveAll(config); err != nil {

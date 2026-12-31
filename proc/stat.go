@@ -5,7 +5,6 @@ package proc
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 )
@@ -36,7 +35,7 @@ func (s Stat) Ended() bool {
 
 // ReadStat читает /proc/<pid>/stat. Ошибка — процесса нет (или он недоступен).
 func ReadStat(procRoot string, pid int) (Stat, error) {
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	b, err := readStatFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
 	if err != nil {
 		return Stat{}, fmt.Errorf("stat pid %d: %w", pid, err)
 	}
