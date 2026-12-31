@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -330,9 +331,22 @@ func TestStoredQuoteContext(t *testing.T) {
 	defer func() { activeWordDB = nil }()
 	unreadable(t, p)
 	got, gotAll, err := readBriefQuoteContext(p, at, at.Add(time.Hour), briefLater+1)
-	if err != nil || gotAll != wantAll || fmt.Sprint(got) != fmt.Sprint(want) || len(want) < 3 {
+	if err != nil || gotAll != wantAll || !reflect.DeepEqual(got, want) || len(want) < 3 {
 		t.Errorf("files %v %v, database %v %v, %v", want, wantAll, got, gotAll, err)
 	}
+}
+
+func formatBriefContextLines(lines []line) string {
+	var out strings.Builder
+	for _, l := range lines {
+		before := l.agentBefore
+		l.agentBefore = nil
+		fmt.Fprintf(&out, "%+v", l)
+		if before != nil {
+			fmt.Fprintf(&out, " agentBefore=%+v", *before)
+		}
+	}
+	return out.String()
 }
 
 func TestStoredQuestionUnordered(t *testing.T) {
@@ -1183,7 +1197,7 @@ func TestGrownStreamCut(t *testing.T) {
 			initWordDB(e, &stderr)
 			defer func() { activeWordDB = nil }()
 			lines, whole, err := readBriefQuoteContext(p, time.Date(2026, 10, 25, 14, 14, 0, 0, time.UTC), dayNoon, briefLater+1)
-			return fmt.Sprintf("%+v %v %v %s", lines, whole, err, withoutFreshness(stderr.String()))
+			return fmt.Sprintf("%s %v %v %s", formatBriefContextLines(lines), whole, err, withoutFreshness(stderr.String()))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -38,6 +38,7 @@ type line struct {
 	warning      string
 	warningError bool
 	contextHuman bool
+	agentBefore  *line // у поздней реплики: ближайшее сообщение агента перед ней
 	moreLater    int
 }
 
@@ -667,7 +668,9 @@ func showContext(w io.Writer, lines []line, at int, loc *time.Location, view lat
 	u := lines[at]
 	fmt.Fprintf(w, "--- user %s%s:\n%s\n", u.t.In(loc).Format(stamp), askNote(u), u.text)
 	more, hidden := 0, 0
-	for _, l := range lines[at+1:] {
+	previous := u.t
+	for i := at + 1; i < len(lines); i++ {
+		l := lines[i]
 		if l.warning != "" || !l.user || !view.include(l, u) {
 			continue
 		}
@@ -676,7 +679,15 @@ func showContext(w io.Writer, lines []line, at int, loc *time.Location, view lat
 			continue
 		}
 		more++
+		agent := l.agentBefore
+		if agent == nil && !lines[i-1].user {
+			agent = &lines[i-1]
+		}
+		if agent != nil && agent.t.After(previous) { // an earlier one is no news after the reply shown before
+			showLaterAgentTail(w, *agent, loc)
+		}
 		fmt.Fprintf(w, "--- user later, %s%s (may be about something else):\n%s\n", l.t.In(loc).Format(stamp), askNote(l), l.text)
+		previous = l.t
 	}
 	if hidden > 0 {
 		fmt.Fprintf(w, "--- %d more user lines not shown (user-word TRANSCRIPT 'FRAGMENT' MINUTES for a window)\n", hidden)
@@ -684,6 +695,15 @@ func showContext(w io.Writer, lines []line, at int, loc *time.Location, view lat
 	if more == 0 {
 		fmt.Fprintln(w, view.none)
 	}
+}
+
+// showLaterAgentTail prints the end of the agent message that a later user line answers.
+func showLaterAgentTail(w io.Writer, l line, loc *time.Location) {
+	text := []rune(l.text)
+	if len(text) > agentTail {
+		text = text[len(text)-agentTail:]
+	}
+	fmt.Fprintf(w, "--- agent before the later line (%s), end:\n%s\n", l.t.In(loc).Format(stamp), string(text))
 }
 
 func precedingAgent(lines []line, at int, question string) (int, bool) {
@@ -1395,6 +1415,9 @@ func briefDatabaseHits(path string, lines []line, fragments map[string][]string,
 			later++
 			if later <= briefLater {
 				shown[lines[j].t.Format(time.RFC3339Nano)] = true
+				if !lines[j-1].user {
+					lines[j].agentBefore = &lines[j-1]
+				}
 			}
 		}
 		hits[i].moreLater = max(0, later-briefLater)
@@ -1405,6 +1428,22 @@ func briefDatabaseHits(path string, lines []line, fragments map[string][]string,
 		hits[i].context = &briefQuoteContext{lines: contextLines}
 	}
 	return hits
+}
+
+// attachLaterAgents gives each user line the agent record that agentRaw holds for its time.
+func attachLaterAgents(lines []line, agentRaw map[string][]byte) error {
+	for i := range lines {
+		raw := agentRaw[lines[i].t.Format(time.RFC3339Nano)]
+		if !lines[i].user || len(raw) == 0 {
+			continue
+		}
+		agent, err := briefAgentFromRaw(raw)
+		if err != nil {
+			return err
+		}
+		lines[i].agentBefore = agent
+	}
+	return nil
 }
 
 func briefDatabaseAgentBefore(lines []line, at int, rawKeys map[int]rawKey, raw map[rawKey][]byte) *line {
@@ -2674,6 +2713,8 @@ func scanBriefQuoteContext(path string, from, at, until time.Time, later int) (l
 
 func readBriefContext(path string, f transcriptFile, from, at, until time.Time, later int) ([]line, []byte, error) {
 	var agent []byte
+	var lastAgent []byte
+	laterAgents := make(map[string][]byte)
 	var timestampErr error
 	keep := func(raw []byte) bool {
 		if !json.Valid(raw) {
@@ -2688,6 +2729,7 @@ func readBriefContext(path string, f transcriptFile, from, at, until time.Time, 
 			if !stamp.After(at) {
 				agent = append(agent[:0], raw...)
 			}
+			lastAgent = append(lastAgent[:0], raw...)
 			return false
 		}
 		askCall := bytes.Contains(raw, []byte(`"name":"AskUserQuestion"`))
@@ -2709,6 +2751,7 @@ func readBriefContext(path string, f transcriptFile, from, at, until time.Time, 
 			return false
 		}
 		later--
+		laterAgents[stamp.Format(time.RFC3339Nano)] = append([]byte(nil), lastAgent...)
 		return true
 	}
 	lines, err := readChronologicalBriefLines(briefReadOptions{
@@ -2717,6 +2760,9 @@ func readBriefContext(path string, f transcriptFile, from, at, until time.Time, 
 	})
 	if err == nil && timestampErr != nil {
 		err = timestampErr
+	}
+	if err == nil {
+		err = attachLaterAgents(lines, laterAgents)
 	}
 	return lines, agent, err
 }
@@ -3003,7 +3049,9 @@ func (c *briefQuoteCollector) keepLaterUser(raw []byte, isUserRecord bool) bool 
 	if !keep {
 		return false
 	}
-	c.humanStamps[stamp.Format(time.RFC3339Nano)] = true
+	key := stamp.Format(time.RFC3339Nano)
+	c.humanStamps[key] = true
+	c.agentRaw[key] = append([]byte(nil), c.lastAgent...)
 	return true
 }
 
@@ -3095,6 +3143,9 @@ func scanBriefFile(path string, f transcriptFile, filters briefQuoteFilters, fra
 		var contextLines []line
 		if at >= 0 {
 			contextLines = briefQuoteContextWithAgent(lines, at, hits[i].line, agent, collector.lateShown[key])
+			if err := attachLaterAgents(contextLines, collector.agentRaw); err != nil {
+				return briefQuoteScanResult{}, err
+			}
 			if contextAt := findLine(contextLines, hits[i].line); contextAt >= 0 {
 				contextLines[contextAt].moreLater = max(0, collector.lateCounts[quoteLineKey(hits[i].line)]-briefLater)
 			}
