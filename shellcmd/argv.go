@@ -73,9 +73,7 @@ func ShellScript(shell string, args []string) (source ScriptSource, index int, s
 		}
 	}
 	index = min(index, len(args))
-	runsNothing := shellNoExec(shell, args) || slices.ContainsFunc(args[:index], func(arg string) bool {
-		return arg == "--version" || arg == "--help"
-	})
+	runsNothing := shellNoExec(shell, args) || shellPrintsAndExits(shell, args)
 	switch {
 	case runsNothing || command && index == len(args):
 		return NoScript, len(args), ""

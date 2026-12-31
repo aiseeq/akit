@@ -126,6 +126,27 @@ func TestShellScript(t *testing.T) {
 		{[]string{"mksh", "-co", "errexit", text, "a"}, ScriptText, "a"},
 		{[]string{"zsh", "-o", "noexec", "y.sh"}, NoScript, ""},
 		{[]string{"bash", "-c"}, NoScript, ""},
+
+		// a plus takes -c and -s back in ksh and mksh, only -s in zsh, neither in bash
+		{[]string{"ksh", "+c", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-c", "+c", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "+s", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-s", "+s", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"ksh", "-s", "+c", "y.sh", "a"}, ScriptStdin, "y.sh a"},
+		{[]string{"ksh", "+c", "-c", text, "a"}, ScriptText, "a"},
+		{[]string{"ksh", "+c"}, ScriptStdin, ""},
+		{[]string{"mksh", "+c", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"mksh", "+s", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"mksh", "-sc", "+sc", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"zsh", "+s", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"zsh", "+c", text, "a"}, ScriptText, "a"},
+		{[]string{"dash", "+s", "y.sh", "a"}, ScriptFile, "a"},
+		{[]string{"dash", "+c", text, "a"}, ScriptText, "a"},
+		{[]string{"bash", "+s", "y.sh", "a"}, ScriptStdin, "y.sh a"},
+		{[]string{"bash", "+c", text, "a"}, ScriptText, "a"},
+
+		// the value of an option is not one that prints and exits
+		{[]string{"bash", "--rcfile", "--help", "y.sh", "a"}, ScriptFile, "a"},
 	} {
 		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
 			args := tc.argv[1:]
@@ -207,6 +228,16 @@ func TestShellScriptOfFish(t *testing.T) {
 		{[]string{"--no-execute", "x.fish"}, NoScript, 2, ""},
 		{nil, ScriptStdin, 0, ""},
 		{[]string{"--no-such-option", "x.fish"}, NoScript, 2, ""},
+		{[]string{"-o", "--help", "x.fish"}, ScriptFile, 2, "x.fish"}, // the value of an option
+		{[]string{"-d", "--version"}, ScriptStdin, 2, ""},
+		{[]string{"-v", "x.fish"}, NoScript, 2, ""},
+		{[]string{"-Pv", "-c", "ls"}, NoScript, 3, ""},
+		{[]string{"-c", "ls", "-v"}, NoScript, 3, ""},
+		{[]string{"-h", "x.fish"}, NoScript, 2, ""},
+		{[]string{"-h", "-c", "ls"}, ScriptText, 2, "ls"}, // after the help
+		{[]string{"-c", "ls", "--help"}, ScriptText, 1, "ls"},
+		{[]string{"--print-debug-categories"}, NoScript, 1, ""},
+		{[]string{"x.fish", "-v"}, ScriptFile, 0, "x.fish"},
 	} {
 		if source, index, script := ShellScript("fish", tc.args); source != tc.source || index != tc.index || script != tc.script {
 			t.Errorf("ShellScript(fish, %q) = %d, %d, %q, want %d, %d, %q", tc.args, source, index, script, tc.source, tc.index, tc.script)

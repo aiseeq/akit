@@ -7431,10 +7431,47 @@ func shellArgs(shell string, args []string) (operand int, command, stdin bool) {
 		if !isOption {
 			return i, command, stdin
 		}
+		if args[i][0] == '+' { // a plus takes the mode back, but bash reads it as a minus, and so do zsh and dash in +c
+			if shell != "bash" && shell != "sh" {
+				stdin, readsStdin = stdin && !readsStdin, false
+			}
+			if isKornShell(shell) {
+				command, readsCommand = command && !readsCommand, false
+			}
+		}
 		stdin, command = stdin || readsStdin, command || readsCommand
 		i += values
 	}
 	return len(args), command, stdin
+}
+
+// shellPrintsAndExits — среди опций args есть та, с которой оболочка печатает версию, справку или список и выходит;
+// слово, которое служит значением другой опции, не в счёт. fish после справки исполняет ещё и текст -c, но не файл.
+func shellPrintsAndExits(shell string, args []string) bool {
+	help, command := false, false
+	for i := 0; i < len(args) && args[i] != "--" && args[i] != "-"; i++ {
+		if shell == "fish" {
+			parsed, consumed, ok := fishInvocationOption(args, i)
+			if !strings.HasPrefix(args[i], "-") || !ok {
+				break
+			}
+			if parsed.exits {
+				return true
+			}
+			help, command = help || parsed.help, command || fishHasCommandScript(parsed.scripts)
+			i += consumed
+			continue
+		}
+		if args[i] == "--version" || args[i] == "--help" {
+			return true
+		}
+		option, values, _, _, _ := shellOptionAt(shell, args, i)
+		if !option {
+			break
+		}
+		i += values
+	}
+	return help && !command
 }
 
 func fishShellArgs(args []string) (operand int, command, stdin bool) {
@@ -7610,6 +7647,7 @@ func fishHasCommandScript(scripts []fishScriptArg) bool {
 type fishOptionResult struct {
 	scripts             []fishScriptArg
 	noExec, interactive bool
+	exits, help         bool // prints the version or a list and exits; prints the help
 }
 
 func fishInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7636,7 +7674,10 @@ func fishLongInvocationOption(args []string, i int) (fishOptionResult, int, bool
 		}
 		return result, consumed, true
 	}
-	return fishOptionResult{noExec: option.name == "--no-execute", interactive: option.name == "--interactive"}, 0, true
+	return fishOptionResult{
+		noExec: option.name == "--no-execute", interactive: option.name == "--interactive",
+		exits: option.name == "--version" || option.name == "--print-debug-categories", help: option.name == "--help",
+	}, 0, true
 }
 
 func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, bool) {
@@ -7658,7 +7699,10 @@ func fishShortInvocationOption(args []string, i int) (fishOptionResult, int, boo
 			result.interactive = true
 		case 'n':
 			result.noExec = true
-		case 'v', 'h':
+		case 'v':
+			result.exits = true
+		case 'h':
+			result.help = true
 		case 'l', 'N', 'P':
 		default:
 			return fishOptionResult{}, 0, false
