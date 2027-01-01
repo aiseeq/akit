@@ -216,7 +216,8 @@ var nodeOptions = optionTable{
 		"--watch-path",
 	},
 	maybeProgram: []string{"-p", "--print"},
-	noStdin:      []string{"-c", "--check", "--run", "--test"},
+	noStdin:      []string{"-c", "--check", "--test"},
+	noScript:     []string{"--run", "--prof-process", "--experimental-sea-config"},
 	noDash:       true,
 }
 
@@ -235,8 +236,8 @@ func programOptions(interpreter string) (options optionTable, ok bool) {
 // ScriptText and ScriptFile script is the text or the path and args[index] is its word (--eval=TEXT holds both). The words
 // after a file are its parameters; after a text there may be more options, and another text, which ruby and perl add to the
 // first and node takes instead of it: script is the first. For ScriptStdin the parameters start at args[index]. NoScript:
-// a value is missing, node without a file only checks the syntax or runs something else, as with -c, --run and --test, or
-// interpreter is another name. Options with which an interpreter only prints, as --version, are not told apart.
+// a value is missing, node does something else than run a program, as with --run, or does so without a file, as with -c and
+// --test, or interpreter is another name. Options with which an interpreter only prints, as --version, are not told apart.
 func InterpreterProgram(interpreter string, args []string) (source ScriptSource, index int, script string) {
 	options, ok := programOptions(interpreter)
 	if !ok {
@@ -261,6 +262,9 @@ func InterpreterProgram(interpreter string, args []string) (source ScriptSource,
 			return ScriptFile, i, arg
 		}
 		key, _, _ := strings.Cut(arg, "=")
+		if slices.Contains(options.noScript, key) {
+			return NoScript, len(args), ""
+		}
 		if slices.Contains(options.noStdin, key) {
 			stdin = NoScript
 		}

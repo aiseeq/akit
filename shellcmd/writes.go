@@ -59,6 +59,7 @@ type optionTable struct {
 	// maybeProgram are options after which the next word, if it is no option, is the program.
 	maybeProgram []string
 	noStdin      []string // options with which the program, when no word names it, is not standard input
+	noScript     []string // options with which no program of the arguments or standard input runs
 	noDash       bool     // a value in the next word does not begin with -
 	permuted     bool     // as in getopt_long, options may follow operands and long ones may be abbreviated
 }

@@ -137,6 +137,8 @@ func TestInterpreterProgramByTable(t *testing.T) {
 		{"node", []string{"--env-file-if-exists", ".env", "f.js"}, ScriptFile, 2, "f.js"},
 		{"node", []string{"--test"}, NoScript, 1, ""},
 		{"node", []string{"--run", "build"}, NoScript, 2, ""},
+		{"node", []string{"--run", "build", "--", "f.js"}, NoScript, 4, ""},
+		{"node", []string{"--run=build", "f.js"}, NoScript, 2, ""},
 		{"node", []string{"", "a"}, ScriptStdin, 1, ""},
 		{"perl", []string{""}, ScriptStdin, 1, ""},
 		{"ruby", []string{"-e", ""}, ScriptText, 1, ""},
