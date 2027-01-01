@@ -72,7 +72,8 @@ var inPlaceEditors = map[string]optionTable{
 	},
 	"perl": {values: "eEI", attached: "iCDFMVmx:", program: "eE"},
 	"ruby": {values: "eCEIXr", attached: "iFTx:", single: "K", program: "e", long: []string{
-		"--backtrace-limit", "--disable", "--dump", "--enable", "--encoding", "--external-encoding", "--internal-encoding", "--parser",
+		"--backtrace-limit", "--crash-report", "--disable", "--dump", "--enable", "--encoding", "--external-encoding",
+		"--internal-encoding", "--parser",
 	}},
 }
 

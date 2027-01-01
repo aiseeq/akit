@@ -56,6 +56,7 @@ func TestInPlaceFiles(t *testing.T) {
 		{"ruby -r set -pi -e # f", true, "f"},
 		{"ruby --encoding utf-8 -pi -e # f", true, "f"},
 		{"ruby --encoding=utf-8 -pi -e # f", true, "f"},
+		{"ruby -i --crash-report t -pe # f", true, "f"},
 		{"ruby -ri -pe # f", false, ""},
 		{"ruby -Fi -pe # f", false, ""},
 		{"tee -i f", false, ""},

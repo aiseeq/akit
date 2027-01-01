@@ -63,6 +63,8 @@ func TestInterpreterProgram(t *testing.T) {
 		{"ruby -X . f.rb", ScriptFile, 2, "f.rb"},
 		{"ruby --parser prism f.rb", ScriptFile, 2, "f.rb"},
 		{"ruby --encoding=utf-8 f.rb", ScriptFile, 1, "f.rb"},
+		{"ruby --crash-report t f.rb", ScriptFile, 2, "f.rb"},
+		{"ruby --crash-report=t f.rb", ScriptFile, 1, "f.rb"},
 		{"ruby -Ku f.rb", ScriptFile, 1, "f.rb"},
 		{"ruby -Ke f.rb", ScriptFile, 1, "f.rb"},
 		{"ruby -Kue #", ScriptText, 1, "#"},
