@@ -68,3 +68,21 @@ func TestPeerMessageWithoutNotesOfTheHarness(t *testing.T) {
 		t.Errorf("a letter of the block alone: %q", got)
 	}
 }
+
+func TestCodexOriginatorIsTheFirstNotEmpty(t *testing.T) {
+	var o CodexOriginator
+	for i, step := range []struct {
+		recordType, originator string
+		known                  bool
+		want                   CodexOriginator
+	}{
+		{"session_meta", "", false, ""},
+		{"turn_context", "other", false, ""},
+		{"session_meta", "codex-tui", true, "codex-tui"},
+		{"session_meta", "codex_exec", true, "codex-tui"},
+	} {
+		if known := o.Add(step.recordType, step.originator); known != step.known || o != step.want {
+			t.Errorf("step %d: known %v, originator %q, want %v, %q", i, known, o, step.known, step.want)
+		}
+	}
+}

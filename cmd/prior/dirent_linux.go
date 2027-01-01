@@ -6,7 +6,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/aiseeq/akit/v2/internal/sysread"
+	"github.com/aiseeq/akit/v2/sysread"
 )
 
 // pathError is the error of a raw system call on path, worded as the os package words it.

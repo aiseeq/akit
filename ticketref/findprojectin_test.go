@@ -20,3 +20,15 @@ func TestFindProjectIn(t *testing.T) {
 		t.Fatalf("missing = %q, %v, %v", got, ok, err)
 	}
 }
+
+func TestProjectSpace(t *testing.T) {
+	for _, tc := range []struct {
+		inGit, inWork bool
+		space         string
+		both          bool
+	}{{false, false, "", false}, {true, false, "git", false}, {false, true, "work", false}, {true, true, "", true}} {
+		if space, both := ProjectSpace(tc.inGit, tc.inWork); space != tc.space || both != tc.both {
+			t.Errorf("ProjectSpace(%v, %v) = %q, %v, want %q, %v", tc.inGit, tc.inWork, space, both, tc.space, tc.both)
+		}
+	}
+}

@@ -1,5 +1,6 @@
 //go:build linux
 
+// Package sysread reads a file descriptor by plain system calls, past package os.
 package sysread
 
 import (
@@ -7,7 +8,7 @@ import (
 	"syscall"
 )
 
-// Read reads fd to EOF, starting with initial bytes of capacity.
+// Read reads fd to EOF, starting with initial bytes of capacity. With an error it gives the bytes read before it.
 func Read(fd, initial int) ([]byte, error) {
 	data := make([]byte, 0, max(initial, 0))
 	for {
@@ -19,7 +20,7 @@ func Read(fd, initial int) ([]byte, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return data, err
 		}
 		if n == 0 {
 			return data, nil

@@ -1473,18 +1473,17 @@ func destinationProject(name string) (string, error) {
 	}
 	target := name
 	if !filepath.IsAbs(target) {
-		found, looked, err := ticketref.ProjectFolders(home, name)
+		found, err := ticketref.LookUpProject(home, name)
 		if err != nil {
 			return "", fmt.Errorf("inspect project %q: %w", name, err)
 		}
-		switch len(found) {
-		case 0:
-			return "", fmt.Errorf("project %q not found at %s", name, strings.Join(looked, " or "))
-		case 1:
-			target = found[0]
-		default:
-			return "", fmt.Errorf("project %q exists in both %s; pass an absolute path", name, strings.Join(found, " and "))
+		if found.Both {
+			return "", fmt.Errorf("project %q exists in both %s and %s; pass an absolute path", name, found.Git, found.Work)
 		}
+		if found.Path == "" {
+			return "", fmt.Errorf("project %q not found at %s or %s", name, found.Git, found.Work)
+		}
+		target = found.Path
 	}
 	info, err := os.Stat(target)
 	if errors.Is(err, os.ErrNotExist) {

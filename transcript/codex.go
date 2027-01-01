@@ -43,6 +43,19 @@ type payload struct {
 // CodexOriginatorIsUser reports whether a Codex session was started in its interactive terminal.
 func CodexOriginatorIsUser(originator string) bool { return originator == "codex-tui" }
 
+// CodexOriginator picks who ran a Codex session: the first originator that is not empty in its session_meta records, in the
+// order of the lines. It is empty until one is found; a value saved earlier goes on from there.
+type CodexOriginator string
+
+// Add takes the next record: its type and the originator of its payload. It reports whether the originator is known: later
+// records do not change it.
+func (o *CodexOriginator) Add(recordType, originator string) bool {
+	if *o == "" && recordType == "session_meta" {
+		*o = CodexOriginator(originator)
+	}
+	return *o != ""
+}
+
 // CodexCommandResult — завершение одной команды оболочки из item_completed.
 type CodexCommandResult struct {
 	Line               int
@@ -168,8 +181,9 @@ func (w *rateWindow) window() *RateWindow {
 // eventAgent — в файле есть события user_message и agent_message: реплики и текст агента берутся из них, а не из
 // response_item. named — session_meta уже дал сессию, а событий после него ещё не было.
 type codexParser struct {
-	tools                                    map[string]string
-	session, cwd, originator, account, model string
+	tools                        map[string]string
+	session, cwd, account, model string
+	originator                   CodexOriginator
 	// firstAccount — учётка первого session_meta для Meta.Account; account — последнего, для Tokens.Account.
 	firstAccount          string
 	eventUser, eventAgent bool
@@ -217,9 +231,7 @@ func (p *codexParser) events(rec *record) []Event {
 				p.cwd = pl.Cwd
 			}
 		}
-		if p.originator == "" {
-			p.originator = pl.Originator
-		}
+		p.originator.Add(rec.Type, pl.Originator)
 		if pl.CreatorAccountID != "" {
 			p.account = pl.CreatorAccountID
 			if p.firstAccount == "" {

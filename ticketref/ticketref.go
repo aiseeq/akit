@@ -90,26 +90,56 @@ func FindProjectIn(home, name string) (string, bool, error) {
 	if !ValidProjectName(name) {
 		return "", false, nil
 	}
-	found, _, err := ProjectFolders(home, name)
-	if err != nil || len(found) != 1 {
-		return "", false, err
-	}
-	return found[0], true, nil
+	found, err := LookUpProject(home, name)
+	return found.Path, found.Path != "", err
 }
 
-// ProjectFolders gives the folders NAME that home/git and home/work have, in this order, and the paths looked at.
-func ProjectFolders(home, name string) (found, looked []string, err error) {
-	looked = []string{filepath.Join(home, "git", name), filepath.Join(home, "work", name)}
-	for _, path := range looked {
-		info, err := os.Stat(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, looked, err
-		}
-		if err == nil && info.IsDir() {
-			found = append(found, path)
-		}
+// ProjectLookup is where the folder of a project was looked for and found.
+type ProjectLookup struct {
+	Git, Work string // the folders the project could be
+	Path      string // the one it is, empty when neither or both are there
+	Both      bool
+}
+
+// LookUpProject looks for the folder NAME in home/git and home/work.
+func LookUpProject(home, name string) (ProjectLookup, error) {
+	found := ProjectLookup{Git: filepath.Join(home, "git", name), Work: filepath.Join(home, "work", name)}
+	inGit, err := isDir(found.Git)
+	if err != nil {
+		return found, err
 	}
-	return found, looked, nil
+	inWork, err := isDir(found.Work)
+	if err != nil {
+		return found, err
+	}
+	var space string
+	if space, found.Both = ProjectSpace(inGit, inWork); space != "" {
+		found.Path = filepath.Join(home, space, name)
+	}
+	return found, nil
+}
+
+// ProjectSpace chooses between $HOME/git and $HOME/work for a project by whether each has a folder of its name: space is
+// git or work, or empty when neither has it, or both do.
+func ProjectSpace(inGit, inWork bool) (space string, both bool) {
+	switch {
+	case inGit && inWork:
+		return "", true
+	case inGit:
+		return "git", false
+	case inWork:
+		return "work", false
+	}
+	return "", false
+}
+
+// isDir tells whether path is a folder or a link to one.
+func isDir(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && info.IsDir(), err
 }
 
 // ValidProjectName tells whether name is short enough for a folder.

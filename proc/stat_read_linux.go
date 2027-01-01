@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"syscall"
 
-	"github.com/aiseeq/akit/v2/internal/sysread"
+	"github.com/aiseeq/akit/v2/sysread"
 )
 
 // readStatFile is os.ReadFile by plain system calls. A wait for a process reads its stat many thousand times, and each

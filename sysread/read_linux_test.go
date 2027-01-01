@@ -4,9 +4,26 @@ package sysread
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"syscall"
 	"testing"
 )
+
+func TestReadGivesBytesBeforeError(t *testing.T) {
+	var pipe [2]int
+	if err := syscall.Pipe2(pipe[:], syscall.O_NONBLOCK|syscall.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = errors.Join(syscall.Close(pipe[0]), syscall.Close(pipe[1])) }()
+	if _, err := syscall.Write(pipe[1], []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	// the other end is open, so the second read has no bytes and no EOF
+	if got, err := Read(pipe[0], 16); string(got) != "first" || !errors.Is(err, syscall.EAGAIN) {
+		t.Fatalf("Read = %q, %v, want the bytes of the first read and EAGAIN", got, err)
+	}
+}
 
 func TestRead(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "input")

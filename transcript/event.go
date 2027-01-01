@@ -400,7 +400,7 @@ func (rd *reader) lines(name string, r *bufio.Reader) (Meta, error) {
 			rd.lineNo++
 		}
 		if err != nil {
-			rd.meta.Codex, rd.meta.Originator, rd.meta.Account = rd.codex.opened, rd.codex.originator, rd.codex.firstAccount
+			rd.meta.Codex, rd.meta.Originator, rd.meta.Account = rd.codex.opened, string(rd.codex.originator), rd.codex.firstAccount
 			if errors.Is(err, io.EOF) {
 				return rd.meta, nil
 			}

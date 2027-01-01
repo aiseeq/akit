@@ -166,7 +166,7 @@ func (f *Follow) Lines() int { return f.rd.lineNo }
 // Meta — то, что Read сообщил бы о файле из разобранных строк.
 func (f *Follow) Meta() Meta {
 	m := f.rd.meta
-	m.Codex, m.Originator, m.Account = f.rd.codex.opened, f.rd.codex.originator, f.rd.codex.firstAccount
+	m.Codex, m.Originator, m.Account = f.rd.codex.opened, string(f.rd.codex.originator), f.rd.codex.firstAccount
 	return m
 }
 
