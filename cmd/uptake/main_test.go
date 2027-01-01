@@ -921,6 +921,7 @@ func TestDirectEditInterpreterHeredocScript(t *testing.T) {
 	for _, cmd := range []string{
 		"cat > x.py <<EOF\nx.replace('a','b'); p.write_text(x)\nEOF",
 		"python3 x.py <<EOF\nx.replace('a','b'); p.write_text(x)\nEOF",
+		"node --eval=0 <<EOF\ns.replace('a','b'); fs.writeFileSync(p,s)\nEOF",
 	} {
 		if u.habitType(cmd) == "habit-edit" || u.hasDirectReplace(cmd) || u.shellWays(cmd)[".replace"] {
 			t.Errorf("%q counted heredoc data as a direct edit: habit=%q ways=%v", cmd, u.habitType(cmd), u.shellWays(cmd))

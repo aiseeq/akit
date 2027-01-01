@@ -191,3 +191,79 @@ func pythonOption(word string) (option rune, value string) {
 	}
 	return 0, ""
 }
+
+// nodeOptions are the options of node that say where its program is. The text after -p and --print may be left out, so
+// they are not among those with a value: -pe is -p -e.
+var nodeOptions = optionTable{
+	values: "Cer", program: "ep", longProgram: []string{"--eval", "--print"},
+	long: []string{
+		"--conditions", "--env-file", "--eval", "--experimental-loader", "--import", "--input-type", "--loader", "--require", "--title",
+	},
+	checks: []string{"-c", "--check"},
+}
+
+// programOptions gives the options of node, ruby and perl; for another name it has none.
+func programOptions(interpreter string) (options optionTable, ok bool) {
+	switch interpreter {
+	case "node":
+		return nodeOptions, true
+	case "ruby", "perl":
+		return inPlaceEditors[interpreter], true
+	}
+	return optionTable{}, false
+}
+
+// InterpreterProgram tells what node, ruby or perl runs with the arguments args, in the terms of ShellScript. For
+// ScriptText and ScriptFile script is the text or the path and args[index] is its word (--eval=TEXT holds both). The words
+// after it are the parameters, but ruby and perl read options after a text too, and another -e adds to it: script is the
+// first text. For ScriptStdin the parameters start at args[index]. NoScript: a value is missing, node -c has no file, for
+// it only checks the syntax, or interpreter is another name. Options with which an interpreter only prints, as --version,
+// are not told apart.
+func InterpreterProgram(interpreter string, args []string) (source ScriptSource, index int, script string) {
+	options, ok := programOptions(interpreter)
+	if !ok {
+		return NoScript, len(args), ""
+	}
+	checks := false
+	for i := 0; i < len(args); i++ {
+		arg, operand := args[i], false
+		if arg == "--" {
+			if i++; i == len(args) {
+				break
+			}
+			arg, operand = args[i], true
+		}
+		if arg == "-" {
+			if checks {
+				break
+			}
+			return ScriptStdin, i + 1, ""
+		}
+		if operand || !strings.HasPrefix(arg, "-") {
+			return ScriptFile, i, arg
+		}
+		checks = checks || slices.Contains(options.checks, arg)
+		option := options.read(arg)
+		if option.program && !option.takesNext {
+			if option.value != "" {
+				return ScriptText, i, option.value
+			}
+			// node -p
+			option.takesNext = i+1 < len(args) && !strings.HasPrefix(args[i+1], "-")
+			option.program = option.takesNext
+		}
+		if !option.takesNext {
+			continue
+		}
+		if i++; i == len(args) {
+			return NoScript, len(args), ""
+		}
+		if option.program {
+			return ScriptText, i, args[i]
+		}
+	}
+	if checks {
+		return NoScript, len(args), ""
+	}
+	return ScriptStdin, len(args), ""
+}

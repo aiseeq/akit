@@ -322,7 +322,8 @@ func interpreterReadsStdinScript(c shellcmd.Call) bool {
 		source, _, _ := shellcmd.PythonProgram(args)
 		return source == shellcmd.ScriptStdin
 	}
-	return stdinScriptArgs(args)
+	source, _, _ := shellcmd.InterpreterProgram(name, args)
+	return source == shellcmd.ScriptStdin
 }
 
 func interpreterStdinArgs(c shellcmd.Call) ([]string, string, bool) {
@@ -338,34 +339,6 @@ func interpreterStdinArgs(c shellcmd.Call) ([]string, string, bool) {
 	default:
 		return c.Args, name, pythonExecutable(name)
 	}
-}
-
-func stdinScriptArgs(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if isInterpreterInlineScriptFlag(a) {
-			return false
-		}
-		if a == "--" {
-			return i+1 == len(args) || args[i+1] == "-"
-		}
-		if strings.HasPrefix(a, "-") && a != "-" {
-			if interpreterFlagTakesValue(a) {
-				i++
-			}
-			continue
-		}
-		return a == "-"
-	}
-	return true
-}
-
-func isInterpreterInlineScriptFlag(arg string) bool {
-	return arg == "-c" || arg == "-e" || arg == "--eval" || arg == "--print"
-}
-
-func interpreterFlagTakesValue(arg string) bool {
-	return arg == "--require" || arg == "-r" || arg == "--loader" || arg == "--import"
 }
 
 func editInterpreter(c shellcmd.Call) bool {

@@ -85,29 +85,31 @@ func FindProject(name string) (string, bool, error) {
 	return FindProjectIn(home, name)
 }
 
-// FindProjectIn gives the folder NAME of home/git or home/work.
+// FindProjectIn gives the folder NAME of home/git or home/work. It is not found when neither or both have it.
 func FindProjectIn(home, name string) (string, bool, error) {
 	if !ValidProjectName(name) {
 		return "", false, nil
 	}
-	gitPath, workPath := filepath.Join(home, "git", name), filepath.Join(home, "work", name)
-	gitInfo, gitErr := os.Stat(gitPath)
-	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
-		return "", false, gitErr
+	found, _, err := ProjectFolders(home, name)
+	if err != nil || len(found) != 1 {
+		return "", false, err
 	}
-	workInfo, workErr := os.Stat(workPath)
-	if workErr != nil && !errors.Is(workErr, os.ErrNotExist) {
-		return "", false, workErr
+	return found[0], true, nil
+}
+
+// ProjectFolders gives the folders NAME that home/git and home/work have, in this order, and the paths looked at.
+func ProjectFolders(home, name string) (found, looked []string, err error) {
+	looked = []string{filepath.Join(home, "git", name), filepath.Join(home, "work", name)}
+	for _, path := range looked {
+		info, err := os.Stat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, looked, err
+		}
+		if err == nil && info.IsDir() {
+			found = append(found, path)
+		}
 	}
-	gitOK := gitErr == nil && gitInfo.IsDir()
-	workOK := workErr == nil && workInfo.IsDir()
-	if gitOK == workOK {
-		return "", false, nil
-	}
-	if gitOK {
-		return gitPath, true, nil
-	}
-	return workPath, true, nil
+	return found, looked, nil
 }
 
 // ValidProjectName tells whether name is short enough for a folder.

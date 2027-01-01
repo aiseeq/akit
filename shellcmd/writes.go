@@ -1,6 +1,9 @@
 package shellcmd
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // FileWrite is a file a call writes.
 type FileWrite struct {
@@ -45,20 +48,26 @@ func descriptorWord(word string) bool {
 	return strings.Trim(strings.TrimSuffix(word, "-"), "0123456789") == ""
 }
 
-// inPlaceEditor tells how a program with the option -i reads its arguments.
-type inPlaceEditor struct {
-	values   string   // letters with a value: the rest of the word or the next word
-	attached string   // letters whose value, if any, is the rest of the word
-	program  string   // letters whose value is the program, else the first operand is it
-	long     []string // long options with a value, which sed lets one abbreviate
-	permuted bool     // options may follow operands
+// optionTable tells how a program that takes a script reads its options.
+type optionTable struct {
+	values      string   // letters with a value: the rest of the word or the next word
+	attached    string   // letters whose value, if any, is the rest of the word
+	single      string   // letters whose value is the one character after them
+	program     string   // letters whose value is the program, else the first operand is it
+	long        []string // long options with a value, which sed lets one abbreviate
+	longProgram []string // long options whose value is the program
+	checks      []string // options that only check the syntax of the program
+	permuted    bool     // options may follow operands
 }
 
 // : stands for the value of perl -d:MOD and ruby -W:CATEGORY.
-var inPlaceEditors = map[string]inPlaceEditor{
-	"sed":  {values: "efl", attached: "i", program: "ef", long: []string{"--expression", "--file", "--line-length"}, permuted: true},
+var inPlaceEditors = map[string]optionTable{
+	"sed": {
+		values: "efl", attached: "i", program: "ef", permuted: true,
+		long: []string{"--expression", "--file", "--line-length"}, longProgram: []string{"--expression", "--file"},
+	},
 	"perl": {values: "eEI", attached: "iCDFMVmx:", program: "eE"},
-	"ruby": {values: "eCEIXr", attached: "iFTx:", program: "e", long: []string{
+	"ruby": {values: "eCEIXr", attached: "iFTx:", single: "K", program: "e", long: []string{
 		"--backtrace-limit", "--disable", "--dump", "--enable", "--encoding", "--external-encoding", "--internal-encoding", "--parser",
 	}},
 }
@@ -100,19 +109,21 @@ func InPlaceFiles(name string, args []string) (files []int, inPlace bool) {
 	return files, true
 }
 
-type editorOption struct{ inPlace, program, takesNext bool }
+// optionWord is what a word of options says. value is the rest of the word, when it is the value of its last option.
+type optionWord struct {
+	inPlace, program, takesNext bool
+	value                       string
+}
 
 // read reads one word of options.
-func (e *inPlaceEditor) read(arg string) editorOption {
-	var option editorOption
-	if key, _, attached := strings.Cut(arg, "="); strings.HasPrefix(arg, "--") {
-		option.inPlace = e.permuted && strings.HasPrefix("--in-place", key)
-		for _, long := range e.long {
-			if strings.HasPrefix(long, key) {
-				option.takesNext = !attached
-				option.program = long == "--expression" || long == "--file"
-			}
-		}
+func (e *optionTable) read(arg string) optionWord {
+	var option optionWord
+	if key, value, attached := strings.Cut(arg, "="); strings.HasPrefix(arg, "--") {
+		named := func(long string) bool { return strings.HasPrefix(long, key) }
+		option.inPlace = e.permuted && named("--in-place")
+		option.program = slices.ContainsFunc(e.longProgram, named)
+		option.takesNext = !attached && slices.ContainsFunc(e.long, named)
+		option.value = value
 		return option
 	}
 	for j := 1; j < len(arg); j++ {
@@ -121,7 +132,11 @@ func (e *inPlaceEditor) read(arg string) editorOption {
 		option.program = option.program || strings.Contains(e.program, letter)
 		if strings.Contains(e.values, letter) {
 			option.takesNext = j == len(arg)-1
+			option.value = arg[j+1:]
 			break
+		}
+		if strings.Contains(e.single, letter) {
+			j++
 		}
 		if strings.Contains(e.attached, letter) {
 			break

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"github.com/aiseeq/akit/v2/queuegate"
 	"os"
 	"os/exec"
@@ -153,6 +154,15 @@ func TestDestinationProjectRootsAndAmbiguity(t *testing.T) {
 	}
 	if _, err := destinationProject("sample"); err == nil || !strings.Contains(err.Error(), gitProject) || !strings.Contains(err.Error(), workProject) {
 		t.Fatalf("ambiguous destination error = %v", err)
+	}
+}
+
+func TestDestinationProjectNotFound(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := fmt.Sprintf("project %q not found at %s or %s", "sample", filepath.Join(home, "git/sample"), filepath.Join(home, "work/sample"))
+	if _, err := destinationProject("sample"); err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %s", err, want)
 	}
 }
 

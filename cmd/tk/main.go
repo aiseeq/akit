@@ -1473,26 +1473,17 @@ func destinationProject(name string) (string, error) {
 	}
 	target := name
 	if !filepath.IsAbs(target) {
-		gitPath, workPath := filepath.Join(home, "git", name), filepath.Join(home, "work", name)
-		gi, ge := os.Stat(gitPath)
-		wi, we := os.Stat(workPath)
-		if ge != nil && !errors.Is(ge, os.ErrNotExist) {
-			return "", fmt.Errorf("inspect project %s: %w", gitPath, ge)
+		found, looked, err := ticketref.ProjectFolders(home, name)
+		if err != nil {
+			return "", fmt.Errorf("inspect project %q: %w", name, err)
 		}
-		if we != nil && !errors.Is(we, os.ErrNotExist) {
-			return "", fmt.Errorf("inspect project %s: %w", workPath, we)
-		}
-		gok, wok := ge == nil && gi.IsDir(), we == nil && wi.IsDir()
-		if gok && wok {
-			return "", fmt.Errorf("project %q exists in both %s and %s; pass an absolute path", name, gitPath, workPath)
-		}
-		if !gok && !wok {
-			return "", fmt.Errorf("project %q not found at %s or %s", name, gitPath, workPath)
-		}
-		if wok {
-			target = workPath
-		} else {
-			target = gitPath
+		switch len(found) {
+		case 0:
+			return "", fmt.Errorf("project %q not found at %s", name, strings.Join(looked, " or "))
+		case 1:
+			target = found[0]
+		default:
+			return "", fmt.Errorf("project %q exists in both %s; pass an absolute path", name, strings.Join(found, " and "))
 		}
 	}
 	info, err := os.Stat(target)
