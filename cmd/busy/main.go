@@ -21,6 +21,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/akit/v2/session"
 	"github.com/aiseeq/akit/v2/taskstate"
+	"github.com/aiseeq/akit/v2/ticketref"
 	"github.com/aiseeq/akit/v2/timearg"
 )
 
@@ -565,39 +566,28 @@ func resolveRushProject(target string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve rush project: %w", err)
 	}
-	var matches []string
-	for _, base := range []string{filepath.Join(home, "work"), filepath.Join(home, "git")} {
-		candidate := filepath.Join(base, target)
-		info, statErr := os.Stat(candidate)
-		if errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		if statErr != nil {
-			return "", fmt.Errorf("inspect project %s: %w", candidate, statErr)
-		}
-		if !info.IsDir() {
-			continue
-		}
-		root, projectErr := pressure.RushProject(candidate)
-		if projectErr != nil {
-			return "", fmt.Errorf("project %s is not a valid repository; pass a path inside the intended repository: %w", candidate, projectErr)
-		}
-		canonicalCandidate, resolveErr := filepath.EvalSymlinks(candidate)
-		if resolveErr != nil {
-			return "", fmt.Errorf("resolve project %s: %w", candidate, resolveErr)
-		}
-		if root != canonicalCandidate {
-			return "", fmt.Errorf("project %s is not a repository root; pass a path inside the intended repository", candidate)
-		}
-		matches = append(matches, root)
+	found, err := ticketref.LookUpProject(home, target)
+	if err != nil {
+		return "", fmt.Errorf("inspect project %q: %w", target, err)
 	}
-	if len(matches) == 0 {
-		return "", fmt.Errorf("project %q not found in %s/work or %s/git as a git repository; pass a path inside a repository", target, home, home)
-	}
-	if len(matches) > 1 {
+	if found.Both {
 		return "", fmt.Errorf("project %q matches both %s/work and %s/git; pass a path inside the intended repository", target, home, home)
 	}
-	return matches[0], nil
+	if found.Path == "" {
+		return "", fmt.Errorf("project %q not found in %s/work or %s/git as a git repository; pass a path inside a repository", target, home, home)
+	}
+	root, err := pressure.RushProject(found.Path)
+	if err != nil {
+		return "", fmt.Errorf("project %s is not a valid repository; pass a path inside the intended repository: %w", found.Path, err)
+	}
+	canonical, err := filepath.EvalSymlinks(found.Path)
+	if err != nil {
+		return "", fmt.Errorf("resolve project %s: %w", found.Path, err)
+	}
+	if root != canonical {
+		return "", fmt.Errorf("project %s is not a repository root; pass a path inside the intended repository", found.Path)
+	}
+	return root, nil
 }
 
 // setMode ставит или снимает режим с общей записью срока и пометки.

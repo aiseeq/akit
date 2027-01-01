@@ -192,14 +192,32 @@ func pythonOption(word string) (option rune, value string) {
 	return 0, ""
 }
 
-// nodeOptions are the options of node that say where its program is. The text after -p and --print may be left out, so
-// they are not among those with a value: -pe is -p -e.
+// nodeOptions are the options of node with a value, as node 22 itself lists them, and the one-letter names of some. -pe is
+// -p -e.
 var nodeOptions = optionTable{
-	values: "Cer", program: "ep", longProgram: []string{"--eval", "--print"},
+	values: "Cer", program: "e", longProgram: []string{"--eval"},
 	long: []string{
-		"--conditions", "--env-file", "--eval", "--experimental-loader", "--import", "--input-type", "--loader", "--require", "--title",
+		"--allow-fs-read", "--allow-fs-write", "--build-snapshot-config", "--conditions", "--cpu-prof-dir",
+		"--cpu-prof-interval", "--cpu-prof-name", "--debug-port", "--diagnostic-dir", "--disable-proto",
+		"--disable-warning", "--dns-result-order", "--env-file", "--env-file-if-exists",
+		"--eval", "--experimental-config-file", "--experimental-default-type",
+		"--experimental-loader", "--experimental-sea-config", "--experimental-test-isolation", "--heap-prof-dir",
+		"--heap-prof-interval", "--heap-prof-name", "--heapsnapshot-near-heap-limit", "--heapsnapshot-signal",
+		"--icu-data-dir", "--import", "--input-type", "--inspect-port", "--inspect-publish-uid", "--loader",
+		"--localstorage-file", "--max-http-header-size", "--max-old-space-size-percentage",
+		"--network-family-autoselection-attempt-timeout", "--openssl-config", "--redirect-warnings", "--report-dir",
+		"--report-directory", "--report-filename", "--report-signal", "--require", "--run", "--secure-heap",
+		"--secure-heap-min", "--security-revert", "--security-reverts", "--snapshot-blob",
+		"--test-concurrency", "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+		"--test-coverage-include", "--test-coverage-lines", "--test-name-pattern", "--test-reporter",
+		"--test-reporter-destination", "--test-shard", "--test-skip-pattern", "--test-timeout", "--title",
+		"--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
+		"--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size", "--watch-kill-signal",
+		"--watch-path",
 	},
-	checks: []string{"-c", "--check"},
+	maybeProgram: []string{"-p", "--print"},
+	noStdin:      []string{"-c", "--check", "--run", "--test"},
+	noDash:       true,
 }
 
 // programOptions gives the options of node, ruby and perl; for another name it has none.
@@ -215,16 +233,16 @@ func programOptions(interpreter string) (options optionTable, ok bool) {
 
 // InterpreterProgram tells what node, ruby or perl runs with the arguments args, in the terms of ShellScript. For
 // ScriptText and ScriptFile script is the text or the path and args[index] is its word (--eval=TEXT holds both). The words
-// after it are the parameters, but ruby and perl read options after a text too, and another -e adds to it: script is the
-// first text. For ScriptStdin the parameters start at args[index]. NoScript: a value is missing, node -c has no file, for
-// it only checks the syntax, or interpreter is another name. Options with which an interpreter only prints, as --version,
-// are not told apart.
+// after a file are its parameters; after a text there may be more options, and another text, which ruby and perl add to the
+// first and node takes instead of it: script is the first. For ScriptStdin the parameters start at args[index]. NoScript:
+// a value is missing, node without a file only checks the syntax or runs something else, as with -c, --run and --test, or
+// interpreter is another name. Options with which an interpreter only prints, as --version, are not told apart.
 func InterpreterProgram(interpreter string, args []string) (source ScriptSource, index int, script string) {
 	options, ok := programOptions(interpreter)
 	if !ok {
 		return NoScript, len(args), ""
 	}
-	checks := false
+	stdin := ScriptStdin
 	for i := 0; i < len(args); i++ {
 		arg, operand := args[i], false
 		if arg == "--" {
@@ -233,37 +251,34 @@ func InterpreterProgram(interpreter string, args []string) (source ScriptSource,
 			}
 			arg, operand = args[i], true
 		}
-		if arg == "-" {
-			if checks {
+		if arg == "-" || arg == "" {
+			if stdin == NoScript {
 				break
 			}
 			return ScriptStdin, i + 1, ""
 		}
-		if operand || !strings.HasPrefix(arg, "-") {
+		if operand || arg[0] != '-' {
 			return ScriptFile, i, arg
 		}
-		checks = checks || slices.Contains(options.checks, arg)
+		key, _, _ := strings.Cut(arg, "=")
+		if slices.Contains(options.noStdin, key) {
+			stdin = NoScript
+		}
 		option := options.read(arg)
-		if option.program && !option.takesNext {
-			if option.value != "" {
-				return ScriptText, i, option.value
+		next := i+1 < len(args) && !(options.noDash && strings.HasPrefix(args[i+1], "-"))
+		if next && slices.Contains(options.maybeProgram, key) {
+			option.program, option.takesNext = true, true
+		}
+		if option.takesNext {
+			if !next {
+				return NoScript, len(args), ""
 			}
-			// node -p
-			option.takesNext = i+1 < len(args) && !strings.HasPrefix(args[i+1], "-")
-			option.program = option.takesNext
-		}
-		if !option.takesNext {
-			continue
-		}
-		if i++; i == len(args) {
-			return NoScript, len(args), ""
+			i++
+			option.value = args[i]
 		}
 		if option.program {
-			return ScriptText, i, args[i]
+			return ScriptText, i, option.value
 		}
 	}
-	if checks {
-		return NoScript, len(args), ""
-	}
-	return ScriptStdin, len(args), ""
+	return stdin, len(args), ""
 }

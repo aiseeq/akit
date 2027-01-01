@@ -54,10 +54,13 @@ type optionTable struct {
 	attached    string   // letters whose value, if any, is the rest of the word
 	single      string   // letters whose value is the one character after them
 	program     string   // letters whose value is the program, else the first operand is it
-	long        []string // long options with a value, which sed lets one abbreviate
+	long        []string // long options with a value
 	longProgram []string // long options whose value is the program
-	checks      []string // options that only check the syntax of the program
-	permuted    bool     // options may follow operands
+	// maybeProgram are options after which the next word, if it is no option, is the program.
+	maybeProgram []string
+	noStdin      []string // options with which the program, when no word names it, is not standard input
+	noDash       bool     // a value in the next word does not begin with -
+	permuted     bool     // as in getopt_long, options may follow operands and long ones may be abbreviated
 }
 
 // : stands for the value of perl -d:MOD and ruby -W:CATEGORY.
@@ -119,8 +122,8 @@ type optionWord struct {
 func (e *optionTable) read(arg string) optionWord {
 	var option optionWord
 	if key, value, attached := strings.Cut(arg, "="); strings.HasPrefix(arg, "--") {
-		named := func(long string) bool { return strings.HasPrefix(long, key) }
-		option.inPlace = e.permuted && named("--in-place")
+		named := func(long string) bool { return long == key || e.permuted && strings.HasPrefix(long, key) }
+		option.inPlace = e.permuted && named("--in-place") // ruby and perl have no long one
 		option.program = slices.ContainsFunc(e.longProgram, named)
 		option.takesNext = !attached && slices.ContainsFunc(e.long, named)
 		option.value = value
