@@ -58,7 +58,7 @@ func self(t *testing.T) string {
 // runFake is run with the fake server.
 func runFake(ctx context.Context, t *testing.T, parent string, command ...string) (int, error) {
 	t.Helper()
-	return run(ctx, self(t), parent, command...) //nolint:self-exec-in-test TestMain answers the child and exits before m.Run: glint#self-exec-answered-by-testmain-1230
+	return run(ctx, self(t), parent, command...)
 }
 
 func noFolders(t *testing.T, parent string) {
