@@ -53,3 +53,25 @@ func TestWindowWithoutYear(t *testing.T) {
 		}
 	}
 }
+
+// The lines about the window name the year when it is not the current one.
+func TestWindowNamesAnotherYear(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 2, 10, 18, 0, 0, time.Local)
+	last, this := time.Date(2026, 12, 29, 8, 0, 0, 0, time.Local), time.Date(2027, 1, 1, 9, 0, 0, 0, time.Local)
+	for _, c := range []struct{ name, got, want string }{
+		{"window", windowNote(options{since: last, until: this}, env{now: now}), "since 29.12.2026 08:00, until 01.01 09:00"},
+		{"default start", windowNote(options{all: true}, env{now: now}), "since 26.12.2026 10:18 (default)"},
+		{"hidden lines", rawSummary{hidden: 1, since: last}.notes(now), "1 line(s) since 29.12.2026 08:00 "},
+		{"not counted", result{countedFrom: last}.earlier(0, now), "those before 29.12.2026 08:00,"},
+		{"not counted this year", result{countedFrom: this}.earlier(0, now), "those before 01.01 09:00,"},
+	} {
+		if !strings.Contains(c.got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, c.got, c.want)
+		}
+	}
+	// What is wrong with the flags comes before the advice to give --since.
+	if _, err := parseArgs([]string{"--all", "--worktime", "--until", "2026-12-20"}, now); err == nil || err.Error() != "--worktime needs --grep" {
+		t.Errorf("--worktime without --grep: %v", err)
+	}
+}

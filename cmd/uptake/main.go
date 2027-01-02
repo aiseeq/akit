@@ -1323,7 +1323,8 @@ Usage:
 
   --since T         window start (default: 7 days before now): 12:05, 25.10, "25.10 12:05", RFC3339,
                     or an age such as 3d (three days ago); a date without a year is the last such day
-  --until T         window end (default: now); a date without a year is the first one from --since on
+  --until T         window end (default: now); a date without a year is the first one from --since on,
+                    without --since the last one up to tomorrow
   --out DIR         output directory (default: a new temporary directory; its report path is printed)
   --seed N          seed of the random samples (default: the window start date, YYYYMMDD)
   -h, --help        this help

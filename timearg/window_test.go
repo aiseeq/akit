@@ -24,6 +24,11 @@ func TestWindowTimes(t *testing.T) {
 		{"start is now", "02.01 10:18", "", january, january, none},
 		{"end only, past", "", "29.12", january, none, day(2026, 12, 29, 0, 0)},
 		{"end only, tomorrow", "", "03.01", january, none, day(2027, 1, 3, 0, 0)},
+		{"end only, far ahead this year", "", "15.03", january, none, day(2026, 3, 15, 0, 0)},
+		{"end only, later today", "", "02.01 12:00", january, none, day(2027, 1, 2, 12, 0)},
+		{"end only, late tomorrow", "", "03.01 23:59", january, none, day(2027, 1, 3, 23, 59)},
+		{"end only, the day after tomorrow", "", "04.01", january, none, day(2026, 1, 4, 0, 0)},
+		{"end only, over half a year ago", "", "01.03", october, none, day(2027, 3, 1, 0, 0)},
 		{"end only, next year", "", "01.01", day(2026, 12, 31, 12, 0), none, day(2027, 1, 1, 0, 0)},
 		{"end follows a start with a year", "2026-06-01", "01.09", january, day(2026, 6, 1, 0, 0), day(2026, 9, 1, 0, 0)},
 		{"end follows an age", "30d", "25.12", january, january.Add(-30 * 24 * time.Hour), day(2026, 12, 25, 0, 0)},
@@ -40,7 +45,7 @@ func TestWindowTimes(t *testing.T) {
 	}
 	// The start is of 2026 in UTC and of 2025 where the user is.
 	west := time.FixedZone("UTC-5", -5*3600)
-	_, until, err := window("2026-01-01T03:00:00Z", "31.12 23:00").Times(time.Date(2026, 1, 2, 10, 0, 0, 0, west))
+	_, until, err := window("2026-01-01T03:00:00Z", "31.12 23:00").Times(time.Date(2027, 1, 2, 10, 0, 0, 0, west))
 	if want := time.Date(2025, 12, 31, 23, 0, 0, 0, west); err != nil || !until.Equal(want) {
 		t.Errorf("end in the local year of the start: %v, %v; want %v", until, err, want)
 	}

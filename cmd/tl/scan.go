@@ -118,7 +118,7 @@ type rawSummary struct {
 }
 
 // notes is the part of the summary line about it.
-func (s rawSummary) notes() string {
+func (s rawSummary) notes(now time.Time) string {
 	if s.hidden == 0 {
 		return ""
 	}
@@ -128,7 +128,7 @@ func (s rawSummary) notes() string {
 	}
 	since := ""
 	if !s.since.IsZero() {
-		since = " since " + s.since.Local().Format("02.01 15:04")
+		since = " since " + windowTime(s.since.Local(), now)
 	}
 	return fmt.Sprintf("; %d line(s)%s matched --raw only in hidden roles (%s): --role all", s.hidden, since, strings.Join(roles, ", "))
 }
@@ -281,14 +281,14 @@ func linkedSources(shown iter.Seq[*hit], firstBad string, opts options) []source
 }
 
 // earlier is the part of the summary line about the events before the shown ones.
-func (r result) earlier(shown int) string {
+func (r result) earlier(shown int, now time.Time) string {
 	skipped := r.unlisted + r.found() - shown
 	if skipped == 0 && r.countedFrom.IsZero() {
 		return ""
 	}
 	before := ""
 	if !r.countedFrom.IsZero() {
-		before = " and those before " + r.countedFrom.Local().Format("02.01 15:04") + ", not counted"
+		before = " and those before " + windowTime(r.countedFrom.Local(), now) + ", not counted"
 	}
 	return fmt.Sprintf("; %d earlier not shown%s (--since, --grep or --max 0)", skipped, before)
 }
@@ -305,7 +305,7 @@ func report(res result, opts options, e env, w io.Writer) (int, error) {
 	w = buffered
 	total := res.shown(opts)
 	if total == 0 {
-		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(), res.problems())
+		fmt.Fprintf(w, "tl: no events in %d transcript(s)%s%s%s\n", res.files, windowNote(opts, e), res.raw.notes(e.now), res.problems())
 		return exitNone, nil
 	}
 	seen := map[string]bool{}
@@ -358,7 +358,7 @@ func report(res result, opts options, e env, w io.Writer) (int, error) {
 	}
 	zone, _ := e.now.Zone()
 	summary := fmt.Sprintf("tl: %d event(s), times %s", total, zone)
-	fmt.Fprintln(w, summary+res.earlier(total)+res.raw.notes()+res.problems()+"; full event: tl <id:line>")
+	fmt.Fprintln(w, summary+res.earlier(total, e.now)+res.raw.notes(e.now)+res.problems()+"; full event: tl <id:line>")
 	return 0, nil
 }
 

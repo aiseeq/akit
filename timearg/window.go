@@ -55,12 +55,16 @@ func lastTime(s string, now time.Time) (time.Time, error) {
 	return Parse(s, now)
 }
 
-// windowEnd — Parse, но дата без года — первая не раньше since, а без since — ближайшая к now.
+// windowEnd — Parse, но дата без года — первая не раньше since, а без since — последняя не позже завтрашнего дня:
+// завтрашним днём без часов включают сегодняшний, а более поздний конец ничего не ограничил бы.
 func windowEnd(s string, since, now time.Time) (time.Time, error) {
 	at := func(year int) (time.Time, bool) { return yearless(s, year, now.Location()) }
 	if since.IsZero() {
-		if t, ok := closestYear(at, now); ok {
-			return t, nil
+		limit := time.Date(now.Year(), now.Month(), now.Day()+2, 0, 0, 0, 0, now.Location())
+		for year := now.Year() + 1; year >= now.Year()-1; year-- {
+			if t, ok := at(year); ok && t.Before(limit) {
+				return t, nil
+			}
 		}
 		return Parse(s, now)
 	}

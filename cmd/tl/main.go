@@ -56,7 +56,7 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 or ago: 30m 2h 3d (default --all window: 7d); a date without a year is
                 the last such day
   --until T     up to time T, same forms; a date without a year is the first one from
-                --since on
+                --since on, without --since the last one up to tomorrow
   --grep RE     events whose text matches RE (case-insensitive); the name of the tool or attachment and a
                 space stand before it: --role cmd --grep '^Agent ' finds the calls of a tool in seconds
                 over months. Of Write and Edit it sees the path.
@@ -374,9 +374,6 @@ func parseArgs(args []string, now time.Time) (options, error) {
 	if opts.since, opts.until, err = opts.window.Times(now); err != nil {
 		return opts, err
 	}
-	if from := now.Add(-sinceDefault); opts.all && opts.since.IsZero() && !opts.until.IsZero() && opts.until.Before(from) {
-		return opts, fmt.Errorf("%w: --all without --since starts at %s, --until is %s; give --since", timearg.ErrOrder, windowTime(from, now), windowTime(opts.until.In(now.Location()), now))
-	}
 	if opts.waitProg != "" || opts.waitAll {
 		if !opts.rolesSet {
 			if err := setRoles(&opts, "all"); err != nil {
@@ -389,7 +386,13 @@ func parseArgs(args []string, now time.Time) (options, error) {
 			return opts, err
 		}
 	}
-	return opts, checkCombos(opts)
+	if err := checkCombos(opts); err != nil {
+		return opts, err
+	}
+	if from := now.Add(-sinceDefault); opts.all && opts.since.IsZero() && !opts.until.IsZero() && opts.until.Before(from) {
+		return opts, fmt.Errorf("%w: --all without --since starts at %s, --until is %s; give --since", timearg.ErrOrder, windowTime(from, now), windowTime(opts.until.In(now.Location()), now))
+	}
+	return opts, nil
 }
 
 // setSwitch ставит флаг без значения; false — это не переключатель.

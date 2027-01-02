@@ -251,7 +251,7 @@ func (d *dbPath) listing(sources []source, stdout, stderr io.Writer) (code int, 
 // reportJSON prints the lines of the shown events. stdout is for programs, so what the summary of the listing says of the
 // events left out goes to stderr.
 func (d *dbPath) reportJSON(res result, stdout, stderr io.Writer) (int, error) {
-	if note := strings.TrimPrefix(res.earlier(res.shown(d.opts))+res.raw.notes()+res.raw.problem(), "; "); note != "" {
+	if note := strings.TrimPrefix(res.earlier(res.shown(d.opts), d.e.now)+res.raw.notes(d.e.now)+res.raw.problem(), "; "); note != "" {
 		fmt.Fprintln(stderr, "tl: "+note)
 	}
 	return d.writeRawJSON(rawRefsForHits(res.shownHits(d.opts), d.files), stdout, stderr)
