@@ -11,7 +11,7 @@ import (
 )
 
 func messageLine(text, picture string) string {
-	return `{"type":"user","timestamp":"2026-10-25T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"` + text +
+	return recent(`{"type":"user","timestamp":"2026-10-25T10:00:00.000Z"`) + `,"message":{"role":"user","content":[{"type":"text","text":"` + text +
 		`"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + picture + `"}}]}}` + "\n"
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/aiseeq/akit/v2/transcript/waitrec"
 )
 
-var waitBase = time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC)
+var waitBase = time.Date(2026, 10, 25+daysOn, 10, 0, 0, 0, time.UTC)
 
 func rolloutPath(home string) string {
 	return filepath.Join(home, ".codex", "sessions", "2026", "10", "25", "rollout-2026-10-25T10-00-00-0199abcd-1111-7000-8000-000000000001.jsonl")
@@ -260,7 +260,7 @@ func TestWaitImpossibleTimes(t *testing.T) {
 	ms := waitBase.UnixMilli()
 	far := []int64{ms * 1000, ms / 1000, -1, 0, maxMS.UnixMilli() + 1, 1<<63 - 1, -1 << 63}
 	result := func(start, end int64) string {
-		return fmt.Sprintf(`{"timestamp":"2026-10-25T10:00:00Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["x"],"exit_code":0}}}`+"\n", start, end)
+		return fmt.Sprintf(recent(`{"timestamp":"2026-10-25T10:00:00Z"`)+`,"type":"event_msg","payload":{"type":"item_completed","started_at_ms":%d,"completed_at_ms":%d,"item":{"type":"CommandExecution","command":["x"],"exit_code":0}}}`+"\n", start, end)
 	}
 	data := waitRollout(waitBase)
 	for _, n := range far {
@@ -280,7 +280,7 @@ func TestWaitImpossibleTimes(t *testing.T) {
 		}
 		if n, _ := strconv.Atoi(r[2]); n > 10 && r[4] == "done" {
 			kept++
-			if r[5] != "2026-10-25 10:00:00.000" || r[6] != r[5] || r[13] != "true" {
+			if r[5] != recent("2026-10-25 10:00:00.000") || r[6] != r[5] || r[13] != "true" {
 				t.Errorf("a result without an end: %q", r)
 			}
 		}
@@ -471,7 +471,7 @@ func TestWaitRowsAfterMessageEventsBegan(t *testing.T) {
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
 	l := h.loader(nil)
-	appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}`+"\n"))
+	appendTo(t, path, []byte(recent(`{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}`+"\n")))
 	h.pass(l)
 	h.same(l, path)
 	h.sameWaits(l, path)
@@ -581,7 +581,7 @@ func TestWaitCompletionCoverageOnlyAfterFullLoad(t *testing.T) {
 	if restarted.files[path] == nil || !restarted.files[path].waitFull {
 		t.Fatal("restart did not restore exact full-file wait coverage")
 	}
-	appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}`+"\n"))
+	appendTo(t, path, []byte(recent(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}`+"\n")))
 	h.pass(restarted)
 	if got := h.fake.rows["wait_complete_files"]; len(got) != 2 || got[1][0] != strconv.FormatUint(f.id, 10) || got[1][1] != strconv.FormatUint(f.gen, 10) || got[1][2] != strconv.Itoa(restarted.files[path].lines) || got[1][3] != strconv.Itoa(waitrec.Version) {
 		t.Fatalf("incremental load did not extend full-file coverage after restart: %v, file has %d lines", got, restarted.files[path].lines)
@@ -608,7 +608,7 @@ func TestWaitCoverageRefused(t *testing.T) {
 	h := newHarness(t)
 	path := rolloutPath(h.home)
 	write(t, path, waitRollout(waitBase))
-	more := []byte(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}` + "\n")
+	more := []byte(recent(`{"timestamp":"2026-10-25T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}` + "\n"))
 	h.fake.set(func(f *fakeCH) { f.refuse["wait_complete_files"] = 2 })
 	l := h.loader(nil)
 	appendTo(t, path, more)
@@ -658,8 +658,8 @@ func TestVerifyWaits(t *testing.T) {
 		"all other vers": {change: func(r [][]string) [][]string { return [][]string{append([]string{"65000"}, r[2][1:]...)} }, ok: waitCounts{none: 1}},
 		"line moved":     {change: cell(2, "3"), want: "line 3 seq 0 out: a row raw does not give", bad: 2},
 		"seq":            {change: cell(3, "1"), want: "a row raw does not give", bad: 2},
-		"ts":             {change: cell(5, "2026-10-25 10:00:04.001"), want: "rows [", bad: 1},
-		"started":        {change: cell(6, "2026-10-25 10:00:04.001"), want: "rows [", bad: 1},
+		"ts":             {change: cell(5, recent("2026-10-25 10:00:04.001")), want: "rows [", bad: 1},
+		"started":        {change: cell(6, recent("2026-10-25 10:00:04.001")), want: "rows [", bad: 1},
 		"past ev_lines":  {change: func(r [][]string) [][]string { return append(r, append([]string{r[0][0], r[0][1], "99"}, r[0][3:]...)) }, ok: waitCounts{files: 1, rows: 9}},
 		"expired":        {change: cell(5, "2026-01-01 10:00:04.000"), want: "no row", bad: 1},
 		// a reader leaves out a row of another generation; for verify it is none of its business
@@ -1068,7 +1068,7 @@ func TestVerifyRawKeepsBlankAndCarriageReturnLines(t *testing.T) {
 	h := newHarness(t)
 	path := claudePath(h.home)
 	data := append(waitClaude(waitBase), '\n')
-	data = append(data, []byte(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","uuid":"with-cr","message":{"role":"user","content":"hello"}}`+"\r\n")...)
+	data = append(data, []byte(recent(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","uuid":"with-cr","message":{"role":"user","content":"hello"}}`+"\r\n"))...)
 	write(t, path, data)
 	l := h.loader(nil)
 	if got, dup := h.fake.rebuilt(l.files[path].id); dup || got != string(data) {

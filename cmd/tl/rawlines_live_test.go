@@ -26,6 +26,8 @@ func TestLiveEventLines(t *testing.T) {
 	e := fakeHome(t)
 	e.now = time.Now().UTC().Truncate(time.Second)
 	at := e.now.Add(-20 * 24 * time.Hour)
+	// before the days asked for, and within those the database keeps: tl does not ask it about older ones
+	shiftHome(t, e.home, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), e.now.AddDate(0, 0, -40))
 	var rows []string
 	for i, text := range []string{"kill-guard stops it", "Kill_Guard, KILL.GUARD", "skillguarded", `say "quoted":"text" and C:\new\table`, "Удалили старую модель", "модели удалены",
 		"straße STRASSE", "İstanbul istanbul ı", "ſtrange Kelvin", "tab\there", "a/usr/bin b", "100% _under_ x", "emoji 🙂 end", "Ёлка ёлка", "line\nnext line", "\x02", "git   push", "git push", "FİX", "FIX",

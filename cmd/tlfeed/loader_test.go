@@ -56,7 +56,7 @@ func sample(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	return []byte(recent(string(data)))
 }
 
 func claudePath(home string) string {
@@ -243,7 +243,7 @@ func TestGrowsMidLine(t *testing.T) {
 	if len(files) != 1 || files[0][1] != path || files[0][2] != "claude" || files[0][3] != testProject || files[0][4] != "11111111" {
 		t.Fatalf("files row %v", files)
 	}
-	if f.id>>22 != uint64(time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC).Unix()) {
+	if f.id>>22 != uint64(time.Date(2026, 10, 25+daysOn, 10, 0, 0, 0, time.UTC).Unix()) {
 		t.Fatalf("file id %d: high bits are not the first event's second", f.id)
 	}
 }
@@ -1635,8 +1635,8 @@ func TestMessageEventsBeganWithoutParser(t *testing.T) {
 			l := h.loader(nil)
 			l.cfg.idle = time.Nanosecond // the parser goes
 			h.pass(l)
-			appendTo(t, path, []byte(`{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}`+"\n"+
-				`{"timestamp":"2026-10-25T10:51:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"second answer"}}`+"\n"))
+			appendTo(t, path, []byte(recent(`{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}`+"\n"+
+				`{"timestamp":"2026-10-25T10:51:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"second answer"}}`+"\n")))
 			if restart {
 				l = h.loader(nil)
 			} else {

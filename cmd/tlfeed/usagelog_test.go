@@ -202,7 +202,7 @@ func TestLogStartKillsThenRaisesSeq(t *testing.T) {
 	write(t, path, sample(t, "claude.jsonl"))
 	h.fake.logSeq = 1 << 62 // a seq ahead of the clock
 	h.loader(nil)
-	appendTo(t, path, []byte(`{"type":"assistant","requestId":"r9","timestamp":"2026-10-25T11:00:00Z","message":{"id":"m9","model":"claude-test-opus","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n"))
+	appendTo(t, path, []byte(recent(`{"type":"assistant","requestId":"r9","timestamp":"2026-10-25T11:00:00Z"`)+`,"message":{"id":"m9","model":"claude-test-opus","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n"))
 	h.loader(nil)
 	if h.fake.kills != 2 {
 		t.Fatalf("%d KILL QUERY in two clean starts, want 2", h.fake.kills)

@@ -134,7 +134,7 @@ func TestLiveFileKeysLineConditionMatchesORRanges(t *testing.T) {
 		if values.Len() != 0 {
 			values.WriteString(",")
 		}
-		fmt.Fprintf(&values, "('2026-12-19 12:00:00.000',%d,%d,'out','usage','reply-%d','')", id, line, n)
+		fmt.Fprintf(&values, recent("('2026-12-19 12:00:00.000'")+",%d,%d,'out','usage','reply-%d','')", id, line, n)
 	}
 	row := 0
 	// Lower and upper boundaries, an interior line, and lines just outside each range.

@@ -102,7 +102,7 @@ func TestReadPieceKeepsRows(t *testing.T) {
 	defer func() { readPiece = keep }()
 	long := said("2026-11-20T10:00:00Z", "one") + said("2026-11-20T10:00:01Z", strings.Repeat("long ", 3000)) + said("2026-11-20T10:00:02Z", "three")
 	bad := said("2026-11-20T10:00:00Z", "one") + "{not json\n" + said("2026-11-20T10:00:01Z", "two") + "\n{again\n" + said("2026-11-20T09:00:00Z", "earlier")
-	user := `{"timestamp":"2026-10-25T10:51:00.000Z","type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}` + "\n"
+	user := recent(`{"timestamp":"2026-10-25T10:51:00.000Z"`) + `,"type":"event_msg","payload":{"type":"user_message","message":"second question","images":[]}}` + "\n"
 	for name, c := range map[string]struct {
 		path func(string) string
 		data []byte

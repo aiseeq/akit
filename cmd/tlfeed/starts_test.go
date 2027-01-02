@@ -11,13 +11,14 @@ import (
 	"github.com/aiseeq/akit/v2/transcript"
 )
 
-const (
-	noStampLine = `{"type":"permission-mode","permissionMode":"default"}` + "\n"
-	headLine    = `{"type":"queue-operation","timestamp":"2026-10-25T10:05:00.250Z"}` + "\n"
-	userLine    = `{"type":"user","timestamp":"2026-10-25T10:00:00Z","uuid":"u1","message":{"role":"user","content":"hi"}}` + "\n"
+const noStampLine = `{"type":"permission-mode","permissionMode":"default"}` + "\n"
+
+var (
+	headLine = recent(`{"type":"queue-operation","timestamp":"2026-10-25T10:05:00.250Z"}` + "\n")
+	userLine = recent(`{"type":"user","timestamp":"2026-10-25T10:00:00Z","uuid":"u1","message":{"role":"user","content":"hi"}}` + "\n")
 )
 
-var headAt = time.Date(2026, 10, 25, 10, 5, 0, 250e6, time.UTC)
+var headAt = time.Date(2026, 10, 25+daysOn, 10, 5, 0, 250e6, time.UTC)
 
 // startCols — start_ts and start_lines of the latest files row of path.
 func (h *harness) startCols(path string) (string, string) {
@@ -44,7 +45,7 @@ func TestFilesRowStart(t *testing.T) {
 	}
 	appendTo(t, path, []byte(headLine+userLine))
 	h.pass(l)
-	if at, n := h.startCols(path); at != "2026-10-25 10:05:00.250" || n != "2" {
+	if at, n := h.startCols(path); at != recent("2026-10-25 10:05:00.250") || n != "2" {
 		t.Fatalf("start %s over %s lines, want the head line's timestamp over 2", at, n)
 	}
 	head, err := os.Open(path)
@@ -61,7 +62,7 @@ func TestFilesRowStart(t *testing.T) {
 	}
 	appendTo(t, path, []byte(userLine))
 	h.pass(again)
-	if at, n := h.startCols(path); at != "2026-10-25 10:05:00.250" || n != "2" {
+	if at, n := h.startCols(path); at != recent("2026-10-25 10:05:00.250") || n != "2" {
 		t.Fatalf("a later line moved the start: %s over %s lines", at, n)
 	}
 }
@@ -75,7 +76,7 @@ func TestFilesRowStartAfterRewind(t *testing.T) {
 	l := h.loader(nil)
 	write(t, path, []byte(noStampLine+userLine))
 	h.pass(l)
-	if at, n := h.startCols(path); at != "2026-10-25 10:00:00.000" || n != "2" {
+	if at, n := h.startCols(path); at != recent("2026-10-25 10:00:00.000") || n != "2" {
 		t.Fatalf("start %s over %s lines after a rewind, want the user line's", at, n)
 	}
 }
@@ -125,7 +126,7 @@ func TestFillStarts(t *testing.T) {
 		t.Fatalf("4 files at 2 a second took %s", took)
 	}
 	for _, p := range []string{kept, gone, changed} {
-		if at, n := h.startCols(p); at != "2026-10-25 10:05:00.250" || n != "2" {
+		if at, n := h.startCols(p); at != recent("2026-10-25 10:05:00.250") || n != "2" {
 			t.Fatalf("%s: start %s over %s lines, want the loaded head line's", filepath.Base(p), at, n)
 		}
 	}
