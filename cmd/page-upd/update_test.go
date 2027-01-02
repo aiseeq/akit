@@ -89,12 +89,14 @@ func TestUpdateColumnSelectorAndChangedOldStamp(t *testing.T) {
 	page, snapshot := filepath.Join(dir, "page.html"), filepath.Join(dir, "snapshot.html")
 	writeFile(t, snapshot, []byte(`<main><p>outside</p></main><div class="col"><article data-upd="old">old</article></div>`))
 	writeFile(t, page, []byte(`<main><p>outside</p></main><div class="col"><article data-upd="old">changed</article></div>`))
-	_, err := mark([]string{"--column", ".col", page, snapshot}, time.Now)
+	_, err := mark([]string{"--column", ".col", page, snapshot}, func() time.Time {
+		return time.Date(2026, 11, 15, 22, 13, 0, 0, time.UTC)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(page)
-	if !strings.Contains(string(got), `data-upd="2026-`) || strings.Contains(string(got), `<p data-upd`) {
+	if !strings.Contains(string(got), `data-upd="2026-11-15T22:13+00:00"`) || strings.Contains(string(got), `<p data-upd`) {
 		t.Fatalf("column or existing stamp not handled: %s", got)
 	}
 }

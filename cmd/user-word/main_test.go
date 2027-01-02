@@ -103,7 +103,7 @@ func removeOnFirstOpen(t *testing.T, path string) *int {
 }
 
 func testEnv(t *testing.T) env {
-	return env{home: t.TempDir(), loc: time.UTC}
+	return env{home: t.TempDir(), loc: time.UTC, now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 }
 
 func TestBriefQuestionNotFoundUsesPreviousAgent(t *testing.T) {

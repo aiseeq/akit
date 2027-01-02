@@ -108,13 +108,14 @@ func program(stdout io.Writer) int {
 		fmt.Fprintf(os.Stderr, "user-word: %v\n", err)
 		return exitUsage
 	}
-	return run(opts, env{home: home, loc: time.Local}, stdout, os.Stderr)
+	return run(opts, env{home: home, loc: time.Local, now: time.Now()}, stdout, os.Stderr)
 }
 
 // env — то, что user-word берёт из окружения; в тестах подменяется.
 type env struct {
 	home string
 	loc  *time.Location
+	now  time.Time // от него считается срок хранения событий в базе
 }
 
 var dateArg = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)

@@ -26,6 +26,7 @@ type wordDB struct {
 	client *transcriptdb.Client
 	state  transcriptdb.State
 	stderr io.Writer
+	now    time.Time
 	fresh  sync.Once
 	failed atomic.Bool // база отказала
 	trial  sync.Mutex
@@ -38,7 +39,7 @@ var activeWordDB *wordDB
 func initWordDB(e env, stderr io.Writer) {
 	activeWordDB = nil
 	if c, st := transcriptdb.Backend(context.Background(), "user-word", e.home, stderr); c != nil {
-		activeWordDB = &wordDB{client: c, state: st, stderr: stderr}
+		activeWordDB = &wordDB{client: c, state: st, stderr: stderr, now: e.now}
 	}
 }
 
@@ -106,7 +107,7 @@ func (d *wordDB) lines(path string) ([]line, error) {
 		}
 		out = append(out, l)
 	}
-	if len(out) > 0 && out[0].t.Before(transcript.EventRetentionBoundary(time.Now())) {
+	if len(out) > 0 && out[0].t.Before(transcript.EventRetentionBoundary(d.now)) {
 		return nil, errReadFile // ответов агента старше этого срока в events нет, в raw они есть
 	}
 	raws, err := d.rawLinesPresent(asks)

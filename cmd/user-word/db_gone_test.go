@@ -16,7 +16,7 @@ import (
 func TestTranscriptGoneFromDisk(t *testing.T) {
 	const day = "2026-10-31"
 	stamp := func(s string) string { return day + "T" + s + "Z" }
-	old := time.Now().UTC().AddDate(0, 0, -120)
+	old := testEnv(t).now.AddDate(0, 0, -120)
 	oldStamp := func(d time.Duration) string {
 		return time.Date(old.Year(), old.Month(), old.Day(), 10, 0, 0, 0, time.UTC).Add(d).Format(time.RFC3339)
 	}
