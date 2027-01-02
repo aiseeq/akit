@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -65,7 +64,7 @@ func ReadOwnerMarker(dir string) (OwnerMarker, error) {
 	if !info.Mode().IsRegular() {
 		return OwnerMarker{}, fmt.Errorf("owner marker: %s is not a regular file", path)
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|openNoFollowFlags, 0)
 	if err != nil {
 		return OwnerMarker{}, fmt.Errorf("owner marker: opening: %w", err)
 	}
