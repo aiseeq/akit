@@ -904,6 +904,7 @@ func TestWaitUntilClockTimeNearest(t *testing.T) {
 		{"23:59", at(3, 0, 1), at(3, 23, 59)},
 		{"07:00", at(2, 20, 0), at(3, 7, 0)},
 		{"03.11 00:03", at(2, 23, 56), at(3, 0, 3)},
+		{"03.01 09:00", time.Date(2027, 1, 2, 10, 18, 0, 0, time.Local), time.Date(2027, 1, 3, 9, 0, 0, 0, time.Local)},
 		{"00:03:00.5", at(2, 23, 56), time.Date(2026, 11, 3, 0, 3, 0, 5e8, time.Local)},
 		{" 7:05 ", at(2, 6, 0), at(2, 7, 5)},
 	} {

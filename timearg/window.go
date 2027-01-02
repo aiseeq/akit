@@ -1,0 +1,92 @@
+package timearg
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// shownTime — граница окна в тексте ошибки.
+const shownTime = "2006-01-02 15:04:05 MST"
+
+// ErrOrder — границы окна перепутаны.
+var ErrOrder = errors.New("--since must be before --until")
+
+// Window — границы окна в прошлом, как их дали в --since и --until. Год у даты без года зависит от текущего момента
+// и от другой границы, поэтому Times разбирает обе сразу, в каком бы порядке их ни дали.
+type Window struct{ since, until *string }
+
+// SetSince запоминает значение --since.
+func (w *Window) SetSince(value string) { w.since = &value }
+
+// SetUntil запоминает значение --until.
+func (w *Window) SetUntil(value string) { w.until = &value }
+
+// Times разбирает границы в формах Parse; граница, которую не дали, — нулевое время. Начало в будущем и конец
+// раньше начала — ошибка: пустое окно выглядело бы как «событий не было». Равные границы — окно в один момент.
+func (w *Window) Times(now time.Time) (since, until time.Time, err error) {
+	if w.since != nil {
+		if since, err = lastTime(*w.since, now); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid --since: %w", err)
+		}
+		if since.After(now) {
+			return time.Time{}, time.Time{}, fmt.Errorf("--since %q is %s, in the future: now is %s", *w.since, since.In(now.Location()).Format(shownTime), now.Format(shownTime))
+		}
+	}
+	if w.until != nil {
+		if until, err = windowEnd(*w.until, since, now); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid --until: %w", err)
+		}
+	}
+	if w.until != nil && until.Before(since) {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: %s and %s", ErrOrder, since.In(now.Location()).Format(shownTime), until.In(now.Location()).Format(shownTime))
+	}
+	return since, until, nil
+}
+
+// lastTime — Parse, но дата без года, которая в этом году ещё не наступила, — прошлогодняя.
+func lastTime(s string, now time.Time) (time.Time, error) {
+	for year := now.Year(); year >= now.Year()-1; year-- {
+		if t, ok := yearless(s, year, now.Location()); ok && !t.After(now) {
+			return t, nil
+		}
+	}
+	return Parse(s, now)
+}
+
+// windowEnd — Parse, но дата без года — первая не раньше since, а без since — ближайшая к now.
+func windowEnd(s string, since, now time.Time) (time.Time, error) {
+	at := func(year int) (time.Time, bool) { return yearless(s, year, now.Location()) }
+	if since.IsZero() {
+		if t, ok := closestYear(at, now); ok {
+			return t, nil
+		}
+		return Parse(s, now)
+	}
+	first := since.In(now.Location()).Year()
+	for year := first; year <= first+1; year++ {
+		t, ok := at(year)
+		if !ok || t.Before(since) {
+			continue
+		}
+		// Конец впереди, а годом раньше та же дата ближе к now: границы перепутаны, и окно на год вперёд это скрыло бы.
+		if before, ok := at(year - 1); ok && t.After(now) && now.Sub(before).Abs() < t.Sub(now) {
+			return before, nil
+		}
+		return t, nil
+	}
+	return Parse(s, now)
+}
+
+// yearless разбирает день без года («25.10», «25.10 12:05») как день года year; false — другая форма или такого дня
+// в этом году нет.
+func yearless(s string, year int, loc *time.Location) (time.Time, bool) {
+	value := fmt.Sprintf("%s %d", strings.TrimSpace(s), year)
+	for _, layout := range []string{"02.01 2006", "02.01 15:04 2006", "02.01 15:04:05 2006"} {
+		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}

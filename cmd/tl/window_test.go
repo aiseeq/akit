@@ -1,0 +1,49 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// A date without a year is a past one: in January the days of December are of the year before.
+func TestWindowWithoutYear(t *testing.T) {
+	t.Parallel()
+	january := time.Date(2027, 1, 2, 10, 18, 0, 0, time.UTC)
+	at := func(text string) time.Time {
+		parsed, err := time.Parse("2006-01-02 15:04", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	for _, c := range []struct{ since, until, wantSince, wantUntil string }{
+		{"29.12 08:00", "29.12 11:30", "2026-12-29 08:00", "2026-12-29 11:30"},
+		{"01.01 00:00", "02.01 23:59", "2027-01-01 00:00", "2027-01-02 23:59"},
+		{"29.12", "03.01", "2026-12-29 00:00", "2027-01-03 00:00"},
+	} {
+		for _, args := range [][]string{
+			{"--all", "--since", c.since, "--until", c.until},
+			{"--all", "--until=" + c.until, "--since=" + c.since},
+		} {
+			opts, err := parseArgs(args, january)
+			if err != nil || !opts.since.Equal(at(c.wantSince)) || !opts.until.Equal(at(c.wantUntil)) {
+				t.Errorf("%q: %v — %v, %v", args, opts.since, opts.until, err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		now  time.Time
+		want string
+	}{
+		{[]string{"--since", "2027-06-01"}, january, "2027-06-01"},
+		{[]string{"--since", "23:50"}, time.Date(2027, 1, 2, 0, 10, 0, 0, time.UTC), "2027-01-02 23:50"},
+		{[]string{"--since", "29.12 08:00", "--until", "29.12"}, january, "--since must be before --until"},
+		{[]string{"--since", "10.09", "--until", "01.09"}, time.Date(2027, 10, 10, 0, 0, 0, 0, time.UTC), "--since must be before --until"},
+	} {
+		if _, err := parseArgs(c.args, c.now); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v, want an error with %q", c.args, err, c.want)
+		}
+	}
+}

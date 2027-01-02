@@ -1322,8 +1322,8 @@ Usage:
   uptake [--since T] [--until T] [--out DIR] [--seed N]
 
   --since T         window start (default: 7 days before now): 12:05, 25.10, "25.10 12:05", RFC3339,
-                    or an age such as 3d (three days ago)
-  --until T         window end (default: now)
+                    or an age such as 3d (three days ago); a date without a year is the last such day
+  --until T         window end (default: now); a date without a year is the first one from --since on
   --out DIR         output directory (default: a new temporary directory; its report path is printed)
   --seed N          seed of the random samples (default: the window start date, YYYYMMDD)
   -h, --help        this help
@@ -1379,7 +1379,7 @@ func parseUptakeArgs(args []string, now time.Time) (uptakeArgs, error) {
 		return uptakeArgs{}, err
 	}
 	if !a.since.Before(a.until) {
-		return uptakeArgs{}, fmt.Errorf("--since must be before --until")
+		return uptakeArgs{}, timearg.ErrOrder
 	}
 	return a, nil
 }
@@ -1389,7 +1389,8 @@ func uptakeFlagNames() []string {
 }
 
 func parseUptakeFlags(args []string, now time.Time) (uptakeArgs, error) {
-	a := uptakeArgs{since: now.Add(-7 * 24 * time.Hour), until: now}
+	var a uptakeArgs
+	var window timearg.Window
 	seedSet := false
 	for i := 0; i < len(args); i++ {
 		name, value, has := strings.Cut(args[i], "=")
@@ -1403,42 +1404,36 @@ func parseUptakeFlags(args []string, now time.Time) (uptakeArgs, error) {
 			}
 			value = args[i]
 		}
-		if name == "--seed" {
-			seedSet = true
+		switch name {
+		case "--since":
+			window.SetSince(value)
+		case "--until":
+			window.SetUntil(value)
+		case "--seed":
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return uptakeArgs{}, fmt.Errorf("--seed must be an integer: %w", err)
+			}
+			a.seed, seedSet = n, true
+		case "--out":
+			a.out = value
 		}
-		if err := a.setFlag(name, value, now); err != nil {
-			return uptakeArgs{}, err
-		}
+	}
+	var err error
+	if a.since, a.until, err = window.Times(now); err != nil {
+		return uptakeArgs{}, err
+	}
+	if a.since.IsZero() {
+		a.since = now.Add(-7 * 24 * time.Hour)
+	}
+	if a.until.IsZero() {
+		a.until = now
 	}
 	if !seedSet {
 		y, m, d := a.since.UTC().Date()
 		a.seed = y*10000 + int(m)*100 + d
 	}
 	return a, nil
-}
-
-func (a *uptakeArgs) setFlag(name, value string, now time.Time) error {
-	switch name {
-	case "--since", "--until":
-		t, err := timearg.Parse(value, now)
-		if err != nil {
-			return fmt.Errorf("invalid %s: %w", name, err)
-		}
-		if name == "--since" {
-			a.since = t
-		} else {
-			a.until = t
-		}
-	case "--seed":
-		n, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("--seed must be an integer: %w", err)
-		}
-		a.seed = n
-	case "--out":
-		a.out = value
-	}
-	return nil
 }
 
 func (u *run) runUptake(since, until time.Time) error {

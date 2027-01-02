@@ -15,7 +15,7 @@ func TestAllAndSessionRejectedBeforeDatabase(t *testing.T) {
 	e, paths, unloaded := dbCorpus(t)
 	ch := newFakeCH(t, paths, unloaded)
 	e.serve(t, ch)
-	for _, args := range [][]string{{"--all", dbOtherSession[:8]}, {"--all", "--role", "user", "--grep", "-i", "upshift", "--since", "2026-11-30"}} {
+	for _, args := range [][]string{{"--all", dbOtherSession[:8]}, {"--all", "--role", "user", "--grep", "-i", "upshift", "--since", "2026-10-24"}} {
 		code, _, stderr := runTL(t, e, args...)
 		if code != exitUsage || stderr != "tl: --all and SESSION together; pick one\n" {
 			t.Errorf("%q: exit=%d stderr=%q", args, code, stderr)

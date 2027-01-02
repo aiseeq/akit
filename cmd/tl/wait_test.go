@@ -304,6 +304,7 @@ func TestWaitAllWindowDoesNotAssignReusedCodexSessionToEarlierCall(t *testing.T)
 func TestWaitAllWindowMatchesDayRowsFromUnwindowedMixedTranscripts(t *testing.T) {
 	t.Parallel()
 	e := fakeHome(t)
+	e.now = time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC) // after the last window
 	claude := writeWaitTranscript(t, e, "claude.jsonl", claudeWaitRows([]struct {
 		command string
 		delay   int

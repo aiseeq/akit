@@ -431,7 +431,7 @@ func deadlineISO(value string) (time.Time, bool) {
 
 func deadlineDate(wait string, now time.Time) (time.Time, bool) {
 	if parsed, ok := ParseDayMonth(wait); ok {
-		if t, ok := closestDayMonth(parsed, now); ok {
+		if t, ok := closestYear(func(year int) (time.Time, bool) { return parsed.At(year, now.Location()) }, now); ok {
 			return deadlineZone(t, parsed.Rest), true
 		}
 	}
@@ -594,13 +594,13 @@ func (w DayMonth) At(year int, loc *time.Location) (time.Time, bool) {
 	return candidate, err == nil
 }
 
-// closestDayMonth выбирает для старой даты ДД.ММ ближайшее к now наступление.
+// closestYear выбирает для даты без года ближайшее к now наступление; at — эта дата в году year.
 // Проверка прошлого, текущего и следующего года сохраняет смысл даты через Новый год.
-func closestDayMonth(wait DayMonth, now time.Time) (time.Time, bool) {
+func closestYear(at func(year int) (time.Time, bool), now time.Time) (time.Time, bool) {
 	var closest time.Time
 	var distance time.Duration
 	for year := now.Year() - 1; year <= now.Year()+1; year++ {
-		candidate, ok := wait.At(year, now.Location())
+		candidate, ok := at(year)
 		if !ok {
 			continue
 		}

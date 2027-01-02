@@ -53,8 +53,10 @@ REF is id:line, an inclusive id:first-last or id:first..last range, or a comma-s
                 (default user,ask,peer,agent: the conversation)
   --since T     from time T: 12:05, 25.10, "25.10 12:05", 2026-10-25T10:05,
                 2026-10-25T10:05:00, 2026-10-25T10:05:00Z, 2026-10-25T10:05:00+01:00,
-                or ago: 30m 2h 3d (default --all window: 7d)
-  --until T     up to time T, same forms
+                or ago: 30m 2h 3d (default --all window: 7d); a date without a year is
+                the last such day
+  --until T     up to time T, same forms; a date without a year is the first one from
+                --since on
   --grep RE     events whose text matches RE (case-insensitive); the name of the tool or attachment and a
                 space stand before it: --role cmd --grep '^Agent ' finds the calls of a tool in seconds
                 over months. Of Write and Edit it sees the path.
@@ -201,7 +203,8 @@ const (
 
 type options struct {
 	roles         map[transcript.Role]bool
-	since         time.Time
+	window        timearg.Window
+	since         time.Time // from window, as until
 	until         time.Time
 	grep          string
 	raw           string
@@ -363,9 +366,13 @@ func parseArgs(args []string, now time.Time) (options, error) {
 			i++
 			val = args[i]
 		}
-		if err := setFlag(&opts, name, val, now); err != nil {
+		if err := setFlag(&opts, name, val); err != nil {
 			return opts, err
 		}
+	}
+	var err error
+	if opts.since, opts.until, err = opts.window.Times(now); err != nil {
+		return opts, err
 	}
 	if opts.waitProg != "" || opts.waitAll {
 		if !opts.rolesSet {
@@ -529,19 +536,18 @@ func checkEventOutputCombos(opts options) error {
 	return nil
 }
 
-func setFlag(opts *options, name, val string, now time.Time) error {
+func setFlag(opts *options, name, val string) error {
 	if name == "--role" {
 		opts.rolesSet = true
 		return setRoles(opts, val)
 	}
-	if name == "--since" || name == "--until" {
-		parsed, err := timearg.Parse(val, now)
-		if name == "--since" {
-			opts.since = parsed
-		} else {
-			opts.until = parsed
-		}
-		return err
+	if name == "--since" {
+		opts.window.SetSince(val)
+		return nil
+	}
+	if name == "--until" {
+		opts.window.SetUntil(val)
+		return nil
 	}
 	if name == "--gap" || name == "--key-gap" {
 		if name == "--gap" {

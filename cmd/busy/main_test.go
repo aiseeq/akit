@@ -300,6 +300,10 @@ func TestParseQuiet(t *testing.T) {
 	if opts, err = parseArgs([]string{"--half-until", "14:45"}, now); err != nil || !opts.half.Equal(now.Add(2*time.Hour+45*time.Minute)) {
 		t.Errorf("--half-until 14:45 = %v, %v", opts.half, err)
 	}
+	january := time.Date(2027, 1, 2, 10, 18, 0, 0, time.UTC)
+	if opts, err = parseArgs([]string{"--half-until", "03.01 09:00"}, january); err != nil || !opts.half.Equal(time.Date(2027, 1, 3, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("--half-until 03.01 09:00 = %v, %v", opts.half, err)
+	}
 	for _, bad := range [][]string{
 		{"--quiet-until", "11:00"}, {"--quiet-until", "2h"}, {"--quiet", "0s"}, {"--quiet", "1h", "--quiet-off"},
 		{"--half-until", "11:00"}, {"--half-until", "2h"}, {"--half", "0s"}, {"--half", "1h", "--half-off"},

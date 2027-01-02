@@ -657,7 +657,7 @@ func TestWorktimeGapParsingReportsInvalidDuration(t *testing.T) {
 	t.Parallel()
 	for _, flag := range []string{"--gap", "--key-gap"} {
 		var opts options
-		err := setFlag(&opts, flag, "invalid", time.Now())
+		err := setFlag(&opts, flag, "invalid")
 		if err == nil || !strings.Contains(err.Error(), flag+":") || !strings.Contains(err.Error(), "invalid duration") {
 			t.Errorf("setFlag invalid %s = %v, want a duration parse error", flag, err)
 		}

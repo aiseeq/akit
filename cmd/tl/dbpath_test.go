@@ -1270,7 +1270,7 @@ func TestRawHiddenSummaryWithVisibleEventsAndFilters(t *testing.T) {
 		want string
 	}{
 		{"events-and-hidden", []string{"--all", "--raw", "hidden-model|mixed-model", "--max", "0"}, "1 line(s) matched --raw only in hidden roles (think, cmd): --role all"},
-		{"time-excludes-hidden", []string{"--all", "--raw", "hidden-model", "--since", "2026-10-26", "--max", "0"}, ""},
+		{"time-excludes-hidden", []string{"--all", "--raw", "hidden-model", "--since", "2026-10-25 11:00", "--max", "0"}, ""},
 		{"grep-excludes-hidden", []string{"--all", "--raw", "hidden-model", "--grep", "^$", "--max", "0"}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -9,7 +9,8 @@ import (
 )
 
 // Parse разбирает время из аргумента: «назад» (30m, 2h, 3d, 6mo), часы сегодня (12:05), день (25.10, 2026-10-25),
-// день с часами («25.10 12:05») или RFC3339. Время без пояса — местное.
+// день с часами («25.10 12:05») или RFC3339. Время без пояса — местное, день без года — в текущем году; границы окна
+// в прошлом разбирает Window.
 func Parse(s string, now time.Time) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if m := agoArg.FindStringSubmatch(s); m != nil {
@@ -26,13 +27,12 @@ func Parse(s string, now time.Time) (time.Time, error) {
 		return t, nil
 	}
 	loc := now.Location()
-	year := strconv.Itoa(now.Year())
+	if t, ok := yearless(s, now.Year(), loc); ok {
+		return t, nil
+	}
 	layouts := []struct{ layout, prefix string }{
 		{"15:04", now.Format("2006-01-02 ")},
 		{"15:04:05", now.Format("2006-01-02 ")},
-		{"02.01", ""},
-		{"02.01 15:04", ""},
-		{"02.01 15:04:05", ""},
 		{"2006-01-02", ""},
 		{"2006-01-02 15:04", ""},
 		{"2006-01-02 15:04:05", ""},
@@ -43,8 +43,6 @@ func Parse(s string, now time.Time) (time.Time, error) {
 		layout, value := l.layout, s
 		if l.prefix != "" {
 			layout, value = "2006-01-02 "+l.layout, l.prefix+s
-		} else if strings.HasPrefix(l.layout, "02.01") {
-			layout, value = l.layout+" 2006", s+" "+year
 		}
 		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
 			return t, nil
