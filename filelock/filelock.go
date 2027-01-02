@@ -1,4 +1,4 @@
-// Package filelock keeps processes out of each other's way with flock on a file or a folder.
+// Package filelock keeps processes out of each other's way with a lock on a file or a folder.
 //
 // The lock belongs to the open file, not to the process: a second open file of the same path waits for the first even
 // inside one process, and a child process that got a copy of the descriptor holds the lock together with its parent.
@@ -7,6 +7,8 @@
 //   - Close of the file alone hands it over: a child started with the file in ExtraFiles holds the lock until it ends.
 //
 // A lock also ends when the last process that has the file open dies.
+//
+// The system call is platform code: flock on Unix (flock_unix.go), LockFileEx on Windows (flock_windows.go).
 package filelock
 
 import (
@@ -15,20 +17,20 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/aiseeq/akit/v2/pause"
 )
 
-// Mode is how a lock is shared.
+// Mode is how a lock is shared. The values are the ones of the platform: LOCK_SH and LOCK_EX on Unix, their own on
+// Windows, where LockFileEx takes flags in an overlapped struct instead.
 type Mode int
 
 const (
 	// Shared lets in any number of holders, none of them exclusive.
-	Shared Mode = syscall.LOCK_SH
+	Shared Mode = modeShared
 	// Exclusive has one holder.
-	Exclusive Mode = syscall.LOCK_EX
+	Exclusive Mode = modeExclusive
 )
 
 // ErrBusy — somebody else holds the lock.
@@ -39,8 +41,6 @@ const (
 	firstPause = time.Millisecond
 	maxPause   = 16 * time.Millisecond
 )
-
-var sysFlock = syscall.Flock // tests see the calls and fail them
 
 // Lock opens the file at path, making it with mode 0600 where it is missing, and waits for its lock until ctx is over;
 // the error is then that of ctx. The folder of the file has to be there. The locked file is the one at path: when
@@ -85,7 +85,7 @@ func lockPath(path string, flag int, lock func(*os.File) error) (*os.File, error
 // still leads to this file. On an error the file stays open.
 func LockFile(ctx context.Context, f *os.File, mode Mode) error {
 	if ctx.Done() == nil {
-		return flock(f, int(mode)) // nothing ends the wait: the kernel wakes it at once
+		return lockFD(f, mode, false) // nothing ends the wait: the kernel wakes it at once
 	}
 	for wait := firstPause; ; wait = min(2*wait, maxPause) {
 		err := TryLockFile(f, mode)
@@ -99,18 +99,14 @@ func LockFile(ctx context.Context, f *os.File, mode Mode) error {
 }
 
 // TryLockFile is LockFile that does not wait: a held lock is ErrBusy.
-func TryLockFile(f *os.File, mode Mode) error { return flock(f, int(mode)|syscall.LOCK_NB) }
+func TryLockFile(f *os.File, mode Mode) error { return lockFD(f, mode, true) }
 
 // Unlock frees the lock and closes the file. It returns no error, so that nobody has to drop one: a held lock is always
 // freed, unless f is closed already, and by then the work under the lock is done. Whoever writes into the locked file
 // itself learns of a failed write from f.Sync before Unlock.
 func Unlock(f *os.File) {
 	defer f.Close()
-	for {
-		if err := sysFlock(int(f.Fd()), syscall.LOCK_UN); !errors.Is(err, syscall.EINTR) {
-			return
-		}
-	}
+	unlockFD(f)
 }
 
 // SamePath reports whether path still leads to the open file f: false when it was removed or replaced.
@@ -127,19 +123,4 @@ func SamePath(f *os.File, path string) (bool, error) {
 		return false, fmt.Errorf("stat the path of the open file: %w", err)
 	}
 	return os.SameFile(opened, there), nil
-}
-
-func flock(f *os.File, how int) error {
-	for {
-		err := sysFlock(int(f.Fd()), how)
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, syscall.EINTR): // a signal has cut the wait
-		case errors.Is(err, syscall.EWOULDBLOCK):
-			return fmt.Errorf("lock %s: %w", f.Name(), ErrBusy)
-		default:
-			return fmt.Errorf("lock %s: %w", f.Name(), err)
-		}
-	}
 }
