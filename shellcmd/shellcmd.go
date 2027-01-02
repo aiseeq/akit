@@ -530,7 +530,7 @@ func parseScript(src string, lineBase int, inherited []string, vars map[string]s
 	if err != nil {
 		return err
 	}
-	return checkUncertainTime(file, src, lineBase, inherited, vars, budget)
+	return checkUncertainTime(file, src, lineBase, inherited, vars, outer, budget)
 }
 
 func staticScriptSafe(file *syntax.File, src string, callsSafe bool) bool {
@@ -966,7 +966,7 @@ func unsafeSetCall(call *Call) bool {
 
 // A shell time clause can also be read as the external time wrapper. Keep the
 // shell's calls, but report an ambiguous signal found by that interpretation.
-func checkUncertainTime(file *syntax.File, src string, lineBase int, inherited []string, vars map[string]string, budget *nestedParseBudget) error {
+func checkUncertainTime(file *syntax.File, src string, lineBase int, inherited []string, vars map[string]string, outer *mapped, budget *nestedParseBudget) error {
 	if !strings.Contains(src, "time") {
 		return nil
 	}
@@ -990,20 +990,33 @@ func checkUncertainTime(file *syntax.File, src string, lineBase int, inherited [
 		return nil
 	}
 	var alternate strings.Builder
+	var text *mapped // what outer is to src, for the other reading
+	if outer != nil && len(outer.pos) == len(src) {
+		text = &mapped{subst: outer.subst}
+	}
 	last := 0
+	read := func(end int) {
+		alternate.WriteString(src[last:end])
+		if text != nil {
+			text.pos = append(text.pos, outer.pos[last:end]...)
+		}
+		last = end
+	}
 	for _, offset := range offsets {
 		if offset < last || offset >= len(src) {
 			continue
 		}
-		alternate.WriteString(src[last:offset])
+		read(offset)
 		alternate.WriteByte('\\')
-		last = offset
+		if text != nil {
+			text.pos = append(text.pos, -1)
+		}
 	}
-	alternate.WriteString(src[last:])
+	read(len(src))
 	var candidates []Call
 	// The other reading is walked for its calls only: what it marks or leaves to restore is not this shell's.
 	err := budget.isolated(func() error {
-		return parseWithBudget(alternate.String(), lineBase, inherited, maps.Clone(vars), &candidates, budget)
+		return parseScript(alternate.String(), lineBase, inherited, maps.Clone(vars), &candidates, text, budget)
 	})
 	var nested *NestedError
 	if err != nil && !errors.As(err, &nested) {
@@ -1458,10 +1471,13 @@ func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited
 		return fmt.Errorf("shellcmd: walk syntax tree: %w", walker.parseErr)
 	}
 	nestedErrs := append(walker.nestedErrs, info.errors...)
-	if err := parseHeredocStmts(info.shellInputs, src, lineBase, inherited, vars, info.loopCalls, info.backgroundCalls, calls, budget); err != nil {
+	// A shell inside a substitution run outside has read its input there.
+	shellInputs := slices.DeleteFunc(slices.Clone(info.shellInputs), func(in heredocShellInput) bool { return walker.outerSubstitution(in.stmt) })
+	pipedHeredocs := slices.DeleteFunc(slices.Clone(info.pipedHeredocs), func(in pipedHeredoc) bool { return walker.outerSubstitution(in.shell) })
+	if err := parseHeredocStmts(shellInputs, src, lineBase, inherited, vars, info.loopCalls, info.backgroundCalls, calls, budget); err != nil {
 		nestedErrs = append(nestedErrs, err)
 	}
-	if err := parsePipedHeredocs(info.pipedHeredocs, src, lineBase, inherited, vars, info.loopCalls, info.backgroundCalls, calls, budget); err != nil {
+	if err := parsePipedHeredocs(pipedHeredocs, src, lineBase, inherited, vars, info.loopCalls, info.backgroundCalls, calls, budget); err != nil {
 		nestedErrs = append(nestedErrs, err)
 	}
 	if walker.allInFunction && !budget.inNewShell() {

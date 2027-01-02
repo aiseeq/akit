@@ -20,9 +20,16 @@ func TestSubstitutionBelongsToTheShellThatRunsIt(t *testing.T) {
 		// Two shells down the text is the same one.
 		`ssh h "bash -c 'echo $(date)'"`:       `ssh|ssh>bash|ssh bash -c>echo|>date`,
 		`bash -c "ssh h 'eval \"x $(date)\"'"`: `bash|bash -c>ssh|bash -c ssh>eval|bash -c ssh eval>x|>date`,
+		// A shell in a substitution may read its script from its input.
+		`bash -c "echo $(bash <<< 'id')"`:           `bash|bash -c>echo|>bash|bash>id`,
+		"ssh h \"echo $(bash <<'EOF'\nid\nEOF\n)\"": `ssh|ssh>echo|>bash|bash>id`,
+		`eval "echo $(echo 'id' | bash)"`:           `eval|eval>echo|>echo|>bash|pipe bash>id`,
+		`ssh h "bash -c 'echo $(bash <<< id)'"`:     `ssh|ssh>bash|ssh bash -c>echo|>bash|bash>id`,
+		`time eval "time -x echo $(kill 2)"`:        `time|time>eval|time eval>time|time eval time>-x|time>kill`,
 		// These the nested shell runs.
 		`ssh h 'bash -c "echo $(date)"'`: `ssh|ssh>bash|ssh bash -c>echo|ssh>date`,
 		`bash -c "echo \$(date) $(id)"`:  `bash|bash -c>echo|bash -c>date|>id`,
+		`bash -c 'echo $(bash <<< id)'`:  `bash|bash -c>echo|bash -c>bash|bash -c bash>id`,
 		`ssh h 'echo $(date)'`:           `ssh|ssh>echo|ssh>date`,
 	} {
 		calls, err := Calls(cmd)

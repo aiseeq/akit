@@ -692,7 +692,7 @@ func operandEnd(param *syntax.ParamExp) int {
 
 // recordSubst records in subst the source spans of the substitutions the
 // outer shell runs in node, a part of a here-string word, a heredoc body or a
-// word given to eval, expanded in state st: command and process
+// word that is a script, expanded in state st: command and process
 // substitutions, and the process substitutions in the operand of a parameter
 // expansion, which the parser keeps as text. Parts nested in a recorded span
 // are left out: the outer walk reports the outermost one with all it holds.

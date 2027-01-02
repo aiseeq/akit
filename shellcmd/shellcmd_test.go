@@ -4717,7 +4717,7 @@ func TestUncertainTimeRejectsUnparseableAlternative(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := `time --zzz kill > `
-	if err := checkUncertainTime(file, src, 0, nil, nil, newNestedParseBudget(len(src))); err != nil {
+	if err := checkUncertainTime(file, src, 0, nil, nil, nil, newNestedParseBudget(len(src))); err != nil {
 		t.Fatalf("unparseable alternative returned an error: %v", err)
 	}
 }
@@ -4728,7 +4728,7 @@ func TestUncertainTimeRetainsCallsOnNestedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkUncertainTime(file, src, 0, nil, nil, newNestedParseBudget(len(src))); err == nil {
+	if err := checkUncertainTime(file, src, 0, nil, nil, nil, newNestedParseBudget(len(src))); err == nil {
 		t.Fatal("signal before nested parse error was lost")
 	}
 }
@@ -4739,7 +4739,7 @@ func TestUncertainTimeRejectsPartialCallsOnWalkError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkUncertainTime(file, src, 0, nil, nil, newNestedParseBudget(len(src))); err != nil {
+	if err := checkUncertainTime(file, src, 0, nil, nil, nil, newNestedParseBudget(len(src))); err != nil {
 		t.Fatalf("partial calls from an invalid alternative: %v", err)
 	}
 }
@@ -4749,7 +4749,7 @@ func TestUncertainTimeRejectsOutOfRangePosition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkUncertainTime(file, "time", 0, nil, nil, newNestedParseBudget(4)); err != nil {
+	if err := checkUncertainTime(file, "time", 0, nil, nil, nil, newNestedParseBudget(4)); err != nil {
 		t.Fatalf("out-of-range position: %v", err)
 	}
 }
@@ -4761,7 +4761,7 @@ func TestUncertainTimeRejectsOutOfOrderPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Stmts[0], file.Stmts[1] = file.Stmts[1], file.Stmts[0]
-	if err := checkUncertainTime(file, src, 0, nil, nil, newNestedParseBudget(len(src))); err != nil {
+	if err := checkUncertainTime(file, src, 0, nil, nil, nil, newNestedParseBudget(len(src))); err != nil {
 		t.Logf("ambiguous time: %v", err)
 	}
 }

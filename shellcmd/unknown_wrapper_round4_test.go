@@ -85,7 +85,7 @@ func TestUnknownWrapperRoundFourBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = checkUncertainTime(file, src, 0, nil, nil, budget); !errors.Is(err, errUncertainWrapperBudget) {
+	if err = checkUncertainTime(file, src, 0, nil, nil, nil, budget); !errors.Is(err, errUncertainWrapperBudget) {
 		t.Fatalf("time budget error lost: %v", err)
 	}
 	budget = newNestedParseBudget(100)
