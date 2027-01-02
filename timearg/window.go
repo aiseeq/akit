@@ -77,9 +77,17 @@ func windowEnd(s string, since, now time.Time) (time.Time, error) {
 		if !ok || t.Before(since) {
 			continue
 		}
-		// Конец впереди, а годом раньше та же дата ближе к now: границы перепутаны, и окно на год вперёд это скрыло бы.
-		if before, ok := at(year - 1); ok && t.After(now) && now.Sub(before).Abs() < t.Sub(now) {
-			return before, nil
+		if !t.After(now) {
+			return t, nil
+		}
+		// Конец впереди, а прошлая такая дата ближе к now или до этой больше года (29.02): границы перепутаны, и окно
+		// вперёд это скрыло бы.
+		for last := year - 1; last >= year-leapGap; last-- {
+			if before, ok := at(last); ok && (now.Sub(before).Abs() < t.Sub(now) || t.After(now.AddDate(1, 0, 0))) {
+				return before, nil
+			} else if ok {
+				break
+			}
 		}
 		return t, nil
 	}

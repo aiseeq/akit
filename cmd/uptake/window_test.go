@@ -18,6 +18,9 @@ func TestWindowWithoutYear(t *testing.T) {
 	if _, err := parseUptakeArgs([]string{"--until", "20.12"}, january); err == nil || !strings.Contains(err.Error(), "2026-12-26 10:18:00 and 2026-12-20 00:00:00") {
 		t.Errorf("--until 20.12: %v", err)
 	}
+	if _, err := parseUptakeArgs([]string{"--since", "2026-12-30", "--until", "2026-12-30"}, january); err == nil || !strings.HasSuffix(err.Error(), "2026-12-30 00:00:00 and 2026-12-30 00:00:00") {
+		t.Errorf("a given start is called the default one: %v", err)
+	}
 	for _, c := range []struct {
 		args []string
 		now  time.Time

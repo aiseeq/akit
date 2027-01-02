@@ -1367,6 +1367,10 @@ func runMain() int {
 	return 0
 }
 
+func uptakeFlagNames() []string {
+	return []string{"--since", "--until", "--seed", "--out"}
+}
+
 // uptakeArgs — разобранные аргументы командной строки.
 type uptakeArgs struct {
 	since, until time.Time
@@ -1375,22 +1379,6 @@ type uptakeArgs struct {
 }
 
 func parseUptakeArgs(args []string, now time.Time) (uptakeArgs, error) {
-	a, err := parseUptakeFlags(args, now)
-	if err != nil {
-		return uptakeArgs{}, err
-	}
-	if !a.since.Before(a.until) {
-		return uptakeArgs{}, fmt.Errorf("%w: %s and %s (without --since the window starts 7 days ago)", timearg.ErrOrder,
-			a.since.In(now.Location()).Format(time.DateTime), a.until.In(now.Location()).Format(time.DateTime))
-	}
-	return a, nil
-}
-
-func uptakeFlagNames() []string {
-	return []string{"--since", "--until", "--seed", "--out"}
-}
-
-func parseUptakeFlags(args []string, now time.Time) (uptakeArgs, error) {
 	var a uptakeArgs
 	var window timearg.Window
 	seedSet := false
@@ -1425,11 +1413,16 @@ func parseUptakeFlags(args []string, now time.Time) (uptakeArgs, error) {
 	if a.since, a.until, err = window.Times(now); err != nil {
 		return uptakeArgs{}, err
 	}
+	hint := ""
 	if a.since.IsZero() {
-		a.since = now.Add(-7 * 24 * time.Hour)
+		a.since, hint = now.Add(-7*24*time.Hour), " (without --since the window starts 7 days ago)"
 	}
 	if a.until.IsZero() {
 		a.until = now
+	}
+	if !a.since.Before(a.until) {
+		return uptakeArgs{}, fmt.Errorf("%w: %s and %s%s", timearg.ErrOrder,
+			a.since.In(now.Location()).Format(time.DateTime), a.until.In(now.Location()).Format(time.DateTime), hint)
 	}
 	if !seedSet {
 		y, m, d := a.since.UTC().Date()

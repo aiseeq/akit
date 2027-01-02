@@ -62,6 +62,9 @@ func TestWindowTimes(t *testing.T) {
 		{"29.12 08:00", "29.12", january, order},
 		{"10.09", "01.09", october, order},
 		{"2026-12-30", "2026-12-29", january, order},
+		{"01.03", "29.02", day(2028, 3, 5, 0, 0), order},
+		{"2d", "29.02 12:00", day(2028, 3, 5, 0, 0), order},
+		{"2d", "29.02", january, order}, // the next one is more than a year ahead
 		{"2027-06-01", "", january, "2027-06-01 00:00:00"},
 		{"2027-06-01", "2027-07-01", january, "2027-06-01 00:00:00"},
 		{"23:50", "", day(2027, 1, 2, 0, 10), "2027-01-02 23:50:00"},
