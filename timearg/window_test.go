@@ -38,6 +38,12 @@ func TestWindowTimes(t *testing.T) {
 			t.Errorf("%s: %v — %v, %v; want %v — %v", c.name, since, until, err, c.wantSince, c.wantUntil)
 		}
 	}
+	// The start is of 2026 in UTC and of 2025 where the user is.
+	west := time.FixedZone("UTC-5", -5*3600)
+	_, until, err := window("2026-01-01T03:00:00Z", "31.12 23:00").Times(time.Date(2026, 1, 2, 10, 0, 0, 0, west))
+	if want := time.Date(2025, 12, 31, 23, 0, 0, 0, west); err != nil || !until.Equal(want) {
+		t.Errorf("end in the local year of the start: %v, %v; want %v", until, err, want)
+	}
 	const order = "--since must be before --until"
 	for _, c := range []struct {
 		since, until string

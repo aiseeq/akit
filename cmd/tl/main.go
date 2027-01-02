@@ -374,6 +374,9 @@ func parseArgs(args []string, now time.Time) (options, error) {
 	if opts.since, opts.until, err = opts.window.Times(now); err != nil {
 		return opts, err
 	}
+	if from := now.Add(-sinceDefault); opts.all && opts.since.IsZero() && !opts.until.IsZero() && opts.until.Before(from) {
+		return opts, fmt.Errorf("%w: --all without --since starts at %s, --until is %s; give --since", timearg.ErrOrder, windowTime(from, now), windowTime(opts.until.In(now.Location()), now))
+	}
 	if opts.waitProg != "" || opts.waitAll {
 		if !opts.rolesSet {
 			if err := setRoles(&opts, "all"); err != nil {

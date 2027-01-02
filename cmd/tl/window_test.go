@@ -32,12 +32,18 @@ func TestWindowWithoutYear(t *testing.T) {
 			}
 		}
 	}
+	// A session has no default start: any end is good.
+	if opts, err := parseArgs([]string{"--until", "20.12"}, january); err != nil || !opts.until.Equal(at("2026-12-20 00:00")) {
+		t.Errorf("--until 20.12 of a session: %v, %v", opts.until, err)
+	}
 	for _, c := range []struct {
 		args []string
 		now  time.Time
 		want string
 	}{
 		{[]string{"--since", "2027-06-01"}, january, "2027-06-01"},
+		{[]string{"--all", "--until", "20.12"}, january, "give --since"},
+		{[]string{"--all", "--until", "2026-12-20"}, january, "20.12.2026 "},
 		{[]string{"--since", "23:50"}, time.Date(2027, 1, 2, 0, 10, 0, 0, time.UTC), "2027-01-02 23:50"},
 		{[]string{"--since", "29.12 08:00", "--until", "29.12"}, january, "--since must be before --until"},
 		{[]string{"--since", "10.09", "--until", "01.09"}, time.Date(2027, 10, 10, 0, 0, 0, 0, time.UTC), "--since must be before --until"},

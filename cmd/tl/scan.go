@@ -549,15 +549,23 @@ func runeEnd(s string, n int) (int, bool) {
 	return i, true
 }
 
+// windowTime is a bound of the window as the answer names it: with the year when it is not the current one.
+func windowTime(t, now time.Time) string {
+	if t.Year() != now.In(t.Location()).Year() {
+		return t.Format("02.01.2006 15:04")
+	}
+	return t.Format("02.01 15:04")
+}
+
 func windowNote(opts options, e env) string {
 	var parts []string
 	if !opts.since.IsZero() {
-		parts = append(parts, "since "+opts.since.Local().Format("02.01 15:04"))
+		parts = append(parts, "since "+windowTime(opts.since.Local(), e.now))
 	} else if opts.all {
-		parts = append(parts, "since "+e.now.Add(-sinceDefault).Format("02.01 15:04")+" (default)")
+		parts = append(parts, "since "+windowTime(e.now.Add(-sinceDefault), e.now)+" (default)")
 	}
 	if !opts.until.IsZero() {
-		parts = append(parts, "until "+opts.until.Local().Format("02.01 15:04"))
+		parts = append(parts, "until "+windowTime(opts.until.Local(), e.now))
 	}
 	if opts.grep != "" {
 		parts = append(parts, fmt.Sprintf("grep %q", opts.grep))
