@@ -14,13 +14,16 @@ func TestWindowWithoutYear(t *testing.T) {
 	if want := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC); err != nil || !got.since.Equal(want) || !got.until.Equal(january) || got.seed != 20261229 {
 		t.Errorf("--since 29.12: %+v, %v", got, err)
 	}
+	// Before the default start: the answer names both bounds.
+	if _, err := parseUptakeArgs([]string{"--until", "20.12"}, january); err == nil || !strings.Contains(err.Error(), "2026-12-26 10:18:00 and 2026-12-20 00:00:00") {
+		t.Errorf("--until 20.12: %v", err)
+	}
 	for _, c := range []struct {
 		args []string
 		now  time.Time
 	}{
 		{[]string{"--since", "10.09", "--until", "01.09"}, time.Date(2027, 10, 10, 0, 0, 0, 0, time.UTC)},
 		{[]string{"--since", "29.12 08:00", "--until", "29.12"}, january},
-		{[]string{"--until", "20.12"}, january}, // before the default start
 	} {
 		if _, err := parseUptakeArgs(c.args, c.now); err == nil || !strings.Contains(err.Error(), "--since must be before --until") {
 			t.Errorf("%q: %v", c.args, err)

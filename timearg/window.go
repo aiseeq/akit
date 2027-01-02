@@ -45,9 +45,12 @@ func (w *Window) Times(now time.Time) (since, until time.Time, err error) {
 	return since, until, nil
 }
 
-// lastTime — Parse, но дата без года, которая в этом году ещё не наступила, — прошлогодняя.
+// leapGap — через сколько лет 29.02 есть наверняка: между високосными годами бывает и восемь лет.
+const leapGap = 8
+
+// lastTime — Parse, но дата без года — последняя такая не позже now.
 func lastTime(s string, now time.Time) (time.Time, error) {
-	for year := now.Year(); year >= now.Year()-1; year-- {
+	for year := now.Year(); year >= now.Year()-leapGap; year-- {
 		if t, ok := yearless(s, year, now.Location()); ok && !t.After(now) {
 			return t, nil
 		}
@@ -61,7 +64,7 @@ func windowEnd(s string, since, now time.Time) (time.Time, error) {
 	at := func(year int) (time.Time, bool) { return yearless(s, year, now.Location()) }
 	if since.IsZero() {
 		limit := time.Date(now.Year(), now.Month(), now.Day()+2, 0, 0, 0, 0, now.Location())
-		for year := now.Year() + 1; year >= now.Year()-1; year-- {
+		for year := now.Year() + 1; year >= now.Year()-leapGap; year-- {
 			if t, ok := at(year); ok && t.Before(limit) {
 				return t, nil
 			}
@@ -69,7 +72,7 @@ func windowEnd(s string, since, now time.Time) (time.Time, error) {
 		return Parse(s, now)
 	}
 	first := since.In(now.Location()).Year()
-	for year := first; year <= first+1; year++ {
+	for year := first; year <= first+leapGap; year++ {
 		t, ok := at(year)
 		if !ok || t.Before(since) {
 			continue

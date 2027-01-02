@@ -1380,7 +1380,8 @@ func parseUptakeArgs(args []string, now time.Time) (uptakeArgs, error) {
 		return uptakeArgs{}, err
 	}
 	if !a.since.Before(a.until) {
-		return uptakeArgs{}, timearg.ErrOrder
+		return uptakeArgs{}, fmt.Errorf("%w: %s and %s (without --since the window starts 7 days ago)", timearg.ErrOrder,
+			a.since.In(now.Location()).Format(time.DateTime), a.until.In(now.Location()).Format(time.DateTime))
 	}
 	return a, nil
 }

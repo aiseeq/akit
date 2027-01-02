@@ -35,6 +35,10 @@ func TestWindowTimes(t *testing.T) {
 		{"one moment", "29.12 08:00", "29.12 08:00", january, day(2026, 12, 29, 8, 0), day(2026, 12, 29, 8, 0)},
 		{"within a year", "01.09", "10.09", october, day(2027, 9, 1, 0, 0), day(2027, 9, 10, 0, 0)},
 		{"leap day of last year", "29.02", "", day(2029, 1, 5, 0, 0), day(2028, 2, 29, 0, 0), none},
+		{"leap day of three years ago", "29.02", "", january, day(2024, 2, 29, 0, 0), none},
+		{"leap day ahead this year", "29.02", "", day(2028, 1, 10, 0, 0), day(2024, 2, 29, 0, 0), none},
+		{"end on a leap day ahead this year", "", "29.02", day(2028, 1, 10, 0, 0), none, day(2024, 2, 29, 0, 0)},
+		{"end on the first leap day after the start", "2026-03-01", "29.02", day(2029, 1, 2, 0, 0), day(2026, 3, 1, 0, 0), day(2028, 2, 29, 0, 0)},
 		{"year of the start in the local zone", "2026-12-31T23:30:00Z", "01.01 01:00", january, day(2027, 1, 1, 0, 30), day(2027, 1, 1, 1, 0)},
 		{"nothing given", "", "", january, none, none},
 	} {
@@ -62,9 +66,9 @@ func TestWindowTimes(t *testing.T) {
 		{"2027-06-01", "2027-07-01", january, "2027-06-01 00:00:00"},
 		{"23:50", "", day(2027, 1, 2, 0, 10), "2027-01-02 23:50:00"},
 		{"вчера", "", january, "invalid --since"},
-		{"29.02", "", january, "invalid --since"},
+		{"30.02", "", january, "invalid --since"},
 		{"1d", "вчера", january, "invalid --until"},
-		{"", "29.02", day(2026, 1, 2, 0, 0), "invalid --until"},
+		{"", "30.02", january, "invalid --until"},
 	} {
 		if since, until, err := window(c.since, c.until).Times(c.now); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q — %q at %v: %v — %v, %v; want an error with %q", c.since, c.until, c.now, since, until, err, c.want)

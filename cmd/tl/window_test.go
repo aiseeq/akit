@@ -61,6 +61,7 @@ func TestWindowNamesAnotherYear(t *testing.T) {
 	last, this := time.Date(2026, 12, 29, 8, 0, 0, 0, time.Local), time.Date(2027, 1, 1, 9, 0, 0, 0, time.Local)
 	for _, c := range []struct{ name, got, want string }{
 		{"window", windowNote(options{since: last, until: this}, env{now: now}), "since 29.12.2026 08:00, until 01.01 09:00"},
+		{"end", windowNote(options{until: last}, env{now: now}), "until 29.12.2026 08:00"},
 		{"default start", windowNote(options{all: true}, env{now: now}), "since 26.12.2026 10:18 (default)"},
 		{"hidden lines", rawSummary{hidden: 1, since: last}.notes(now), "1 line(s) since 29.12.2026 08:00 "},
 		{"not counted", result{countedFrom: last}.earlier(0, now), "those before 29.12.2026 08:00,"},
