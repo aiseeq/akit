@@ -5069,7 +5069,7 @@ func TestBenignWrapperArgumentsDoNotBecomeCommands(t *testing.T) {
 func TestMainWrappersUseTheirOwnCommandRoute(t *testing.T) {
 	args := []string{"grep", "bash", "-c", "echo x"}
 	c := cmd{call: Call{Name: "sudo", Args: args}, words: make([]word, len(args)+1)}
-	if _, ok := genericShellTarget(c, "sudo", args, -1); ok {
+	if _, ok := genericShellTarget(c, "sudo", args); ok {
 		t.Fatal("main wrapper was rescanned as a generic shell command")
 	}
 }

@@ -9162,7 +9162,7 @@ func emitCompatibleRoutes(c cmd, lineBase int, vars map[string]string, calls *[]
 	if mainOK && exactOK && len(c.words)-len(main) == exactStart {
 		mainOK = false
 	}
-	if err := emitGenericShellTarget(c, name, args, exactStart, lineBase, vars, calls, seen); err != nil {
+	if err := emitGenericShellTarget(c, name, args, lineBase, vars, calls, seen); err != nil {
 		return err
 	}
 	if err := emitExactWrapperTarget(c, exactOK, exactStart, exactVia, lineBase, vars, calls, seen); err != nil {
@@ -9544,8 +9544,8 @@ func emitSudoProgram(c cmd, args []string, start, lineBase int, vars map[string]
 	return emit(c.sub(start+1, c.via("sudo")), lineBase, vars, calls, seen)
 }
 
-func emitGenericShellTarget(c cmd, name string, args []string, exactStart, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
-	route, ok := genericShellTarget(c, name, args, exactStart)
+func emitGenericShellTarget(c cmd, name string, args []string, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+	route, ok := genericShellTarget(c, name, args)
 	if !ok {
 		return nil
 	}
@@ -9595,7 +9595,7 @@ func markCalls(seen *callSet, calls []Call) {
 	}
 }
 
-func genericShellTarget(c cmd, name string, args []string, exactStart int) (cmd, bool) {
+func genericShellTarget(c cmd, name string, args []string) (cmd, bool) {
 	if isShell(name) || name == "ssh" || dataArgs[name] || baselineWrapper(name) {
 		return cmd{}, false
 	}
@@ -9606,7 +9606,7 @@ func genericShellTarget(c cmd, name string, args []string, exactStart int) (cmd,
 	if index < 0 {
 		return cmd{}, false
 	}
-	if exactStart >= 0 && index+1 == exactStart {
+	if shellFoundInside(c, index+1) {
 		return cmd{}, false
 	}
 	target := c.sub(index+1, c.via(name))
@@ -10680,7 +10680,7 @@ func literalShellScript(c cmd, name string, operand int) bool {
 // expand раскрывает то, что вызов запускает, кроме программы под обёрткой (её раскрывает emit).
 func expand(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
 	name, args := c.call.Name, c.call.Args
-	if target, ok := execTarget(execScanArgs(name, args)); ok {
+	if target, ok := execTarget(execScanArgs(name, args)); ok && !execFoundInside(c, len(c.words)-len(target)) {
 		return emit(c.sub(len(c.words)-len(target), c.via(name, "exec")), lineBase, vars, calls, seen)
 	}
 	switch {
@@ -10695,6 +10695,46 @@ func expand(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *ca
 
 	}
 	return nil
+}
+
+// innerProgram gives the program that c runs by its own rules, under a wrapper that is read whole or in an action of find,
+// if the word start of c is that program or a word after it. at is the word of its name.
+func innerProgram(c cmd, start int) (name string, args []string, at int, ok bool) {
+	if c.call.Name == "find" {
+		for _, action := range findActions(c.call.Args) {
+			if action.start < start && start <= action.end {
+				line := c.call.Args[action.start:action.end]
+				return baseName(line[0]), line[1:], action.start + 1, true
+			}
+		}
+		return "", nil, 0, false
+	}
+	target, via, ok := unwrap(c.call.Name, c.call.Args)
+	if !ok {
+		return "", nil, 0, false
+	}
+	at = wrapperTargetStart(c, target, via)
+	if start > at {
+		_, ok = exactWrapperTarget(c, at, via)
+	}
+	return target[0], target[1:], at, ok && start >= at
+}
+
+// execFoundInside reports that the program c runs by its own rules gives the target of an exec found among all the words
+// of c. One that does not find it, as tool in "sudo exec tool run -- kill 1", leaves it to c.
+func execFoundInside(c cmd, start int) bool {
+	name, args, at, ok := innerProgram(c, start)
+	if !ok || start == at || c.call.Name == "find" {
+		return ok
+	}
+	_, ok = execTarget(execScanArgs(name, args))
+	return ok
+}
+
+// shellFoundInside is the same for a shell. A shell does not look through its own words, and su takes a -c among them.
+func shellFoundInside(c cmd, start int) bool {
+	name, _, at, ok := innerProgram(c, start)
+	return ok && (start == at || !isShell(name))
 }
 
 func expandShell(c cmd, name string, args []string, vars map[string]string, calls *[]Call) error {
@@ -13122,9 +13162,11 @@ func shortOptionAt(name, arg string, offset int) (string, bool) {
 	return option, valueOptionSet[name][option]
 }
 
-func expandFind(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
-	args := c.call.Args
-	var errs []error
+// findAction is an action of find that runs a program: args[start:end] is its command line.
+type findAction struct{ start, end int }
+
+func findActions(args []string) []findAction {
+	var actions []findAction
 	for i := 0; i < len(args); i++ {
 		if args[i] != "-exec" && args[i] != "-execdir" && args[i] != "-ok" && args[i] != "-okdir" {
 			continue
@@ -13137,13 +13179,22 @@ func expandFind(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen
 		if end == start {
 			continue
 		}
-		cmd := c.sub(start+1, c.via("find", args[i]))
-		cmd.call.Args = slices.Clone(args[start+1 : end])
+		actions = append(actions, findAction{start, end})
+		i = end
+	}
+	return actions
+}
+
+func expandFind(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *callSet) error {
+	args := c.call.Args
+	var errs []error
+	for _, action := range findActions(args) {
+		cmd := c.sub(action.start+1, c.via("find", args[action.start-1]))
+		cmd.call.Args = slices.Clone(args[action.start+1 : action.end])
 		cmd.words = cmd.words[:len(cmd.call.Args)+1]
 		if err := emit(cmd, lineBase, vars, calls, seen); err != nil {
 			errs = append(errs, err)
 		}
-		i = end
 	}
 	return errors.Join(errs...)
 }
