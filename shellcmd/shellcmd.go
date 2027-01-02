@@ -10697,8 +10697,8 @@ func expand(c cmd, lineBase int, vars map[string]string, calls *[]Call, seen *ca
 	return nil
 }
 
-// innerProgram gives the program that c runs by its own rules, under a wrapper that is read whole or in an action of find,
-// if the word start of c is that program or a word after it. at is the word of its name.
+// innerProgram gives the program that c runs by its own rules, under a wrapper all the options of which are known or in an
+// action of find, if the word start of c is that program or a word after it. at is the word of its name.
 func innerProgram(c cmd, start int) (name string, args []string, at int, ok bool) {
 	if c.call.Name == "find" {
 		for _, action := range findActions(c.call.Args) {
@@ -10714,27 +10714,29 @@ func innerProgram(c cmd, start int) (name string, args []string, at int, ok bool
 		return "", nil, 0, false
 	}
 	at = wrapperTargetStart(c, target, via)
-	if start > at {
+	if start > at { // no command may come of a parallel under another wrapper
 		_, ok = exactWrapperTarget(c, at, via)
 	}
 	return target[0], target[1:], at, ok && start >= at
 }
 
 // execFoundInside reports that the program c runs by its own rules gives the target of an exec found among all the words
-// of c. One that does not find it, as tool in "sudo exec tool run -- kill 1", leaves it to c.
+// of c, the word start. One that does not find it, as tool in "sudo exec tool run -- kill 1", leaves it to c. The words
+// of an action of find are always its own.
 func execFoundInside(c cmd, start int) bool {
 	name, args, at, ok := innerProgram(c, start)
 	if !ok || start == at || c.call.Name == "find" {
 		return ok
 	}
-	_, ok = execTarget(execScanArgs(name, args))
-	return ok
+	target, ok := execTarget(execScanArgs(name, args))
+	return ok && at+1+len(args)-len(target) == start
 }
 
-// shellFoundInside is the same for a shell. A shell does not look through its own words, and su takes a -c among them.
+// shellFoundInside is the same for a shell. A shell does not look through its own words, and su takes a -c among them; the
+// script env -S makes of its words loses their quotes.
 func shellFoundInside(c cmd, start int) bool {
-	name, _, at, ok := innerProgram(c, start)
-	return ok && (start == at || !isShell(name))
+	name, args, at, ok := innerProgram(c, start)
+	return ok && (start == at || !isShell(name) && envSplitWrapperStart(name, args) == 0)
 }
 
 func expandShell(c cmd, name string, args []string, vars map[string]string, calls *[]Call) error {

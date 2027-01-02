@@ -18,11 +18,13 @@ func TestNestedWrapperGivesEachCommandOnce(t *testing.T) {
 		`flock l find . -exec sh -c 'rm x' \;`:      `>flock l find . -exec sh -c rm x ;|flock>find . -exec sh -c rm x ;|flock find -exec>sh -c rm x|flock find -exec sh -c>rm x`,
 		`parallel bash -c 'rm x' ::: a`:             `>parallel bash -c rm x ::: a|parallel>bash -c rm x a|parallel bash -c>rm x`,
 		// No rule tells what these run: the words are still looked through.
-		`flock --new-option l graft exec -- go test`: `>flock --new-option l graft exec -- go test|flock exec>go test`,
-		`find . $ACTION sh -c 'rm x' \;`:             `>find . $ACTION sh -c rm x ;|find>sh -c rm x ;|find sh -c>rm x`,
-		`nohup exec tool run -- rm x`:                `>nohup exec tool run -- rm x|nohup exec>rm x|nohup exec>tool run -- rm x`,
-		`find . -exec sh s.sh sh -c 'rm x' \;`:       `>find . -exec sh s.sh sh -c rm x ;|find -exec>sh s.sh sh -c rm x|find>sh -c rm x ;|find sh -c>rm x`,
-		`su sh bash -c 'rm x'`:                       `>su sh bash -c rm x|su>bash -c rm x|su bash -c>rm x|su>sh bash -c rm x`,
+		`flock --new-option l graft exec -- go test`:   `>flock --new-option l graft exec -- go test|flock exec>go test`,
+		`find . $ACTION sh -c 'rm x' \;`:               `>find . $ACTION sh -c rm x ;|find>sh -c rm x ;|find sh -c>rm x`,
+		`nohup exec tool run -- rm x`:                  `>nohup exec tool run -- rm x|nohup exec>rm x|nohup exec>tool run -- rm x`,
+		`find . -exec sh s.sh sh -c 'rm x' \;`:         `>find . -exec sh s.sh sh -c rm x ;|find -exec>sh s.sh sh -c rm x|find>sh -c rm x ;|find sh -c>rm x`,
+		`su sh bash -c 'rm x'`:                         `>su sh bash -c rm x|su>bash -c rm x|su bash -c>rm x|su>sh bash -c rm x`,
+		`command exec tool run -- docker exec c -- ls`: `>command exec tool run -- docker exec c -- ls|command exec>docker exec c -- ls|command exec docker exec>ls|command exec>tool run -- docker exec c -- ls|command exec tool exec>ls`,
+		`setsid env -S 'A=1' bash -c 'rm x'`:           `>setsid env -S A=1 bash -c rm x|setsid>bash -c rm x|setsid bash -c>rm x|setsid>env -S A=1 bash -c rm x|setsid env>bash -c rm x|setsid env bash -c>rm`,
 		// What echo prints runs nothing.
 		`flock l echo sh -c 'rm x'`: `>flock l echo sh -c rm x|flock>echo sh -c rm x`,
 		`tool sh -c 'rm x'`:         `>tool sh -c rm x|tool>sh -c rm x|tool sh -c>rm x`,
