@@ -1929,7 +1929,7 @@ func TestCalls(t *testing.T) {
 		{"ssh options after host", `ssh h -- 'pgrep x'; ssh h -p 22 -o A=b pgrep y; ssh -vp 22 h wc z`, []string{"ssh", "pgrep", "ssh", "pgrep", "ssh", "wc"}},
 		{"ssh options after host without command", `ssh h -p 22`, []string{"ssh"}},
 		{"ssh quoted remote script", `ssh host 'echo $(sleep 5)'`, []string{"ssh", "echo", "sleep"}},
-		{"ssh remote loop with command substitution", `ssh host 'timeout 35m bash -c "while test $(printf x) = x; do sleep 20; done"'`, []string{"ssh", "timeout", "bash", "test", "printf", "sleep", "printf"}},
+		{"ssh remote loop with command substitution", `ssh host 'timeout 35m bash -c "while test $(printf x) = x; do sleep 20; done"'`, []string{"ssh", "timeout", "bash", "test", "sleep", "printf"}},
 		{"bash -c in double quotes with any substitution", `bash -c "while test \"${x:-y}\"; do sleep 5; done"`, []string{"bash", "test", "sleep"}},
 		{"only a variable as bash -c script", `bash -c "$cmd"`, []string{"bash"}},
 		{"quoted variable argv0", "R=~/bin/mytool; \"$R\" history; \"${R}\" history", []string{"mytool", "mytool"}},

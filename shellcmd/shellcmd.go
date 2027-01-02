@@ -274,13 +274,13 @@ type word struct {
 	tilde        Tilde
 	static       bool
 	raw          string
-	sourceText   string // исходный текст слова, включая кавычки
-	name         string // программа, если слово — имя команды
-	named        bool   // name — не текст слова без кавычек, а то, что оболочка сделает из него
-	offset       int    // смещение в исходной команде; -1 — слово не литерал
-	script       string // текст, который выполнит оболочка, получив слово скриптом; "" — не виден до запуска
-	pos          []int  // pos[i] — смещение байта i текста script в исходной команде; -1 — такого байта нет
-	subst        [][2]int
+	sourceText   string   // исходный текст слова, включая кавычки
+	name         string   // программа, если слово — имя команды
+	named        bool     // name — не текст слова без кавычек, а то, что оболочка сделает из него
+	offset       int      // смещение в исходной команде; -1 — слово не литерал
+	script       string   // текст, который выполнит оболочка, получив слово скриптом; "" — не виден до запуска
+	pos          []int    // pos[i] — смещение байта i текста script в исходной команде; -1 — такого байта нет
+	subst        [][2]int // places in the command of the substitutions in script that the shell runs making the word
 }
 
 // Redir — перенаправление: `> f`, `2>>log`, `<<EOF` с телом.
@@ -482,6 +482,11 @@ func parse(src string, lineBase int, inherited []string, vars map[string]string,
 }
 
 func parseWithBudget(src string, lineBase int, inherited []string, vars map[string]string, calls *[]Call, budget *nestedParseBudget) error {
+	return parseScript(src, lineBase, inherited, vars, calls, nil, budget)
+}
+
+// parseScript is parseWithBudget for a script made of outer, a text of the script that runs it.
+func parseScript(src string, lineBase int, inherited []string, vars map[string]string, calls *[]Call, outer *mapped, budget *nestedParseBudget) error {
 	if budget.rootSource == "" {
 		budget.rootSource = src
 	}
@@ -521,7 +526,7 @@ func parseWithBudget(src string, lineBase int, inherited []string, vars map[stri
 	if optionErr != nil {
 		return optionErr
 	}
-	err = walkFileWithBudget(file, full, src, lineBase, inherited, vars, calls, ignored, nil, budget)
+	err = walkFileWithBudget(file, full, src, lineBase, inherited, vars, calls, ignored, outer, budget)
 	if err != nil {
 		return err
 	}
@@ -1015,7 +1020,7 @@ func checkUncertainTime(file *syntax.File, src string, lineBase int, inherited [
 	return nil
 }
 
-func walkFileWithBudget(file *syntax.File, full, src string, lineBase int, inherited []string, vars map[string]string, calls *[]Call, ignored [][2]int, subst *mapped, budget *nestedParseBudget) error {
+func walkFileWithBudget(file *syntax.File, full, src string, lineBase int, inherited []string, vars map[string]string, calls *[]Call, ignored [][2]int, outer *mapped, budget *nestedParseBudget) error {
 	if budget.trackWork {
 		budget.parsedBytes += len(src)
 	}
@@ -1024,7 +1029,7 @@ func walkFileWithBudget(file *syntax.File, full, src string, lineBase int, inher
 	if len(full) > len(src) {
 		walkText = full
 	}
-	err := walkCalls(file, walkText, len(src), lineBase, inherited, vars, calls, ignored, subst, budget)
+	err := walkCalls(file, walkText, len(src), lineBase, inherited, vars, calls, ignored, outer, budget)
 	if len(full) > len(src) {
 		*calls = append((*calls)[:first], trimAppended((*calls)[first:], src)...)
 	}
@@ -1438,13 +1443,13 @@ func unclosedHeredocDelimiter(text string) (string, bool) {
 	return delim, err == nil
 }
 
-func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited []string, vars map[string]string, calls *[]Call, ignored [][2]int, subst *mapped, budget *nestedParseBudget) error {
+func walkCalls(file *syntax.File, src string, sourceLen, lineBase int, inherited []string, vars map[string]string, calls *[]Call, ignored [][2]int, outer *mapped, budget *nestedParseBudget) error {
 	baseCalls := len(*calls)
 	info := collectWalkInfo(file, src, vars, budget)
 
-	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, subst: subst, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly, assigns: strings.Contains(src, "=")}
+	walker := callWalker{src: src, sourceLen: sourceLen, lineBase: lineBase, inherited: inherited, vars: vars, calls: calls, seen: newCallSet(), budget: budget, info: info, ignoredCalls: ignored, file: file, allInFunction: budget.walkInFunction, assignedOnly: budget.assignedOnly, assigns: strings.Contains(src, "=")}
 	walker.visitFn = walker.visit
-	walker.script = walkedScript{file: file, src: src, runBy: budget.script, newShell: budget.newShell, shell: budget.shells}
+	walker.script = walkedScript{file: file, src: src, outer: outer, runBy: budget.script, newShell: budget.newShell, shell: budget.shells}
 	budget.script = &walker.script
 	defer func(runBy *walkedScript) { budget.script = runBy }(walker.script.runBy)
 	readFunctionCommands(file, src, budget)
@@ -4394,7 +4399,6 @@ type callWalker struct {
 	seen         *callSet
 	budget       *nestedParseBudget
 	ignoredCalls [][2]int
-	subst        *mapped
 	parseErr     error
 	nestedErrs   []error
 	file         *syntax.File
@@ -4859,10 +4863,12 @@ func (w *callWalker) uncalledName(name string) bool {
 // script that runs it, and whether a new shell process runs it. shell is the count of new shell processes it is
 // nested in: a script runs in the process of the one that runs it when the counts are equal.
 type walkedScript struct {
-	file     *syntax.File
-	src      string
-	calls    *scriptCalls
-	runBy    *walkedScript
+	file  *syntax.File
+	src   string
+	calls *scriptCalls
+	runBy *walkedScript
+	// outer is the text of runBy this script is made of, nil when it is not known.
+	outer    *mapped
 	newShell bool
 	shell    int
 }
@@ -5400,25 +5406,32 @@ func (w *callWalker) forgetAll() {
 	}
 }
 
-// outerSubstitution reports whether this node was already run by the outer shell.
+// outerSubstitution reports whether this node was already run by a shell that runs this script.
 func (w *callWalker) outerSubstitution(node syntax.Node) bool {
 	return w.outerSubstitutionAt(int(node.Pos().Offset()))
 }
 
 // outerSubstitutionAt reports whether the substitution starting at offset of
-// this script is one the outer shell runs while expanding it.
+// this script is one a shell outside runs while expanding the text the script,
+// or one of those that run it, is made of.
 func (w *callWalker) outerSubstitutionAt(start int) bool {
-	if w.subst == nil {
-		return false
-	}
-	offset := outerOffset(start, w.subst.pos)
-	i := sort.Search(len(w.subst.subst), func(i int) bool {
-		if w.budget.trackWork {
-			w.budget.substSteps++
+	for script := &w.script; script != nil && script.outer != nil; script = script.runBy {
+		start = outerOffset(start, script.outer.pos)
+		if start < 0 {
+			return false
 		}
-		return w.subst.subst[i][1] > offset
-	})
-	return i < len(w.subst.subst) && offset >= w.subst.subst[i][0]
+		spans := script.outer.subst
+		i := sort.Search(len(spans), func(i int) bool {
+			if w.budget.trackWork {
+				w.budget.substSteps++
+			}
+			return spans[i][1] > start
+		})
+		if i < len(spans) && start >= spans[i][0] {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *callWalker) visitRedirect(redirect *syntax.Redirect) {
@@ -8179,7 +8192,7 @@ func kornSubstitutionAtCommand(src string, start, index int) bool {
 	return len(fields) == 1 && slices.Contains([]string{"time", "command", "builtin", "exec", "nice", "env"}, fields[0])
 }
 
-func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, lineBase int, via []string, inLoop, inBackground bool, vars map[string]string, calls *[]Call, ignored [][2]int, subst *mapped, budget *nestedParseBudget) error {
+func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, lineBase int, via []string, inLoop, inBackground bool, vars map[string]string, calls *[]Call, ignored, subst [][2]int, budget *nestedParseBudget) error {
 	if viaUsesFishShell(via) {
 		unsupported := fishScriptUnsupported(src)
 		if unsupported {
@@ -8213,15 +8226,11 @@ func parseNestedFileWithBudget(file *syntax.File, full, src string, pos []int, l
 	nestedVars := make(map[string]string, len(vars))
 	maps.Copy(nestedVars, vars)
 	var err error
-	if file == nil && subst == nil {
-		err = parseWithBudget(src, lineBase, via, nestedVars, &nestedCalls, budget)
+	outer := &mapped{pos: pos, subst: subst}
+	if file == nil {
+		err = parseScript(src, lineBase, via, nestedVars, &nestedCalls, outer, budget)
 	} else {
-		if file == nil {
-			file, full, ignored, err = budget.parseShell(src)
-		}
-		if err == nil {
-			err = walkFileWithBudget(file, full, src, lineBase, via, nestedVars, &nestedCalls, ignored, subst, budget)
-		}
+		err = walkFileWithBudget(file, full, src, lineBase, via, nestedVars, &nestedCalls, ignored, outer, budget)
 	}
 	if err != nil {
 		var nestedErr *NestedError
@@ -8524,6 +8533,11 @@ func cmdWords(args []*syntax.Word, src string, vars map[string]string, split int
 			if err != nil {
 				return nil, err
 			}
+			if ws[i].script != "" && !literals[i] {
+				var text mapped
+				text.recordSubst(arg, src, expansionState{})
+				ws[i].subst = text.subst
+			}
 		}
 		if literals[i] {
 			ws[i].offset = int(arg.Pos().Offset())
@@ -8603,7 +8617,7 @@ type mapped struct {
 	rawStart  []int
 	rawEnd    []int
 	// subst are source spans of substitutions the outer shell runs while
-	// expanding a heredoc body or here-string.
+	// it makes the text, in order.
 	subst [][2]int
 }
 
@@ -10813,7 +10827,7 @@ func expandFishShell(c cmd, args []string, vars map[string]string, calls *[]Call
 		if viaFlag == "" {
 			viaFlag = "-c"
 		}
-		if err := parseNestedWithBudget(script.String(), script.pos, c.call.Line-1, c.via("fish", viaFlag), c.call.Loop, c.call.Background, vars, calls, c.budget); err != nil {
+		if err := parseNestedMapped(script, c.call.Line-1, c.via("fish", viaFlag), c.call.Loop, c.call.Background, vars, calls, c.budget); err != nil {
 			nestedErrs = append(nestedErrs, err)
 		}
 		relocateNestedLines(c, first, calls)
@@ -10888,7 +10902,7 @@ func expandShellCommand(c cmd, name string, operand int, vars map[string]string,
 		c.budget.literalShell = name
 	}
 	restoreShell := c.budget.enterShell()
-	err := parseNestedWithBudget(body, positions, c.call.Line-1, c.via(name, "-c"), c.call.Loop, c.call.Background, vars, calls, c.budget)
+	err := parseNestedFileWithBudget(nil, "", body, positions, c.call.Line-1, c.via(name, "-c"), c.call.Loop, c.call.Background, vars, calls, nil, script.subst, c.budget)
 	restoreShell()
 	c.budget.literalShell = previousLiteralShell
 	c.budget.initialPosix = previousPosix
@@ -11014,6 +11028,7 @@ func expandSSH(c cmd, lineBase int, vars map[string]string, calls *[]Call) error
 		}
 		remote.text = append(remote.text, w.script...)
 		remote.pos = append(remote.pos, w.pos...)
+		remote.subst = append(remote.subst, w.subst...)
 	}
 	remoteText := remote.String()
 	file, full, ignored, parseErr := c.budget.parseShell(remoteText)
@@ -11021,7 +11036,7 @@ func expandSSH(c cmd, lineBase int, vars map[string]string, calls *[]Call) error
 		return &NestedError{Script: remoteText, Err: fmt.Errorf("shellcmd: parse shell: %w", parseErr)}
 	}
 	first := len(*calls)
-	if err := parseNestedFileWithBudget(file, full, remoteText, remote.pos, c.call.Line-1, c.via("ssh"), c.call.Loop, c.call.Background, vars, calls, ignored, nil, c.budget); err != nil {
+	if err := parseNestedFileWithBudget(file, full, remoteText, remote.pos, c.call.Line-1, c.via("ssh"), c.call.Loop, c.call.Background, vars, calls, ignored, remote.subst, c.budget); err != nil {
 		return err
 	}
 	relocateNestedLines(c, first, calls)
@@ -12485,10 +12500,7 @@ func (m mapped) stripLeadingTabs() mapped {
 // The node position is mapped to the outer source before checking the spans;
 // Call.Offset can be unknown even when the node has a source position.
 func parseNestedMapped(body mapped, line int, via []string, inLoop, inBackground bool, vars map[string]string, calls *[]Call, budget *nestedParseBudget) error {
-	if len(body.subst) == 0 {
-		return parseNestedWithBudget(body.String(), body.pos, line, via, inLoop, inBackground, vars, calls, budget)
-	}
-	return parseNestedFileWithBudget(nil, "", body.String(), body.pos, line, via, inLoop, inBackground, vars, calls, nil, &body, budget)
+	return parseNestedFileWithBudget(nil, "", body.String(), body.pos, line, via, inLoop, inBackground, vars, calls, nil, body.subst, budget)
 }
 
 func relocateNestedLines(parent cmd, first int, calls *[]Call) {
